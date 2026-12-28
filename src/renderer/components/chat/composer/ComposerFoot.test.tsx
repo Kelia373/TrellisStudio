@@ -1,21 +1,62 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BotConnectorsConfig, ConnectorStatus } from '@/lib/bots-api'
+import { useBotSettingsDrillStore } from '@/pages/bot-settings/bot-settings-drill-store'
 import { useProjectStore } from '@/stores/project-store'
-import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
 import { ComposerConnectorsButton, ComposerWorktreeLabel } from './ComposerFoot'
-import type { ConnectorsHost } from './connectors-menu-model'
+import type { ComposerConnectorsProps, ConnectorsHost } from './connectors-menu-model'
 
-const servers = [
-  { id: 'gh', name: 'GitHub', enabled: true },
-  { id: 'mobbin', name: 'mobbin', enabled: false },
-  { id: 'linear', name: 'Linear', enabled: true }
+const statuses: ConnectorStatus[] = [
+  {
+    id: 'github',
+    name: 'GitHub',
+    description: 'GitHub via gh',
+    state: 'connected',
+    connected: true,
+    available: true,
+    account: 'octo',
+    host: 'github.com'
+  },
+  {
+    id: 'google',
+    name: 'Google (Gmail)',
+    description: 'Google via gog',
+    state: 'connected',
+    connected: true,
+    available: true,
+    account: 'owner@gmail.com'
+  },
+  {
+    id: 'slack',
+    name: 'Slack',
+    description: 'Slack',
+    state: 'coming_soon',
+    connected: false,
+    available: false
+  },
+  {
+    id: 'linear',
+    name: 'Linear',
+    description: 'Linear',
+    state: 'coming_soon',
+    connected: false,
+    available: false
+  }
 ]
 
-function renderButton(
-  host: ConnectorsHost,
-  overrides: Partial<React.ComponentProps<typeof ComposerConnectorsButton>['connectors']> = {}
-) {
+function binding(overrides: Partial<BotConnectorsConfig> = {}): BotConnectorsConfig {
+  return {
+    github: { enabled: true, repos: [] },
+    google: { enabled: true, account: null },
+    composio: { enabled: false, apps: [] },
+    ...overrides
+  }
+}
+
+function renderButton(host: ConnectorsHost, overrides: Partial<ComposerConnectorsProps> = {}) {
   const onToggle = vi.fn()
+  const onRefresh = vi.fn()
   const onReloadChat = vi.fn()
   const onClosed = vi.fn()
   render(
@@ -23,16 +64,17 @@ function renderButton(
       connectorsHost={host}
       onClosed={onClosed}
       connectors={{
-        count: 2,
-        servers,
+        statuses,
+        botSlug: 'arch',
+        binding: binding(),
         onToggle,
-        probeStatus: { linear: 'authRequired' },
-        onReloadChat: host === 'launcher' ? undefined : onReloadChat,
+        onRefresh,
+        onReloadChat,
         ...overrides
       }}
     />
   )
-  return { onToggle, onReloadChat, onClosed }
+  return { onToggle, onRefresh, onReloadChat, onClosed }
 }
 
 async function openConnectors(): Promise<void> {
@@ -40,110 +82,171 @@ async function openConnectors(): Promise<void> {
     button: 0,
     ctrlKey: false
   })
-  await screen.findByRole('menuitem', { name: 'Manage MCP servers' })
+  await screen.findByRole('menu')
 }
 
 describe('ComposerConnectorsButton (Composer V2 foot row)', () => {
   beforeEach(() => {
-    useSettingsModalStore.setState({ view: null, appPage: null })
+    resetShellLayoutStoreForTests()
+    useShellLayoutStore.setState({ status: 'ready' })
+    useBotSettingsDrillStore.setState({ viewByWorkspace: {} })
   })
   afterEach(() => cleanup())
 
-  it('shows a logo for a known server and a letter tile for the rest', () => {
-    renderButton('chat-current')
-    const button = screen.getByRole('button', { name: 'Connectors, 2 on' })
+  it('highlights only connectors enabled for this Bot AND connected on this host', () => {
+    renderButton('chat-current', { binding: binding({ google: { enabled: false } }) })
+    const button = screen.getByRole('button', { name: 'Connectors, 1 on' })
     expect(button.querySelector('[data-connector-logo="github"]')).not.toBeNull()
-    expect(button.textContent).toBe('ConnectorsL')
+    expect(button.querySelector('[data-connector-logo="gmail"]')).toBeNull()
     expect(button.querySelector('[data-connector-samples]')).toBeNull()
+    expect(button.textContent).toBe('Connectors')
   })
 
-  it('shows sample app logos, hidden from assistive tech, while no server is on', () => {
-    renderButton('chat-current', { servers: [{ id: 'gh', name: 'GitHub', enabled: false }] })
-    const button = screen.getByRole('button', { name: 'Connectors, 0 on' })
-    const samples = button.querySelector('[data-connector-samples="true"]') as HTMLElement
+  it('shows a different connector set for a different Bot and follows live switches', () => {
+    const githubOnly = binding({ google: { enabled: false } })
+    const googleOnly = binding({ github: { enabled: false }, google: { enabled: true } })
+    const { rerender } = render(
+      <ComposerConnectorsButton
+        connectorsHost="chat-current"
+        connectors={{ statuses, botSlug: 'dev', binding: githubOnly }}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Connectors, 1 on' })).toBeInTheDocument()
     expect(
-      Array.from(samples.querySelectorAll('[data-connector-logo]')).map((logo) =>
+      screen
+        .getByRole('button', { name: 'Connectors, 1 on' })
+        .querySelector('[data-connector-logo="github"]')
+    ).not.toBeNull()
+
+    rerender(
+      <ComposerConnectorsButton
+        connectorsHost="chat-current"
+        connectors={{ statuses, botSlug: 'arch', binding: googleOnly }}
+      />
+    )
+    const archButton = screen.getByRole('button', { name: 'Connectors, 1 on' })
+    expect(archButton.querySelector('[data-connector-logo="gmail"]')).not.toBeNull()
+    expect(archButton.querySelector('[data-connector-logo="github"]')).toBeNull()
+  })
+
+  it('highlights a connected connector only while the Bot binding enables it', () => {
+    renderButton('chat-current', {
+      binding: binding({
+        github: { enabled: true },
+        google: { enabled: false }
+      })
+    })
+    expect(screen.getByRole('button', { name: 'Connectors, 1 on' })).toBeInTheDocument()
+    cleanup()
+
+    renderButton('chat-current', {
+      binding: binding({ github: { enabled: false }, google: { enabled: false } })
+    })
+    const button = screen.getByRole('button', { name: 'Connectors, 0 on' })
+    expect(button.querySelector('[data-connector-samples="true"]')).not.toBeNull()
+    expect(
+      Array.from(button.querySelectorAll('[data-connector-logo]')).map((logo) =>
         logo.getAttribute('data-connector-logo')
       )
     ).toEqual(['gmail', 'github', 'notion'])
+  })
+
+  it('shows the sample app logos while no connector is enabled', () => {
+    renderButton('chat-current', {
+      binding: binding({ github: { enabled: false }, google: { enabled: false } })
+    })
+    const samples = screen
+      .getByRole('button', { name: 'Connectors, 0 on' })
+      .querySelector('[data-connector-samples="true"]') as HTMLElement
     for (const logo of samples.querySelectorAll('[data-connector-logo]')) {
       expect(logo).toHaveAttribute('aria-hidden', 'true')
     }
   })
 
-  it('sums up the servers past the third logo', () => {
-    renderButton('chat-current', {
-      servers: ['A', 'B', 'C', 'D', 'E'].map((name) => ({ id: name, name, enabled: true }))
-    })
-    expect(screen.getByRole('button', { name: 'Connectors, 5 on' }).textContent).toBe(
-      'ConnectorsABC+2'
-    )
-  })
-
-  it('toggles a connector and keeps the menu open', async () => {
+  it('opens a connectors panel (not MCP servers), toggles a Bot binding and links to Bot settings', async () => {
     const { onToggle } = renderButton('chat-current')
     await openConnectors()
+    expect(screen.getByRole('menu')).toHaveTextContent('Connectors')
     expect(screen.getByText('2 on')).toBeInTheDocument()
-    const github = screen.getByRole('menuitemcheckbox', { name: 'GitHub' })
+    expect(screen.queryByText('MCP servers')).toBeNull()
+    expect(screen.queryByText(/Manage MCP servers/)).toBeNull()
+    expect(screen.getByTestId('composer-connector-github')).toHaveTextContent('GitHub')
+    expect(screen.getByTestId('composer-connector-google')).toHaveTextContent('Google (Gmail)')
+    expect(screen.getByTestId('composer-connector-slack')).toHaveTextContent('即将支持')
+
+    const github = screen.getByTestId('composer-connector-github')
     expect(github).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByRole('menuitemcheckbox', { name: 'mobbin' })).toHaveAttribute(
-      'aria-checked',
-      'false'
-    )
     fireEvent.click(github)
-    expect(onToggle).toHaveBeenCalledWith('gh', false)
-    expect(screen.getByRole('menuitemcheckbox', { name: 'GitHub' })).toBeInTheDocument()
-  })
+    expect(onToggle).toHaveBeenCalledWith('github', false)
 
-  it('offers sign-in for a server that needs it and keeps its toggle', async () => {
-    const { onToggle } = renderButton('chat-current')
-    await openConnectors()
-    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Linear' }))
-    expect(onToggle).toHaveBeenCalledWith('linear', false)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Sign in to Linear' }))
-    expect(onToggle).toHaveBeenCalledOnce()
-    expect(useSettingsModalStore.getState()).toMatchObject({
-      view: 'app',
-      appPage: 'mcp-servers'
+    fireEvent.click(screen.getByTestId('composer-connectors-manage'))
+    expect(useShellLayoutStore.getState()).toMatchObject({
+      lastColumnTabByProject: { 'bot:arch': 'settings' },
+      botSettingsPageByProject: { 'bot:arch': 'connectors' },
+      sidePanelVisibleByProject: { 'bot:arch': true }
     })
+    expect(useBotSettingsDrillStore.getState().viewByWorkspace['bot:arch']).toBe('connectors')
   })
 
-  it('asks a chat with stale servers to reload, and only then', async () => {
-    const { onReloadChat } = renderButton('chat-stale')
+  it('shows the host connected connectors for a non-Bot chat without an MCP list', async () => {
+    renderButton('chat-current', { botSlug: null, binding: null })
+    expect(screen.getByRole('button', { name: 'Connectors, 2 on' })).toBeInTheDocument()
     await openConnectors()
-    expect(screen.getByText('This chat still uses the previous servers.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Reload this chat' }))
-    expect(onReloadChat).toHaveBeenCalledOnce()
-    cleanup()
+    expect(screen.getByTestId('composer-connector-github')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-connector-github')).not.toHaveAttribute(
+      'role',
+      'menuitemcheckbox'
+    )
+    expect(screen.queryByText('MCP servers')).toBeNull()
+    expect(screen.getByTestId('composer-connectors-manage')).toHaveTextContent(
+      '在 Bot 设置 → 连接器中按 Bot 启用'
+    )
+  })
 
-    renderButton('chat-current')
+  it('marks disconnected connectors honestly and refreshes the host probe', async () => {
+    const { onRefresh } = renderButton('chat-current', {
+      statuses: [
+        {
+          id: 'github',
+          name: 'GitHub',
+          description: 'GitHub via gh',
+          state: 'not_installed',
+          connected: false,
+          available: true,
+          guidance: '安装 gh'
+        },
+        {
+          id: 'google',
+          name: 'Google (Gmail)',
+          description: 'Google via gog',
+          state: 'not_connected',
+          connected: false,
+          available: true,
+          guidance: '运行 gog auth login'
+        }
+      ]
+    })
+    expect(screen.getByRole('button', { name: 'Connectors, 0 on' })).toBeInTheDocument()
     await openConnectors()
-    expect(screen.queryByText('This chat still uses the previous servers.')).toBeNull()
-    expect(screen.queryByRole('menuitem', { name: 'Reload this chat' })).toBeNull()
+    expect(screen.getByTestId('composer-connector-github')).toHaveTextContent('未安装')
+    expect(screen.getByTestId('composer-connector-google')).toHaveTextContent('未连接')
+    fireEvent.click(screen.getByTestId('composer-connectors-refresh'))
+    expect(onRefresh).toHaveBeenCalledOnce()
+  })
+
+  it('shows an empty registry with an honest note', async () => {
+    renderButton('chat-current', { statuses: [], botSlug: null, binding: null })
+    const button = screen.getByRole('button', { name: 'Connectors, 0 on' })
+    expect(button.textContent).toBe('Connectors')
+    expect(button.querySelector('[data-connector-samples]')).not.toBeNull()
+    await openConnectors()
+    expect(screen.getByText('No connectors yet')).toBeInTheDocument()
   })
 
   it('tells the launcher that a change applies to the next chat', async () => {
     renderButton('launcher')
     await openConnectors()
     expect(screen.getByText('Changes apply to the next chat you start.')).toBeInTheDocument()
-  })
-
-  it('shows an empty registry with a way to add one', async () => {
-    renderButton('chat-current', { servers: [] })
-    const button = screen.getByRole('button', { name: 'Connectors, 0 on' })
-    expect(button.textContent).toBe('Connectors')
-    expect(button.querySelector('[data-connector-samples]')).not.toBeNull()
-    await openConnectors()
-    expect(screen.getByText('No connectors yet')).toBeInTheDocument()
-    expect(screen.queryByText('This chat still uses the previous servers.')).toBeNull()
-  })
-
-  it('still offers the reload when the last connector of a stale chat was removed', async () => {
-    const { onReloadChat } = renderButton('chat-stale', { servers: [] })
-    await openConnectors()
-    expect(screen.getByText('No connectors yet')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Reload this chat' }))
-    expect(onReloadChat).toHaveBeenCalledOnce()
   })
 
   it('returns focus to the composer on Escape', async () => {

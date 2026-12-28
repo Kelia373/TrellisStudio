@@ -12,6 +12,7 @@ use super::{AntigravityAgentService, AntigravityLaunchAuth};
 use crate::acp::antigravity_accounts::usage::{AntigravityAccountUsage, AntigravityUsageStatus};
 
 mod check;
+mod quota;
 mod report;
 
 pub use check::check_antigravity_usage;

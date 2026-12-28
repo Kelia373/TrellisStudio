@@ -1,7 +1,7 @@
-import type { Automation, AutomationId } from '@shared/types/automation.types'
+import type { Automation, AutomationId, RunId } from '@shared/types/automation.types'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { automationWith, detailWith } from '@/lib/test-utils/automation-fixtures'
+import { automationWith, detailWith, runWith } from '@/lib/test-utils/automation-fixtures'
 
 const phone = vi.hoisted(() => ({ current: false }))
 const hosted = vi.hoisted(() => ({ automations: [] as Automation[] }))
@@ -26,6 +26,7 @@ vi.mock('@/lib/automation-api', async (importOriginal) => {
         : Promise.resolve({ success: false as const, error: 'automation not found' })
     }),
     listAutomationRuns: vi.fn(() => ok([])),
+    getAutomationRunSteps: vi.fn(() => ok([])),
     previewAutomationOps: vi.fn((id: AutomationId) => {
       const automation = hosted.automations.find((candidate) => candidate.id === id) ?? first
       return ok(detailWith(automation))
@@ -136,5 +137,29 @@ describe('AutomationsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: /Morning digest/ }))
     expect(await screen.findByRole('heading', { name: 'Morning digest' })).toBeInTheDocument()
     expect(screen.queryByTestId('automation-editor')).toBeNull()
+  })
+
+  it('opens the exact run requested from a Home approval link', async () => {
+    const run = runWith({
+      id: 'run-linked' as RunId,
+      automation_id: second.id,
+      status: 'running',
+      finished_at: null,
+      stop_reason: null,
+      summary: null,
+      parked: { node_id: 'gate' as never, iteration: null, until: 9_999 }
+    })
+    render(<AutomationsPanel projectId="p1" isVisible />)
+    expect(await screen.findByRole('heading', { name: 'Morning digest' })).toBeInTheDocument()
+
+    act(() =>
+      useAutomationFocus.getState().requestRun('p1', {
+        automationId: second.id,
+        run
+      })
+    )
+    const detail = await screen.findByTestId('automation-run')
+    expect(detail).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Open PR summary' })).toBeNull()
   })
 })

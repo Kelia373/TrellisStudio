@@ -5,12 +5,14 @@ mod launch;
 mod launch_registry;
 mod manager;
 mod merge;
+mod ownership;
 mod rename;
 mod types;
 mod util;
 
 pub use launch_registry::{take_launch_created, worktree_path_key};
 pub use manager::WorktreeManager;
+pub(crate) use ownership::{resolve_registered_worktree_roots, verify_registered_linked_worktree};
 pub use types::{
     ArchiveEntry, ArchiveManifest, BaseBranchInfo, BranchEntry, ConflictFile, DirtyStatus,
     GitWorktreeEntry, GitignoreDir, IncludeCopyResult, IncludeSkipReason, MergePreview,

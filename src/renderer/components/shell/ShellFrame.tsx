@@ -23,6 +23,7 @@ import {
   type TopRowRoles
 } from '@/lib/top-row'
 import { isWorkspaceRoutePath } from '@/lib/workspace-route'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { useFileExplorerVisible } from '@/stores/file-explorer-store'
 import { useQuickChatOpen } from '@/stores/quick-chat-store'
 import { useSidebarVisible } from '@/stores/sidebar-store'
@@ -120,8 +121,8 @@ export function ShellFrame({
       ? 'fallback'
       : 'panes'
   const quickChatTitle = useQuickChatTitle()
-  // Same rule as `ExplorerColumn`: is the right panel on screen?
-  const isExplorerVisible = useFileExplorerVisible()
+  // Same rule as `ExplorerColumn`: is the right panel on screen for this workspace?
+  const isExplorerVisible = useFileExplorerVisible(activeProjectId)
   const panelBlocks = getExplorerColumnBlocks({
     isExplorerVisible,
     activeProject,
@@ -137,6 +138,12 @@ export function ShellFrame({
     [paneRoot, fullscreenPaneId, mode, rightPanelOpen]
   )
   const platform = useMemo(() => getTopRowPlatform(), [])
+  // The canvas needs a real registered project root: virtual bot/group
+  // workspaces only adapt a folder path for the Explorer, not a canvas target.
+  const canOpenCanvas =
+    parseWorkspaceTarget(activeProjectId).kind === 'project' &&
+    Boolean(activeProject?.path) &&
+    projects.some((project) => project.id === activeProjectId && Boolean(project.path))
 
   // Native browser webviews paint above the DOM: hide them while a shell
   // popover is open so it is never drawn underneath.
@@ -158,7 +165,7 @@ export function ShellFrame({
             activeSSHProfileId={activeSSHProfileId}
             onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
             onOpenCanvas={handleOpenCanvas}
-            canOpenCanvas={Boolean(activeProject?.path)}
+            canOpenCanvas={canOpenCanvas}
             isShortcutsOpen={isShortcutMenuOpen}
             onShortcutsOpenChange={setIsShortcutMenuOpen}
             isThemePickerOpen={isThemePickerOpen}
@@ -184,6 +191,7 @@ export function ShellFrame({
               {!quickChatOpen && (
                 <ExplorerColumn
                   activeProject={activeProject}
+                  activeProjectId={activeProjectId}
                   ssh={ssh}
                   sidePanel={
                     activeProject ? <SidePanelColumn activeProject={activeProject} /> : undefined

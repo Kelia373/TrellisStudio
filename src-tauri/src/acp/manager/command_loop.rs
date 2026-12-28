@@ -11,6 +11,23 @@ use agent_client_protocol::schema::v1::PromptResponse;
 
 use crate::acp::session::PendingElicitation;
 
+/// Record on the driver state that a reopened session belongs to a bot when
+/// the persisted metadata says so, so its host collaboration tools are
+/// auto-approved after a resume/load too.
+fn note_persisted_bot_session(
+    state: &Mutex<DriverState>,
+    persistence: &Option<Arc<SessionPersistence>>,
+    session_id: &str,
+) {
+    let is_bot = persistence
+        .as_ref()
+        .and_then(|persistence| persistence.metadata(session_id).ok())
+        .is_some_and(|metadata| metadata.bot_slug.is_some());
+    if is_bot {
+        state.lock().mark_bot_session(session_id.to_string());
+    }
+}
+
 /// The agent driver's main loop: complete `initialize`, then service commands
 /// until shutdown. Runs concurrently with the connection's dispatch actors.
 #[allow(clippy::too_many_arguments)]
@@ -209,6 +226,12 @@ pub(super) async fn run_command_loop(
                             let resolved =
                                 resolve_models(response.config_options.as_deref(), sent.legacy);
                             let session_id = SessionId::from(response.session_id);
+                            if let Some(modes) = response.modes.as_ref() {
+                                req_state.lock().set_session_mode(
+                                    &session_id.0,
+                                    modes.current_mode_id.0.as_ref(),
+                                );
+                            }
                             // An engine that took the instructions in its
                             // `session/new` meta needs nothing more. The rest
                             // get one fence ahead of their first user turn.
@@ -297,6 +320,9 @@ pub(super) async fn run_command_loop(
                             {
                                 let mut state = req_state.lock();
                                 state.set_session_root(session_id.0.clone(), PathBuf::from(&cwd));
+                                if bot.is_some() {
+                                    state.mark_bot_session(session_id.0.clone());
+                                }
                                 if ephemeral {
                                     state.mark_ephemeral(session_id.0.clone());
                                     if let Some(allowlist) = tool_allowlist {
@@ -500,6 +526,12 @@ pub(super) async fn run_command_loop(
                     )
                     .await;
                     if let Ok(outcome) = &result {
+                        if let Some(modes) = outcome.modes.as_ref() {
+                            req_state.lock().set_session_mode(
+                                &session_id.0,
+                                modes.current_mode_id.0.as_ref(),
+                            );
+                        }
                         if let Some(id) =
                             events::model_config_id_from_options(outcome.config_options.as_deref())
                         {
@@ -529,6 +561,13 @@ pub(super) async fn run_command_loop(
                         ) {
                             result = Err(error);
                         }
+                    }
+                    if result.is_ok() {
+                        note_persisted_bot_session(
+                            &req_state,
+                            &req_persistence,
+                            &session_id.0,
+                        );
                     }
                     if child_origin.is_none() {
                         if let (Ok(outcome), Some(persistence)) = (&result, &req_persistence) {
@@ -637,9 +676,22 @@ pub(super) async fn run_command_loop(
                     )
                     .await;
                     if let (Ok(outcome), Some(persistence)) = (&result, &req_persistence) {
+                        if let Some(modes) = outcome.modes.as_ref() {
+                            req_state.lock().set_session_mode(
+                                &session_id.0,
+                                modes.current_mode_id.0.as_ref(),
+                            );
+                        }
                         persistence
                             .record_session_model(&session_id.0, outcome.models.as_ref())
                             .await;
+                    }
+                    if result.is_ok() {
+                        note_persisted_bot_session(
+                            &req_state,
+                            &req_persistence,
+                            &session_id.0,
+                        );
                     }
                     send_reply(&task_slot, result);
                 });
@@ -868,7 +920,12 @@ pub(super) async fn run_command_loop(
                 crate::comu::user_turn(&session_id.0);
                 // Story 1.8 T3.2: capture the client turn-id to echo on prompt_complete.
                 let turn_turn_id = turn_id.clone();
+                // Standard ACP usage reported with the PromptResponse is captured
+                // here and forwarded on this turn's `prompt_complete`.
+                let prompt_usage = Arc::new(Mutex::new(None::<events::PromptUsageEvent>));
+                let prompt_usage_for_turn = Arc::clone(&prompt_usage);
                 let spawn_result = cx.spawn(async move {
+                    let prompt_usage_for_request = Arc::clone(&prompt_usage_for_turn);
                     // Race the turn against completion, a cancel signal, an
                     // optional idle deadline (reset by agent `session/update`
                     // activity via `DriverState::signal_idle`), and an optional
@@ -893,6 +950,8 @@ pub(super) async fn run_command_loop(
                             {
                                 Ok(response) => {
                                     let quota = turn_state.lock().quota_hits().take(&session_id.0);
+                                    let usage = events::prompt_usage_from_response(&response);
+                                    *prompt_usage_for_request.lock() = usage;
                                     plan_limit_outcome(&response, quota)
                                 }
                                 Err(error) => {
@@ -992,12 +1051,14 @@ pub(super) async fn run_command_loop(
                             crate::logging::redact_session_id(&log_session.0)
                         );
                     } else {
-                        emit_turn_outcome(
+                        let usage = prompt_usage_for_turn.lock().clone();
+                        emit_turn_outcome_with_usage(
                             &turn_sinks,
                             &turn_agent_id,
                             &session_id,
                             turn_turn_id.clone(),
                             &outcome,
+                            usage,
                         );
                     }
                     match outcome {
@@ -1419,16 +1480,32 @@ pub(super) async fn run_command_loop(
                 mode_id,
                 reply,
             } => {
+                // Host-managed permission tiers travel on the ordinary
+                // set_mode command for engines with no native mode for that
+                // tier; the driver intercepts them and never sends them to
+                // the agent.
+                if let Some(tier) =
+                    crate::acp::session::HostPermissionTier::from_mode_id(&mode_id)
+                {
+                    driver_state
+                        .lock()
+                        .set_session_permission_tier(&session_id.0, tier);
+                    let _ = reply.send(Ok(()));
+                } else {
                 let slot = reply_slot(reply);
                 let task_slot = slot.clone();
                 let req_cx = cx.clone();
                 let req_sinks = sinks.clone();
                 let req_agent_id = agent_id.clone();
+                let req_state = driver_state.clone();
                 spawn_request(&cx, slot, async move {
                     let mode_id = agent_client_protocol::schema::v1::SessionModeId::new(mode_id);
                     let request = SetSessionModeRequest::new(&session_id, mode_id.clone());
                     match req_cx.send_request(request).block_task().await {
                         Ok(_) => {
+                            let mut state = req_state.lock();
+                            state.clear_host_permission_tier(&session_id.0);
+                            state.set_session_mode(&session_id.0, mode_id.0.as_ref());
                             // The durable log learns the switch here: the
                             // agent need not echo a `current_mode_update`.
                             let event = events::ModeUpdateEvent {
@@ -1437,6 +1514,7 @@ pub(super) async fn run_command_loop(
                                 current_mode_id: mode_id,
                                 available_modes: Vec::new(),
                             };
+                            drop(state);
                             events::fan_out(
                                 &req_sinks,
                                 Some(event.session_id.0.as_str()),
@@ -1448,6 +1526,18 @@ pub(super) async fn run_command_loop(
                         Err(e) => send_reply(&task_slot, Err(e.to_string())),
                     }
                 });
+                }
+            }
+
+            AcpCommand::SetSessionFullAccess {
+                session_id,
+                enabled,
+                reply,
+            } => {
+                driver_state
+                    .lock()
+                    .set_session_full_access(&session_id.0, enabled);
+                let _ = reply.send(Ok(()));
             }
 
             AcpCommand::SetModel {
@@ -1722,11 +1812,13 @@ pub(super) async fn run_command_loop(
                 };
                 let task_slot = slot.clone();
                 let req_cx = cx.clone();
+                let dispatch_cx = cx.clone();
                 let log_agent_id = agent_id.clone();
                 let req_state = driver_state.clone();
                 let req_sinks = sinks.clone();
+                let auth_timeout = profile.authenticate_timeout;
                 driver_state.lock().sign_in().begin_authenticate();
-                spawn_request(&cx, slot, async move {
+                let dispatch = dispatch_cx.spawn(async move {
                     let carrying = match &credential {
                         None => "",
                         Some(AuthCredential::Gateway(_)) => " with a gateway",
@@ -1739,26 +1831,56 @@ pub(super) async fn run_command_loop(
                     if let Some(meta) = meta {
                         request = request.meta(meta);
                     }
-                    let result = req_cx
-                        .send_request(request)
-                        .block_task()
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| match &credential {
-                            Some(credential) => credential.redact(e.to_string()),
-                            None => e.to_string(),
-                        });
+                    let future = req_cx.send_request(request).block_task();
+                    let (result, timed_out) = match auth_timeout {
+                        Some(limit) => match tokio::time::timeout(limit, future).await {
+                            Ok(value) => (
+                                value.map(|_| ()).map_err(|e| match &credential {
+                                    Some(credential) => credential.redact(e.to_string()),
+                                    None => e.to_string(),
+                                }),
+                                false,
+                            ),
+                            Err(_) => (
+                                Err(format!("authenticate timed out after {limit:?}")),
+                                true,
+                            ),
+                        },
+                        None => (
+                            future.await.map(|_| ()).map_err(|e| match &credential {
+                                Some(credential) => credential.redact(e.to_string()),
+                                None => e.to_string(),
+                            }),
+                            false,
+                        ),
+                    };
                     let raised = req_state.lock().sign_in().end_authenticate();
                     if let Some(prompt) = raised {
                         super::sign_in::settle_sign_in(
                             &req_sinks,
                             &log_agent_id,
                             prompt,
-                            "authenticate ended",
+                            if timed_out {
+                                "authenticate timed out"
+                            } else {
+                                "authenticate ended"
+                            },
                         );
                     }
                     send_reply(&task_slot, result);
+                    if timed_out {
+                        // Returning Err tears the connection down, which kills
+                        // the dedicated login process, drops its credential
+                        // lease, and lets the renderer retry cleanly.
+                        Err(agent_client_protocol::Error::internal_error()
+                            .data("authenticate timed out"))
+                    } else {
+                        Ok(())
+                    }
                 });
+                if let Err(e) = dispatch {
+                    send_reply(&slot, Err(format!("failed to dispatch request: {e}")));
+                }
             }
 
             AcpCommand::Logout { reply } => {

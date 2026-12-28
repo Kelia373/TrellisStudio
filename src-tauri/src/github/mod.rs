@@ -21,6 +21,8 @@ mod runner;
 mod service;
 mod types;
 
+#[cfg(test)]
+pub(crate) use auth::{parse_auth_json, parse_auth_text};
 pub(crate) use error::GithubError;
 pub(crate) use service::GithubService;
 pub(crate) use types::*;

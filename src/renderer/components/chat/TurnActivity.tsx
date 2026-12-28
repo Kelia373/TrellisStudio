@@ -3,6 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight } from '@/components/icons'
 import { CollapseExpandMotion } from '@/components/ui/collapse-expand-motion'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Spinner } from '@/components/ui/spinner'
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
 import { cn } from '@/lib/utils'
 import { useToolCallReveal } from '@/stores/tool-call-reveal-store'
@@ -15,6 +16,7 @@ import { useSubagentSurface } from './subagent-surface-context'
 import { ThinkingStatus } from './ThinkingStatus'
 import { layoutTurnSteps, TurnSteps, useTurnStepWindow } from './TurnSteps'
 import type { ParentTurn } from './tool-call-summary'
+import { earliestTurnTimestamp } from './turn-activity-live'
 import type { EnterTracker } from './use-enter-tracker'
 import { DiffStat } from './WorkRunGroup'
 
@@ -27,6 +29,8 @@ interface TurnActivityProps {
   attentionRequired: boolean
   hasFinalResponse: boolean
   enter: EnterTracker
+  /** Timestamp (ms) when the turn started; drives the live elapsed clock. */
+  startedAt?: number | null
   /** Live OpenCode compaction or retry line. Shown only while the turn is active. */
   statusLine?: string | null
   /** Filesystem roots used for "Open file" actions on file tool calls. */
@@ -42,12 +46,22 @@ function TurnActivityComponent({
   attentionRequired,
   hasFinalResponse,
   enter,
+  startedAt,
   statusLine,
   filePathContext
 }: TurnActivityProps): React.JSX.Element {
   const reduced = useReducedMotion() ?? false
   const [open, setOpen] = useState(active || (!attentionRequired && !hasFinalResponse))
   const wasActive = useRef(active)
+  const [fallbackStartedAt] = useState(() => Date.now())
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [active])
 
   useEffect(() => {
     if (active) {
@@ -85,20 +99,69 @@ function TurnActivityComponent({
     setOpen(true)
     reveal(stepCount)
   }, [revealNonce, stepCount, reveal])
-  const label =
-    active && statusLine
-      ? statusLine
-      : active
-        ? 'Working…'
-        : duration
-          ? `Worked for ${duration}`
-          : 'Worked'
+  const turnStartedAt = startedAt ?? earliestTurnTimestamp(items) ?? fallbackStartedAt
+  const liveDuration = active ? formatTurnDuration(Math.max(0, now - turnStartedAt)) : null
+  // Keep the Level 1 header strictly fixed to status + duration; live tool
+  // commands and compaction details render inside the Level 2 body below so
+  // long commands can never crowd or push the elapsed timer out of view.
+  const label = active ? 'Working…' : duration ? `Worked for ${duration}` : 'Worked'
+  const trimmedStatusLine = active ? statusLine?.trim() || null : null
+
+  if (items.length === 0) {
+    return (
+      <div className="my-1 w-full min-w-0 max-w-full overflow-hidden">
+        <div
+          data-testid="turn-activity-empty"
+          className={cn(
+            'flex w-full min-w-0 max-w-full items-center gap-1.5 overflow-hidden text-left text-xs text-muted-foreground',
+            CHAT_ROW_MIN_H
+          )}
+        >
+          <ThinkingStatus
+            text={label}
+            shimmer={active}
+            className="shrink-0 font-medium tabular-nums"
+          />
+          {active && liveDuration ? (
+            <span
+              className="shrink-0 text-xs tabular-nums text-muted-foreground"
+              data-testid="turn-live-duration"
+            >
+              {liveDuration}
+            </span>
+          ) : null}
+        </div>
+        {trimmedStatusLine ? (
+          <div
+            data-testid="turn-active-detail"
+            className={cn(
+              'flex w-full min-w-0 max-w-full items-center gap-1.5 overflow-hidden pl-4 text-xs text-muted-foreground',
+              CHAT_ROW_MIN_H
+            )}
+          >
+            <Spinner size={12} decorative className="shrink-0 text-muted-foreground" />
+            <span
+              data-testid="turn-active-detail-text"
+              title={trimmedStatusLine}
+              className="block min-w-0 max-w-full flex-1 fade-end"
+            >
+              {trimmedStatusLine}
+            </span>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="my-1 min-w-0">
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className="my-1 w-full min-w-0 max-w-full overflow-hidden"
+    >
       <CollapsibleTrigger
         className={cn(
-          'flex w-full cursor-pointer items-center gap-1.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+          'flex w-full min-w-0 max-w-full cursor-pointer items-center gap-1.5 overflow-hidden text-left text-xs text-muted-foreground outline-none transition-colors duration-150 ease-out hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
           CHAT_ROW_MIN_H,
           attentionRequired && !active && 'text-destructive'
         )}
@@ -111,25 +174,45 @@ function TurnActivityComponent({
         >
           <ChevronRight size={13} />
         </motion.span>
-        <ThinkingStatus text={label} shimmer={active} className="font-medium" />
+        <ThinkingStatus
+          text={label}
+          shimmer={active}
+          className="shrink-0 font-medium tabular-nums"
+        />
+        {active && liveDuration ? (
+          <span
+            className="shrink-0 text-xs tabular-nums text-muted-foreground"
+            data-testid="turn-live-duration"
+          >
+            {liveDuration}
+          </span>
+        ) : null}
         {summary ? <DiffStat added={summary.added} removed={summary.removed} /> : null}
-        {attentionRequired && !active ? <span>· needs attention</span> : null}
+        {attentionRequired && !active ? <span className="shrink-0">· needs attention</span> : null}
       </CollapsibleTrigger>
       {!open && stepsFolded && pinnedGroups.length > 0 ? (
-        <div data-turn-subagents className="min-w-0 pl-4">
+        <div data-turn-subagents className="w-full min-w-0 max-w-full overflow-hidden pl-4">
           {pinnedGroups.map((group) => (
             <SubagentGroup key={group.key} calls={group.calls} parentTurn={parentTurn} />
           ))}
         </div>
       ) : null}
-      <CollapsibleContent forceMount>
-        <CollapseExpandMotion open={open} motion="chat" onExitComplete={() => setStepsFolded(true)}>
-          <div className="min-w-0 pb-1 pl-4">
+      <CollapsibleContent forceMount className="w-full min-w-0 max-w-full overflow-hidden">
+        <CollapseExpandMotion
+          open={open}
+          motion="chat"
+          className="w-full min-w-0 max-w-full grid-cols-[minmax(0,1fr)]"
+          onExitComplete={() => setStepsFolded(true)}
+        >
+          <div className="w-full min-w-0 max-w-full overflow-hidden pb-1 pl-4">
             <TurnSteps
               items={items}
               layout={layout}
               stepWindow={stepWindow}
-              active={active}
+              // Once the trailing reply is streaming outside this fold, the
+              // activity steps are no longer the live tail: settle their label.
+              active={active && !hasFinalResponse}
+              statusLine={active && !hasFinalResponse ? statusLine : null}
               parentTurn={parentTurn}
               enter={enter}
               filePathContext={filePathContext}

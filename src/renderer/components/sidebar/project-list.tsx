@@ -11,7 +11,6 @@ import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { cn } from '@/lib/utils'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import type { Project, ProjectGroup } from '@/types/project'
-import { AddProjectMenu } from './add-project-menu'
 import { ArchivedProjectItem } from './archived-project-item'
 import type { ProjectRowStatus } from './indicators'
 import { RailGroupRow } from './rail-group-row'
@@ -66,21 +65,12 @@ export interface ProjectListProps {
   renderArchivedProjectContextMenu: (project: Project) => React.ReactNode
 
   /**
-   * Label the grouped rows "Groups" and the ungrouped ones "Projects", each
-   * with a `+`. Off when there is no group (the sidebar then keeps its own
-   * Projects header above the list).
+   * Show the inner "Groups" header (with its New group +) above grouped rows.
+   * Off when there is no group; the top-level Projects header stays in the
+   * sidebar.
    */
   railSections?: boolean
-  /** Sits at the top of the Rail scroll, directly above the Projects section. */
-  leading?: ReactNode
-  /** Optional Projects section header rendered inside the scroll container below `leading`. */
-  projectsHeader?: ReactNode
-  /** Sits in the project scroll, directly under the project rows. */
-  trailing?: ReactNode
-  onNewProject?: () => void
   onNewGroup?: () => void
-  /** Import chats into the open project (the `+` menu); absent hides the item. */
-  onImportChats?: () => void
   /** Shown under each project's row, inside its drag item (the Rail's chats). */
   renderProjectContent?: (project: Project, isActive: boolean) => ReactNode
 }
@@ -120,12 +110,7 @@ export function ProjectList({
   setShowArchived,
   renderArchivedProjectContextMenu,
   railSections = false,
-  leading,
-  projectsHeader,
-  trailing,
-  onNewProject,
   onNewGroup,
-  onImportChats,
   renderProjectContent
 }: ProjectListProps): React.JSX.Element {
   // One draggable active-project row, shared by grouped and ungrouped lists.
@@ -222,14 +207,9 @@ export function ProjectList({
 
   return (
     <div
-      className={cn(
-        'min-h-0 flex-1 overflow-y-auto px-2 pt-0.5 pb-1',
-        collapsed && 'scrollbar-hide'
-      )}
       data-group-id="root"
+      className={cn('flex flex-col gap-px pt-0.5 pb-1', collapsed && 'scrollbar-hide')}
     >
-      {leading}
-      {projectsHeader}
       {projects.length === 0 ? (
         collapsed ? null : (
           <div
@@ -346,16 +326,6 @@ export function ProjectList({
 
             {/* Ungrouped Projects. The header stays even when every project is
                 grouped: its + is how the next project gets added. */}
-            {showSections && (
-              <RailSectionHeader label="Projects" className="mt-1">
-                <AddProjectMenu
-                  onNewProject={() => onNewProject?.()}
-                  onNewGroup={() => onNewGroup?.()}
-                  onImportChats={onImportChats}
-                  buttonClassName={RAIL_SECTION_BUTTON_CLASS}
-                />
-              </RailSectionHeader>
-            )}
             {ungroupedActiveProjects.length > 0 && (
               <Reorder.Group
                 axis="y"
@@ -403,7 +373,6 @@ export function ProjectList({
           )}
         </div>
       )}
-      {trailing}
     </div>
   )
 }

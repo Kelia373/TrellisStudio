@@ -8,6 +8,7 @@ import {
   isAgentDeadError,
   isPromptTurnInProgressError,
   reorderQueuedPrompt,
+  resolveChatTurnBusy,
   sessionTurnBusy,
   waitForTurnClear
 } from './prompt-queue-orchestration'
@@ -54,6 +55,29 @@ describe('prompt-queue-orchestration', () => {
     expect(sessionTurnBusy({ activeTurn: false, agentWorking: true, status: 'active' })).toBe(true)
     expect(sessionTurnBusy({ activeTurn: false, agentWorking: true, status: 'closed' })).toBe(false)
     expect(sessionTurnBusy({ activeTurn: false, agentWorking: true, status: 'error' })).toBe(false)
+    // Stale turn flags cannot keep a closed/crashed session busy.
+    expect(sessionTurnBusy({ openTurnId: 't1', activeTurn: true, status: 'closed' })).toBe(false)
+  })
+
+  it('aligns local and host running state to the live session when one exists', () => {
+    // No local session: the host record is the only source.
+    expect(resolveChatTurnBusy(undefined, true)).toBe(true)
+    expect(resolveChatTurnBusy(undefined, false)).toBe(false)
+    // Live local session owns the answer in both directions.
+    expect(
+      resolveChatTurnBusy({ status: 'active', activeTurn: true, openTurnId: 't1' }, false)
+    ).toBe(true)
+    expect(
+      resolveChatTurnBusy(
+        { status: 'active', activeTurn: false, openTurnId: null, agentWorking: false },
+        true
+      )
+    ).toBe(false)
+    // Dead sessions are never busy even with stale flags or host activity.
+    expect(
+      resolveChatTurnBusy({ status: 'closed', activeTurn: true, openTurnId: 't1' }, true)
+    ).toBe(false)
+    expect(resolveChatTurnBusy({ status: 'error', agentWorking: true }, true)).toBe(false)
   })
 
   it('appends and drops queued prompts', () => {

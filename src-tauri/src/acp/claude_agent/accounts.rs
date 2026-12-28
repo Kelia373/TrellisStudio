@@ -111,7 +111,7 @@ impl ClaudeAgentService {
         let dirs: Vec<Option<PathBuf>> = snapshot
             .profiles
             .iter()
-            .map(|row| store.config_dir(&row.id))
+            .map(|row| store.ensure_config_dir(&row.id))
             .collect();
         let probes = dirs
             .iter()
@@ -213,7 +213,11 @@ impl ClaudeAgentService {
     ) -> Result<bool, String> {
         let store = self.account_store()?;
         if let Some(expected) = expected {
-            if store.snapshot()?.account_for(Some(project_id), Some(chat_id)) != expected {
+            if store
+                .snapshot()?
+                .account_for(Some(project_id), Some(chat_id))
+                != expected
+            {
                 log::info!(
                     "[claude-accounts] chat profile unchanged: the chat no longer uses the expected profile"
                 );
@@ -224,8 +228,10 @@ impl ClaudeAgentService {
             match account_id {
                 Some(id) => self.ensure_signed_in(store, id, Choice::Account).await?,
                 None => {
-                    let project_account =
-                        store.snapshot()?.account_for(Some(project_id), None).to_string();
+                    let project_account = store
+                        .snapshot()?
+                        .account_for(Some(project_id), None)
+                        .to_string();
                     self.ensure_signed_in(store, &project_account, Choice::FollowProject)
                         .await?;
                 }
@@ -298,14 +304,36 @@ impl ClaudeAgentService {
             log::info!("[claude-accounts] stopped the running sign-in before removal");
         }
         // Sign out even when the folder is gone: on macOS the login lives in
-        // the keychain. An id that is already removed has nothing to sign out.
+        // the keychain. An id that is already removed has nothing to sign out,
+        // and the built-in default cannot be removed so it is never signed out
+        // by a failed remove.
         let known = self.has_account(id)?;
-        if let Some(dir) = store.config_dir(id).filter(|_| known) {
-            match run_cli(&["auth", "logout"], Some(dir), LOGOUT_TIMEOUT, None).await {
-                Ok(true) => log::info!("[claude-accounts] signed out before removal"),
-                Ok(false) => log::warn!("[claude-accounts] sign-out did not succeed"),
-                Err(_error) => {
-                    log::warn!("[claude-accounts] sign-out failed");
+        if id != BUILTIN_ACCOUNT_ID {
+            if let Some(dir) = store.ensure_config_dir(id).filter(|_| known) {
+                if let Err(error) = crate::acp::cli_credential_lifecycle::purge_credentials(
+                    crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+                    id,
+                    Some(&dir),
+                ) {
+                    log::warn!("[claude-accounts] encrypted credential revocation failed: {error}");
+                    return Err("Could not remove that Claude account".to_string());
+                }
+                if crate::acp::cli_credential_lifecycle::account_id_from_dir(
+                    crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+                    &dir,
+                )
+                .is_none()
+                {
+                    // Only an unmanaged/project-env config still uses the CLI's
+                    // own logout. Trellis-owned accounts are revoked from the
+                    // encrypted store and never touch the global CLI login.
+                    match run_cli(&["auth", "logout"], Some(dir), LOGOUT_TIMEOUT, None).await {
+                        Ok(true) => log::info!("[claude-accounts] signed out before removal"),
+                        Ok(false) => log::warn!("[claude-accounts] sign-out did not succeed"),
+                        Err(_error) => {
+                            log::warn!("[claude-accounts] sign-out failed");
+                        }
+                    }
                 }
             }
         }
@@ -329,7 +357,7 @@ impl ClaudeAgentService {
         if !self.has_account(id)? {
             return Err("That Claude account does not exist".to_string());
         }
-        let dir = self.account_store()?.config_dir(id);
+        let dir = self.account_store()?.ensure_config_dir(id);
         log::info!("[claude-accounts] terminal login started");
         self.run_cli_login_in(dir.as_deref())
     }
@@ -340,12 +368,16 @@ impl ClaudeAgentService {
     pub async fn login_account(&self, id: &str) -> Result<(), String> {
         let dir = self.sign_in_dir(id)?;
         log::info!("[claude-accounts] login started");
+        let lease = self
+            .acquire_sign_in_lease(id)?
+            .ok_or_else(|| "The Claude account folder path is not supported".to_string())?;
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
         let ticket = self
             .logins
             .begin(id, super::logins::LoginKind::Browser { _cancel: cancel_tx });
         let result = run_cli(&["auth", "login"], dir, LOGIN_TIMEOUT, Some(cancel_rx)).await;
         self.logins.end(id, ticket);
+        drop(lease);
         match result {
             Ok(true) => {
                 log::info!("[claude-accounts] login finished");
@@ -362,17 +394,15 @@ impl ClaudeAgentService {
         }
     }
 
-    /// The Claude config dir a sign-in of `id` writes to (`None` = the
-    /// host's own, for the built-in Account).
+    /// The Claude config dir a sign-in of `id` writes to. Every Account,
+    /// including the built-in default, has a Trellis-owned directory; the
+    /// host's old global Claude home is never used.
     pub(super) fn sign_in_dir(&self, id: &str) -> Result<Option<PathBuf>, String> {
         let store = self.account_store()?;
-        if id == BUILTIN_ACCOUNT_ID {
-            return Ok(None);
-        }
         if !store.snapshot()?.profiles.iter().any(|row| row.id == id) {
             return Err("That Claude account does not exist".to_string());
         }
-        Ok(store.config_dir(id))
+        Ok(store.ensure_config_dir(id))
     }
 }
 

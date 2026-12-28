@@ -33,7 +33,7 @@ pub fn run(args: &[String]) -> ExitCode {
             .map(|config| config.service_account_state_dir())
             .unwrap_or_else(|_| std::env::temp_dir().join("termul"))
     });
-    let service = AntigravityAgentService::system(state_dir.join("acp-registry-binaries"));
+    let service = AntigravityAgentService::system(state_dir);
     match command_args.as_slice() {
         [area, rest @ ..] if area == "account" => run_account(&service, rest),
         _ => {

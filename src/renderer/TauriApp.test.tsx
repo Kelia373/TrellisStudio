@@ -1,10 +1,14 @@
-import { render } from '@testing-library/react'
+import { render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TauriApp from './TauriApp'
 
-const { mockPersistenceRead } = vi.hoisted(() => ({
-  mockPersistenceRead: vi.fn()
-}))
+const { mockPersistenceRead, mockUseWindowState, mockGetCurrentWindow, mockLogFrontendError } =
+  vi.hoisted(() => ({
+    mockPersistenceRead: vi.fn(),
+    mockUseWindowState: vi.fn(() => true),
+    mockGetCurrentWindow: { show: vi.fn(async () => {}) },
+    mockLogFrontendError: vi.fn(async () => {})
+  }))
 
 vi.mock('@/lib/api', () => ({
   persistenceApi: {
@@ -27,8 +31,17 @@ vi.mock('@/lib/api', () => ({
 }))
 
 vi.mock('@/hooks/use-window-state', () => ({
-  useWindowState: () => false
+  useWindowState: () => mockUseWindowState()
 }))
+
+vi.mock('@/lib/tauri-window', () => ({
+  getCurrentWindow: () => mockGetCurrentWindow
+}))
+
+vi.mock('@/lib/log-api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/log-api')>()
+  return { ...actual, logFrontendError: mockLogFrontendError }
+})
 
 // Background Update Check is a root-level side effect (fires registry checks
 // on mount); stub it so root tests don't open real transports.
@@ -140,6 +153,63 @@ vi.mock('./hooks/use-smooth-wheel-scroll', () => ({
   useSmoothWheelScroll: mockUseSmoothWheelScroll
 }))
 
+vi.mock('./hooks/use-agent-chat-notification', () => ({
+  useAgentChatNotification: () => undefined
+}))
+
+vi.mock('./hooks/use-acp-agents', () => ({ useAcpAgents: () => undefined }))
+vi.mock('./hooks/use-acp-history', () => ({ useAcpHistory: () => undefined }))
+vi.mock('./hooks/use-acp-listeners', () => ({ useAcpListeners: () => undefined }))
+vi.mock('./hooks/use-acp-mcp', () => ({ useAcpMcp: () => undefined }))
+vi.mock('./hooks/use-acp-session-resume', () => ({ useAcpSessionResume: () => undefined }))
+vi.mock('./hooks/use-agent-overlay', () => ({ useAgentOverlayLoader: () => undefined }))
+vi.mock('./hooks/use-language', () => ({ useAppliedLanguageSync: () => undefined }))
+vi.mock('./hooks/use-ui-zoom', () => ({ useAppliedUiZoomSync: () => undefined }))
+vi.mock('./hooks/use-color-theme', () => ({ useAppliedColorThemeSync: () => undefined }))
+vi.mock('./hooks/use-translucent-rail', () => ({ useTranslucentRailSync: () => undefined }))
+vi.mock('./hooks/use-crash-recovery', () => ({ useCrashRecovery: () => undefined }))
+vi.mock('./hooks/use-project-git-branch', () => ({ useProjectGitBranch: () => undefined }))
+vi.mock('./hooks/use-project-icon', () => ({ useProjectIcon: () => undefined }))
+vi.mock('./hooks/use-rename-notice', () => ({ useRenameNotice: () => undefined }))
+vi.mock('./hooks/use-notification-click-router', () => ({
+  useNotificationClickRouter: () => undefined
+}))
+vi.mock('./hooks/use-remote-projects', () => ({ useRemoteProjects: () => undefined }))
+vi.mock('./hooks/use-worktree-branch-renamed', () => ({
+  useWorktreeBranchRenamed: () => undefined
+}))
+vi.mock('./hooks/use-chat-notifications', () => ({ useChatNotifications: () => undefined }))
+vi.mock('./hooks/use-shell-layout-hydration', () => ({
+  useShellLayoutHydration: () => undefined
+}))
+vi.mock('./hooks/use-ssh-session-events', () => ({ useSSHSessionEvents: () => undefined }))
+vi.mock('./hooks/use-prevent-file-drop-navigation', () => ({
+  usePreventFileDropNavigation: () => undefined
+}))
+vi.mock('./hooks/use-prevent-native-context-menu', () => ({
+  usePreventNativeContextMenu: () => undefined
+}))
+vi.mock('./hooks/use-prevent-devtools-shortcuts', () => ({
+  usePreventDevToolsShortcuts: () => undefined
+}))
+vi.mock('./hooks/use-automation-proposals', () => ({
+  useAutomationProposals: () => undefined
+}))
+vi.mock('@/components/chat/antigravity-account/limit-actions', () => ({
+  useAntigravityLimitActions: () => undefined
+}))
+vi.mock('@/components/chat/antigravity-account/limit-probe', () => ({
+  useAntigravityLimitProbe: () => undefined
+}))
+vi.mock('@/components/chat/claude-account/limit-actions', () => ({
+  useClaudeLimitActions: () => undefined
+}))
+vi.mock('@/components/chat/codex-account/limit-actions', () => ({
+  useCodexLimitActions: () => undefined
+}))
+vi.mock('@/components/chat/codex-account/limit-probe', () => ({
+  useCodexLimitProbe: () => undefined
+}))
 vi.mock('./hooks/use-terminal-exit-notification', () => ({
   useTerminalExitNotification: () => undefined
 }))
@@ -159,6 +229,9 @@ vi.mock('@/lib/tauri-notification-api', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockUseWindowState.mockReturnValue(true)
+  mockGetCurrentWindow.show.mockResolvedValue(undefined)
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
   mockPersistenceRead.mockResolvedValue({
     success: false,
     error: 'Key not found',
@@ -168,21 +241,60 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
 })
 
 describe('TauriApp', () => {
-  it('wires app visibility tracking at app scope', () => {
+  it('wires app visibility tracking at app scope', async () => {
     render(<TauriApp />)
-    expect(mockUseVisibilityState).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(mockUseVisibilityState).toHaveBeenCalledTimes(1))
   })
 
-  it('mounts useSmoothWheelScroll in AppEffects', () => {
+  it('mounts useSmoothWheelScroll in AppEffects', async () => {
     render(<TauriApp />)
-    expect(mockUseSmoothWheelScroll).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(mockUseSmoothWheelScroll).toHaveBeenCalledTimes(1))
   })
 
-  it('mounts the store write error toasts in AppEffects (parity with App.tsx)', () => {
+  it('mounts the store write error toasts in AppEffects (parity with App.tsx)', async () => {
     render(<TauriApp />)
-    expect(mockUsePersistenceErrorToasts).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(mockUsePersistenceErrorToasts).toHaveBeenCalledTimes(1))
+  })
+
+  it('defers AppEffects until the window state is ready and show() resolves', async () => {
+    mockUseWindowState.mockReturnValue(false)
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    render(<TauriApp />)
+    expect(mockUsePersistenceErrorToasts).not.toHaveBeenCalled()
+    expect(mockGetCurrentWindow.show).not.toHaveBeenCalled()
+
+    mockUseWindowState.mockReturnValue(true)
+    let releaseShow: () => void = () => {}
+    mockGetCurrentWindow.show.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        releaseShow = resolve
+      })
+    )
+    // The deferred mount only happens once the show promise settles.
+    const { rerender } = render(<TauriApp />)
+    rerender(<TauriApp />)
+    await waitFor(() => expect(mockGetCurrentWindow.show).toHaveBeenCalled())
+    expect(mockUsePersistenceErrorToasts).not.toHaveBeenCalled()
+    releaseShow()
+    await waitFor(() => expect(mockUsePersistenceErrorToasts).toHaveBeenCalledTimes(1))
+  })
+
+  it('logs a show() failure through logFrontendError and still mounts AppEffects', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    mockGetCurrentWindow.show.mockRejectedValueOnce(new Error('show denied'))
+    render(<TauriApp />)
+    await waitFor(() =>
+      expect(mockLogFrontendError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: 'TauriApp.showWindow',
+          message: expect.stringContaining('show denied')
+        })
+      )
+    )
+    await waitFor(() => expect(mockUsePersistenceErrorToasts).toHaveBeenCalledTimes(1))
   })
 })

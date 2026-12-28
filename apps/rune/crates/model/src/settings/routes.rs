@@ -10,6 +10,7 @@ pub enum Request {
     ReadIdleWindow,
     /// `setAgentIdleWindow(secs)`.
     PushIdleWindow { secs: Value },
+    PushGroupLimit { limit: Value },
 }
 
 /// Method, path and JSON body.
@@ -25,6 +26,7 @@ impl Request {
     #[must_use]
     pub fn api(&self) -> (&'static str, Vec<Value>) {
         match self {
+            Request::PushGroupLimit { limit } => ("setGroupMaxHops", vec![limit.clone()]),
             Request::ReadIdleWindow => ("getAgentIdleWindow", vec![]),
             Request::PushIdleWindow { secs } => ("setAgentIdleWindow", vec![secs.clone()]),
         }
@@ -34,6 +36,7 @@ impl Request {
     #[must_use]
     pub fn from_api(op: &str, args: &[Value]) -> Option<Request> {
         match op {
+            "setGroupMaxHops" => Some(Request::PushGroupLimit { limit: args.first()?.clone() }),
             "getAgentIdleWindow" => Some(Request::ReadIdleWindow),
             "setAgentIdleWindow" => Some(Request::PushIdleWindow {
                 secs: args.first().cloned().unwrap_or(Value::Null),
@@ -46,6 +49,11 @@ impl Request {
     pub fn route(&self) -> Route {
         const PATH: &str = "/host/agent-idle-window";
         match self {
+            Request::PushGroupLimit { limit } => Route {
+                post: true,
+                path: "/host/bot-group-hop-limit",
+                body: Some(json!({ "limit": limit })),
+            },
             Request::ReadIdleWindow => Route {
                 post: false,
                 path: PATH,

@@ -9,6 +9,7 @@ import { type AcpTransport, getAcpTransport } from '@/lib/acp-transport'
 import { logFrontendError } from '@/lib/log-api'
 import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
+import { useBotMailStore } from '@/stores/bot-mail-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 
 const SOURCE = 'bot-watch-sync'
@@ -27,8 +28,10 @@ export function startBotWatchSync(transport: AcpTransport = getAcpTransport()): 
     onDelta: (delta) => {
       if (delta?.event === 'bot_items_changed') {
         const slug = delta.slug
-        if (slug) void useBotItemsStore.getState().refresh(slug, true)
-        else
+        if (slug) {
+          void useBotItemsStore.getState().refresh(slug, true)
+          void useBotMailStore.getState().refreshForBot(slug)
+        } else
           void useBotItemsStore.getState().refreshAll(
             useBotWorkspaceStore.getState().bots.map((bot) => bot.slug),
             true

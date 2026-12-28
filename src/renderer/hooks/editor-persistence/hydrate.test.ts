@@ -247,4 +247,21 @@ describe('hydrateProject', () => {
       root.children.map((pane) => (pane.type === 'leaf' ? pane.tabs.map((t) => t.id) : []))
     ).toEqual([['edit-/w/a.ts'], ['edit-/w/README.md']])
   })
+  it('restores an emptied unsaved draft (draftContent is the empty string)', async () => {
+    mockRead.mockResolvedValue(
+      persistedState(persistedFile({ draftContent: '', isDirty: true, lastModified: 100 }))
+    )
+    mockReadFile.mockResolvedValue({
+      success: true,
+      data: { content: 'original long text', modifiedAt: 100 }
+    })
+
+    const staged = await hydrateProject('p1', () => true)
+
+    expect(staged.editorFiles.get('/p/a.ts')).toMatchObject({
+      content: '',
+      originalContent: 'original long text',
+      isDirty: true
+    })
+  })
 })

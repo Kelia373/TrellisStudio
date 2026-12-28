@@ -154,13 +154,11 @@ impl State {
                 mode_id,
                 ..
             } => {
-                if let Some(modes) = self
-                    .sessions
-                    .get_mut(&session_id)
-                    .and_then(|session| session.rest.get_mut("modes"))
-                    .filter(|modes| modes.is_object())
+                if let Some(session) = self.sessions.get_mut(&session_id)
+                    && let Some(modes) = session.rest.get_mut("modes").filter(|m| m.is_object())
                 {
                     modes["currentModeId"] = json!(mode_id);
+                    session.rest.insert("hostFullAccess".into(), json!(false));
                 }
                 self.cache_options_from_session(&session_id, env, fx);
                 if let Some(config_id) = self.config_id_for_agent(&agent_id) {

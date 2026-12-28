@@ -98,6 +98,7 @@ export function useAgentChatNotification(): void {
       const copy = notificationCopy(event)
       // Click opens the chat in its own project (switching if needed).
       void sendDesktopNotification(copy.title, copy.body, {
+        target: { kind: 'chat', sessionId: event.sessionId },
         onClick: () => openAgentChatInOwnProject(event.sessionId, 'useAgentChatNotification')
       })
     }

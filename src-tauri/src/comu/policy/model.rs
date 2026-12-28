@@ -199,6 +199,8 @@ pub struct ComuAppPolicy {
     pub ask_before_foreground_desktop: bool,
     pub ask_before_clipboard_read: bool,
     pub allowed_apps: Vec<String>,
+    /// Experimental Turbo Comu mode: UIA-first, trimmed trees, batched actions.
+    pub turbo_mode: bool,
 }
 
 impl Default for ComuAppPolicy {
@@ -213,6 +215,7 @@ impl Default for ComuAppPolicy {
             ask_before_foreground_desktop: true,
             ask_before_clipboard_read: true,
             allowed_apps: Vec::new(),
+            turbo_mode: false,
         }
     }
 }
@@ -232,6 +235,7 @@ pub enum ComuAppOp {
     SetAskBeforeDrivingApps(bool),
     SetAskBeforeForegroundDesktop(bool),
     SetAskBeforeClipboardRead(bool),
+    SetTurboMode(bool),
     AddApp(String),
     RemoveApp(String),
 }
@@ -269,6 +273,7 @@ pub fn parse_app_op(value: &Value) -> Result<ComuAppOp, ComuPolicyRefusal> {
         "set_ask_before_clipboard_read" => {
             Ok(ComuAppOp::SetAskBeforeClipboardRead(bool_field("enabled")?))
         }
+        "set_turbo_mode" => Ok(ComuAppOp::SetTurboMode(bool_field("enabled")?)),
         "add_app" => {
             let app = obj
                 .get("app")
@@ -329,6 +334,7 @@ pub fn apply_app_mutation(
         ComuAppOp::SetAskBeforeClipboardRead(v) => {
             replace_bool(&mut policy.ask_before_clipboard_read, v)
         }
+        ComuAppOp::SetTurboMode(v) => replace_bool(&mut policy.turbo_mode, v),
         ComuAppOp::AddApp(app) => insert_unique_app(&mut policy.allowed_apps, app)?,
         ComuAppOp::RemoveApp(app) => remove_matching_app(&mut policy.allowed_apps, &app),
     };
@@ -392,6 +398,7 @@ pub struct ComuAppPolicyView {
     pub ask_before_foreground_desktop: bool,
     pub ask_before_clipboard_read: bool,
     pub allowed_apps: Vec<String>,
+    pub turbo_mode: bool,
 }
 
 impl From<&ComuAppPolicy> for ComuAppPolicyView {
@@ -406,6 +413,7 @@ impl From<&ComuAppPolicy> for ComuAppPolicyView {
             ask_before_foreground_desktop: policy.ask_before_foreground_desktop,
             ask_before_clipboard_read: policy.ask_before_clipboard_read,
             allowed_apps: policy.allowed_apps.clone(),
+            turbo_mode: policy.turbo_mode,
         }
     }
 }

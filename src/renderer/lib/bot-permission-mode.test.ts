@@ -51,6 +51,21 @@ describe('pickBotPermissionMode', () => {
     })
   })
 
+  it('prefers bypass over dont-ask when Command Code advertises both', () => {
+    expect(
+      pickBotPermissionMode(
+        'full-access',
+        modes('default', 'default', 'dont-ask', 'bypass', 'bypassPermission')
+      )
+    ).toEqual({ modeId: 'bypass', policy: 'full-access' })
+    expect(
+      pickBotPermissionMode(
+        'full-access',
+        modes('default', 'default', 'dont-ask', 'bypassPermission')
+      )
+    ).toEqual({ modeId: 'bypassPermission', policy: 'full-access' })
+  })
+
   it('matches Antigravity-style mode names and descriptions when the ids differ', () => {
     expect(
       pickBotPermissionMode(

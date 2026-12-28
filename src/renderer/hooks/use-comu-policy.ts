@@ -46,12 +46,21 @@ function useComuResource<P, Op>(
     const mine = ++generation.current
     const result = await latest.current.load()
     if (mine !== generation.current) return
-    if (result.success) {
+    if (result?.success) {
       policyRef.current = result.data
       setState({ status: 'ready', policy: result.data })
     } else {
       policyRef.current = null
-      setState({ status: 'error', failure: comuPolicyFailure(result) })
+      setState({
+        status: 'error',
+        failure: comuPolicyFailure(
+          result ?? {
+            success: false,
+            error: 'Computer Use policy is unavailable in this context',
+            code: 'INVOKE_ERROR'
+          }
+        )
+      })
     }
   }, [])
 
@@ -79,7 +88,15 @@ function useComuResource<P, Op>(
   const edit = useCallback(async (op: Op): Promise<ComuPolicyFailure | null> => {
     const started = generation.current
     const result = await latest.current.apply(op, policyRef.current)
-    if (!result.success) return comuPolicyFailure(result)
+    if (!result?.success) {
+      return comuPolicyFailure(
+        result ?? {
+          success: false,
+          error: 'Computer Use policy is unavailable in this context',
+          code: 'INVOKE_ERROR'
+        }
+      )
+    }
     if (started !== generation.current) return null
     generation.current += 1
     policyRef.current = result.data
@@ -108,6 +125,31 @@ export function useAppComuPolicy(): Resource<AppComuPolicy, AppComuPolicyOp> {
     (op, known) => editAppComuPolicy(op, known ?? undefined),
     (change) => change.scope === 'app'
   )
+}
+
+export interface ComuPolicyControls {
+  state: ComuPolicyResource<AppComuPolicy>
+  turboMode: boolean
+  setTurboMode: (enabled: boolean) => Promise<ComuPolicyFailure | null>
+}
+
+/**
+ * App-wide Computer Use policy with first-class controls for the experimental
+ * Turbo Comu switch. Persists through the same CAS app-policy op as every
+ * other switch, so the host sees the change on the next tool call.
+ */
+export function useComuPolicy(): ComuPolicyControls {
+  const { state, edit } = useAppComuPolicy()
+  const setTurboMode = useCallback(
+    (enabled: boolean): Promise<ComuPolicyFailure | null> =>
+      edit({ op: 'set_turbo_mode', enabled }),
+    [edit]
+  )
+  return {
+    state,
+    turboMode: state.status === 'ready' ? state.policy.turboMode : false,
+    setTurboMode
+  }
 }
 
 export interface ComuPermissionsResource {

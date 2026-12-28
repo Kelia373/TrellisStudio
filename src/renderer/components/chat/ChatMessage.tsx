@@ -511,6 +511,7 @@ function ChatMessageComponent({
               <MessageActions
                 text={copyTextForActions}
                 align="end"
+                timestamp={message.timestamp}
                 pinned={actionsPinned}
                 reveal={actionsReveal}
                 onEdit={editForActions}
@@ -622,6 +623,7 @@ function ChatMessageComponent({
             <MessageActions
               text={agentCopyText}
               align="start"
+              timestamp={message.timestamp}
               pinned={actionsPinned}
               reveal={actionsReveal}
               onRetry={onRetry}

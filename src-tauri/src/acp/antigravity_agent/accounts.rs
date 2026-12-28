@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{
-    apply_managed_home_env, set_home_env, strip_api_credentials, AntigravityAgentService,
-    ANTIGRAVITY_ACP_CONFIG_ID,
+    apply_managed_home_env, configure_external_cli, set_home_env, AntigravityAgentService,
+    AntigravityLaunchAuth, ANTIGRAVITY_ACP_CONFIG_ID,
 };
 use crate::acp::antigravity_accounts::{
     signed_out_error, AntigravityAccount, AntigravityAccountStore, AntigravityAccountsSnapshot,
@@ -47,6 +47,54 @@ impl AntigravityAgentService {
         self.profile_store.as_ref().map(|store| store.state_dir())
     }
 
+    /// Materialize the Account's encrypted Antigravity token files for a
+    /// managed launch, holding them only for the returned lease.
+    pub(crate) fn acquire_launch_lease(
+        &self,
+        auth: &AntigravityLaunchAuth,
+    ) -> Result<Option<crate::acp::cli_credential_lifecycle::CredentialLease>, String> {
+        let AntigravityLaunchAuth::Account(id) = auth else {
+            return Ok(None);
+        };
+        let dir = self
+            .account_store()?
+            .ensure_config_dir(id)
+            .ok_or_else(|| "The Antigravity account folder path is not supported".to_string())?;
+        crate::acp::cli_credential_lifecycle::acquire(
+            crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+            id,
+            &dir,
+        )
+        .map(Some)
+        .map_err(|error| {
+            log::warn!("[antigravity-accounts] could not prepare the credential folder: {error}");
+            "Could not prepare the Antigravity account credential folder".to_string()
+        })
+    }
+
+    /// Materialize credentials for an Antigravity sign-in agent; the lease
+    /// captures tokens the agent writes and cleans up when the agent exits.
+    pub(crate) fn acquire_sign_in_lease(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::acp::cli_credential_lifecycle::CredentialLease, String> {
+        let dir = self
+            .account_store()?
+            .ensure_config_dir(account_id)
+            .ok_or_else(|| "The Antigravity account folder path is not supported".to_string())?;
+        crate::acp::cli_credential_lifecycle::acquire(
+            crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+            account_id,
+            &dir,
+        )
+        .map_err(|error| {
+            log::warn!(
+                "[antigravity-accounts] could not prepare the sign-in credential folder: {error}"
+            );
+            "Could not prepare the Antigravity account credential folder".to_string()
+        })
+    }
+
     pub(super) fn account_store(&self) -> Result<&Arc<AntigravityAccountStore>, String> {
         self.profile_store
             .as_ref()
@@ -66,18 +114,72 @@ impl AntigravityAgentService {
         let dirs: Vec<Option<PathBuf>> = snapshot
             .profiles
             .iter()
-            .map(|row| store.config_dir(&row.id))
+            .map(|row| store.ensure_config_dir(&row.id))
             .collect();
         let probes = dirs
             .iter()
             .map(|dir| self.login_probe.login_status(dir.as_deref()));
         let states = futures::future::join_all(probes).await;
-        for (row, state) in snapshot.profiles.iter_mut().zip(states) {
-            row.signed_in = state.unwrap_or_else(|_error| {
-                log::warn!("[antigravity-accounts] login probe failed");
-                None
-            });
-            self.usage.observe_login(&row.id, row.signed_in);
+        let mut forced_builtin_reset = false;
+        {
+            let mut seen = self.login_seen.lock();
+            for (row, state) in snapshot.profiles.iter_mut().zip(states) {
+                let signed_in = state.unwrap_or_else(|_error| {
+                    log::warn!("[antigravity-accounts] login probe failed");
+                    None
+                });
+                if let Some(signed_in) = signed_in {
+                    let previous = seen.insert(row.id.clone(), signed_in);
+                    if row.id == BUILTIN_ACCOUNT_ID && previous == Some(true) && !signed_in {
+                        forced_builtin_reset = true;
+                    }
+                }
+                row.signed_in = signed_in;
+                self.usage.observe_login(&row.id, row.signed_in);
+            }
+        }
+        if forced_builtin_reset && store.reset_builtin_name().unwrap_or(false) {
+            if let Some(row) = snapshot
+                .profiles
+                .iter_mut()
+                .find(|row| row.id == BUILTIN_ACCOUNT_ID)
+            {
+                row.name = "Default".to_string();
+            }
+        }
+        let wants: Vec<bool> = snapshot
+            .profiles
+            .iter()
+            .map(|row| row.signed_in == Some(true) && store.wants_auto_name(&row.id))
+            .collect();
+        let probe = Arc::clone(&self.login_probe);
+        let identity_futures = dirs.iter().zip(wants).map(|(dir, wants)| {
+            let probe = Arc::clone(&probe);
+            let dir = dir.clone();
+            async move {
+                if wants {
+                    probe.account_identity(dir.as_deref()).await
+                } else {
+                    None
+                }
+            }
+        });
+        let lookups = futures::future::join_all(identity_futures).await;
+        for (row, identity) in snapshot.profiles.iter_mut().zip(lookups) {
+            if let Some(identity) = identity {
+                match store.update_auto_name(&row.id, &identity) {
+                    Ok(Some(name)) => row.name = name,
+                    Ok(None) => {}
+                    Err(_) => {
+                        log::warn!("[antigravity-accounts] could not save the login identity name")
+                    }
+                }
+            } else if row.signed_in == Some(false)
+                && row.name != "Default"
+                && store.reset_auto_name(&row.id).unwrap_or(false)
+            {
+                row.name = "Default".to_string();
+            }
         }
         Ok(snapshot)
     }
@@ -286,9 +388,21 @@ impl AntigravityAgentService {
             if !self.has_account(id)? {
                 return Err("That Antigravity account does not exist".to_string());
             }
-            match self.login_probe.logout_host_home().await {
-                Ok(()) => log::info!("[antigravity-accounts] built-in signed out before reset"),
-                Err(_error) => log::warn!("[antigravity-accounts] built-in sign-out failed"),
+            // The built-in Account now has its own Trellis-owned directory:
+            // delete only its login files, never a host home or keychain.
+            if let Some(dir) = store.ensure_config_dir(id) {
+                if let Err(error) = crate::acp::cli_credential_lifecycle::purge_credentials(
+                    crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+                    id,
+                    Some(&dir),
+                ) {
+                    log::warn!("[antigravity-accounts] encrypted revocation failed: {error}");
+                    return Err("Could not clear that Antigravity account".to_string());
+                }
+                match self.login_probe.logout(Some(dir.as_path())).await {
+                    Ok(()) => log::info!("[antigravity-accounts] built-in signed out before reset"),
+                    Err(_error) => log::warn!("[antigravity-accounts] built-in sign-out failed"),
+                }
             }
             return store.reset_builtin().inspect(|_| self.usage.forget(id));
         }
@@ -296,7 +410,15 @@ impl AntigravityAgentService {
         if known && store.snapshot()?.default_account_id == id {
             // The default Account can only be cleared: sign it out and keep the
             // entry, so the chosen default never disappears.
-            if let Some(dir) = store.config_dir(id) {
+            if let Some(dir) = store.ensure_config_dir(id) {
+                if let Err(error) = crate::acp::cli_credential_lifecycle::purge_credentials(
+                    crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+                    id,
+                    Some(&dir),
+                ) {
+                    log::warn!("[antigravity-accounts] encrypted revocation failed: {error}");
+                    return Err("Could not clear that Antigravity account".to_string());
+                }
                 match self.login_probe.logout(Some(dir.as_path())).await {
                     Ok(()) => log::info!("[antigravity-accounts] default account cleared"),
                     Err(_error) => log::warn!("[antigravity-accounts] clear sign-out failed"),
@@ -308,7 +430,15 @@ impl AntigravityAgentService {
                 moved_chat_ids: Vec::new(),
             });
         }
-        if let Some(dir) = store.config_dir(id).filter(|_| known) {
+        if let Some(dir) = store.ensure_config_dir(id).filter(|_| known) {
+            if let Err(error) = crate::acp::cli_credential_lifecycle::purge_credentials(
+                crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+                id,
+                Some(&dir),
+            ) {
+                log::warn!("[antigravity-accounts] encrypted revocation failed: {error}");
+                return Err("Could not remove that Antigravity account".to_string());
+            }
             match self.login_probe.logout(Some(dir.as_path())).await {
                 Ok(()) => log::info!("[antigravity-accounts] signed out before removal"),
                 Err(_error) => log::warn!("[antigravity-accounts] sign-out failed"),
@@ -344,34 +474,23 @@ impl AntigravityAgentService {
         if !self.has_account(account_id)? {
             return Err("That Antigravity account does not exist".to_string());
         }
-        let home = if account_id == BUILTIN_ACCOUNT_ID {
-            None
-        } else {
-            store.config_dir(account_id)
-        };
-        if let Some(dir) = &home {
-            if let Err(error) = std::fs::create_dir_all(dir) {
-                log::warn!(
-                    "[antigravity-accounts] could not create Antigravity home before sign-in: {:?}",
-                    error.kind()
-                );
-                return Err("Could not create the Antigravity home folder".to_string());
-            }
-        }
-        if home.is_some() {
-            // A linked home keeps its Google login in its own token file.
-            apply_managed_home_env(&mut config.env);
-        } else {
-            // The built-in Account is the host home: no `GEMINI_HOME` and no
-            // file-storage flag, the same as a chat spawn. The sign-in still
-            // must not pick up a host API key.
-            strip_api_credentials(&mut config.env);
-            config.env.insert(
-                super::STRIP_ANTIGRAVITY_API_CREDENTIALS.to_string(),
-                "1".to_string(),
+        let home = store.ensure_config_dir(account_id).ok_or_else(|| {
+            log::warn!("[antigravity-accounts] account home is not supported");
+            "The Antigravity account folder path is not supported".to_string()
+        })?;
+        if let Err(error) = std::fs::create_dir_all(&home) {
+            log::warn!(
+                "[antigravity-accounts] could not create Antigravity home before sign-in: {:?}",
+                error.kind()
             );
+            return Err("Could not create the Antigravity home folder".to_string());
         }
-        set_home_env(&mut config.env, home.as_deref())?;
+        // Every Account, including the built-in default, is a Trellis-owned
+        // home: strip API keys and force both the ACP server and CLI into
+        // file token storage, then export its GEMINI_HOME explicitly.
+        apply_managed_home_env(&mut config.env);
+        set_home_env(&mut config.env, Some(home.as_path()))?;
+        configure_external_cli(config, &home)?;
         // A sign-in can change the Google login behind the Account, so the
         // tier and the last check no longer describe it.
         self.usage.forget(account_id);
@@ -417,11 +536,6 @@ impl super::AntigravityLoginStatus for FixedLogins {
             .lock()
             .expect("logout record")
             .push(antigravity_home.map(std::path::Path::to_path_buf));
-        Ok(())
-    }
-
-    async fn logout_host_home(&self) -> Result<(), String> {
-        self.logouts.lock().expect("logout record").push(None);
         Ok(())
     }
 }

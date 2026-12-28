@@ -11,29 +11,64 @@ import type {
   CommandCodeAccountView
 } from '@shared/types/commandcode-accounts.types'
 import { getAcpTransport } from './acp-transport'
+import { notifyCommandCodeAccountListChanged } from './commandcode-account-list'
+import {
+  isLocalWindowsTauriHost,
+  LOCAL_DESKTOP_API_KEY_SIGN_IN_UNAVAILABLE
+} from './local-desktop-host'
 import { logFrontendError } from './log-api'
+
+const redact = (text: string, secret: string): string =>
+  secret.length > 0 ? text.split(secret).join('[redacted]') : text
+
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
 
 export const commandCodeAccountsApi = {
   /**
-   * Open the Command Code CLI's own login console. The CLI opens the browser;
-   * poll `list` until the account is signed in.
+   * Open the Command Code CLI's own login console and browser OAuth flow by
+   * default. Passing an explicit `apiKey` uses the key-only host branch: an
+   * empty key is refused without calling the host, and failures never echo or
+   * log the key.
    */
-  startLogin: async (accountId: string): Promise<void> => {
+  startLogin: async (accountId: string, apiKey?: string): Promise<void> => {
+    if (apiKey !== undefined && !isLocalWindowsTauriHost()) {
+      throw new Error(LOCAL_DESKTOP_API_KEY_SIGN_IN_UNAVAILABLE)
+    }
+    const trimmedKey = apiKey?.trim()
+    if (apiKey !== undefined && !trimmedKey) {
+      throw new Error('Enter a Command Code API key.')
+    }
+    const key = trimmedKey === undefined ? undefined : trimmedKey
     try {
-      await getAcpTransport().startCommandCodeLogin(accountId)
+      if (key === undefined) {
+        await getAcpTransport().startCommandCodeLogin(accountId)
+        notifyCommandCodeAccountListChanged()
+        return
+      }
+      await getAcpTransport().startCommandCodeLogin(accountId, key)
+      notifyCommandCodeAccountListChanged({ reason: 'sign-in', accountId })
     } catch (error) {
+      const raw = errorMessage(error)
+      const safe = key === undefined ? raw : redact(raw, key)
       void logFrontendError({
         level: 'warn',
         source: 'commandCodeAccounts.startLogin',
-        message: `Command Code login start failed: ${error instanceof Error ? error.message : String(error)}`
+        message:
+          key === undefined
+            ? `Command Code login start failed: ${raw}`
+            : 'Command Code API key sign-in failed'
       })
+      if (key !== undefined) throw new Error(safe || 'Could not sign in with that API key.')
       throw error
     }
   },
 
   add: async (name: string): Promise<CommandCodeAccountView> => {
     try {
-      return await getAcpTransport().addCommandCodeAccount(name)
+      const account = await getAcpTransport().addCommandCodeAccount(name)
+      notifyCommandCodeAccountListChanged()
+      return account
     } catch (error) {
       void logFrontendError({
         level: 'warn',
@@ -48,6 +83,7 @@ export const commandCodeAccountsApi = {
   rename: async (accountId: string, name: string): Promise<void> => {
     try {
       await getAcpTransport().renameCommandCodeAccount(accountId, name)
+      notifyCommandCodeAccountListChanged()
     } catch (error) {
       void logFrontendError({
         level: 'warn',
@@ -61,6 +97,7 @@ export const commandCodeAccountsApi = {
   setDefault: async (accountId: string): Promise<void> => {
     try {
       await getAcpTransport().setDefaultCommandCodeAccount(accountId)
+      notifyCommandCodeAccountListChanged()
     } catch (error) {
       void logFrontendError({
         level: 'warn',
@@ -74,6 +111,7 @@ export const commandCodeAccountsApi = {
   remove: async (accountId: string): Promise<void> => {
     try {
       await getAcpTransport().removeCommandCodeAccount(accountId)
+      notifyCommandCodeAccountListChanged()
     } catch (error) {
       void logFrontendError({
         level: 'warn',
@@ -88,6 +126,7 @@ export const commandCodeAccountsApi = {
   logout: async (accountId: string): Promise<void> => {
     try {
       await getAcpTransport().logoutCommandCodeAccount(accountId)
+      notifyCommandCodeAccountListChanged()
     } catch (error) {
       void logFrontendError({
         level: 'warn',

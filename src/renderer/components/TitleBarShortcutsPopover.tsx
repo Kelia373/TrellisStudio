@@ -27,6 +27,8 @@ const QUICK_SHORTCUT_IDS = [
 
 interface TitleBarShortcutsPopoverProps {
   buttonClassName: string
+  /** Tooltip side; the Rail footer opens it upward. */
+  tooltipSide?: 'top' | 'right' | 'bottom' | 'left'
   open?: boolean
   onOpenChange?: (open: boolean) => void
   /**
@@ -38,6 +40,7 @@ interface TitleBarShortcutsPopoverProps {
 
 export function TitleBarShortcutsPopover({
   buttonClassName,
+  tooltipSide,
   open,
   onOpenChange,
   restoreFocusOnClose = false
@@ -120,7 +123,7 @@ export function TitleBarShortcutsPopover({
 
   return (
     <>
-      <RailTooltip label="Keyboard shortcuts">
+      <RailTooltip label="Keyboard shortcuts" side={tooltipSide}>
         <button
           ref={triggerRef}
           type="button"

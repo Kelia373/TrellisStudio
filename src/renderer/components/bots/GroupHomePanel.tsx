@@ -6,7 +6,7 @@
  * against the item's owning bot.
  */
 
-import { startTransition, useCallback, useEffect, useMemo, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   type BotHomeEvent,
@@ -15,27 +15,42 @@ import {
   BotHomePanelView,
   type BotHomeReplay
 } from '@/components/bots/BotHomePanel'
-import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
+import { Button } from '@/components/ui/button'
+import { SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
 import { loadSessionPayload } from '@/lib/acp-history-persistence'
+import { type BotHomeItemTaskSession, listItemTaskSessions } from '@/lib/bot-home-threads'
 import {
   answerBotItem,
   type BotItem,
   cancelBotItem,
   commentBotItem,
   doneBotItem,
-  getBotItem
+  getBotItem,
+  isOwnerNeedsYouItem,
+  setBotItemStatus
 } from '@/lib/bot-items-api'
 import type { BotMail } from '@/lib/bot-mail-api'
 import { getBotMailThread, listBotMail } from '@/lib/bot-mail-api'
+import {
+  acquireItemActionLock,
+  itemActionLockKey,
+  releaseItemActionLock,
+  useItemActionLocks
+} from '@/lib/item-action-locks'
+import { logFrontendError } from '@/lib/log-api'
+import { groupWorkspaceId } from '@/lib/workspace-target'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
+import { useHomeNavigation } from './home-navigation'
+import { useHomeItemOriginActions } from './use-home-item-origin-actions'
 
 function toHomeItem(
   item: BotItem,
   events?: readonly BotHomeEvent[],
   mails?: readonly BotMail[],
-  taskSessionId?: string | null
+  taskSessionId?: string | null,
+  taskSessions?: readonly BotHomeItemTaskSession[]
 ): BotHomeItem {
   return {
     id: item.id,
@@ -47,10 +62,17 @@ function toHomeItem(
     pendingAsk: item.pendingAsk ?? null,
     doneMeans: item.doneMeans,
     closedAt: item.closedAt ?? null,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
     events,
     mails,
     taskSessionId,
+    taskSessions,
     botSlug: item.botSlug,
+    links: item.links,
+    groupId: item.groupId ?? null,
+    parentItemId: item.parentItemId ?? null,
+    handoffToBotSlug: item.handoffToBotSlug ?? null,
     worktreePath: item.worktreePath ?? null,
     worktreeBranch: item.worktreeBranch ?? null
   }
@@ -64,14 +86,65 @@ export function GroupHomePanel({ groupId }: { groupId: string }): React.JSX.Elem
   const homeItems = home?.items
   const items = homeItems ?? EMPTY_ITEMS
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
+  const groupSessions = sessionIndex.filter(
+    (entry) => entry.botSessionKind === 'group' && entry.refId === `group:${groupId}`
+  )
   const [mails, setMails] = useState<BotMail[]>([])
   const [eventsById, setEventsById] = useState<Record<string, BotHomeEvent[]>>({})
   const [replay, setReplay] = useState<BotHomeReplay | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [focusedItemId, setFocusedItemId] = useState<string | null>(null)
+  const [readyGroupId, setReadyGroupId] = useState<string | null>(null)
+  const busyKeys = useItemActionLocks()
+  const activeGroupRef = useRef<string | null>(groupId)
+  const replayRequestRef = useRef(0)
+  const workspaceId = groupWorkspaceId(groupId)
+  const itemFocus = useHomeNavigation((state) => state.homeItemRequests[workspaceId])
+  const { openGroupSource, openMailSource, openApprovalSource } = useHomeItemOriginActions({
+    workspaceId,
+    replayRequestRef,
+    onMailReplay: setReplay
+  })
 
   useEffect(() => {
-    void refreshHome(groupId)
+    let cancelled = false
+    void Promise.resolve(refreshHome(groupId)).finally(() => {
+      if (!cancelled) setReadyGroupId(groupId)
+    })
+    return () => {
+      cancelled = true
+    }
   }, [groupId, refreshHome])
+
+  useEffect(() => {
+    void groupId
+    activeGroupRef.current = groupId
+    replayRequestRef.current += 1
+    setReplay(null)
+    setFocusedItemId(null)
+    return () => {
+      activeGroupRef.current = null
+      replayRequestRef.current += 1
+    }
+  }, [groupId])
+
+  useEffect(() => {
+    if (!itemFocus) return
+    const current = useHomeNavigation.getState().homeItemRequests[workspaceId]
+    if (!current || current.requestId !== itemFocus.requestId) return
+    if (readyGroupId !== groupId) return
+    const present =
+      home !== undefined &&
+      home.group.id === groupId &&
+      home.items.some((item) => item.id === itemFocus.itemId && item.groupId === groupId)
+    useHomeNavigation.getState().clearHomeItem(workspaceId, itemFocus.requestId)
+    if (!present) {
+      toast.error('Original Home item is no longer available', {
+        description: 'The original task is no longer in this group Home.'
+      })
+      return
+    }
+    setFocusedItemId(itemFocus.itemId)
+  }, [itemFocus, home, readyGroupId, groupId, workspaceId])
 
   const loadMails = useCallback(async () => {
     const slugs = new Set<string>()
@@ -95,35 +168,60 @@ export function GroupHomePanel({ groupId }: { groupId: string }): React.JSX.Elem
   }, [loadMails])
 
   const openMailThread = useCallback(async (mail: BotMail) => {
+    replayRequestRef.current += 1
+    const requestId = replayRequestRef.current
     const result = await getBotMailThread(mail.fromBotSlug, mail.threadId)
+    if (replayRequestRef.current !== requestId) return
     const thread = result.ok ? result.data : undefined
     startTransition(() =>
       setReplay({ kind: 'mail', title: mail.subject, mails: thread?.messages ?? [mail] })
     )
   }, [])
 
-  const openTaskSession = useCallback(async (sessionId: string) => {
-    setReplay({ kind: 'session', title: 'Task session', messages: [] })
+  const openTaskSession = useCallback(async (sessionId: string, title = 'Task session') => {
+    replayRequestRef.current += 1
+    const requestId = replayRequestRef.current
+    setReplay({ kind: 'session', title, messages: [] })
     try {
       const payload = await loadSessionPayload(sessionId)
+      if (replayRequestRef.current !== requestId) return
       startTransition(() =>
-        setReplay({ kind: 'session', title: 'Task session', messages: payload?.messages ?? [] })
+        setReplay({ kind: 'session', title, messages: payload?.messages ?? [] })
       )
     } catch {
-      startTransition(() => setReplay({ kind: 'session', title: 'Task session', messages: [] }))
+      if (replayRequestRef.current !== requestId) return
+      void logFrontendError({
+        level: 'warn',
+        source: 'GroupHomePanel.openTaskSession',
+        message: 'Could not load group session replay'
+      })
+      toast.error('Could not load the session')
+      startTransition(() => setReplay({ kind: 'session', title, messages: [] }))
     }
   }, [])
 
-  const run = useCallback(
-    async (work: () => Promise<{ ok: boolean; message?: string }>, botSlug?: string) => {
-      setBusy(true)
+  const closeReplay = useCallback(() => {
+    replayRequestRef.current += 1
+    setReplay(null)
+  }, [])
+
+  const runItem = useCallback(
+    async (
+      item: BotHomeItem,
+      botSlug: string,
+      work: () => Promise<{ ok: boolean; message?: string }>
+    ) => {
+      const token = acquireItemActionLock(botSlug, item.id)
+      if (!token) return
       try {
         const outcome = await work()
-        if (!outcome.ok) toast.error(outcome.message ?? 'Could not update the item')
-        if (botSlug) void useBotItemsStore.getState().refresh(botSlug, true)
+        if (!outcome.ok && activeGroupRef.current === groupId) {
+          toast.error(outcome.message ?? 'Could not update the item')
+        }
+        void useBotItemsStore.getState().refresh(botSlug, true)
         await refreshHome(groupId)
       } finally {
-        setBusy(false)
+        releaseItemActionLock(botSlug, item.id, token)
       }
     },
     [groupId, refreshHome]
@@ -150,64 +248,113 @@ export function GroupHomePanel({ groupId }: { groupId: string }): React.JSX.Elem
       bucket.push(mail)
       mailsByItem.set(mail.itemId, bucket)
     }
-    const taskByItem = new Map<string, string>()
-    for (const entry of sessionIndex as readonly SessionIndexEntry[]) {
-      if (entry.botSessionKind !== 'task' || !entry.refId?.startsWith('item:')) continue
-      const itemId = entry.refId.slice(5)
-      const current = taskByItem.get(itemId)
-      if (current) continue
-      taskByItem.set(itemId, entry.id)
-    }
-    const view = (item: BotItem): BotHomeItem =>
-      toHomeItem(
+    const view = (item: BotItem): BotHomeItem => {
+      const sessions = listItemTaskSessions(sessionIndex, item.botSlug, item.id)
+      return toHomeItem(
         item,
         eventsById[item.id],
         mailsByItem.get(item.id),
-        taskByItem.get(item.id) ?? null
+        sessions[0]?.id ?? null,
+        sessions
       )
+    }
     return {
-      needsYou: items.filter((item) => item.status === 'needs_you').map(view),
-      active: items
-        .filter((item) => ['planned', 'in_progress', 'waiting'].includes(item.status))
-        .map(view),
+      needsYou: items.filter((item) => isOwnerNeedsYouItem(item)).map(view),
+      active: items.filter((item) => ['planned', 'in_progress'].includes(item.status)).map(view),
+      waiting: items.filter((item) => item.status === 'waiting').map(view),
       closed: items.filter((item) => ['done', 'cancelled'].includes(item.status)).map(view),
       automations: [],
       automationRuns: []
     }
   }, [items, eventsById, mails, sessionIndex])
 
+  const groupSessionsSection =
+    groupSessions.length > 0 && !replay ? (
+      <section
+        className={`${SIDEBAR_SCROLL_CLASS} max-h-40 shrink-0 overflow-y-auto overflow-x-hidden py-2.5 pr-1.5 pl-3`}
+      >
+        <h2 className="mb-1.5 text-2xs font-medium text-muted-foreground">Group sessions</h2>
+        {groupSessions.map((entry) => (
+          <Button
+            key={entry.id}
+            variant="ghost"
+            size="xs"
+            className="flex w-full justify-start"
+            data-testid={`group-session-${entry.id}`}
+            data-session-status={
+              entry.status === 'error' ? 'failed' : entry.turnActive ? 'running' : entry.status
+            }
+            onClick={() => void openTaskSession(entry.id, entry.title || 'Group session')}
+          >
+            <span className="truncate">
+              @{entry.botSlug ?? 'bot'} · {entry.title || 'Group session'}
+            </span>
+            <span className="ml-auto text-muted-foreground">
+              {entry.turnActive ? 'Running' : entry.status === 'error' ? 'failed' : entry.status}
+            </span>
+          </Button>
+        ))}
+      </section>
+    ) : null
+
   return (
-    <div data-testid="group-home-panel" data-group-id={groupId} className="h-full min-h-0">
-      <BotHomePanelView
-        data={data}
-        busy={busy}
-        replay={replay}
-        showAutomations={false}
-        onCloseReplay={() => setReplay(null)}
-        onOpenMailThread={(mail) => void openMailThread(mail)}
-        onOpenTaskSession={(sessionId) => void openTaskSession(sessionId)}
-        onAnswer={(item, input) =>
-          item.botSlug
-            ? void run(() => answerBotItem(item.botSlug ?? '', item.id, input), item.botSlug)
-            : undefined
-        }
-        onComment={(item, body) =>
-          item.botSlug
-            ? void run(() => commentBotItem(item.botSlug ?? '', item.id, body), item.botSlug)
-            : undefined
-        }
-        onDone={(item) =>
-          item.botSlug
-            ? void run(() => doneBotItem(item.botSlug ?? '', item.id), item.botSlug)
-            : undefined
-        }
-        onCancel={(item) =>
-          item.botSlug
-            ? void run(() => cancelBotItem(item.botSlug ?? '', item.id), item.botSlug)
-            : undefined
-        }
-        onExpand={(item) => void openDetail(item)}
-      />
+    <div
+      data-testid="group-home-panel"
+      data-group-id={groupId}
+      className="flex h-full min-h-0 flex-col"
+    >
+      <div className="min-h-0 flex-1">
+        <BotHomePanelView
+          data={data}
+          topSection={groupSessionsSection}
+          isItemBusy={(item) =>
+            item.botSlug ? busyKeys.has(itemActionLockKey(item.botSlug, item.id)) : false
+          }
+          focusedItemId={focusedItemId}
+          onOpenGroupSource={(item, link) => void openGroupSource(item, link)}
+          onOpenMailSource={(item, link) => void openMailSource(item, link)}
+          onOpenApprovalSource={(item, link) => void openApprovalSource(item, link)}
+          replay={replay}
+          showAutomations={false}
+          onCloseReplay={closeReplay}
+          onOpenMailThread={(mail) => void openMailThread(mail)}
+          onOpenTaskSession={(sessionId) => void openTaskSession(sessionId)}
+          onAnswer={(item, input) => {
+            const botSlug = item.botSlug
+            if (!botSlug) return
+            void runItem(item, botSlug, () => answerBotItem(botSlug, item.id, input))
+          }}
+          onComment={(item, body) => {
+            const botSlug = item.botSlug
+            if (!botSlug) return
+            void runItem(item, botSlug, () => commentBotItem(botSlug, item.id, body))
+          }}
+          onDone={(item) => {
+            const botSlug = item.botSlug
+            if (!botSlug) return
+            void runItem(item, botSlug, () => doneBotItem(botSlug, item.id))
+          }}
+          onCancel={(item) => {
+            const botSlug = item.botSlug
+            if (!botSlug) return
+            void runItem(item, botSlug, () => cancelBotItem(botSlug, item.id))
+          }}
+          onSetStatus={(item, status) => {
+            const botSlug = item.botSlug
+            if (!botSlug) return
+            if (status === 'done') {
+              void runItem(item, botSlug, () => doneBotItem(botSlug, item.id))
+              return
+            }
+            if (status === 'cancelled') {
+              void runItem(item, botSlug, () => cancelBotItem(botSlug, item.id))
+              return
+            }
+            void runItem(item, botSlug, () => setBotItemStatus(botSlug, item.id, { status }))
+          }}
+          onExpand={(item) => void openDetail(item)}
+        />
+      </div>
     </div>
   )
 }

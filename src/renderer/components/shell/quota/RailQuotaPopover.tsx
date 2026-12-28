@@ -1,12 +1,13 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { SegmentedTrack } from '@/components/chat/agent-model-selector/SegmentedTrack'
-import { ChevronRight, ChevronsDownUp, RefreshCw } from '@/components/icons'
+import { ChevronRight, ChevronsDownUp, RefreshCw, RotateCcw, WifiOff } from '@/components/icons'
 import { PERCENT_TEXT } from '@/components/settings/provider/account-status'
 import { useRailCollapsed } from '@/components/shell/rail/rail-density'
 import { RailHoverTooltipContent } from '@/components/shell/rail/rail-hover-panel'
 import { type RailButtonSize, railButtonClass } from '@/components/shell/rail-button'
 import { AnimatedMenuContent, flyoutMotion } from '@/components/ui/animated-menu-content'
+import { Button } from '@/components/ui/button'
 import {
   MENU_ITEM_CLASS,
   MENU_SEPARATOR_CLASS,
@@ -33,26 +34,54 @@ import {
 } from './quota-summary'
 import { useQuotaOverview } from './use-quota-overview'
 
-/** Minimum viewport width needed to display Level-1 (348px) + gap (8px) + Level-2 (340px) side-by-side. */
-const NARROW_VIEWPORT_QUERY = '(max-width: 740px)'
-const FLYOUT_CLOSE_DELAY_MS = 120
+const FLYOUT_WIDTH_PX = 340
+const FLYOUT_GAP_PX = 8
+const VIEWPORT_EDGE_MARGIN_PX = 12
+const REQUIRED_RIGHT_SPACE_PX = FLYOUT_WIDTH_PX + FLYOUT_GAP_PX + VIEWPORT_EDGE_MARGIN_PX
+/** Conservative viewport width fallback when layout rects are unmeasured (e.g. jsdom). */
+const FALLBACK_SIDE_FLYOUT_MIN_VIEWPORT_PX = 960
+const FLYOUT_CLOSE_DELAY_MS = 280
 const MAX_L1_WINDOWS = 4
 
-function useNarrowViewport(): boolean {
-  const [narrow, setNarrow] = useState(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia(NARROW_VIEWPORT_QUERY).matches
-      : false
+/**
+ * Dynamically checks whether there is enough horizontal room to the right of
+ * the Level-1 popover for the 340px Level-2 flyout + gap + margin without
+ * clipping past the right edge of the viewport (including 741px–940px windows).
+ */
+function useCanFitSideFlyout(
+  open: boolean,
+  anchorRef: React.RefObject<HTMLElement | null>
+): boolean {
+  const [canFit, setCanFit] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= FALLBACK_SIDE_FLYOUT_MIN_VIEWPORT_PX : true
   )
+
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const mql = window.matchMedia(NARROW_VIEWPORT_QUERY)
-    const update = (): void => setNarrow(mql.matches)
-    update()
-    mql.addEventListener?.('change', update)
-    return () => mql.removeEventListener?.('change', update)
-  }, [])
-  return narrow
+    if (!open || typeof window === 'undefined') return
+    const measure = (): void => {
+      const rect = anchorRef.current?.getBoundingClientRect()
+      if (rect && rect.width > 0) {
+        setCanFit(window.innerWidth - rect.right >= REQUIRED_RIGHT_SPACE_PX)
+      } else {
+        setCanFit(window.innerWidth >= FALLBACK_SIDE_FLYOUT_MIN_VIEWPORT_PX)
+      }
+    }
+    measure()
+    const frame = requestAnimationFrame(measure)
+    window.addEventListener('resize', measure)
+    const observer =
+      typeof ResizeObserver !== 'undefined' && anchorRef.current
+        ? new ResizeObserver(measure)
+        : null
+    if (observer && anchorRef.current) observer.observe(anchorRef.current)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener('resize', measure)
+      observer?.disconnect()
+    }
+  }, [open, anchorRef])
+
+  return canFit
 }
 
 function ProviderOverviewRow({
@@ -60,6 +89,8 @@ function ProviderOverviewRow({
   mode,
   density,
   active,
+  pinned,
+  inlineMode,
   touch,
   rowRef,
   onEnter,
@@ -71,6 +102,8 @@ function ProviderOverviewRow({
   mode: QuotaDisplayMode
   density: QuotaDensity
   active: boolean
+  pinned: boolean
+  inlineMode: boolean
   touch: boolean
   rowRef: (node: HTMLButtonElement | null) => void
   onEnter: () => void
@@ -81,6 +114,15 @@ function ProviderOverviewRow({
   const tr = useT()
   const activeWindows = (provider.activeAccount?.windows ?? []).slice(0, MAX_L1_WINDOWS)
   const primary = provider.primaryWindow
+  const rowHighlight = pinned
+    ? 'bg-foreground/10 text-foreground'
+    : active
+      ? 'bg-foreground/[0.06] text-foreground'
+      : 'hover:bg-foreground/[0.06]'
+  const chevronClass = cn(
+    'shrink-0 text-muted-foreground transition-transform duration-150 ease-out motion-reduce:transition-none',
+    inlineMode && active && 'rotate-90 text-foreground'
+  )
 
   if (density === 'compact') {
     const shownPct = primary ? displayPercent(primary.usedPercent, mode) : null
@@ -90,7 +132,8 @@ function ProviderOverviewRow({
         type="button"
         data-testid={`quota-provider-row-${provider.id}`}
         data-active={active ? 'true' : undefined}
-        aria-haspopup="true"
+        data-pinned={pinned ? 'true' : undefined}
+        aria-haspopup={inlineMode ? undefined : 'true'}
         aria-expanded={active}
         onMouseEnter={onEnter}
         onMouseLeave={onLeave}
@@ -100,7 +143,7 @@ function ProviderOverviewRow({
         className={cn(
           'flex w-full items-center gap-2 rounded-lg px-2 text-left text-xs leading-4 transition-colors duration-150 ease-out',
           touch ? 'min-h-11 py-2.5' : 'min-h-8 py-1.5',
-          active ? 'bg-foreground/[0.06] text-foreground' : 'hover:bg-foreground/[0.06]',
+          rowHighlight,
           FOCUS_RING_CLASS
         )}
       >
@@ -124,7 +167,7 @@ function ProviderOverviewRow({
         ) : (
           <span className="shrink-0 text-muted-foreground">{tr(provider.statusLabel)}</span>
         )}
-        <ChevronRight size={13} className="shrink-0 text-muted-foreground" />
+        <ChevronRight size={13} className={chevronClass} />
       </button>
     )
   }
@@ -135,7 +178,8 @@ function ProviderOverviewRow({
       type="button"
       data-testid={`quota-provider-row-${provider.id}`}
       data-active={active ? 'true' : undefined}
-      aria-haspopup="true"
+      data-pinned={pinned ? 'true' : undefined}
+      aria-haspopup={inlineMode ? undefined : 'true'}
       aria-expanded={active}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
@@ -145,7 +189,7 @@ function ProviderOverviewRow({
       className={cn(
         'flex w-full flex-col rounded-lg px-2 py-2 text-left text-xs leading-4 transition-colors duration-150 ease-out',
         touch && 'min-h-11',
-        active ? 'bg-foreground/[0.06] text-foreground' : 'hover:bg-foreground/[0.06]',
+        rowHighlight,
         FOCUS_RING_CLASS
       )}
     >
@@ -161,7 +205,7 @@ function ProviderOverviewRow({
             {tr(provider.statusLabel)}
           </span>
         )}
-        <ChevronRight size={13} className="shrink-0 text-muted-foreground" />
+        <ChevronRight size={13} className={chevronClass} />
       </div>
 
       {activeWindows.length > 0 && (
@@ -193,6 +237,8 @@ function ProviderOverviewRow({
 
 export interface RailQuotaPopoverProps {
   size?: RailButtonSize
+  /** Tooltip side while collapsed; the Rail footer opens it upward. */
+  tooltipSide?: 'top' | 'right' | 'bottom' | 'left'
 }
 
 /**
@@ -200,17 +246,19 @@ export interface RailQuotaPopoverProps {
  * the Level-1 multi-provider overview; hovering a provider row opens a Level-2
  * detail flyout to the right with its bottom edge aligned flush with Level-1.
  */
-export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): React.JSX.Element {
+export function RailQuotaPopover({
+  size = 'base',
+  tooltipSide = 'right'
+}: RailQuotaPopoverProps): React.JSX.Element {
   const tr = useT()
   const language = useAppLanguage()
   const collapsed = useRailCollapsed()
   const isTouch = useTouchPrimaryPointer()
-  const isNarrow = useNarrowViewport()
   const reduced = useReducedMotion() ?? false
-  const useDrilldown = isTouch || isNarrow
 
   const {
     providers,
+    status,
     trigger,
     refreshing,
     displayMode,
@@ -220,11 +268,18 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
     refreshAll,
     refreshProvider
   } = useQuotaOverview()
+  const overviewStatus = status ?? (providers.length > 0 ? 'ready' : 'empty')
 
   const [open, setOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
   const [hoveredId, setHoveredId] = useState<QuotaProviderId | null>(null)
+  const [pinnedId, setPinnedId] = useState<QuotaProviderId | null>(null)
   const [drilldownId, setDrilldownId] = useState<QuotaProviderId | null>(null)
+  const [inlineExpandedId, setInlineExpandedId] = useState<QuotaProviderId | null>(null)
+
+  const l1Ref = useRef<HTMLDivElement>(null)
+  const canFitSideFlyout = useCanFitSideFlyout(open, l1Ref)
+  const useInlineExpand = !isTouch && !canFitSideFlyout
 
   const tipBlockedUntil = useRef(0)
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -248,13 +303,25 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
 
   useEffect(() => () => cancelFlyoutClose(), [cancelFlyoutClose])
 
+  // If the viewport shrinks while a side flyout is pinned, transfer it to inline
+  // expansion so the user keeps viewing the same provider without clipping.
+  useEffect(() => {
+    if (useInlineExpand && pinnedId) {
+      setInlineExpandedId(pinnedId)
+      setPinnedId(null)
+      setHoveredId(null)
+    }
+  }, [useInlineExpand, pinnedId])
+
   const handleOpenChange = useCallback(
     (next: boolean) => {
       setOpen(next)
       if (!next) {
         cancelFlyoutClose()
         setHoveredId(null)
+        setPinnedId(null)
         setDrilldownId(null)
+        setInlineExpandedId(null)
       }
     },
     [cancelFlyoutClose]
@@ -265,10 +332,12 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
     useSettingsModalStore.getState().openApp('provider')
   }, [handleOpenChange])
 
-  const hoveredProvider =
-    !useDrilldown && hoveredId ? (providers.find((p) => p.id === hoveredId) ?? null) : null
+  const activeSideId = !isTouch && canFitSideFlyout ? (pinnedId ?? hoveredId) : null
+  const sideFlyoutProvider = activeSideId
+    ? (providers.find((p) => p.id === activeSideId) ?? null)
+    : null
   const drilldownProvider =
-    useDrilldown && drilldownId ? (providers.find((p) => p.id === drilldownId) ?? null) : null
+    isTouch && drilldownId ? (providers.find((p) => p.id === drilldownId) ?? null) : null
 
   const tooltipHint =
     trigger.percent !== null && trigger.providerName
@@ -288,7 +357,7 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
     <button
       type="button"
       data-testid="rail-quota-trigger"
-      aria-label="Usage and quota"
+      aria-label={tr('Usage and quota')}
       aria-expanded={open}
       aria-haspopup="dialog"
       className={railButtonClass(open, size)}
@@ -300,7 +369,7 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
     <button
       type="button"
       data-testid="rail-quota-trigger"
-      aria-label="Usage and quota"
+      aria-label={tr('Usage and quota')}
       aria-expanded={open}
       aria-haspopup="dialog"
       className={cn(
@@ -330,10 +399,13 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
     }
     if (event.key === 'ArrowRight') {
       event.preventDefault()
-      if (useDrilldown) {
+      if (isTouch) {
         setDrilldownId(providerId)
+      } else if (useInlineExpand) {
+        setInlineExpandedId(providerId)
       } else {
         cancelFlyoutClose()
+        setPinnedId(providerId)
         setHoveredId(providerId)
         requestAnimationFrame(() => {
           flyoutRef.current?.querySelector<HTMLElement>('button')?.focus()
@@ -357,7 +429,11 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
           <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
         </TooltipTrigger>
         {collapsed ? (
-          <RailHoverTooltipContent label={tr('Usage & quota')} hint={tooltipHint} />
+          <RailHoverTooltipContent
+            label={tr('Usage & quota')}
+            hint={tooltipHint}
+            side={tooltipSide}
+          />
         ) : (
           <TooltipContent side="top" className="flex flex-col gap-0.5 px-2.5 py-1.5 text-xs">
             <span className="text-popover-foreground">{tr('Usage & quota')}</span>
@@ -381,11 +457,19 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
             setDrilldownId(null)
             return
           }
-          if (hoveredId) {
+          if (inlineExpandedId) {
             event.preventDefault()
-            const id = hoveredId
-            setHoveredId(null)
+            const id = inlineExpandedId
+            setInlineExpandedId(null)
             rowRefs.current[id]?.focus()
+            return
+          }
+          if (pinnedId || hoveredId) {
+            event.preventDefault()
+            const id = pinnedId ?? hoveredId
+            setPinnedId(null)
+            setHoveredId(null)
+            if (id) rowRefs.current[id]?.focus()
           }
         }}
         onCloseAutoFocus={() => {
@@ -404,7 +488,7 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
             className="w-full"
           />
         ) : (
-          <div data-testid="quota-popover-l1" className="flex flex-col">
+          <div ref={l1Ref} data-testid="quota-popover-l1" className="flex flex-col">
             {/* Header */}
             <div className="flex items-center justify-between gap-2 px-3 pb-2 pt-2.5">
               <div className="flex min-w-0 items-center gap-1.5">
@@ -475,38 +559,112 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
             <div className={cn(MENU_SEPARATOR_CLASS, 'mx-0 my-0')} />
 
             {/* Provider List */}
-            <div className="flex flex-col gap-0.5 p-1">
-              {providers.map((provider, index) => (
-                <ProviderOverviewRow
-                  key={provider.id}
-                  provider={provider}
-                  mode={displayMode}
-                  density={density}
-                  active={!useDrilldown && hoveredId === provider.id}
-                  touch={isTouch}
-                  rowRef={(node) => {
-                    rowRefs.current[provider.id] = node
-                  }}
-                  onEnter={() => {
-                    if (useDrilldown) return
-                    cancelFlyoutClose()
-                    setHoveredId(provider.id)
-                  }}
-                  onLeave={() => {
-                    if (useDrilldown) return
-                    scheduleFlyoutClose()
-                  }}
-                  onSelect={() => {
-                    if (useDrilldown) {
-                      setDrilldownId(provider.id)
-                    } else {
-                      cancelFlyoutClose()
-                      setHoveredId(provider.id)
-                    }
-                  }}
-                  onKeyDown={(event) => handleRowKeyDown(index, provider.id, event)}
-                />
-              ))}
+            <div className="flex max-h-[min(70dvh,520px)] flex-col gap-0.5 overflow-y-auto overscroll-contain p-1">
+              {overviewStatus === 'loading' && (
+                <div
+                  data-testid="quota-popover-loading"
+                  role="status"
+                  aria-busy="true"
+                  className="flex items-center gap-2 px-2 py-2.5 text-xs text-muted-foreground"
+                >
+                  <Spinner size={12} decorative />
+                  <span>{tr('Loading usage…')}</span>
+                </div>
+              )}
+              {overviewStatus === 'error' && (
+                <div
+                  data-testid="quota-popover-error"
+                  role="status"
+                  className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground"
+                >
+                  <WifiOff size={14} aria-hidden="true" className="shrink-0" />
+                  <span className="min-w-0 flex-1">{tr('Usage is not available right now.')}</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={refreshing}
+                    onClick={() => void refreshAll(true)}
+                  >
+                    <RotateCcw />
+                    {tr('Try again')}
+                  </Button>
+                </div>
+              )}
+              {overviewStatus === 'empty' && (
+                <div data-testid="quota-popover-empty" className="flex flex-col gap-0.5 px-2 py-3">
+                  <span className="text-xs font-medium text-secondary-foreground">
+                    {tr('No accounts connected')}
+                  </span>
+                  <span className="text-2xs text-muted-foreground">
+                    {tr('Sign in to an account to see usage here.')}
+                  </span>
+                </div>
+              )}
+              {overviewStatus === 'ready' &&
+                providers.map((provider, index) => {
+                  const isInlineOpen = useInlineExpand && inlineExpandedId === provider.id
+                  const isPinned = !isTouch && canFitSideFlyout && pinnedId === provider.id
+                  const isActive = isInlineOpen || activeSideId === provider.id
+                  return (
+                    <div key={provider.id} className="flex flex-col">
+                      <ProviderOverviewRow
+                        provider={provider}
+                        mode={displayMode}
+                        density={density}
+                        active={isActive}
+                        pinned={isPinned}
+                        inlineMode={useInlineExpand}
+                        touch={isTouch}
+                        rowRef={(node) => {
+                          rowRefs.current[provider.id] = node
+                        }}
+                        onEnter={() => {
+                          if (isTouch || useInlineExpand) return
+                          cancelFlyoutClose()
+                          if (!pinnedId) setHoveredId(provider.id)
+                        }}
+                        onLeave={() => {
+                          if (isTouch || useInlineExpand || pinnedId) return
+                          scheduleFlyoutClose()
+                        }}
+                        onSelect={() => {
+                          if (isTouch) {
+                            setDrilldownId(provider.id)
+                          } else if (useInlineExpand) {
+                            setInlineExpandedId((prev) =>
+                              prev === provider.id ? null : provider.id
+                            )
+                          } else {
+                            cancelFlyoutClose()
+                            setPinnedId((prev) => {
+                              const next = prev === provider.id ? null : provider.id
+                              setHoveredId(next)
+                              return next
+                            })
+                          }
+                        }}
+                        onKeyDown={(event) => handleRowKeyDown(index, provider.id, event)}
+                      />
+                      {isInlineOpen && (
+                        <div
+                          data-testid={`quota-inline-detail-${provider.id}`}
+                          className="mx-1 mb-1 mt-1 overflow-hidden rounded-lg border-[0.5px] border-border bg-card/70"
+                        >
+                          <QuotaFlyoutPanel
+                            provider={provider}
+                            mode={displayMode}
+                            onToggleMode={toggleDisplayMode}
+                            onRefresh={() => void refreshProvider(provider.id, true)}
+                            onManageAccounts={handleManageAccounts}
+                            hideFooter
+                            className="w-full"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
             </div>
 
             <div className={cn(MENU_SEPARATOR_CLASS, 'mx-0 my-0')} />
@@ -528,11 +686,11 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
               </button>
             </div>
 
-            {/* Level-2 Side Flyout — bottom edge aligned flush with Level-1 */}
+            {/* Level-2 Side Flyout — bottom edge aligned flush with Level-1 when viewport has room */}
             <AnimatePresence>
-              {hoveredProvider && (
+              {sideFlyoutProvider && (
                 <motion.div
-                  key={hoveredProvider.id}
+                  key={sideFlyoutProvider.id}
                   ref={flyoutRef}
                   data-testid="quota-flyout-shell"
                   initial={flyoutAnim.initial}
@@ -540,11 +698,14 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
                   exit={flyoutAnim.closed}
                   transition={flyoutAnim.openTransition}
                   onMouseEnter={cancelFlyoutClose}
-                  onMouseLeave={scheduleFlyoutClose}
+                  onMouseLeave={() => {
+                    if (!pinnedId) scheduleFlyoutClose()
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === 'ArrowLeft') {
                       event.preventDefault()
-                      const id = hoveredProvider.id
+                      const id = sideFlyoutProvider.id
+                      setPinnedId(null)
                       setHoveredId(null)
                       rowRefs.current[id]?.focus()
                     }
@@ -557,10 +718,10 @@ export function RailQuotaPopover({ size = 'base' }: RailQuotaPopoverProps): Reac
                   {/* 8px invisible hover bridge between Level-1 and Level-2 */}
                   <div aria-hidden="true" className="absolute -left-2 bottom-0 top-0 w-2" />
                   <QuotaFlyoutPanel
-                    provider={hoveredProvider}
+                    provider={sideFlyoutProvider}
                     mode={displayMode}
                     onToggleMode={toggleDisplayMode}
-                    onRefresh={() => void refreshProvider(hoveredProvider.id, true)}
+                    onRefresh={() => void refreshProvider(sideFlyoutProvider.id, true)}
                     onManageAccounts={handleManageAccounts}
                   />
                 </motion.div>

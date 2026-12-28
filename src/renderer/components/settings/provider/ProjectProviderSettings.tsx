@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import type { ProjectClaudeAccountDraft } from '@/hooks/use-project-claude-account-draft'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
+import { notifyClaudeAccountListChanged } from '@/lib/claude-account-list'
 import { claudeAccountsApi, isClaudeLoginCancelled } from '@/lib/claude-accounts-api'
 import { formatUsageReset, usageTone, usageWindowLabel } from '@/lib/claude-usage-format'
 import { cn } from '@/lib/utils'
@@ -21,8 +22,8 @@ import {
   StatusDot,
   UsageBar
 } from './account-status'
-import { AccountAvatar, DefaultPill } from './ClaudeAccountRow'
 import { LinkSignInDialog } from './LinkSignInDialog'
+import { AccountAvatar, DefaultPill } from './ProviderAccountRow'
 import { oldestCheck, ProviderGroup } from './ProviderGroupHeader'
 
 /** Option id for "Follow default"; Account ids are hex, so it cannot collide. */
@@ -254,6 +255,7 @@ export function ProjectProviderSettings({
     toast.success(`${account.name} is signed in`)
     await reload()
     await refreshUsage(true)
+    notifyClaudeAccountListChanged({ reason: 'sign-in', accountId: account.id })
   }
 
   const signInEffective = async (): Promise<void> => {

@@ -1,7 +1,10 @@
-use keyring::Entry;
-use serde::{Deserialize, Serialize};
+//! Project environment secrets, stored in the host's unified Trellis
+//! credential namespace (domain `secure_storage`) in the OS encrypted
+//! credential store. Old global entries are never read, migrated or deleted,
+//! and an unavailable backend fails closed with no plaintext fallback.
 
-const SERVICE_NAME: &str = "com.termul.manager";
+use crate::host_credentials::{self, CredentialError, DOMAIN_SECURE_STORAGE};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SecureStorageRequest {
@@ -56,56 +59,48 @@ impl SecureStorageResponse<()> {
     }
 }
 
-fn get_entry(key: &str) -> Result<Entry, String> {
-    Entry::new(SERVICE_NAME, key).map_err(|e| format!("Failed to create keyring entry: {}", e))
-}
-
 #[tauri::command]
 pub fn secure_storage_set(request: SecureStorageSetRequest) -> SecureStorageResponse<()> {
-    match get_entry(&request.key) {
-        Ok(entry) => match entry.set_password(&request.value) {
-            Ok(_) => SecureStorageResponse::success_void(),
-            Err(e) => SecureStorageResponse::error(
-                format!("Failed to store secret: {}", e),
-                "STORAGE_ERROR".to_string(),
-            ),
-        },
-        Err(e) => SecureStorageResponse::error(e, "KEYRING_ERROR".to_string()),
+    match host_credentials::set(DOMAIN_SECURE_STORAGE, &request.key, &request.value) {
+        Ok(()) => SecureStorageResponse::success_void(),
+        Err(CredentialError::Entry(error)) => {
+            SecureStorageResponse::error(error, "KEYRING_ERROR".to_string())
+        }
+        Err(error) => SecureStorageResponse::error(
+            format!("Failed to store secret: {error}"),
+            "STORAGE_ERROR".to_string(),
+        ),
     }
 }
 
 #[tauri::command]
 pub fn secure_storage_get(request: SecureStorageRequest) -> SecureStorageResponse<String> {
-    match get_entry(&request.key) {
-        Ok(entry) => match entry.get_password() {
-            Ok(value) => SecureStorageResponse::success(value),
-            Err(keyring::Error::NoEntry) => SecureStorageResponse::error(
-                format!("Secret not found for key: {}", request.key),
-                "KEY_NOT_FOUND".to_string(),
-            ),
-            Err(e) => SecureStorageResponse::error(
-                format!("Failed to retrieve secret: {}", e),
-                "RETRIEVAL_ERROR".to_string(),
-            ),
-        },
-        Err(e) => SecureStorageResponse::error(e, "KEYRING_ERROR".to_string()),
+    match host_credentials::get(DOMAIN_SECURE_STORAGE, &request.key) {
+        Ok(Some(value)) => SecureStorageResponse::success(value),
+        Ok(None) => SecureStorageResponse::error(
+            format!("Secret not found for key: {}", request.key),
+            "KEY_NOT_FOUND".to_string(),
+        ),
+        Err(CredentialError::Entry(error)) => {
+            SecureStorageResponse::error(error, "KEYRING_ERROR".to_string())
+        }
+        Err(error) => SecureStorageResponse::error(
+            format!("Failed to retrieve secret: {error}"),
+            "RETRIEVAL_ERROR".to_string(),
+        ),
     }
 }
 
 #[tauri::command]
 pub fn secure_storage_delete(request: SecureStorageRequest) -> SecureStorageResponse<()> {
-    match get_entry(&request.key) {
-        Ok(entry) => match entry.delete_credential() {
-            Ok(_) => SecureStorageResponse::success_void(),
-            Err(keyring::Error::NoEntry) => {
-                // Deleting a non-existent key is considered success
-                SecureStorageResponse::success_void()
-            }
-            Err(e) => SecureStorageResponse::error(
-                format!("Failed to delete secret: {}", e),
-                "DELETE_ERROR".to_string(),
-            ),
-        },
-        Err(e) => SecureStorageResponse::error(e, "KEYRING_ERROR".to_string()),
+    match host_credentials::delete(DOMAIN_SECURE_STORAGE, &request.key) {
+        Ok(()) => SecureStorageResponse::success_void(),
+        Err(CredentialError::Entry(error)) => {
+            SecureStorageResponse::error(error, "KEYRING_ERROR".to_string())
+        }
+        Err(error) => SecureStorageResponse::error(
+            format!("Failed to delete secret: {error}"),
+            "DELETE_ERROR".to_string(),
+        ),
     }
 }

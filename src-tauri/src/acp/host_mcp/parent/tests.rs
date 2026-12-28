@@ -1625,10 +1625,94 @@ fn failed_reopen_does_not_clear_the_sessions_state() {
 }
 
 #[test]
-fn successful_reopen_drops_the_old_token_and_keeps_the_new_one() {
+fn cross_agent_reopen_keeps_the_old_token_for_bot_item_add_and_routes_to_new_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app-data");
+    std::fs::create_dir_all(&root).unwrap();
+    let package = crate::bots::Bots::new(&root)
+        .save(crate::bots::SaveBotRequest {
+            slug: None,
+            name: "Arch".to_string(),
+            avatar: None,
+            engine_binding: Default::default(),
+            memory_mode: Default::default(),
+            include_user_md: true,
+            mcp_mode: Default::default(),
+            mcp_server_ids: Vec::new(),
+            skill_mode: Default::default(),
+            skill_names: Vec::new(),
+            permission_bias: Default::default(),
+            extra_args: Vec::new(),
+            default_working_dir: None,
+            enabled: true,
+        })
+        .and_then(|_| crate::bots::Bots::new(&root).session_package("arch"))
+        .unwrap();
+    let server = HostPlanServer::start(vec![], None);
+    server.set_bot_items_root_for_tests(&root);
+    let (_, old_token, old_prov) =
+        server.register_session_for("agent-1", Some(package.clone()));
+    server.bind_session(&old_token, "s1");
+    // Antigravity shares one language server: reopening under a new agent id
+    // still uses the MCP child that holds agent-1's old token.
+    let reused = server.reuse_session_credentials("agent-2", "s1");
+    assert_eq!(
+        reused.as_ref().map(|(_, token, _)| token.as_str()),
+        Some(old_token.as_str()),
+        "cross-agent reopen reuses the existing session token"
+    );
+    let (_, new_token, _) = server.register_session_for("agent-2", Some(package));
+    server.bind_reopen_session(&new_token, "s1");
+    server.settle_reopen_token("s1", &new_token, true);
+    assert_eq!(
+        server
+            .sessions
+            .lock()
+            .get(&old_token)
+            .map(|auth| auth.agent_id.as_str()),
+        Some("agent-2"),
+        "the reused token is re-pointed to the latest agent"
+    );
+
+    let frame = serde_json::json!({
+        "token": old_token,
+        "session_id": old_prov,
+        "kind": "bot_item",
+        "bot_tool": "bot_item_add",
+        "bot_input": {
+            "title": "Cross-agent survives",
+            "done_means": "old token still authenticates",
+            "description": "shared language server"
+        }
+    });
+    let runtime = Runtime::new().unwrap();
+    let reply_session_id = runtime.block_on(async {
+        let reply = connect_and_send(server.port(), &frame).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["title"], "Cross-agent survives");
+        reply["result"]["sessionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    });
+    assert_eq!(reply_session_id, "s1", "the old token routes through s1");
+    // The new agent owns the session turn route; the old token's re-pointed
+    // auth identity now routes there too.
+    server.begin_turn("agent-2", "s1");
+    assert!(server.routes_for_test("agent-2", "s1"));
+    runtime.block_on(async {
+        let routed = plan_call(server.port(), &old_token, &old_prov).await;
+        assert_eq!(routed["ok"], true, "{routed}");
+    });
+}
+
+#[test]
+fn successful_reopen_keeps_the_same_agents_live_token_and_new_one() {
     let fx = reopen_fixture();
     fx.server.settle_reopen_token("sess-real", &fx.new.0, true);
-    assert!(!fx.server.sessions.lock().contains_key(&fx.old.0));
+    // The agent process is the same live runtime: its older MCP child may
+    // still present the previous token, so both stay valid until session close.
+    assert!(fx.server.sessions.lock().contains_key(&fx.old.0));
     assert!(fx.server.sessions.lock().contains_key(&fx.new.0));
     let runtime = Runtime::new().unwrap();
     // A reopen clears the session's in-flight turns; the next prompt starts one.
@@ -1637,7 +1721,95 @@ fn successful_reopen_drops_the_old_token_and_keeps_the_new_one() {
         let new = plan_call(fx.port, &fx.new.0, &fx.new.1).await;
         assert_eq!(new["ok"], true, "the new token is bound to the session");
         let old = plan_call(fx.port, &fx.old.0, &fx.old.1).await;
-        assert_eq!(old["ok"], false, "the old token must be dropped");
+        assert_eq!(old["ok"], true, "the live agent's old token must stay valid");
+    });
+    // Explicit session destruction drops every token of the session together.
+    fx.server.unregister_session("sess-real");
+    assert!(!fx.server.sessions.lock().contains_key(&fx.old.0));
+    assert!(!fx.server.sessions.lock().contains_key(&fx.new.0));
+}
+
+#[test]
+fn successful_cross_agent_reopen_keeps_the_old_token_and_repoints_its_agent() {
+    let server = HostPlanServer::start(vec![], None);
+    let (port, old_token, old_prov) = server.register_session("agent-old");
+    server.bind_session(&old_token, "sess-real");
+    let (_, new_token, new_prov) = server.register_session("agent-new");
+    server.bind_reopen_session(&new_token, "sess-real");
+    server.settle_reopen_token("sess-real", &new_token, true);
+    assert!(server.sessions.lock().contains_key(&old_token));
+    assert!(server.sessions.lock().contains_key(&new_token));
+    assert_eq!(
+        server
+            .sessions
+            .lock()
+            .get(&old_token)
+            .map(|auth| auth.agent_id.as_str()),
+        Some("agent-new"),
+        "existing tokens are re-pointed to the latest agent id"
+    );
+    let runtime = Runtime::new().unwrap();
+    runtime.block_on(async {
+        let old = plan_call(port, &old_token, &old_prov).await;
+        assert_eq!(old["ok"], true, "old token stays valid across agents");
+        let new = plan_call(port, &new_token, &new_prov).await;
+        assert_eq!(new["ok"], true);
+    });
+    server.unregister_session("sess-real");
+    assert!(!server.sessions.lock().contains_key(&old_token));
+    assert!(!server.sessions.lock().contains_key(&new_token));
+}
+
+#[test]
+fn same_agent_resume_keeps_the_old_token_valid_for_bot_item_add() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app-data");
+    std::fs::create_dir_all(&root).unwrap();
+    let package = crate::bots::Bots::new(&root)
+        .save(crate::bots::SaveBotRequest {
+            slug: None,
+            name: "Arch".to_string(),
+            avatar: None,
+            engine_binding: Default::default(),
+            memory_mode: Default::default(),
+            include_user_md: true,
+            mcp_mode: Default::default(),
+            mcp_server_ids: Vec::new(),
+            skill_mode: Default::default(),
+            skill_names: Vec::new(),
+            permission_bias: Default::default(),
+            extra_args: Vec::new(),
+            default_working_dir: None,
+            enabled: true,
+        })
+        .and_then(|_| crate::bots::Bots::new(&root).session_package("arch"))
+        .unwrap();
+    let server = HostPlanServer::start(vec![], None);
+    server.set_bot_items_root_for_tests(&root);
+    let (_, old_token, old_prov) = server.register_session_for("antigravity", Some(package.clone()));
+    server.bind_session(&old_token, "sess-resumed");
+    // The resume binds a fresh reopen token for the same live agent/session.
+    let (_, new_token, _) = server.register_session_for("antigravity", Some(package));
+    server.bind_reopen_session(&new_token, "sess-resumed");
+    server.settle_reopen_token("sess-resumed", &new_token, true);
+
+    let frame = serde_json::json!({
+        "token": old_token,
+        "session_id": old_prov,
+        "kind": "bot_item",
+        "bot_tool": "bot_item_add",
+        "bot_input": {
+            "title": "Survives resume",
+            "done_means": "old token still authenticates",
+            "description": "auth regression"
+        }
+    });
+    let runtime = Runtime::new().unwrap();
+    runtime.block_on(async {
+        let reply = connect_and_send(server.port(), &frame).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["title"], "Survives resume");
+        assert!(reply["result"]["number"].as_i64().is_some());
     });
 }
 

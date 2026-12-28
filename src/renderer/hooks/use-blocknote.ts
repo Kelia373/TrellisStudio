@@ -13,6 +13,11 @@ import { createExternalLinkClickExtension } from '@/components/editor/external-l
 import { inlineImageSpec } from '@/components/editor/inline-image-spec'
 import { mermaidBlockSpec } from '@/components/editor/mermaid-block-spec'
 import { areTocHeadingsEqual, type TocHeading } from '@/hooks/use-toc-headings'
+import { EditorContentFlushError } from '@/lib/editor-content-flush'
+import {
+  currentEditorContentGeneration,
+  registerPendingEditorContent
+} from '@/lib/editor-pending-content'
 import { requestSaveEditorFile } from '@/lib/editor-save'
 
 export const markdownEditorSchema = BlockNoteSchema.create({
@@ -98,6 +103,16 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
   const filePathRef = useRef(options.filePath)
   const initialMarkdownRef = useRef(options.initialMarkdown)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // A raw BlockNote edit is converted to markdown only after the 300 ms
+  // debounce; until then the store still holds the previous buffer. Track the
+  // pending change so close prompts / app-close do not miss it.
+  const pendingChangeRef = useRef(false)
+  // Content-session generation this editor belongs to and the generation the
+  // pending edit/debounce was armed under. Project switch bumps the module
+  // generation before swapping stores, so stale conversions/flushes drop.
+  const hookGenerationRef = useRef(currentEditorContentGeneration())
+  const pendingGenerationRef = useRef(hookGenerationRef.current)
+  const editVersionRef = useRef(0)
   // Guard to suppress onChange during programmatic replaceBlocks calls
   const isReplacingRef = useRef(false)
   // Incrementing token to discard stale replace results
@@ -184,6 +199,7 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
         const processedBlocks = convertMermaidBlocks(blocks as Array<Record<string, unknown>>)
         if (token !== replaceTokenRef.current) return
         editor.replaceBlocks(editor.document, processedBlocks)
+        pendingChangeRef.current = false
         refreshHeadings()
       } catch {
         // Failed to parse markdown
@@ -213,13 +229,30 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
       // Skip onChange events triggered by programmatic content replacement
       if (isReplacingRef.current) return
 
+      pendingChangeRef.current = true
+      pendingGenerationRef.current = currentEditorContentGeneration()
+      editVersionRef.current += 1
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current)
       }
       debounceTimerRef.current = setTimeout(async () => {
+        debounceTimerRef.current = null
         if (isReplacingRef.current) return
+        const generation = pendingGenerationRef.current
+        const version = editVersionRef.current
+        if (generation !== currentEditorContentGeneration()) {
+          pendingChangeRef.current = false
+          return
+        }
         try {
           const markdown = await editor.blocksToMarkdownLossy(editor.document)
+          if (generation !== currentEditorContentGeneration()) {
+            pendingChangeRef.current = false
+            return
+          }
+          // A newer edit scheduled its own timer: leave pending/content to it.
+          if (editVersionRef.current !== version) return
+          pendingChangeRef.current = false
           onChangeRef.current(markdown)
         } catch {
           // Failed to convert to markdown
@@ -243,29 +276,66 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current)
       }
+      hookGenerationRef.current = currentEditorContentGeneration()
+      pendingGenerationRef.current = hookGenerationRef.current
       await runReplace(markdown, token)
     },
     [runReplace]
   )
 
-  const capturePendingContent = useCallback(async (): Promise<string | null> => {
+  const capturePending = useCallback(async (): Promise<string | null> => {
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current)
       debounceTimerRef.current = null
     }
     if (isReplacingRef.current) return null
-    try {
-      return await editor.blocksToMarkdownLossy(editor.document)
-    } catch {
+    const generation = pendingChangeRef.current
+      ? pendingGenerationRef.current
+      : hookGenerationRef.current
+    if (generation !== currentEditorContentGeneration()) {
+      pendingChangeRef.current = false
       return null
     }
+    try {
+      // Re-read when an edit lands while the conversion is awaiting so the
+      // flushed snapshot is the latest text, not the older one.
+      for (let attempts = 0; attempts < 5; attempts++) {
+        const version = editVersionRef.current
+        const markdown = await editor.blocksToMarkdownLossy(editor.document)
+        if (generation !== currentEditorContentGeneration()) {
+          pendingChangeRef.current = false
+          return null
+        }
+        if (editVersionRef.current === version) {
+          pendingChangeRef.current = false
+          return markdown
+        }
+      }
+    } catch {
+      // Keep pendingChangeRef set on failure so the draft stays visible to the
+      // switch/close guards until a retry conversion succeeds.
+      throw new EditorContentFlushError()
+    }
+    // Five conversions raced newer edits: keep pendingChangeRef set so the
+    // project switch cannot silently clear the uncaptured draft.
+    throw new EditorContentFlushError()
   }, [editor])
 
+  const capturePendingContent = useCallback(async (): Promise<string | null> => {
+    try {
+      return await capturePending()
+    } catch {
+      // Non-flush callers keep the previous fallback behavior; pending stays
+      // set so switch/close guards still see the uncaptured draft.
+      return null
+    }
+  }, [capturePending])
+
   const flushPendingContent = useCallback(async (): Promise<void> => {
-    const markdown = await capturePendingContent()
+    const markdown = await capturePending()
     if (markdown === null) return
     onChangeRef.current(markdown)
-  }, [capturePendingContent])
+  }, [capturePending])
 
   const scrollToBlock = useCallback(
     (blockId: string): void => {
@@ -303,6 +373,11 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
       }
     },
     [editor]
+  )
+
+  useEffect(
+    () => registerPendingEditorContent(options.filePath, () => pendingChangeRef.current),
+    [options.filePath]
   )
 
   return {

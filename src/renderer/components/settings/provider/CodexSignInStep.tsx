@@ -16,6 +16,7 @@ export function CodexSignInStep({
   accountName,
   method,
   error,
+  installingAdapter = false,
   onPick,
   onCancel
 }: {
@@ -23,11 +24,14 @@ export function CodexSignInStep({
   /** The method that is running, or null while the user picks one. */
   method: string | null
   error: string | null
+  /** True while the host-managed codex-acp adapter is being installed first. */
+  installingAdapter?: boolean
   onPick: (methodId: string) => void
   onCancel: () => void
 }): React.JSX.Element {
-  const description =
-    method === null
+  const description = installingAdapter
+    ? 'Codex CLI is ready. Installing the Codex ACP adapter, then the ChatGPT sign-in opens.'
+    : method === null
       ? 'Codex accounts use a ChatGPT login. Sign in with the browser, or use a device code on another device.'
       : method === CODEX_CHATGPT_METHOD
         ? 'Your browser opened ChatGPT. Sign in with the account you want to add, then come back here.'
@@ -55,6 +59,8 @@ export function CodexSignInStep({
             </Button>
           ))}
         </div>
+      ) : installingAdapter ? (
+        <AccountSignInWaiting label="Installing the Codex ACP adapter…" />
       ) : (
         <AccountSignInWaiting />
       )}
@@ -89,17 +95,22 @@ export function CodexSignInRun({
 }): React.JSX.Element {
   const [method, setMethod] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [installingAdapter, setInstallingAdapter] = useState(false)
 
   const start = async (methodId: string): Promise<void> => {
     setMethod(methodId)
     setError(null)
+    setInstallingAdapter(false)
     onRunningChange(true)
     try {
-      await signInCodexAccount(account.id, methodId)
+      await signInCodexAccount(account.id, methodId, {
+        onStage: (stage) => setInstallingAdapter(stage === 'installing-adapter')
+      })
       onRunningChange(false)
       onSignedIn()
     } catch (err) {
       onRunningChange(false)
+      setInstallingAdapter(false)
       if (onFailed) {
         onFailed(accountErrorText(err))
         return
@@ -114,6 +125,7 @@ export function CodexSignInRun({
       accountName={account.name}
       method={method}
       error={error}
+      installingAdapter={installingAdapter}
       onPick={(methodId) => void start(methodId)}
       onCancel={onCancel}
     />

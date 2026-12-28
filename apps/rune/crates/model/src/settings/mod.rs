@@ -162,6 +162,7 @@ pub enum Effect {
     },
     /// Push an ACP timeout (a no-op on the server).
     PushTimeout { timeout: Timeout, secs: Value },
+    PushGroupLimit { limit: Value },
     /// `GET /host/agent-idle-window`; answer with [`Event::IdleWindowRead`].
     ReadIdleWindow,
     /// `POST /host/agent-idle-window` unless [`State::idle_push_is_current`] says a newer
@@ -308,6 +309,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                     secs: state.get(timeout.key()).clone(),
                 });
             }
+            effects.push(Effect::PushGroupLimit { limit: state.get("groupMaxHops").clone() });
             state.idle.reading = Some((state.idle.epoch, state.get("agentIdleWindowSecs").clone()));
             effects.push(Effect::ReadIdleWindow);
         }
@@ -364,14 +366,14 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             for (key, value) in keep {
                 state.set(key, value);
             }
+            effects.push(state.write(true));
+            effects.push(Effect::PushGroupLimit { limit: state.get("groupMaxHops").clone() });
             for (panel, visible) in [
                 (Panel::Rail, true),
-                (Panel::SidePanel, false),
                 (Panel::SshSection, true),
             ] {
                 effects.push(Effect::ShowPanel { panel, visible });
             }
-            effects.push(state.write(true));
             for timeout in Timeout::ALL {
                 effects.push(Effect::PushTimeout {
                     timeout,

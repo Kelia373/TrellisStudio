@@ -12,6 +12,13 @@ interface AgentChatLifetimeState {
   requestFocus: (projectId: string, sessionId: string) => void
   /** Returns the session to show, then clears the one-shot focus. */
   takeFocus: (projectId: string) => string | null
+  /**
+   * Drop a one-shot focus request when it still names `sessionId`, restoring
+   * `restoreFocus` when an earlier legitimate request existed.
+   */
+  cancelFocusRequest: (projectId: string, sessionId: string, restoreFocus?: string | null) => void
+  /** Remove one session from a single project's retained chats. */
+  unretainProjectChat: (projectId: string, sessionId: string) => void
   releaseChat: (sessionId: string) => void
   /** Drops every per-project entry for a Project that no longer exists. */
   forgetProject: (projectId: string) => void
@@ -53,6 +60,29 @@ export const useAgentChatLifetimeStore = create<AgentChatLifetimeState>((set, ge
       set({ focusSessionByProject })
     }
     return requested ?? remembered ?? null
+  },
+  cancelFocusRequest: (projectId, sessionId, restoreFocus = null) => {
+    set((state) => {
+      if (state.focusSessionByProject[projectId] !== sessionId) return state
+      const focusSessionByProject = { ...state.focusSessionByProject }
+      if (restoreFocus && restoreFocus !== sessionId) {
+        focusSessionByProject[projectId] = restoreFocus
+      } else {
+        delete focusSessionByProject[projectId]
+      }
+      return { focusSessionByProject }
+    })
+  },
+  unretainProjectChat: (projectId, sessionId) => {
+    set((state) => {
+      const current = state.retainedByProject[projectId]
+      if (!current?.includes(sessionId)) return state
+      const next = current.filter((id) => id !== sessionId)
+      const retainedByProject = { ...state.retainedByProject }
+      if (next.length > 0) retainedByProject[projectId] = next
+      else delete retainedByProject[projectId]
+      return { retainedByProject }
+    })
   },
   releaseChat: (sessionId) => {
     set((state) => {

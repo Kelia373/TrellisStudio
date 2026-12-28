@@ -16,7 +16,11 @@
 import { invoke } from '@tauri-apps/api/core'
 import { isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notification'
 import { logFrontendError } from './log-api'
+import type { NotificationTarget } from './notification-target'
+import { isWindows } from './platform'
 import { isTauriContext } from './tauri-runtime'
+
+export type { NotificationTarget } from './notification-target'
 
 /** Cached permission state to avoid repeated OS prompts */
 let permissionGranted: boolean | null = null
@@ -98,6 +102,11 @@ export type DesktopNotificationOptions = {
    * `window.focus()` first. Desktop click focus is handled by `notification_show`.
    */
   onClick?: () => void
+  /**
+   * Windows desktop target resolved on `notification-clicked`. Kept optional so
+   * old callers / other platforms keep the focus-only notification behavior.
+   */
+  target?: NotificationTarget
 }
 
 /**
@@ -126,7 +135,12 @@ export async function sendDesktopNotification(
 
   if (isTauriContext()) {
     try {
-      await invoke('notification_show', { title, body })
+      const command: { title: string; body: string; target?: NotificationTarget } = {
+        title,
+        body
+      }
+      if (isWindows && options?.target) command.target = options.target
+      await invoke('notification_show', command)
     } catch (error) {
       console.error('[Notification] Failed to send notification:', error)
       void logFrontendError({

@@ -73,15 +73,37 @@ function hostSays(sessionId: string, record: Partial<ChatActivityRecord>): void 
 
 let turnSeq = 0
 
+/** This renderer's live session mirrors its own turn flag beside the host delta. */
+function setLocalTurn(sessionId: string, busy: boolean): void {
+  act(() =>
+    useAcpStore.setState((s) => {
+      const session = s.sessions[sessionId]
+      if (!session) return {}
+      return {
+        sessions: {
+          ...s.sessions,
+          [sessionId]: {
+            ...session,
+            activeTurn: busy,
+            openTurnId: busy ? (session.openTurnId ?? 't1') : null
+          }
+        }
+      }
+    })
+  )
+}
+
 /** The host opens a turn, or ends it with a turn end nobody has read yet. */
 function setTurn(sessionId: string, busy: boolean): void {
   if (busy) {
     const current = useChatActivityStore.getState().sessions[sessionId]
     hostSays(sessionId, { ...current, busy: true })
+    setLocalTurn(sessionId, true)
     return
   }
   turnSeq += 1
   hostSays(sessionId, { busy: false, unread: true, turnEnd: { seq: turnSeq, logEpoch: 'e1' } })
+  setLocalTurn(sessionId, false)
 }
 
 const WORKING = 'Working'

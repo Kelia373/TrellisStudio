@@ -1,56 +1,89 @@
+import { useEffect } from 'react'
 import { toast } from 'sonner'
-import { useReloadChat } from '@/hooks/use-reload-chat'
-import { type AcpSession, useAcpStore } from '@/stores/acp-store'
-import { registryMcpServersMatch } from '@/stores/acp-store/registry-mcp-fingerprints'
-import type { McpServerListProps } from '../McpServerList'
-import type { ConnectorsHost } from './connectors-menu-model'
+import type { AcpSession } from '@/stores/acp-store'
+import { useBotConnectorsStore } from '@/stores/bot-connectors-store'
+import type { ComposerConnectorsProps, ConnectorsHost } from './connectors-menu-model'
+
+/** Live connector props for a Bot surface (or a host-only surface when botSlug is null). */
+export function useComposerConnectors(botSlug: string | null): ComposerConnectorsProps {
+  const statuses = useBotConnectorsStore((state) => state.statuses)
+  const binding = useBotConnectorsStore((state) => (botSlug ? state.configs[botSlug] : undefined))
+  const composio = useBotConnectorsStore((state) => state.composio)
+  const composioLoading = useBotConnectorsStore((state) => state.composioLoading)
+  const statusesLoading = useBotConnectorsStore((state) => state.statusesLoading)
+  const loadStatuses = useBotConnectorsStore((state) => state.loadStatuses)
+  const loadConfig = useBotConnectorsStore((state) => state.loadConfig)
+  const loadComposioStatus = useBotConnectorsStore((state) => state.loadComposioStatus)
+
+  useEffect(() => {
+    const state = useBotConnectorsStore.getState()
+    if (state.statuses === null && !state.statusesLoading) {
+      void loadStatuses()
+    }
+  }, [loadStatuses])
+
+  useEffect(() => {
+    if (botSlug) void loadConfig(botSlug)
+  }, [botSlug, loadConfig])
+
+  const composioConnected = statuses?.some((status) => status.id === 'composio' && status.connected)
+  const composioLoaded = composio !== null
+  useEffect(() => {
+    if (!composioConnected || composioLoaded) return
+    const state = useBotConnectorsStore.getState()
+    if (state.composio === null && !state.composioLoading && !state.composioError) {
+      void loadComposioStatus()
+    }
+  }, [composioConnected, composioLoaded, loadComposioStatus])
+
+  return {
+    statuses: statuses ?? [],
+    composio,
+    botSlug,
+    binding: botSlug ? (binding ?? null) : null,
+    // Writes are offered only after this Bot's binding read succeeded; an
+    // unloaded or failed read must never save the empty fallback over it.
+    onToggle:
+      botSlug && binding
+        ? (id, enabled) => {
+            if (id !== 'github' && id !== 'google' && id !== 'composio') return
+            void useBotConnectorsStore
+              .getState()
+              .saveConfig(botSlug, (current) => ({
+                ...current,
+                [id]: { ...current[id], enabled }
+              }))
+              .then((result) => {
+                if (!result.ok) {
+                  toast.error('无法保存连接器配置', { description: result.message })
+                }
+              })
+          }
+        : undefined,
+    // Same forced probe refresh as Bot Settings → Connectors detail: bypass
+    // both the host status cache and the cached Composio app state.
+    onRefresh: () => {
+      if (botSlug && !binding) void loadConfig(botSlug, true)
+      void useBotConnectorsStore.getState().refreshConnectors()
+    },
+    refreshing: statusesLoading || composioLoading
+  }
+}
 
 /**
- * The chat composer's connectors (the project's MCP servers): one set of props
- * for the desktop `+` menu and the phone `+` sheet. A toggle edits the
- * project-wide list (optimistic, rolled back on a failed save); the running
- * chat keeps the servers it started with until it is reloaded.
+ * The chat composer's connectors: real external-platform integrations (GitHub,
+ * Google / Gmail, …), never MCP servers. In a Bot chat it reads that Bot's own
+ * persisted connector binding plus the live host probe, so switching Bots or
+ * sessions updates the highlighted logos and panel immediately. An ordinary
+ * project chat shows the host's connected connectors.
  */
 export function useChatConnectors(session: AcpSession): {
-  connectors: McpServerListProps
+  connectors: ComposerConnectorsProps
   host: ConnectorsHost
 } {
-  const chatReload = useReloadChat(session.id)
-  const mcpServers = useAcpStore((s) => s.mcpServers)
-  const setMcpServerEnabled = useAcpStore((s) => s.setMcpServerEnabled)
-  const probeStatus = useAcpStore((s) => s.mcpProbeStatus)
-  const probeError = useAcpStore((s) => s.mcpProbeError)
-  const tools = useAcpStore((s) => s.mcpTools)
-  const loadMcpTools = useAcpStore((s) => s.loadMcpTools)
-  const capabilities = useAcpStore((s) =>
-    session.agentId ? s.agents?.[session.agentId]?.capabilities : undefined
-  )
-  // A chat with no recorded fingerprint (reopened from history) may be
-  // stale, so it keeps offering the reload. Not memoized: a reload records
-  // the fingerprint outside the store, and the reload state change re-renders.
-  const stale = registryMcpServersMatch(session.id, mcpServers, capabilities) !== true
+  const connectors = useComposerConnectors(session.botSlug ?? null)
   return {
-    connectors: {
-      // Prefer the session's own count; older sessions fall back to the list.
-      count: session.mcpServerCount ?? mcpServers.length,
-      servers: mcpServers,
-      onToggle: (id: string, enabled: boolean) => {
-        void setMcpServerEnabled(id, enabled).catch(() => {
-          toast.error('Could not update the MCP server. Your previous setting was restored.')
-        })
-      },
-      probeStatus,
-      probeError,
-      tools,
-      onLoadTools: (id: string) => {
-        void loadMcpTools(id)
-      },
-      // Only a stale chat offers the reload, as on the desktop menu.
-      onReloadChat: stale ? chatReload.reload : undefined,
-      reloadDisabled: chatReload.disabled,
-      reloadDisabledReason: chatReload.reason,
-      reloading: chatReload.reloading
-    },
-    host: stale ? 'chat-stale' : 'chat-current'
+    connectors,
+    host: 'chat-current'
   }
 }

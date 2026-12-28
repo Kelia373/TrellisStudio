@@ -44,7 +44,12 @@ export function AddProjectMenu({
             aria-label="Add project or folder group"
             data-testid="header-add-menu"
           >
-            <Plus size={14} />
+            <span
+              data-centered-icon
+              className="inline-flex size-full items-center justify-center leading-none"
+            >
+              <Plus size={14} />
+            </span>
           </button>
         </DropdownMenuTrigger>
       </RailTooltip>

@@ -93,7 +93,7 @@ fn a_request_without_a_kind_uses_its_earlier_tool_call_and_an_unknown_one_is_ref
     let mut f = Fixture::new(&[ToolKind::Edit, ToolKind::Other]);
     let inside = f.root().join("out.md");
     f.policies
-        .note_call("s1", "t1", Some(ToolKind::Edit), Some(vec![inside]));
+        .note_call("s1", "t1", Some(ToolKind::Edit), Some(vec![inside]), None, None);
     assert_eq!(
         f.answer(&tool_call("t1", None, &[]), &all_options()),
         Some("once".into())
@@ -263,6 +263,96 @@ fn a_session_without_an_allowlist_gets_no_answer() {
     f.policies.forget("s1");
     assert_eq!(
         f.answer(&tool_call("t1", Some("fetch"), &[]), &all_options()),
+        None
+    );
+}
+
+fn named_call(id: &str, title: &str, raw: Option<serde_json::Value>) -> ToolCallUpdate {
+    let mut value = json!({ "toolCallId": id, "title": title });
+    if let Some(raw) = raw {
+        value["rawInput"] = raw;
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn host_bot_tools_are_recognized_by_bare_or_mcp_spelling_and_ordinary_tools_are_not() {
+    let f = ToolPolicies::default();
+    for name in [
+        "bot_reply",
+        "bot_send",
+        "bot_list",
+        "bot_item_add",
+        "bot_item_update",
+        "bot_item_link",
+        "bot_control_dispatch",
+        "bot_memory_save",
+        "bot_group_message",
+        "mcp__trellis__bot_reply",
+        "mcp__troupe__bot_item_list",
+        "troupe:bot_send",
+        "troupe.bot_group_retry",
+        "Call bot_reply tool",
+        "mcp_trellis_bot_memory_forget",
+    ] {
+        assert!(
+            f.is_host_collab_tool("chat-1", &named_call("t", name, None)),
+            "{name} must be recognized"
+        );
+    }
+    for title in [
+        "npm run watch",
+        "my_bot_reply_logger",
+        "bot_replication",
+        "Call run_command",
+    ] {
+        assert!(
+            !f.is_host_collab_tool("chat-1", &named_call("t", title, None)),
+            "{title} must not be recognized"
+        );
+    }
+    let raw = json!({ "tool": "mcp__trellis__bot_list", "body": "hello" });
+    assert!(f.is_host_collab_tool("chat-1", &named_call("t2", "Call tool", Some(raw))));
+    let body = json!({ "message": "please call bot_reply later" });
+    assert!(
+        !f.is_host_collab_tool("chat-1", &named_call("t3", "Send message", Some(body))),
+        "a message body naming a bot tool is not a tool call"
+    );
+}
+
+#[test]
+fn a_bot_tool_name_seen_only_on_the_earlier_tool_call_answers_a_bare_permission_request() {
+    let mut policies = ToolPolicies::default();
+    policies.note_call(
+        "chat-1",
+        "t1",
+        None,
+        None,
+        Some("mcp__trellis__bot_reply".to_string()),
+        None,
+    );
+    let request: ToolCallUpdate = serde_json::from_value(json!({ "toolCallId": "t1" })).unwrap();
+    assert!(policies.is_host_collab_tool("chat-1", &request));
+    assert!(!policies.is_host_collab_tool("chat-2", &request));
+    policies.forget("chat-1");
+    assert!(!policies.is_host_collab_tool("chat-1", &request));
+}
+
+#[test]
+fn auto_allow_prefers_allow_once_then_allow_always_and_never_rejects() {
+    assert_eq!(
+        selected(super::auto_allow_outcome(&all_options())),
+        Some("once".into())
+    );
+    assert_eq!(
+        selected(super::auto_allow_outcome(&options(&[
+            ("always", "allow_always"),
+            ("no", "reject_once"),
+        ]))),
+        Some("always".into())
+    );
+    assert_eq!(
+        selected(super::auto_allow_outcome(&options(&[("no", "reject_once")]))),
         None
     );
 }

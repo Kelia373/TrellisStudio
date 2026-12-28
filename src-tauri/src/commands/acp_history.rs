@@ -1,4 +1,5 @@
 use super::IpcResult;
+use crate::acp::session_persistence::BotSessionKind;
 use std::sync::Arc;
 use tauri::State;
 
@@ -8,17 +9,57 @@ use tauri::State;
 #[derive(Default)]
 pub struct HostHistoryStore(pub Option<Arc<crate::acp::SessionPersistence>>);
 
+/// Desktop IPC projection of an index row. The shared persistence-store shape
+/// stays [`crate::acp::ChatHistoryIndexEntry`]; this command-only wrapper
+/// flattens it and adds the optional bot/ref layering fields already declared
+/// by the renderer's `SessionIndexEntry`. Absent values are omitted, never
+/// serialized as `null` (notably `archivedAt`).
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopChatHistoryIndexEntry {
+    #[serde(flatten)]
+    pub base: crate::acp::ChatHistoryIndexEntry,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_home: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_session_kind: Option<BotSessionKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ref_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<u64>,
+}
+
+impl From<crate::acp::ChatHistoryIndexEntry> for DesktopChatHistoryIndexEntry {
+    fn from(base: crate::acp::ChatHistoryIndexEntry) -> Self {
+        Self {
+            base,
+            bot_slug: None,
+            bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
+        }
+    }
+}
+
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopChatHistoryList {
-    pub sessions: Vec<crate::acp::ChatHistoryIndexEntry>,
+    pub sessions: Vec<DesktopChatHistoryIndexEntry>,
     pub legacy_import_complete: bool,
 }
 
 pub(crate) fn host_entry_to_desktop(
     entry: crate::acp::SessionIndexEntry,
-) -> crate::acp::ChatHistoryIndexEntry {
-    crate::acp::ChatHistoryIndexEntry {
+) -> DesktopChatHistoryIndexEntry {
+    let bot_slug = entry.bot_slug;
+    let bot_home = entry.bot_home;
+    let bot_session_kind = entry.bot_session_kind;
+    let ref_id = entry.ref_id;
+    let archived_at = entry.archived_at;
+    let base = crate::acp::ChatHistoryIndexEntry {
         id: entry.session_id,
         agent_id: entry.runtime_agent_id.unwrap_or_default(),
         // The renderer maps `config:<id>` namespaces back to the bare config
@@ -48,6 +89,14 @@ pub(crate) fn host_entry_to_desktop(
         kind: (entry.kind == crate::acp::session_persistence::SessionKind::Quick)
             .then(|| "quick".to_string()),
         started_by: entry.started_by,
+    };
+    DesktopChatHistoryIndexEntry {
+        base,
+        bot_slug,
+        bot_home,
+        bot_session_kind,
+        ref_id,
+        archived_at,
     }
 }
 
@@ -332,6 +381,10 @@ pub async fn acp_history_list_legacy(
     store: State<'_, Arc<crate::acp::ChatHistoryStore>>,
 ) -> Result<IpcResult<DesktopChatHistoryList>, String> {
     let (sessions, legacy_import_complete) = store.list();
+    let sessions = sessions
+        .into_iter()
+        .map(DesktopChatHistoryIndexEntry::from)
+        .collect();
     Ok(IpcResult::success(DesktopChatHistoryList {
         sessions,
         legacy_import_complete,

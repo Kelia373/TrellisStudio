@@ -9,7 +9,7 @@ use super::reuse_key::parse_reuse_key;
 use super::session::RESUME_FAILED_PREFIX;
 use super::splice::SPLICE_PREFIX;
 use super::switch::{COMMANDS_BLOCK, SUBAGENTS_BLOCK};
-use super::types::{ChatMessage, Role};
+use super::types::ChatMessage;
 
 /// `isBackgroundWorkBlock`: only background subagents or commands block the
 /// switch.

@@ -54,10 +54,10 @@ interface WorkRunGroupProps {
 
 /**
  * One nested disclosure rolling up a run of thoughts and tool calls between
- * two narration messages; expanding lists them in order. Starts collapsed,
- * live or failed, so narration stays adjacent; a failed run flags itself in
- * red instead of opening. Only a Background row asking to show one of its
- * cards opens it.
+ * two narration messages; expanding lists them in order. Starts collapsed for
+ * a clean scannable list, but a failed run opens expanded so its failure is
+ * visible without digging through nested drawers. A Background row asking to
+ * show one of its cards opens it too.
  */
 function WorkRunGroupComponent({
   items,
@@ -68,7 +68,7 @@ function WorkRunGroupComponent({
   filePathContext
 }: WorkRunGroupProps): React.JSX.Element {
   const reduced = useReducedMotion() ?? false
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(failed)
   const { sessionId } = useSubagentSurface()
   const revealNonce = useToolCallReveal(sessionId, (id) =>
     items.some((item) => item.kind === 'tool' && item.tool.toolCallId === id)
@@ -76,6 +76,9 @@ function WorkRunGroupComponent({
   useEffect(() => {
     if (revealNonce !== null) setOpen(true)
   }, [revealNonce])
+  useEffect(() => {
+    if (failed) setOpen(true)
+  }, [failed])
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="min-w-0">

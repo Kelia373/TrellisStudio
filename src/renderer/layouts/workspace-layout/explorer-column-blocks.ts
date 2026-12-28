@@ -1,4 +1,5 @@
 import type { SSHWorkspaceState } from '@/layouts/workspace-layout/use-ssh-workspace'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import type { Project } from '@/types/project'
 
 /**
@@ -15,7 +16,17 @@ function showsFileColumn({
   workspaceOpen: boolean
   hasSidePanel: boolean
 }): boolean {
-  return Boolean(isExplorerVisible && activeProject?.path && !(hasSidePanel && workspaceOpen))
+  // Virtual Bot/group workspaces keep their panel even before a mounted
+  // project is explicitly selected so the empty/switcher state can render.
+  const isVirtualWorkspace = Boolean(
+    activeProject && parseWorkspaceTarget(activeProject.id).kind !== 'project'
+  )
+  return Boolean(
+    isExplorerVisible &&
+      activeProject &&
+      (activeProject.path || isVirtualWorkspace) &&
+      !(hasSidePanel && workspaceOpen)
+  )
 }
 
 /**

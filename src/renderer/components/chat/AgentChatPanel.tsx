@@ -4,7 +4,8 @@ import { toast } from 'sonner'
 import { useShallow } from 'zustand/shallow'
 import {
   emptyPendingLauncherOptions,
-  overlayPendingLauncherOptions
+  overlayPendingLauncherOptions,
+  type PendingLauncherOptions
 } from '@/components/agents/pending-launcher-options'
 import { ChatAutomationSuggestion } from '@/components/automations/ChatAutomationSuggestion'
 import { BrowserAgentIndicator } from '@/components/browser/BrowserAgentStop'
@@ -28,12 +29,13 @@ import { formatAcpAgentError } from '@/lib/agents/acp-spawn-errors'
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
 import { retryWireBlocks } from '@/lib/composer/retry-wire'
 import type { SelectionContext } from '@/lib/composer/selection-context'
+import { errorDetail } from '@/lib/error-detail'
 import { logFrontendError } from '@/lib/log-api'
 import { extractSkillNames } from '@/lib/skill-tokens'
 import { getProjectRootPath } from '@/lib/worktree-context'
 import { prepareChatKey, useAcpSession, useAcpStore, usePromptQueue } from '@/stores/acp-store'
 import type { OptionValues } from '@/stores/acp-store/composer-options'
-import { isResumeFailureError } from '@/stores/acp-store/helpers'
+import { configIdForAgentId, isResumeFailureError } from '@/stores/acp-store/helpers'
 import { isLaunchPlaceholderSessionId } from '@/stores/acp-store/live-turn'
 import { useConsentCardHost } from '@/stores/browser-consent-card-store'
 import { useIsConsentStripHosting } from '@/stores/browser-consent-strip-store'
@@ -56,8 +58,10 @@ import {
   useAntigravityLimit
 } from './antigravity-account/use-antigravity-limit'
 import { BrowserConsentCard } from './BrowserConsentCard'
+import { useChatCanvasContextMenu } from './ChatCanvasContextMenu'
 import { ChatEmptyState } from './ChatEmptyState'
 import { ChatErrorNotice } from './ChatErrorNotice'
+import { ChatFindBar } from './ChatFindBar'
 import { ChatInputBar } from './ChatInputBar'
 import { ChatPhaseStatus, useChatPhase } from './ChatPhaseStatus'
 import { ChatStartContextRow } from './ChatStartContextRow'
@@ -78,6 +82,7 @@ import { isAtLimit as isAtCodexLimit, useCodexLimit } from './codex-account/use-
 import { ComposerWorktreeLabel } from './composer/ComposerFoot'
 import type { SelectionContextInsertRequest } from './composer/insert-selection-context'
 import { ElicitationPrompt } from './ElicitationPrompt'
+import { InterruptedSessionBanner } from './InterruptedSessionBanner'
 import { McpInstallCard } from './McpInstallCard'
 import { sendFromChatStart } from './new-chat/send-from-chat-start'
 import { PendingRestartBanner } from './PendingRestartBanner'
@@ -298,6 +303,7 @@ export function AgentChatPanel({
   const hostOffline = useConnectionStatusStore((s) => s.controlChannel === 'host-offline')
   const promptCommand = useAcpStore((s) => s.promptCommandStates[sessionId])
   const recheckPromptCommand = useAcpStore((s) => s.recheckPromptCommand)
+  const degradedRecovery = useAcpStore((s) => s.degradedRecoverySessions?.[sessionId] === true)
   // Quiet resume: a socket replaced on returning to the tab usually reconnects
   // (and settles any unconfirmed prompt) in well under a second, so the
   // "Reconnecting…" overlay and the "Waiting to confirm" pill only show once the
@@ -306,7 +312,8 @@ export function AgentChatPanel({
   const showReconnecting = useDelayedFlag(chatReconnecting, RECONNECT_GRACE_MS)
   const showTransportOverlay = chatReconnecting && (hostOffline || showReconnecting)
   const showPromptReconcile = useDelayedFlag(
-    promptCommand != null && session?.activeTurn === true,
+    promptCommand != null &&
+      (session?.activeTurn === true || degradedRecovery || promptCommand.outcomeUnknown === true),
     RECONNECT_GRACE_MS
   )
 
@@ -402,7 +409,13 @@ export function AgentChatPanel({
       },
       (err) => {
         if (isAgentDeadError(err)) return
-        toast.error('Could not resume this chat. Try again.')
+        const detail = errorDetail(err)
+        void logFrontendError({
+          level: 'warn',
+          source: 'AgentChatPanel.resumeStoppedChat',
+          message: `Resuming chat ${sessionId} failed: ${detail}`
+        })
+        toast.error('Could not resume this chat. Try again.', { description: detail })
       }
     )
   }, [openHistorySession, markResumeFailed, sessionId])
@@ -462,7 +475,13 @@ export function AgentChatPanel({
     (queueId: string) => {
       void sendQueuedPromptNow(sessionId, queueId).catch((err) => {
         if (isAgentDeadError(err)) return
-        toast.error('Could not send the queued message. Try again.')
+        const detail = errorDetail(err)
+        void logFrontendError({
+          level: 'warn',
+          source: 'AgentChatPanel.sendQueuedNow',
+          message: `Sending queued prompt ${queueId} on chat ${sessionId} failed: ${detail}`
+        })
+        toast.error('Could not send the queued message. Try again.', { description: detail })
       })
     },
     [sendQueuedPromptNow, sessionId]
@@ -476,13 +495,20 @@ export function AgentChatPanel({
   // `false` tells the composer nothing was sent, so it keeps the draft.
   const handleSend = useCallback(
     (text: string): false | undefined => {
+      setDismissedError(null)
       const start = sendFromChatStart({ sessionId, blocks: [{ type: 'text', text }] })
       if (start === 'blocked') return false
       if (start === 'restarted') return
       startAutoResume()
       void sendPrompt(sessionId, text).catch((err) => {
         if (isAgentDeadError(err)) return
-        toast.error('Could not send your message. Try again.')
+        const detail = errorDetail(err)
+        void logFrontendError({
+          level: 'warn',
+          source: 'AgentChatPanel.send',
+          message: `Sending message on chat ${sessionId} failed: ${detail}`
+        })
+        toast.error('Could not send your message. Try again.', { description: detail })
       })
     },
     [sendPrompt, sessionId, startAutoResume]
@@ -490,27 +516,63 @@ export function AgentChatPanel({
 
   const handleSendBlocks = useCallback(
     (blocks: ContentBlock[], displayBlocks?: ContentBlock[]): false | undefined => {
+      setDismissedError(null)
       const start = sendFromChatStart({ sessionId, blocks, displayBlocks })
       if (start === 'blocked') return false
       if (start === 'restarted') return
       startAutoResume()
       void sendPromptBlocks(sessionId, blocks, { displayBlocks }).catch((err) => {
         if (isAgentDeadError(err)) return
-        toast.error('Could not send your message. Try again.')
+        const detail = errorDetail(err)
+        void logFrontendError({
+          level: 'warn',
+          source: 'AgentChatPanel.sendBlocks',
+          message: `Sending blocks on chat ${sessionId} failed: ${detail}`
+        })
+        toast.error('Could not send your message. Try again.', { description: detail })
       })
     },
     [sendPromptBlocks, sessionId, startAutoResume]
   )
 
   const handleCancel = useCallback(() => {
-    void cancelPrompt(sessionId).catch(() => {
-      toast.error('Could not cancel the turn. Try again.')
+    void cancelPrompt(sessionId).catch((err) => {
+      const detail = errorDetail(err)
+      void logFrontendError({
+        level: 'warn',
+        source: 'AgentChatPanel.cancel',
+        message: `Cancelling chat ${sessionId} failed: ${detail}`
+      })
+      toast.error('Could not cancel the turn. Try again.', { description: detail })
     })
   }, [cancelPrompt, sessionId])
 
   const switchOptionsCache = useAcpStore((s) =>
     switchToConfigId ? (s.agentOptionsCache[switchToConfigId] ?? null) : null
   )
+  const deferredSessionConfigId = useAcpStore((s) => {
+    if (!session?.deferredWake) return null
+    const mapped = configIdForAgentId(s, session.agentId)
+    if (mapped) return mapped
+    const indexEntry = s.sessionIndex.find((entry) => entry.id === sessionId)
+    if (indexEntry?.agentConfigId) return indexEntry.agentConfigId
+    if (s.agentConfigs.some((cfg) => cfg.id === session.agentId)) return session.agentId
+    return null
+  })
+  const deferredOptionsCache = useAcpStore((s) =>
+    deferredSessionConfigId ? (s.agentOptionsCache[deferredSessionConfigId] ?? null) : null
+  )
+  const isDeferredWakeResumable = Boolean(
+    session && session.status === 'closed' && session.deferredWake && isResumableStop
+  )
+  const [deferredPending, setDeferredPending] = useState<{
+    sessionId: SessionId
+    options: PendingLauncherOptions
+    modelValues?: OptionValues
+  } | null>(null)
+  const activeDeferredPending = deferredPending?.sessionId === sessionId ? deferredPending : null
+  const deferredAppliedRef = useRef<typeof activeDeferredPending>(null)
+
   const armedOptions = useMemo(
     () =>
       switching == null
@@ -526,15 +588,74 @@ export function AgentChatPanel({
   )
   const switchMcpServerCount = switchPreparedSession.mcpServerCount
   const composerSession = useMemo(() => {
-    if (!session || !armedOptions) return session
-    return {
-      ...session,
-      models: armedOptions.models,
-      modes: armedOptions.modes,
-      configOptions: armedOptions.configOptions,
-      mcpServerCount: switchMcpServerCount
+    if (!session) return session
+    if (armedOptions) {
+      return {
+        ...session,
+        models: armedOptions.models,
+        modes: armedOptions.modes,
+        configOptions: armedOptions.configOptions,
+        mcpServerCount: switchMcpServerCount
+      }
     }
-  }, [session, armedOptions, switchMcpServerCount])
+    if (isDeferredWakeResumable || activeDeferredPending) {
+      const baseModels = session.models ?? deferredOptionsCache?.models ?? null
+      const baseModes = session.modes ?? deferredOptionsCache?.modes ?? null
+      const baseConfigOptions =
+        session.configOptions.length > 0
+          ? session.configOptions
+          : (deferredOptionsCache?.configOptions ?? [])
+      const overlaid = overlayPendingLauncherOptions({
+        models: baseModels,
+        modes: baseModes,
+        configOptions: baseConfigOptions,
+        pending: activeDeferredPending?.options ?? emptyPendingLauncherOptions()
+      })
+      return {
+        ...session,
+        models: overlaid.models,
+        modes: overlaid.modes,
+        configOptions: overlaid.configOptions
+      }
+    }
+    return session
+  }, [
+    session,
+    armedOptions,
+    switchMcpServerCount,
+    isDeferredWakeResumable,
+    activeDeferredPending,
+    deferredOptionsCache
+  ])
+
+  useEffect(() => {
+    if (session?.status !== 'active' || !activeDeferredPending) return
+    if (deferredAppliedRef.current === activeDeferredPending) return
+    deferredAppliedRef.current = activeDeferredPending
+    const { options, modelValues } = activeDeferredPending
+    setDeferredPending((current) => (current === activeDeferredPending ? null : current))
+    void (async () => {
+      try {
+        if (options.modelId) {
+          await pickModel(sessionId, options.modelId, modelValues)
+        }
+        const modelConfigId =
+          useAcpStore
+            .getState()
+            .sessions[sessionId]?.configOptions.find((o) => o.category === MODEL_CATEGORY)?.id ??
+          null
+        for (const [configId, valueId] of Object.entries(options.configValues)) {
+          if (configId === modelConfigId && options.modelId) continue
+          await setConfigOption(sessionId, configId, valueId)
+        }
+        if (options.modeId) {
+          await setMode(sessionId, options.modeId)
+        }
+      } catch {
+        // Store and per-control toasts surface real failures; keep wake resilient.
+      }
+    })()
+  }, [session?.status, activeDeferredPending, sessionId, pickModel, setConfigOption, setMode])
 
   // A model pick, from any surface: the model, then its values (a favorite's
   // snapshot, else the ones saved for that model).
@@ -555,14 +676,51 @@ export function AgentChatPanel({
         })
         return
       }
+      if (isDeferredWakeResumable) {
+        const modelConfigOption = composerSession?.configOptions.find(
+          (o) => o.category === MODEL_CATEGORY
+        )
+        setDeferredPending((current) => {
+          const prev =
+            current?.sessionId === sessionId ? current.options : emptyPendingLauncherOptions()
+          return {
+            sessionId,
+            modelValues: values,
+            options: {
+              ...prev,
+              modelId,
+              configValues: {
+                ...prev.configValues,
+                ...(modelConfigOption ? { [modelConfigOption.id]: modelId } : {})
+              }
+            }
+          }
+        })
+        startAutoResume()
+        return
+      }
       try {
         await pickModel(sessionId, modelId, values)
       } catch (err) {
-        toast.error('Could not switch model. Try again.')
+        const detail = errorDetail(err)
+        void logFrontendError({
+          level: 'warn',
+          source: 'AgentChatPanel.switchModel',
+          message: `Switching model on chat ${sessionId} failed: ${detail}`
+        })
+        toast.error('Could not switch model. Try again.', { description: detail })
         throw err
       }
     },
-    [armedOptions, pickModel, sessionId, switchToConfigId]
+    [
+      armedOptions,
+      composerSession,
+      isDeferredWakeResumable,
+      pickModel,
+      sessionId,
+      startAutoResume,
+      switchToConfigId
+    ]
   )
 
   const handleSetConfig = useCallback(
@@ -580,19 +738,44 @@ export function AgentChatPanel({
         })
         return
       }
+      if (isDeferredWakeResumable) {
+        const serialized = typeof valueId === 'boolean' ? String(valueId) : valueId
+        setDeferredPending((current) => {
+          const prev =
+            current?.sessionId === sessionId ? current.options : emptyPendingLauncherOptions()
+          return {
+            sessionId,
+            modelValues: current?.sessionId === sessionId ? current.modelValues : undefined,
+            options: {
+              ...prev,
+              configValues: { ...prev.configValues, [configId]: serialized }
+            }
+          }
+        })
+        startAutoResume()
+        return
+      }
       try {
         await setConfigOption(sessionId, configId, valueId)
       } catch (err) {
-        toast.error('Could not update that setting. Try again.')
+        const detail = errorDetail(err)
+        void logFrontendError({
+          level: 'warn',
+          source: 'AgentChatPanel.setConfig',
+          message: `Updating setting ${configId} on chat ${sessionId} failed: ${detail}`
+        })
+        toast.error('Could not update that setting. Try again.', { description: detail })
         throw err
       }
     },
     [
       composerSession,
       handleSetModel,
+      isDeferredWakeResumable,
       setConfigOption,
       setSwitchPendingOption,
       sessionId,
+      startAutoResume,
       switchToConfigId
     ]
   )
@@ -603,14 +786,43 @@ export function AgentChatPanel({
         await setSwitchPendingOption(sessionId, { modeId })
         return
       }
+      if (isDeferredWakeResumable) {
+        setDeferredPending((current) => {
+          const prev =
+            current?.sessionId === sessionId ? current.options : emptyPendingLauncherOptions()
+          return {
+            sessionId,
+            modelValues: current?.sessionId === sessionId ? current.modelValues : undefined,
+            options: {
+              ...prev,
+              modeId
+            }
+          }
+        })
+        startAutoResume()
+        return
+      }
       try {
         await setMode(sessionId, modeId)
       } catch (err) {
-        toast.error('Could not switch mode. Try again.')
+        const detail = errorDetail(err)
+        void logFrontendError({
+          level: 'warn',
+          source: 'AgentChatPanel.setMode',
+          message: `Switching mode on chat ${sessionId} failed: ${detail}`
+        })
+        toast.error('Could not switch mode. Try again.', { description: detail })
         throw err
       }
     },
-    [setMode, setSwitchPendingOption, sessionId, switchToConfigId]
+    [
+      isDeferredWakeResumable,
+      setMode,
+      setSwitchPendingOption,
+      sessionId,
+      startAutoResume,
+      switchToConfigId
+    ]
   )
 
   // Most recent user turn — drives the regenerate/retry affordances. We keep
@@ -663,7 +875,13 @@ export function AgentChatPanel({
     if (session?.status === 'error' || session?.status === 'closed' || agentRetired) {
       void retryCrashedSession(sessionId).catch((err) => {
         if (isAgentDeadError(err)) return
-        toast.error('Could not retry. Try again.')
+        const detail = errorDetail(err)
+        void logFrontendError({
+          level: 'warn',
+          source: 'AgentChatPanel.retry',
+          message: `Retrying chat ${sessionId} failed: ${detail}`
+        })
+        toast.error('Could not retry. Try again.', { description: detail })
       })
       return
     }
@@ -688,7 +906,13 @@ export function AgentChatPanel({
       .then((wireBlocks) => sendPromptBlocks(sessionId, wireBlocks, { displayBlocks: userBlocks }))
       .catch((err) => {
         if (isAgentDeadError(err)) return
-        toast.error('Could not send your message. Try again.')
+        const detail = errorDetail(err)
+        void logFrontendError({
+          level: 'warn',
+          source: 'AgentChatPanel.retryLastTurn',
+          message: `Retrying the last turn on chat ${sessionId} failed: ${detail}`
+        })
+        toast.error('Could not send your message. Try again.', { description: detail })
       })
       .finally(() => {
         retryInFlightRef.current = false
@@ -765,6 +989,51 @@ export function AgentChatPanel({
   // the inner message-scroller viewport and scroll the latest message into
   // view (T2.2).
   const rootRef = useRef<HTMLDivElement>(null)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findFocusNonce, setFindFocusNonce] = useState(0)
+  const openFindBar = useCallback(() => {
+    setFindOpen(true)
+    setFindFocusNonce((nonce) => nonce + 1)
+  }, [])
+  const closeFindBar = useCallback(() => {
+    setFindOpen(false)
+  }, [])
+  const handleCloseCurrentTab = useCallback(() => {
+    useWorkspaceStore.getState().removeTab(agentChatTabId(sessionId))
+  }, [sessionId])
+  const { onContextMenu: handleCanvasContextMenu, menu: canvasContextMenu } =
+    useChatCanvasContextMenu({
+      rootRef,
+      sessionId,
+      onOpenFind: openFindBar,
+      onCloseTab: handleCloseCurrentTab
+    })
+
+  useEffect(() => {
+    void sessionId
+    setFindOpen(false)
+  }, [sessionId])
+
+  useEffect(() => {
+    if (!isVisible || typeof window === 'undefined') return
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (event.key.toLowerCase() !== 'f') return
+      const target = event.target
+      if (target instanceof Element) {
+        if (target.closest('.xterm, [role="dialog"]')) return
+        const root = rootRef.current
+        const insideThisPanel = Boolean(root?.contains(target))
+        const insideMainArea = Boolean(target.closest('main'))
+        if (!insideThisPanel && !insideMainArea && target !== document.body) return
+      }
+      event.preventDefault()
+      openFindBar()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isVisible, openFindBar])
+
   const chatColumnWidth = useChatColumnWidth()
   // Only a width change writes the var: during a drag the handles own it, so a
   // streaming re-render must not snap the preview back to the saved value.
@@ -895,8 +1164,14 @@ export function AgentChatPanel({
           sessionId,
           discoveredReopenContext.cwd,
           discoveredReopenContext.projectId
-        ).catch(() => {
-          toast.error('Could not open that chat. Try again.')
+        ).catch((err) => {
+          const detail = errorDetail(err)
+          void logFrontendError({
+            level: 'warn',
+            source: 'AgentChatPanel.retryDiscoveredReopen',
+            message: `Reopening discovered chat ${sessionId} failed: ${detail}`
+          })
+          toast.error('Could not open that chat. Try again.', { description: detail })
         })
       }
     : undefined
@@ -956,6 +1231,7 @@ export function AgentChatPanel({
       ref={rootRef}
       onFocus={onFocus}
       onBlur={onBlur}
+      onContextMenu={handleCanvasContextMenu}
       data-status-rail={statusRailShown && !isMobileShell ? 'shown' : undefined}
       className="@container relative isolate flex h-full flex-col bg-terminal-bg"
       // Story 5.3 (T2.1): apply OSK spacer as bottom padding so the sticky
@@ -973,6 +1249,14 @@ export function AgentChatPanel({
       }
     >
       <ChatStartGlow show={isEmptyChat} reduced={reducedMotion} />
+      <ChatFindBar
+        open={findOpen}
+        focusNonce={findFocusNonce}
+        containerRef={rootRef}
+        sessionId={sessionId}
+        onClose={closeFindBar}
+      />
+      {canvasContextMenu}
       <PendingRestartBanner sessionId={sessionId} />
       {isClosed && isOpeningHistory && !isLaunchingSession && (
         <div
@@ -982,22 +1266,6 @@ export function AgentChatPanel({
         >
           <Spinner size={12} decorative />
           Resuming chat…
-        </div>
-      )}
-      {isClosed && session.deferredWake && !isOpeningHistory && !isLaunchingSession && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`flex items-center justify-between gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs text-muted-foreground ${STATUS_RAIL_GUTTER_X}`}
-        >
-          <span>History loaded from disk. Send a message or wake the agent to continue.</span>
-          <button
-            type="button"
-            onClick={resumeStoppedChat}
-            className="shrink-0 rounded-md border border-border px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-foreground/[0.04]"
-          >
-            Wake agent
-          </button>
         </div>
       )}
       {isClosed &&
@@ -1075,20 +1343,23 @@ export function AgentChatPanel({
         </div>
       )}
       <ReloadChatConfirmDialog sessionId={sessionId} />
-      {showPromptReconcile && promptCommand && session.activeTurn && (
-        // AD-6: the host has not yet confirmed the last prompt (the connection
-        // dropped before the reply). Not an error — the same turn id is resent, and
-        // the user can re-check it (same id; a new send only after a rejection).
-        // In flow above the composer so it never covers the transcript.
-        <div className={`${CHAT_GUTTER_X} pb-1 pt-2`}>
-          <div className="chat-column">
-            <PromptReconcileNotice
-              state={promptCommand}
-              onRecheck={() => recheckPromptCommand(sessionId)}
-            />
+      <InterruptedSessionBanner sessionId={sessionId} />
+      {showPromptReconcile &&
+        promptCommand &&
+        (session.activeTurn || degradedRecovery || promptCommand.outcomeUnknown === true) && (
+          // AD-6: the host has not yet confirmed the last prompt (the connection
+          // dropped before the reply). Not an error — the same turn id is resent, and
+          // the user can re-check it (same id; a new send only after a rejection).
+          // In flow above the composer so it never covers the transcript.
+          <div className={`${CHAT_GUTTER_X} pb-1 pt-2`}>
+            <div className="chat-column">
+              <PromptReconcileNotice
+                state={promptCommand}
+                onRecheck={() => recheckPromptCommand(sessionId)}
+              />
+            </div>
           </div>
-        </div>
-      )}
+        )}
       {/* Browser-automation consent (CAP-5): the in-chat card is the fallback
           surface for any non-browser focus — mounted once so it shows both
           next to the composer and while a structured question is pending.
@@ -1190,7 +1461,7 @@ export function AgentChatPanel({
                   ? 'Resume the chat to send a message'
                   : undefined
             }
-            controlsDisabled={isClosed}
+            controlsDisabled={isClosed && !isDeferredWakeResumable}
             onDraftStart={isResumableStop ? startAutoResume : undefined}
             imageCapable={imageCapable}
             embedCapable={embedCapable}

@@ -96,6 +96,8 @@ interface MessageActionsProps {
   /** Plain text to place on the clipboard for the copy action. */
   text: string
   align: 'start' | 'end'
+  /** Message creation time (epoch ms); omitted or invalid renders nothing. */
+  timestamp?: number
   /** Keep actions visible without hover (e.g. last message in thread). */
   pinned?: boolean
   /**
@@ -135,6 +137,7 @@ const TOUCH_SLOT_CLASS =
 export function MessageActions({
   text,
   align,
+  timestamp,
   pinned = false,
   reveal = 'hover',
   onEdit,
@@ -145,6 +148,15 @@ export function MessageActions({
 }: MessageActionsProps): React.JSX.Element {
   const { copied, copy } = useMessageCopy(text)
   const slot = touchSlots ? TOUCH_SLOT_CLASS : undefined
+  const timestampLabel = timestamp === undefined ? null : formatMessageTimestamp(timestamp)
+  const timestampBadge = timestampLabel ? (
+    <span
+      data-testid="message-timestamp"
+      className="shrink-0 whitespace-nowrap text-2xs tabular-nums text-muted-foreground"
+    >
+      {timestampLabel}
+    </span>
+  ) : null
 
   return (
     <div
@@ -185,6 +197,7 @@ export function MessageActions({
             {copied ? <Check className="text-success" /> : <Copy />}
           </IconSwap>
         </IconActionButton>
+        {align === 'start' && timestampBadge}
         {onEdit && (
           <IconActionButton
             size="sm"
@@ -216,8 +229,27 @@ export function MessageActions({
           </IconActionButton>
         )}
       </div>
+      {align === 'end' && timestampBadge}
     </div>
   )
+}
+
+/**
+ * Render a message creation timestamp. Same-day messages show `HH:mm`;
+ * earlier/later days show `MM-DD HH:mm`. Missing, zero, or invalid times
+ * return null so the action bar renders no empty placeholder.
+ */
+export function formatMessageTimestamp(timestamp: number, now: Date = new Date()): string | null {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return null
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return null
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  return sameDay ? time : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`
 }
 
 interface MessageActionsContextMenuProps {

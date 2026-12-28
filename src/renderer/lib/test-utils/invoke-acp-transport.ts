@@ -243,6 +243,8 @@ export function createInvokeAcpTransport(): AcpTransport {
     setSessionNewTimeout: (secs) => invoke<void>('acp_set_session_new_timeout', { secs }),
     setSessionReopenTimeout: (secs) => invoke<void>('acp_set_session_reopen_timeout', { secs }),
     setAgentIdleWindow: (secs) => invoke<void>('acp_set_agent_idle_window', { secs }),
+    setFocusedSession: (sessionId) => invoke<void>('acp_set_focused_session', { sessionId }),
+    setGroupMaxHops: (limit) => invoke<void>('bots_set_group_hop_limit', { limit }),
     getAgentIdleWindow: () =>
       invoke<{ secs: number; source: 'default' | 'setting' | 'env' | 'operator' }>(
         'acp_get_agent_idle_window'
@@ -328,7 +330,11 @@ export function createInvokeAcpTransport(): AcpTransport {
       invokeCommand<SpawnAgentResult>('codex_accounts_start_login', { accountId, config }, options),
     listCommandCodeAccounts: () =>
       invoke<CommandCodeAccountsSnapshot>('list_commandcode_accounts', {}),
-    startCommandCodeLogin: (accountId) => invoke<void>('start_commandcode_login', { accountId }),
+    startCommandCodeLogin: (accountId, apiKey) =>
+      invoke<void>(
+        'start_commandcode_login',
+        apiKey === undefined ? { accountId } : { accountId, apiKey }
+      ),
     addCommandCodeAccount: (name) =>
       invoke<CommandCodeAccountView>('add_commandcode_account', { name }),
     renameCommandCodeAccount: (accountId, name) =>
@@ -398,8 +404,9 @@ export function createInvokeAcpTransport(): AcpTransport {
     // CAP-11: identity-rich summaries (parity with the WS `list_agents`
     // reply); `listAgents` above keeps returning bare ids.
     listAgentDetails: () => invoke<WsAgentSummary[]>('acp_list_agent_details'),
-    newSession: (agentId, cwd, mcpServers, options) =>
-      invokeCommand<NewSessionOutcome>(
+    newSession: (agentId, cwd, mcpServers, options) => {
+      const bot = options as (typeof options & { botSlug?: string; botHome?: boolean }) | undefined
+      return invokeCommand<NewSessionOutcome>(
         'acp_new_session',
         {
           agentId,
@@ -410,12 +417,16 @@ export function createInvokeAcpTransport(): AcpTransport {
           ...(options?.projectId ? { projectId: options.projectId } : {}),
           ...(options?.worktreePath ? { worktreePath: options.worktreePath } : {}),
           ...(options?.worktreeBranch ? { worktreeBranch: options.worktreeBranch } : {}),
+          ...(options?.kind ? { kind: options.kind } : {}),
+          ...(bot?.botSlug ? { botSlug: bot.botSlug } : {}),
+          ...(bot?.botHome ? { botHome: true } : {}),
           ...(options?.additionalDirectories?.length
             ? { additionalDirectories: options.additionalDirectories }
             : {})
         },
         options
-      ),
+      )
+    },
     loadSession: (agentId, sessionId, cwd, additionalDirectories, options) =>
       invokeCommand<SessionReopenOutcome>(
         'acp_load_session',
@@ -506,6 +517,9 @@ export function createInvokeAcpTransport(): AcpTransport {
       }),
     setMode: async (agentId, sessionId, modeId) => {
       await invoke('acp_set_mode', { agentId, sessionId, modeId })
+    },
+    setSessionFullAccess: async (sessionId, enabled) => {
+      await invoke('acp_set_session_full_access', { sessionId, enabled })
     },
     setModel: async (agentId, sessionId, modelId) => {
       await invoke('acp_set_model', { agentId, sessionId, modelId })

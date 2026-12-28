@@ -92,6 +92,10 @@ pub const ENV_BOT_MEMORY: &str = "TERMUL_PLAN_BOT_MEMORY";
 /// `1` when the session is bound to any bot: the child then lists the seven
 /// `bot_item_*` tools. The parent answers them against the bot item store.
 pub const ENV_BOT_ITEMS: &str = "TERMUL_PLAN_BOT_ITEMS";
+/// `1` when the session's bot has Composio enabled with at least one
+/// whitelisted app: the child then lists `bot_composio_search` /
+/// `bot_composio_execute`. The parent re-checks the whitelist on every call.
+pub const ENV_BOT_COMPOSIO: &str = "TERMUL_PLAN_BOT_COMPOSIO";
 
 /// Opens the session `instructions`: names the host tools an agent should
 /// reach for. Claude Code defers MCP tools behind tool search and shows only
@@ -148,8 +152,9 @@ again in this chat. Skip the question when the user is already asking for an aut
 /// Local desktop Computer Use (`comu_*` tools). Kept concise so every
 /// Trellis-owned section fits inside [`CLAUDE_INSTRUCTIONS_BUDGET`].
 pub const COMU_INSTRUCTIONS: &str = "Computer Use (Trellis Comu): to inspect or drive native \
-desktop apps on this machine, call `comu_guide` first, then use the `comu_*` tools \
-(`comu_list_windows`, `comu_get_window_state`, `comu_click`, `comu_type_text`, `comu_run_steps`). \
+desktop apps on this machine, when `comu_fast_*` tools are advertised call them directly \
+(self-contained; no guide turn needed); otherwise call `comu_guide` first, then use the `comu_*` \
+tools (for example `comu_list_windows`, `comu_get_window_state`, `comu_click`, `comu_type_text`, `comu_run_steps`). \
 Prefer background window targets over foreground desktop actions; never target Trellis itself.";
 
 /// The full `instructions` of the child's `initialize` result: the host
@@ -255,6 +260,9 @@ pub enum FrameKind {
     BotItem,
     /// A peer collaboration call (`bot_list`, `bot_send`, `bot_reply`).
     BotMail,
+    /// A host-proxied Composio call (`bot_composio_search`,
+    /// `bot_composio_execute`), answered by the parent with the vaulted key.
+    BotComposio,
 }
 
 /// One option the agent offers in an `ask_user` question.
@@ -486,6 +494,11 @@ pub struct FrameRequest {
     /// Raw JSON object arguments of a `BotMemory` frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_input: Option<serde_json::Value>,
+    /// Optional caller-supplied stable request number for `bot_send` (also
+    /// present in `bot_input`; carried explicitly so the child/parent wire
+    /// contract exposes it). Old frames omit it and stay compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 /// Parent reply frame (one per connection). `result` carries the browser

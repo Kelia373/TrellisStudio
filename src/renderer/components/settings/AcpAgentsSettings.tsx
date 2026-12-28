@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { CustomAcpAgentDialog, exportAgentConfig } from '@/components/agents/CustomAcpAgentDialog'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { Clipboard, Edit, Plus, RefreshCw } from '@/components/icons'
+import { ChevronDown, Clipboard, Edit, ExternalLink, Plus, RefreshCw } from '@/components/icons'
 import { SettingsFilter } from '@/components/settings/SettingsFilter'
 import {
   SETTINGS_CARD_CLASS,
@@ -14,10 +14,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { useAcpRegistryCatalog } from '@/hooks/use-acp-registry-catalog'
-import { useResolvedSupportedAcpAgents } from '@/hooks/use-resolved-supported-acp-agents'
+import { useSupportedAcpAgentCatalog } from '@/hooks/use-resolved-supported-acp-agents'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import { agentPolicy } from '@/lib/agents/acp-registry'
 import { useAgentIconCatalog } from '@/lib/agents/agent-icon-catalog'
+import { installSupportedAgent, isInstallable, RUNTIME_HELP_URLS } from '@/lib/agents/agent-setup'
 import {
   type AgentUpdate,
   deriveAgentUpdates,
@@ -25,25 +26,28 @@ import {
 } from '@/lib/agents/agent-update-utils'
 import { normalizeAgentIconValue, sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
 import {
-  type EntrySourceGroup,
-  entrySourceGroup,
-  entrySourceLabel,
   filterSupportedAcpAgents,
   isCustomAgentEntry,
   type SupportedAcpAgentEntry,
   visibleAgentEntries
 } from '@/lib/agents/supported-acp-agents'
-import { dialogApi } from '@/lib/api'
+import { dialogApi, openerApi } from '@/lib/api'
+import { copyTextWithToast } from '@/lib/copy-text'
+import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import { useAcpStore, useConfigWarmState } from '@/stores/acp-store'
+import { useAppLanguage } from '@/stores/app-settings-store'
+import type { AppLanguage } from '@/types/settings'
 
-function agentUpdatesLabel(count: number): string {
+function agentUpdatesLabel(count: number, language: AppLanguage): string {
+  if (language === 'zh-CN') return `${count} 项智能体更新`
   return `${count} agent update${count === 1 ? '' : 's'}`
 }
 
-function formatCheckedAt(iso: string): string {
-  return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(
+function formatCheckedAt(iso: string, language: AppLanguage): string {
+  const locale = language === 'zh-CN' ? 'zh-CN' : 'en-US'
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
     new Date(iso)
   )
 }
@@ -82,7 +86,43 @@ function manualInstallCopy(entry: SupportedAcpAgentEntry): string {
   return 'Open Agent Chat and save the path to your installed binary.'
 }
 
-function AgentPathEditor({ entry }: { entry: SupportedAcpAgentEntry }): React.JSX.Element | null {
+/** The command a manual-install agent expects on this machine, if the catalog carries one. */
+function manualInstallCommand(entry: SupportedAcpAgentEntry): string | null {
+  const manual = entry.manualInstall
+  if (!manual) return null
+  const command = [manual.cmd, ...manual.args].filter((part) => part.length > 0).join(' ')
+  return command.length > 0 ? command : null
+}
+
+/** What the in-place Install button will do for a host-installable agent. */
+function installRequiredCopy(entry: SupportedAcpAgentEntry): string {
+  if (entry.install?.kind === 'managed-npm') {
+    return `Trellis will install the pinned ${entry.install.package} package in its host cache.`
+  }
+  if (entry.install?.kind === 'archive')
+    return `Trellis downloads and installs ${entry.agent.name}.`
+  if (entry.runtimeLauncher === 'npx') {
+    return 'Not installed locally. Runs via npx once configured.'
+  }
+  if (entry.runtimeLauncher === 'uvx') {
+    return 'Not installed locally. Runs via uvx once configured.'
+  }
+  return 'Open Agent Chat and choose Install before first use.'
+}
+
+/** The runtime a needs-runtime entry is missing, for its help link. */
+function missingRuntime(entry: SupportedAcpAgentEntry): 'npx' | 'uvx' {
+  return entry.runtimeLauncher === 'uvx' ? 'uvx' : 'npx'
+}
+
+function AgentPathEditor({
+  entry,
+  onDone
+}: {
+  entry: SupportedAcpAgentEntry
+  onDone?: () => void
+}): React.JSX.Element | null {
+  const t = useT()
   const saveAgentConfig = useAcpStore((s) => s.saveAgentConfig)
   const deleteAgentConfig = useAcpStore((s) => s.deleteAgentConfig)
   const [path, setPath] = useState(entry.config?.command ?? '')
@@ -99,7 +139,7 @@ function AgentPathEditor({ entry }: { entry: SupportedAcpAgentEntry }): React.JS
     if (!base) return
     const command = path.trim()
     if (!command) {
-      toast.error('Enter the path to the ACP binary.')
+      toast.error(t('Enter the path to the ACP binary.'))
       return
     }
     setSaving(true)
@@ -114,7 +154,8 @@ function AgentPathEditor({ entry }: { entry: SupportedAcpAgentEntry }): React.JS
         command,
         args: wasLauncherBacked ? [] : base.args
       })
-      toast.success(`${entry.agent.name} path updated`)
+      toast.success(t(`${entry.agent.name} path updated`))
+      onDone?.()
     } catch (err) {
       toast.error(String(err))
     } finally {
@@ -132,7 +173,8 @@ function AgentPathEditor({ entry }: { entry: SupportedAcpAgentEntry }): React.JS
       // `entry.config` is guaranteed non-null here (AgentPathEditor returns
       // null when it is absent).
       await deleteAgentConfig(entry.config!.id)
-      toast.success(`${entry.agent.name} custom path cleared`)
+      toast.success(t(`${entry.agent.name} custom path cleared`))
+      onDone?.()
     } catch (err) {
       toast.error(String(err))
     } finally {
@@ -141,49 +183,67 @@ function AgentPathEditor({ entry }: { entry: SupportedAcpAgentEntry }): React.JS
   }
 
   return (
-    <div className="mt-2 space-y-2">
+    <div
+      data-testid={`agent-path-editor-${entry.id}`}
+      className="mt-2 rounded-md border-[0.5px] border-border bg-muted/35 p-2.5"
+    >
       <div className="flex items-center gap-2">
         <Input
           value={path}
           onChange={(event) => setPath(event.target.value)}
-          placeholder="Path to ACP binary"
-          aria-label={`${entry.agent.name} executable path`}
-          className="h-7 font-mono text-xs"
+          placeholder={t('Path to ACP binary')}
+          aria-label={`${entry.agent.name} ${t('executable path')}`}
+          className="h-7 flex-1 bg-card font-mono text-xs"
           disabled={saving}
         />
         <Button
           type="button"
-          size="sm"
+          size="xs"
           variant="outline"
           disabled={saving}
           onClick={() =>
-            void dialogApi.selectFile({ title: 'Select ACP agent executable' }).then((result) => {
-              if (result.success && result.data) setPath(result.data)
-            })
+            void dialogApi
+              .selectFile({ title: t('Select ACP agent executable') })
+              .then((result) => {
+                if (result.success && result.data) setPath(result.data)
+              })
           }
         >
-          Browse
+          {t('Browse')}
         </Button>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <Button
           type="button"
-          size="sm"
+          size="xs"
+          variant="secondary"
           disabled={saving || path.trim().length === 0}
           onClick={() => void savePath()}
         >
-          Save path
+          {t('Save path')}
         </Button>
         {/* Custom agents are removed from the row's Remove action (with confirm). */}
         {!isCustomAgentEntry(entry) && (
           <Button
             type="button"
-            size="sm"
+            size="xs"
             variant="ghost"
             disabled={saving}
             onClick={() => void clearPath()}
           >
-            Clear saved path
+            {t('Clear saved path')}
+          </Button>
+        )}
+        {onDone && (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="ml-auto text-muted-foreground"
+            disabled={saving}
+            onClick={onDone}
+          >
+            {t('Cancel')}
           </Button>
         )}
       </div>
@@ -200,40 +260,94 @@ interface AgentRowProps {
   onUpdate: (entry: SupportedAcpAgentEntry, update: AgentUpdate) => void
   /** Opens the edit dialog for a custom agent. */
   onEdit: (config: StoredAgentConfig) => void
+  /** Re-resolves the host catalog after an in-place install succeeds. */
+  onCatalogRefresh: () => void
 }
 
-function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): React.JSX.Element {
+function AgentRow({
+  entry,
+  update,
+  latest,
+  onUpdate,
+  onEdit,
+  onCatalogRefresh
+}: AgentRowProps): React.JSX.Element {
+  const t = useT()
   const warmState = useConfigWarmState(entry.configId)
   const deleteAgentConfig = useAcpStore((s) => s.deleteAgentConfig)
   const [removeOpen, setRemoveOpen] = useState(false)
   const [removing, setRemoving] = useState(false)
+  const [installing, setInstalling] = useState(false)
+  const [showInstallGuide, setShowInstallGuide] = useState(false)
+  const [showPathEditor, setShowPathEditor] = useState(false)
   const catalog = useAgentIconCatalog()
   const iconEntry = useMemo(() => catalog.byKey(`acp:${entry.agent.id}`), [catalog, entry.agent.id])
   // Prefer a persisted custom icon (bundled or uploaded) over the catalog.
   const customIcon = entry.config?.icon
 
-  const status: { label: string; tone: StatusTone; pending?: boolean } = warmState.sessionReady
-    ? { label: 'Session ready', tone: 'success' }
-    : warmState.warming || warmState.warmingSession
-      ? { label: 'Warming…', tone: 'muted', pending: true }
-      : warmState.connected
-        ? { label: 'Warm', tone: 'success' }
-        : entry.status === 'ready'
-          ? { label: 'Available', tone: 'success' }
-          : entry.status === 'install-required'
-            ? { label: 'Needs install', tone: 'warning' }
-            : entry.status === 'needs-runtime'
-              ? {
-                  label: entry.runtimeLauncher === 'uvx' ? 'Needs uv' : 'Needs Node.js',
-                  tone: 'warning'
-                }
-              : entry.status === 'manual-install'
-                ? { label: 'Manual install', tone: 'warning' }
-                : { label: 'Unavailable', tone: 'muted' }
+  const installed = entry.installed
+  const status: { label: string; tone: StatusTone; pending?: boolean } = installed
+    ? warmState.sessionReady
+      ? { label: 'Session ready', tone: 'success' }
+      : warmState.warming || warmState.warmingSession
+        ? { label: 'Warming…', tone: 'muted', pending: true }
+        : warmState.connected
+          ? { label: 'Warm', tone: 'success' }
+          : entry.status === 'ready'
+            ? { label: 'Available', tone: 'success' }
+            : { label: 'Unavailable', tone: 'muted' }
+    : entry.status === 'install-required'
+      ? { label: 'Not installed', tone: 'muted' }
+      : entry.status === 'needs-runtime'
+        ? {
+            label: entry.runtimeLauncher === 'uvx' ? 'Needs uv' : 'Needs Node.js',
+            tone: 'warning'
+          }
+        : entry.status === 'manual-install'
+          ? { label: 'Manual install', tone: 'muted' }
+          : { label: 'Unavailable', tone: 'muted' }
+
+  const installable = !installed && entry.status === 'install-required' && isInstallable(entry)
+  const hasPathEditor =
+    installed &&
+    entry.status === 'ready' &&
+    Boolean(entry.config) &&
+    entry.config?.command !== 'npx' &&
+    entry.config?.command !== 'uvx'
+  const manualCommand = manualInstallCommand(entry)
+  const runtime = missingRuntime(entry)
+  const runtimeName = runtime === 'uvx' ? 'uv' : 'Node.js'
+
+  const handleInstall = async (): Promise<void> => {
+    if (installing || !isInstallable(entry)) return
+    setInstalling(true)
+    try {
+      // Reuse the host-owned verified install; it saves the launch config to the
+      // ACP store before resolving, so the row re-resolves to ready immediately.
+      await installSupportedAgent(entry)
+      void logFrontendError({
+        level: 'info',
+        source: 'AcpAgentsSettings:install',
+        message: `Installed ${entry.agent.id}`
+      })
+      toast.success(t(`${entry.agent.name} installed`))
+      onCatalogRefresh()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      void logFrontendError({
+        level: 'warn',
+        source: 'AcpAgentsSettings:install',
+        message: `Install of ${entry.agent.id} failed: ${message}`
+      })
+      toast.error(t(`Failed to install ${entry.agent.name}`), { description: message })
+    } finally {
+      setInstalling(false)
+    }
+  }
 
   const handleCopyJson = async (): Promise<void> => {
     if (!entry.config) {
-      toast.error('No saved config to copy.')
+      toast.error(t('No saved config to copy.'))
       return
     }
     try {
@@ -242,7 +356,7 @@ function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): R
       // clipboard failures (log + toast), not an uncaught rejection.
       const json = exportAgentConfig(entry.config)
       await navigator.clipboard.writeText(json)
-      toast.success(`Copied ${entry.agent.name} config JSON`)
+      toast.success(t(`Copied ${entry.agent.name} config JSON`))
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       void logFrontendError({
@@ -250,7 +364,7 @@ function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): R
         source: 'AcpAgentsSettings:copyJson',
         message: `Failed to copy custom agent config "${entry.agent.name}": ${message}`
       })
-      toast.error('Failed to copy JSON to clipboard.')
+      toast.error(t('Failed to copy JSON to clipboard.'))
     }
   }
 
@@ -260,7 +374,7 @@ function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): R
     try {
       // Delete by the persisted record's `id`, same as the path editor's clear.
       await deleteAgentConfig(entry.config.id)
-      toast.success(`${entry.agent.name} removed`)
+      toast.success(t(`${entry.agent.name} removed`))
       setRemoveOpen(false)
     } catch (err) {
       toast.error(String(err))
@@ -270,7 +384,12 @@ function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): R
   }
 
   const iconTile = (
-    <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
+    <span
+      className={cn(
+        'flex size-7 shrink-0 items-center justify-center rounded-md bg-muted transition-opacity duration-150 ease-out',
+        !installed && 'opacity-75 group-hover/agent:opacity-100'
+      )}
+    >
       {customIcon && normalizeAgentIconValue(customIcon) ? (
         <AgentIconTile icon={customIcon} />
       ) : iconEntry ? (
@@ -285,13 +404,16 @@ function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): R
   const editableConfig = isCustomAgentEntry(entry) ? entry.config : undefined
 
   return (
-    <div className="flex items-start gap-3 px-4 py-3">
+    <div
+      data-testid={`agent-row-${entry.id}`}
+      className="group/agent flex items-start gap-3 px-4 py-3 transition-colors duration-150 ease-out hover:bg-foreground/[0.02]"
+    >
       {editableConfig ? (
         <button
           type="button"
           onClick={() => onEdit(editableConfig)}
-          title="Edit agent"
-          aria-label={`Edit ${entry.agent.name}`}
+          title={t('Edit agent')}
+          aria-label={t(`Edit ${entry.agent.name}`)}
           className="shrink-0 rounded-md transition-shadow hover:ring-1 hover:ring-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
           {iconTile}
@@ -302,19 +424,20 @@ function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): R
 
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="truncate text-sm font-medium text-foreground">{entry.agent.name}</span>
           <span
-            className="shrink-0 rounded bg-muted px-1.5 py-px text-3xs text-muted-foreground"
-            data-testid={`agent-source-${entry.id}`}
+            className={cn(
+              'truncate text-sm font-medium',
+              installed ? 'text-foreground' : 'text-secondary-foreground'
+            )}
           >
-            {entrySourceLabel(entry.source)}
+            {entry.agent.name}
           </span>
           {entry.agent.version && (
             <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
               v{entry.agent.version}
             </span>
           )}
-          {update && (
+          {installed && update && (
             <span
               className="shrink-0 rounded bg-muted px-1.5 py-px font-mono text-3xs text-connection"
               data-testid={`agent-update-${entry.id}`}
@@ -322,21 +445,83 @@ function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): R
               {update.fromVersion} → {update.toVersion}
             </span>
           )}
-          {latest && !update && (
+          {installed && latest && !update && (
             // Positive drift-free signal (user trust): a check has run, this
             // agent has a spawn version, and it matches the target registry.
             <span
               className="shrink-0 rounded bg-muted px-1.5 py-px text-3xs text-success"
               data-testid={`agent-latest-${entry.id}`}
             >
-              Latest
+              {t('Latest')}
             </span>
           )}
-          <span className="ml-auto flex items-center gap-2">
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
             <StatusWord tone={status.tone} pending={status.pending}>
-              {status.label}
+              {t(status.label)}
             </StatusWord>
-            {update && entry.config && (
+            {installable && (
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                disabled={installing}
+                onClick={() => void handleInstall()}
+              >
+                {installing && <Spinner size={12} decorative />}
+                {installing ? t('Installing…') : t('Install')}
+              </Button>
+            )}
+            {entry.status === 'manual-install' && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-expanded={showInstallGuide}
+                onClick={() => setShowInstallGuide((open) => !open)}
+              >
+                {t('How to install')}
+                <ChevronDown
+                  size={12}
+                  aria-hidden="true"
+                  className={cn(
+                    'transition-transform duration-150 ease-out motion-reduce:transition-none',
+                    showInstallGuide && 'rotate-180'
+                  )}
+                />
+              </Button>
+            )}
+            {entry.status === 'needs-runtime' && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => void openerApi.openUrlWithSystemBrowser(RUNTIME_HELP_URLS[runtime])}
+              >
+                {t(`Install ${runtimeName}`)}
+                <ExternalLink size={12} aria-hidden="true" />
+              </Button>
+            )}
+            {hasPathEditor && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-expanded={showPathEditor}
+                data-testid={`agent-path-toggle-${entry.id}`}
+                onClick={() => setShowPathEditor((open) => !open)}
+              >
+                {t('Path')}
+                <ChevronDown
+                  size={12}
+                  aria-hidden="true"
+                  className={cn(
+                    'transition-transform duration-150 ease-out motion-reduce:transition-none',
+                    showPathEditor && 'rotate-180'
+                  )}
+                />
+              </Button>
+            )}
+            {installed && update && entry.config && (
               // Agent language only: one action. The click absorbs the registry
               // opt-in on the user's behalf (explicit consent preserved) and
               // rewrites the pin.
@@ -345,9 +530,9 @@ function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): R
                 size="xs"
                 variant="outline"
                 onClick={() => onUpdate(entry, update)}
-                aria-label={`Update to ${update.toVersion} (${entry.agent.name})`}
+                aria-label={`${t(`Update to ${update.toVersion}`)} (${entry.agent.name})`}
               >
-                Update to {update.toVersion}
+                {t(`Update to ${update.toVersion}`)}
               </Button>
             )}
           </span>
@@ -357,57 +542,93 @@ function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): R
             {entry.agent.description}
           </p>
         )}
-        {entry.status !== 'ready' && (
-          <p className="mt-1 text-xs text-warning">
-            {entry.status === 'install-required'
-              ? entry.install?.kind === 'managed-npm'
-                ? `Open Agent Chat to install the pinned ${entry.install.package} package.`
-                : 'Open Agent Chat and choose Install before first use.'
-              : entry.status === 'manual-install'
-                ? manualInstallCopy(entry)
-                : entry.unavailableReason}
+        {(!installed || entry.status !== 'ready') && (
+          <p
+            className={cn(
+              'mt-1 text-xs',
+              entry.status === 'needs-runtime' ? 'text-warning' : 'text-muted-foreground'
+            )}
+          >
+            {t(
+              entry.status === 'install-required'
+                ? installRequiredCopy(entry)
+                : entry.status === 'manual-install'
+                  ? manualInstallCopy(entry)
+                  : (entry.unavailableReason ?? '')
+            )}
           </p>
         )}
-        {entry.status === 'ready' &&
-          entry.config &&
-          entry.config.command !== 'npx' &&
-          entry.config.command !== 'uvx' && <AgentPathEditor entry={entry} />}
-        {entry.status === 'manual-install' && entry.manualInstall && (
-          <p className="mt-1 font-mono text-2xs text-muted-foreground">
-            Expected: {entry.manualInstall.cmd}
-            {entry.manualInstall.args.length > 0 ? ` ${entry.manualInstall.args.join(' ')}` : ''}
-          </p>
+        {entry.status === 'manual-install' && showInstallGuide && (
+          <div className="mt-1.5 rounded-md border-[0.5px] border-border bg-muted/40 px-2.5 py-2">
+            {manualCommand ? (
+              <>
+                <p className="text-xs text-muted-foreground">
+                  {t('Run this command in a terminal, then come back to this page.')}
+                </p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  <code className="min-w-0 select-text break-all font-mono text-2xs text-foreground">
+                    {manualCommand}
+                  </code>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() =>
+                      void copyTextWithToast(manualCommand, {
+                        title: t('Command copied'),
+                        failureTitle: t("Couldn't copy command"),
+                        logSource: 'AcpAgentsSettings:copyInstallCommand'
+                      })
+                    }
+                  >
+                    <Clipboard size={12} />
+                    {t('Copy command')}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {t('Install it from the vendor, then come back to this page.')}
+              </p>
+            )}
+          </div>
+        )}
+        {hasPathEditor && showPathEditor && (
+          <AgentPathEditor entry={entry} onDone={() => setShowPathEditor(false)} />
         )}
         {isCustomAgentEntry(entry) && entry.config && (
           <div className="mt-1.5 flex items-center gap-1">
             <Button
               type="button"
-              size="sm"
+              size="xs"
               variant="ghost"
               onClick={() => onEdit(entry.config as StoredAgentConfig)}
             >
-              <Edit size={13} className="mr-1.5" />
-              Edit
+              <Edit size={12} />
+              {t('Edit')}
             </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => void handleCopyJson()}>
-              <Clipboard size={13} className="mr-1.5" />
-              Copy JSON
+            <Button type="button" size="xs" variant="ghost" onClick={() => void handleCopyJson()}>
+              <Clipboard size={12} />
+              {t('Copy JSON')}
             </Button>
             <Button
               type="button"
-              size="sm"
+              size="xs"
               variant="ghost"
+              className="text-muted-foreground hover:text-destructive"
               disabled={removing}
               onClick={() => setRemoveOpen(true)}
             >
-              Remove
+              {t('Remove')}
             </Button>
             <ConfirmDialog
               isOpen={removeOpen}
-              title="Remove custom agent"
-              message={`Remove "${entry.agent.name}" from Agent chats? Its saved configuration will be deleted. This action cannot be undone.`}
-              confirmLabel="Remove"
-              cancelLabel="Cancel"
+              title={t('Remove custom agent')}
+              message={t(
+                `Remove "${entry.agent.name}" from Agent chats? Its saved configuration will be deleted. This action cannot be undone.`
+              )}
+              confirmLabel={t('Remove')}
+              cancelLabel={t('Cancel')}
               variant="danger"
               isLoading={removing}
               onConfirm={() => void handleRemove()}
@@ -425,6 +646,8 @@ function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): R
  * requiring a Preferences toggle; this view only shows availability/debug state.
  */
 export function AcpAgentsSettings(): React.JSX.Element {
+  const t = useT()
+  const language = useAppLanguage()
   const [filter, setFilter] = useState('')
   const [customDialogOpen, setCustomDialogOpen] = useState(false)
   const [editingAgent, setEditingAgent] = useState<StoredAgentConfig | null>(null)
@@ -441,7 +664,8 @@ export function AcpAgentsSettings(): React.JSX.Element {
   } = useAcpRegistryCatalog()
   const agentConfigs = useAcpStore((s) => s.agentConfigs)
   const applyAgentUpdate = useAcpStore((s) => s.applyAgentUpdate)
-  const supportedAgents = useResolvedSupportedAcpAgents(agentConfigs)
+  const { entries: supportedAgents, recheck: recheckCatalog } =
+    useSupportedAcpAgentCatalog(agentConfigs)
 
   // Per-agent Update Check: drift between each agent's spawn version and the
   // target registry — the applied registry when opted in, otherwise the
@@ -488,64 +712,87 @@ export function AcpAgentsSettings(): React.JSX.Element {
     () => filterSupportedAcpAgents(visibleAgentEntries(supportedAgents), filter),
     [filter, supportedAgents]
   )
-  const grouped = useMemo(() => {
-    const groups: { group: EntrySourceGroup; label: string; entries: SupportedAcpAgentEntry[] }[] =
-      [
-        { group: 'builtin', label: 'Built-in', entries: [] },
-        { group: 'registry', label: 'Registry', entries: [] },
-        { group: 'custom', label: 'Custom', entries: [] }
-      ]
+  const { installedEntries, uninstalledEntries } = useMemo(() => {
+    const installed: SupportedAcpAgentEntry[] = []
+    const uninstalled: SupportedAcpAgentEntry[] = []
     for (const entry of visible) {
-      const group = entrySourceGroup(entry.source)
-      const bucket = groups.find((item) => item.group === group)
-      if (bucket) bucket.entries.push(entry)
+      if (entry.installed) installed.push(entry)
+      else uninstalled.push(entry)
     }
-    return groups.filter((item) => item.entries.length > 0)
+    return { installedEntries: installed, uninstalledEntries: uninstalled }
   }, [visible])
+  const hasFilter = filter.trim().length > 0
 
   const handleCheckUpdates = (): void => {
     void (async () => {
       try {
         const summary = await checkForUpdates('manual')
         if (!summary) {
-          toast.error('Could not check for agent updates.')
+          toast.error(t('Could not check for agent updates.'))
           return
         }
         if (summary.registryUnreachable) {
-          const cachedAt = summary.fetchedAt ? ` from ${formatCheckedAt(summary.fetchedAt)}` : ''
+          const formattedTime = summary.fetchedAt
+            ? formatCheckedAt(summary.fetchedAt, language)
+            : null
+          if (language === 'zh-CN') {
+            const cachedAt = formattedTime ? `（${formattedTime}）` : ''
+            const found =
+              summary.updatedCount === 0
+                ? '无可用更新'
+                : agentUpdatesLabel(summary.updatedCount, language)
+            toast.warning(t("Couldn't reach the agent registry."), {
+              description: `缓存结果${cachedAt}显示：${found}。`
+            })
+            return
+          }
+          const cachedAt = formattedTime ? ` from ${formattedTime}` : ''
           const found =
-            summary.updatedCount === 0 ? 'no updates' : agentUpdatesLabel(summary.updatedCount)
+            summary.updatedCount === 0
+              ? 'no updates'
+              : agentUpdatesLabel(summary.updatedCount, language)
           toast.warning("Couldn't reach the agent registry.", {
             description: `Cached results${cachedAt} show ${found}.`
           })
           return
         }
         if (summary.updatedCount === 0) {
-          toast.success('All agents are up to date.')
+          toast.success(t('All agents are up to date.'))
           return
         }
-        toast.success(`${agentUpdatesLabel(summary.updatedCount)} available.`)
+        toast.success(
+          language === 'zh-CN'
+            ? `有 ${agentUpdatesLabel(summary.updatedCount, language)}可用。`
+            : `${agentUpdatesLabel(summary.updatedCount, language)} available.`
+        )
       } catch (err) {
         toast.error(String(err))
       }
     })()
   }
 
+  const updateMeta = useMemo(() => {
+    if (!lastCheckedAt) return undefined
+    const checked = formatCheckedAt(lastCheckedAt, language)
+    const count = remoteAvailable ? (advisorySummary?.updatedCount ?? 0) : 0
+    if (language === 'zh-CN') {
+      const lead = count > 0 ? `${count} 项智能体更新可用` : '所有智能体已是最新'
+      return `${lead} · 检查于 ${checked}`
+    }
+    const lead =
+      count > 0
+        ? `${count} agent update${count === 1 ? '' : 's'} available`
+        : 'All agents up to date'
+    return `${lead} · Checked ${checked}`
+  }, [advisorySummary?.updatedCount, language, lastCheckedAt, remoteAvailable])
+
   return (
     <SettingsGroup
       id="settings-available-agents"
       className="scroll-mt-4"
-      title="Available agents"
-      description="Installed coding agents and registry updates."
-      meta={
-        lastCheckedAt
-          ? `${
-              remoteAvailable && (advisorySummary?.updatedCount ?? 0) > 0
-                ? `${advisorySummary?.updatedCount} agent update${(advisorySummary?.updatedCount ?? 0) === 1 ? '' : 's'} available`
-                : 'All agents up to date'
-            } · Checked ${formatCheckedAt(lastCheckedAt)}`
-          : undefined
-      }
+      title={t('Available agents')}
+      description={t('Installed coding agents and registry updates.')}
+      meta={updateMeta}
       actions={
         <>
           <Button
@@ -556,7 +803,7 @@ export function AcpAgentsSettings(): React.JSX.Element {
             onClick={handleCheckUpdates}
           >
             {checking ? <Spinner size={12} decorative /> : <RefreshCw size={12} />}
-            Check for updates
+            {t('Check for updates')}
           </Button>
           <Button
             type="button"
@@ -568,34 +815,83 @@ export function AcpAgentsSettings(): React.JSX.Element {
             }}
           >
             <Plus size={12} />
-            Add custom agent
+            {t('Add custom agent')}
           </Button>
         </>
       }
     >
-      <SettingsFilter label="Filter agents" value={filter} onValueChange={setFilter} />
+      <SettingsFilter label={t('Filter agents')} value={filter} onValueChange={setFilter} />
 
-      {visible.length === 0 ? (
+      {visible.length === 0 && hasFilter ? (
         <div
           className={cn(
             'flex flex-col items-center gap-3 px-4 py-8 text-center',
             SETTINGS_CARD_CLASS
           )}
         >
-          <p className="text-xs text-muted-foreground">No agents match "{filter.trim()}".</p>
+          <p className="text-xs text-muted-foreground">
+            {language === 'zh-CN'
+              ? `没有匹配“${filter.trim()}”的智能体。`
+              : `No agents match "${filter.trim()}".`}
+          </p>
           <Button type="button" size="xs" variant="secondary" onClick={() => setFilter('')}>
-            Clear filter
+            {t('Clear filter')}
           </Button>
         </div>
       ) : (
-        <div className="flex flex-col gap-3">
-          {grouped.map(({ group, label, entries }) => (
-            <div key={group} className="flex flex-col gap-1.5">
-              <span className="px-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                {label}
-              </span>
+        <div className="flex flex-col gap-5">
+          {(installedEntries.length > 0 || !hasFilter) && (
+            <div data-testid="agents-group-installed" className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-xs font-medium leading-4 text-secondary-foreground">
+                  {t('Installed')}
+                </span>
+                <span className="text-xs tabular-nums leading-4 text-muted-foreground">
+                  {installedEntries.length}
+                </span>
+              </div>
+              {installedEntries.length > 0 ? (
+                <SettingsCard>
+                  {installedEntries.map((entry) => (
+                    <AgentRow
+                      key={entry.id}
+                      entry={entry}
+                      update={updateByConfigId.get(entry.configId)}
+                      latest={latestConfigIds.has(entry.configId)}
+                      onUpdate={handleAgentUpdate}
+                      onEdit={(config) => {
+                        setEditingAgent(config)
+                        setCustomDialogOpen(true)
+                      }}
+                      onCatalogRefresh={recheckCatalog}
+                    />
+                  ))}
+                </SettingsCard>
+              ) : (
+                <div
+                  className={cn(
+                    'px-4 py-5 text-center text-xs leading-relaxed text-muted-foreground',
+                    SETTINGS_CARD_CLASS
+                  )}
+                >
+                  {t('No agents installed yet. Install one below or add a custom agent.')}
+                </div>
+              )}
+            </div>
+          )}
+
+          {uninstalledEntries.length > 0 && (
+            <div data-testid="agents-group-not-installed" className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-xs font-medium leading-4 text-muted-foreground">
+                  {t('Not installed')}
+                </span>
+                <span className="text-xs tabular-nums leading-4 text-muted-foreground">
+                  {uninstalledEntries.length}
+                </span>
+              </div>
               <SettingsCard>
-                {entries.map((entry) => (
+                {uninstalledEntries.map((entry) => (
                   <AgentRow
                     key={entry.id}
                     entry={entry}
@@ -606,11 +902,12 @@ export function AcpAgentsSettings(): React.JSX.Element {
                       setEditingAgent(config)
                       setCustomDialogOpen(true)
                     }}
+                    onCatalogRefresh={recheckCatalog}
                   />
                 ))}
               </SettingsCard>
             </div>
-          ))}
+          )}
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -77,6 +77,10 @@ describe('agent prose path links with #L line fragments', () => {
     })
     expect(button).toHaveTextContent(label)
     fireEvent.click(button)
+
+    const openAction = await screen.findByRole('button', { name: 'Open file' })
+    expect(screen.getByTestId('chat-link-popover-target')).toHaveTextContent(target)
+    fireEvent.click(openAction)
 
     await waitFor(() => expect(mocks.addEditorTab).toHaveBeenCalledWith(target))
     expect(mocks.getFileInfo).toHaveBeenCalledWith(target)

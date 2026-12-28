@@ -8899,7 +8899,7 @@ dependencies = [
 
 [[package]]
 name = "termul-manager"
-version = "0.6.1"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "agent-client-protocol",
@@ -8923,6 +8923,7 @@ dependencies = [
  "gtk",
  "hkdf 0.12.4",
  "hmac 0.13.0",
+ "image",
  "javascriptcore-rs",
  "keyring 3.6.3",
  "lazy_static",
@@ -8993,6 +8994,7 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "winapi",
+ "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-sys 0.59.0",
  "winreg 0.55.0",

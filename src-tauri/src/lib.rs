@@ -7,6 +7,8 @@ mod agentation;
 // Chat-authored automations: model, validation, schedules and store.
 // Tauri-free so the desktop and `termul-server` share it.
 pub mod automation;
+// Universal API provider quota adapters (plan windows / account balance).
+pub mod api_providers;
 // TROUPE_* environment variables with the TERMUL_* names as a fallback.
 pub mod brand_env;
 // Engine-agnostic bot assets: the files a persona runs on, under app data.
@@ -25,6 +27,9 @@ mod commands;
 // shared with web routes; DesktopComuHost is registered only in desktop setup.
 pub mod comu;
 mod comu_screen_overlay;
+// Unified Trellis credential namespace for every host secret (Windows
+// Credential Manager, ACP credentials, vault probe, SSH).
+pub mod host_credentials;
 // One host per durable path (AD-14): sidecar `File::try_lock` locks taken before
 // any store opens. Tauri-free so the desktop and `termul-server` share it.
 pub mod data_lock;
@@ -85,6 +90,9 @@ mod skills;
 mod ssh;
 mod trackers;
 mod updater_api;
+// Usage monitoring: Trellis persisted sessions + local CLI logs, merged and
+// cached for the settings dashboard.
+pub mod usage_analytics;
 pub mod web;
 mod window_chrome;
 // Main-window show safety net + Wayland detection (gh-719).
@@ -114,6 +122,7 @@ use tauri_plugin_store::StoreExt;
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 
 const MENU_ID_CHECK_FOR_UPDATES: &str = "check-for-updates";
+const MENU_ID_FILE_QUIT: &str = "file-exit";
 const MENU_ID_RELOAD: &str = "view-reload";
 const MENU_ID_TOGGLE_DEVTOOLS: &str = "view-toggle-devtools";
 const MENU_ID_ZOOM_RESET: &str = "view-zoom-reset";
@@ -201,9 +210,9 @@ fn resolve_executable_from_path(command: &str) -> Option<String> {
 
 // Re-exports for commands
 pub use acp::{
-    AcpCatalogService, AcpInstallService, AcpManager, AntigravityAgentService, ChatHistoryStore,
-    ClaudeAgentService, ClaudeAuthMode, ClaudeAuthStatus, CodexAgentService, SessionPersistence,
-    configured_install_root,
+    configured_install_root, AcpCatalogService, AcpInstallService, AcpManager,
+    AntigravityAgentService, ChatHistoryStore, ClaudeAgentService, ClaudeAuthMode,
+    ClaudeAuthStatus, CodexAgentService, SessionPersistence,
 };
 // Host-injected `plan` MCP tool: the `--internal-mcp-plan-server`
 // subcommand branch in `main.rs` + `server_main.rs` reaches `host_mcp::CHILD_ARG`
@@ -224,6 +233,7 @@ pub use acp::claude_admin;
 pub use acp::claude_limit;
 pub use acp::codex_admin;
 pub use acp::codex_limit;
+pub use acp::commandcode_accounts::install_state_dir as install_commandcode_accounts_state_dir;
 pub use acp::thread_control;
 pub use acp::worker_chats;
 // Codex Account store (PR1). The desktop and `troupe-server` reach it through
@@ -745,6 +755,7 @@ fn toggle_devtools<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> Result<(), 
 fn open_external_url(url: &str) -> Result<(), String> {
     let mut command = Command::new("cmd");
     crate::process_util::hide_console(&mut command);
+    crate::process_util::apply_profile_env_to_command(&mut command);
     command
         .args(["/C", "start", "", url])
         .spawn()
@@ -754,7 +765,9 @@ fn open_external_url(url: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn open_external_url(url: &str) -> Result<(), String> {
-    Command::new("open")
+    let mut command = Command::new("open");
+    crate::process_util::apply_profile_env_to_command(&mut command);
+    command
         .arg(url)
         .spawn()
         .map(|_| ())
@@ -767,6 +780,7 @@ fn open_external_url(url: &str) -> Result<(), String> {
     // `xdg-open` (and the browser it launches) resolve host libraries.
     let mut command = Command::new("xdg-open");
     crate::process_util::clean_appimage_env(&mut command);
+    crate::process_util::apply_profile_env_to_command(&mut command);
     command
         .arg(url)
         .spawn()
@@ -778,7 +792,16 @@ fn open_external_url(url: &str) -> Result<(), String> {
 fn build_app_menu<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> tauri::Result<tauri::menu::Menu<R>> {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    let file_menu = {
+        // A predefined `.quit()` item is handled by muda with PostQuitMessage(0)
+        // on Windows, which bypasses the renderer flush and ExitRequested cleanup.
+        // Route an explicit item through handle_menu_event to the shared
+        // tray:quit-requested flow instead.
+        let exit_item = MenuItemBuilder::with_id(MENU_ID_FILE_QUIT, "&Exit").build(app)?;
+        SubmenuBuilder::new(app, "File").item(&exit_item).build()?
+    };
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let file_menu = SubmenuBuilder::new(app, "File").quit().build()?;
 
     let edit_menu = SubmenuBuilder::new(app, "Edit")
@@ -903,8 +926,26 @@ fn build_app_menu<R: tauri::Runtime>(
         .build()
 }
 
+/// The explicit Windows File -> Exit item. The native predefined quit item
+/// exits via muda's PostQuitMessage on Windows and skips the renderer flush and
+/// ExitRequested cleanup; this id is routed through the shared tray quit flow.
+fn is_file_quit_menu_id(id: &str) -> bool {
+    id == MENU_ID_FILE_QUIT
+}
+
+/// Ask the renderer to run the shared quit flow (unsaved-file prompt and
+/// persistence flush) instead of exiting the process directly. Used by both
+/// the tray Quit item and the Windows File menu Exit item.
+fn request_app_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Err(error) = app.emit_to("main", TRAY_QUIT_REQUESTED_EVENT, ()) {
+        log::error!("Failed to emit quit request event: {}", error);
+    }
+}
+
 fn handle_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::menu::MenuEvent) {
-    if event.id() == MENU_ID_CHECK_FOR_UPDATES {
+    if is_file_quit_menu_id(event.id().as_ref()) {
+        request_app_quit(app);
+    } else if event.id() == MENU_ID_CHECK_FOR_UPDATES {
         if let Err(error) = app.emit(MENU_EVENT_CHECK_FOR_UPDATES_TRIGGERED, ()) {
             log::error!("Failed to emit updater menu event: {}", error);
         }
@@ -1400,6 +1441,12 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| format!("failed to resolve app data directory: {error}"))?;
+            // Point every host credential at this app instance's Trellis
+            // namespace before any vault or credential is touched. The
+            // official identifier is stable across versions; an isolated
+            // hand-test build has its own identifier and namespace.
+            crate::host_credentials::install_namespace(&handle.config().identifier)
+                .map_err(|error| format!("invalid credential namespace: {error}"))?;
             // The shared secret vault (automation, MCP, provider keys) reads
             // and writes inside the same locked data dir. Installing it before
             // any store opens means the first MCP probe already resolves
@@ -1414,6 +1461,11 @@ pub fn run() {
                     return Ok(());
                 }
             }
+            // Command Code Accounts live under the same locked app-data dir
+            // (`<app_data_dir>/commandcode-accounts/`), never the user's global
+            // `~/.commandcode` login. A missing dir or a broken lock fails the
+            // Account operation closed instead of reading the global CLI login.
+            crate::acp::commandcode_accounts::install_state_dir(app_data_dir.clone());
             // The ONE desktop web store (AD-14/AD-18), opened inside the
             // locked `app_data_dir`. Shared-live receives this instance on
             // every start and never opens its own, so stop/start cycles reuse
@@ -1743,13 +1795,14 @@ pub fn run() {
             // an installed-agents manifest, and exposes `install_agent(agentId)`
             // across all three transports. `None` degrades to
             // `ACP_INSTALL_UNAVAILABLE`.
-            let acp_install_root = crate::acp::install::configured_install_root(
-                handle
-                    .path()
-                    .app_data_dir()
-                    .map_err(|error| format!("failed to resolve app data directory: {error}"))?
-                    .join("acp-registry-binaries"),
-            );
+            // Account stores and the Claude auth-mode file belong to the locked
+            // app data directory. The ACP install root may be redirected by
+            // TROUPE_ACP_INSTALL_ROOT (a dev override), but that must not move
+            // host account state outside app data (e.g. into a real user
+            // AppData path a low-integrity portable build cannot write).
+            let default_acp_install_root = app_data_dir.join("acp-registry-binaries");
+            let acp_install_root =
+                crate::acp::install::configured_install_root(default_acp_install_root);
             let acp_install_service =
                 match acp_catalog_service.as_ref().zip(Some(acp_install_root.clone())) {
                     Some((catalog, root)) => {
@@ -1786,16 +1839,17 @@ pub fn run() {
                 acp_install_service.clone(),
             ));
             let claude_agent_service = Arc::new(crate::acp::ClaudeAgentService::system(
+                app_data_dir.clone(),
                 acp_install_root.clone(),
             ));
             app.manage(claude_agent_service.clone());
             let codex_agent_service = Arc::new(crate::acp::codex_agent::CodexAgentService::system(
-                acp_install_root.clone(),
+                app_data_dir.clone(),
             ));
             app.manage(codex_agent_service.clone());
             let antigravity_agent_service = Arc::new(
                 crate::acp::antigravity_agent::AntigravityAgentService::system(
-                    acp_install_root.clone(),
+                    app_data_dir.clone(),
                 ),
             );
             app.manage(antigravity_agent_service.clone());
@@ -1839,7 +1893,8 @@ pub fn run() {
                             Arc::clone(&claude_agent_service),
                             Arc::clone(&codex_agent_service),
                         )
-                        .with_antigravity_agent(Arc::clone(&antigravity_agent_service)),
+                        .with_antigravity_agent(Arc::clone(&antigravity_agent_service))
+                        .with_optional_acp_install(acp_install_service.clone()),
                     );
                     (relay, manager)
                 }
@@ -1857,7 +1912,8 @@ pub fn run() {
                             Arc::clone(&claude_agent_service),
                             Arc::clone(&codex_agent_service),
                         )
-                        .with_antigravity_agent(Arc::clone(&antigravity_agent_service)),
+                        .with_antigravity_agent(Arc::clone(&antigravity_agent_service))
+                        .with_optional_acp_install(acp_install_service.clone()),
                     );
                     (relay, manager)
                 }
@@ -1995,14 +2051,50 @@ pub fn run() {
                 Arc::clone(&acp_manager),
                 app_data_dir.clone(),
             ));
-            if let Ok(dispatch) = crate::bots::dispatch::BotDispatch::new(
+            let recovery_driver = Arc::clone(&bot_driver);
+            match crate::bots::dispatch::BotDispatch::new(
                 &app_data_dir,
                 crate::bots::dispatch::DispatchConfig::default(),
                 bot_driver,
                 Some(Arc::clone(&ws_relay)),
             ) {
-                crate::bots::dispatch::install(dispatch);
+                Ok(dispatch) => {
+                    let dispatch = crate::bots::dispatch::install(dispatch);
+                    tauri::async_runtime::spawn(async move {
+                        dispatch.resume_pending().await;
+                    });
+                }
+                Err(error) => {
+                    log::error!(
+                        "[bot-dispatch] unavailable at startup: code={}",
+                        error.code()
+                    );
+                }
             }
+            {
+                let snooze_app_data = app_data_dir.clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::bots::items::run_snooze_waker(
+                        &snooze_app_data,
+                        std::time::Duration::from_secs(5),
+                    )
+                    .await;
+                });
+            }
+
+            // Crash/power-loss recovery: install the in-flight turn store and
+            // scan for orphaned turns left by the previous process. Bot tasks
+            // auto-resume at most once; foreground chats only surface a banner.
+            let recovery_store = acp::session_recovery::install(&app_data_dir);
+            let recovery_app_data = app_data_dir.clone();
+            tauri::async_runtime::spawn(async move {
+                acp::session_recovery::run_startup_recovery(
+                    recovery_store,
+                    recovery_app_data,
+                    recovery_driver,
+                )
+                .await;
+            });
 
             // Host-owned browser policy (allow-list, pre-approvals, global
             // profile switch). The relay sink carries `browser_policy_changed`
@@ -2104,6 +2196,10 @@ pub fn run() {
             profile_control.attach(browser_host.profile_control());
             browser_automation::set_browser_host(browser_host);
 
+            let comu_full_access: comu::host::SessionFullAccessChecker = {
+                let acp_manager = Arc::clone(&acp_manager);
+                Arc::new(move |session_id: &str| acp_manager.session_has_full_access(session_id))
+            };
             let _ = troupe_comu_engine::ComuEngine::attach_macos_overlay_on_main_thread();
             match comu::host::DesktopComuHost::new(
                 troupe_comu_engine::ComuEngineOptions {
@@ -2114,6 +2210,7 @@ pub fn run() {
                 comu_tickets,
                 comu_policy_service,
                 comu_project_of,
+                comu_full_access,
             ) {
                 Ok(comu_host) => {
                     comu_host.install_screen_indicator(comu_screen_overlay::ScreenOverlay::new(
@@ -2155,14 +2252,18 @@ pub fn run() {
 
             // Verify the OS keychain backend actually persists secrets. If this
             // fails, stored SSH passwords/passphrases silently vanish (mock
-            // store), so surface it loudly in logs.
-            match ssh::credential_store::self_test() {
-                Ok(()) => log::info!("[SSH] Credential keychain self-test passed"),
-                Err(e) => log::error!(
-                    "[SSH] Credential keychain self-test FAILED: {} -- stored SSH credentials will not persist",
-                    e
-                ),
-            }
+            // store), so surface it loudly in logs. This probes the OS
+            // Credential Manager and can be slow on Windows, so keep it off the
+            // `.setup()` main thread: the window must not wait for the probe.
+            tauri::async_runtime::spawn_blocking(move || {
+                match ssh::credential_store::self_test() {
+                    Ok(()) => log::info!("[SSH] Credential keychain self-test passed"),
+                    Err(e) => log::error!(
+                        "[SSH] Credential keychain self-test FAILED: {} -- stored SSH credentials will not persist",
+                        e
+                    ),
+                }
+            });
 
             // Create Migration Manager
             let migration_manager = Arc::new(MigrationManager::new(handle.clone()));
@@ -2230,11 +2331,7 @@ pub fn run() {
                                 // Let the renderer run the existing dirty-file
                                 // prompt and persistence flush before it destroys
                                 // the window. Direct app.exit(0) would bypass it.
-                                let _ = app_handle.emit_to(
-                                    "main",
-                                    TRAY_QUIT_REQUESTED_EVENT,
-                                    (),
-                                );
+                                request_app_quit(&app_handle);
                             }
                             _ => {}
                         }
@@ -2313,6 +2410,10 @@ pub fn run() {
             commands::agent_registry_fetch,
             // Filesystem scope restore (re-grant persisted project roots)
             commands::fs_scope_grant,
+            // Desktop editor checked read/write (contentHash + expected
+            // precondition, shared path lock/atomic write with the web route)
+            commands::fs_read_file,
+            commands::fs_write_file,
             // Browser tab commands
             commands::browser_tab_create,
             commands::browser_policy_get_project,
@@ -2330,6 +2431,10 @@ pub fn run() {
             commands::comu_permissions_status,
             commands::comu_request_permission,
             commands::comu_stop,
+            // Usage analytics (settings -> Usage monitoring), main webview only
+            commands::usage_analytics_get,
+            commands::usage_analytics_set_preference,
+            commands::usage_analytics_set_preferences,
             // Automations (main webview only)
             commands::automation_list,
             commands::automation_list_bot,
@@ -2509,6 +2614,9 @@ pub fn run() {
             acp::commands::antigravity_accounts_set_auto_switch,
             acp::commands::acp_factory_key_status,
             acp::commands::acp_factory_key_save,
+            acp::commands::acp_list_interrupted_sessions,
+            acp::commands::acp_dismiss_interrupted_session,
+            acp::commands::acp_consume_interrupted_session,
             acp::commands::codex_cli_auth_status,
             acp::commands::acp_probe_runtime,
             acp::commands::acp_set_turn_timeout,
@@ -2517,6 +2625,8 @@ pub fn run() {
             acp::commands::acp_set_session_reopen_timeout,
             acp::commands::acp_set_agent_idle_window,
             acp::commands::acp_get_agent_idle_window,
+            acp::commands::acp_set_focused_session,
+            acp::commands::acp_set_session_full_access,
             acp::commands::acp_probe_mcp_server,
             // Shared secret vault (MCP env/header values today, provider keys
             // next). The matching server routes are `/secrets/*`.
@@ -2529,7 +2639,11 @@ pub fn run() {
             commands::api_providers::api_providers_save,
             commands::api_providers::api_providers_delete,
             commands::api_providers::api_providers_verify,
+            commands::api_providers::api_providers_check_health,
             commands::api_providers::api_providers_discover_models,
+            commands::api_providers::api_providers_fetch_quota,
+            // Native OS file-manager reveal (bypasses plugin-opener's path scope).
+            commands::misc::reveal_in_file_manager,
             // Bots: the assets a persona runs on. The matching routes are
             // `/bots`.
             commands::bots::bots_list,
@@ -2541,6 +2655,21 @@ pub fn run() {
             commands::bots::bots_preview,
             commands::bots::bots_open_folder,
             commands::bots::bots_memory_topics,
+            commands::bots::bots_memory_entries,
+            commands::bots::bots_memory_entry_add,
+            commands::bots::bots_memory_entry_update,
+            commands::bots::bots_memory_entry_delete,
+            commands::bots::bots_memory_changelog,
+            commands::bots::bots_memory_open_file,
+            commands::bots::bots_private_mcp_read,
+            commands::bots::bots_private_mcp_save,
+            commands::bots::bots_connectors_status,
+            commands::bots::bots_connectors_read,
+            commands::bots::bots_connectors_save,
+            commands::bots::bots_composio_status,
+            commands::bots::bots_composio_key_save,
+            commands::bots::bots_composio_key_delete,
+            commands::bots::bots_composio_oauth_start,
             commands::bots::bots_skills,
             commands::bots::bots_skill_read,
             commands::bots::bots_skill_write,
@@ -2548,10 +2677,13 @@ pub fn run() {
             commands::bot_items::bots_items_create,
             commands::bot_items::bots_items_get,
             commands::bot_items::bots_items_set_status,
+            commands::bot_items::bots_items_snooze,
             commands::bot_items::bots_items_comment,
             commands::bot_items::bots_items_answer,
             commands::bot_items::bots_items_done,
             commands::bot_items::bots_items_cancel,
+            commands::bot_items::bots_items_link,
+            commands::bot_items::bots_items_update,
             commands::bot_mail::bots_mail_list,
             commands::bot_mail::bots_mail_get,
             commands::bot_mail::bots_mail_thread,
@@ -2561,7 +2693,9 @@ pub fn run() {
             commands::bot_groups::bots_groups_update,
             commands::bot_groups::bots_groups_delete,
             commands::bot_groups::bots_groups_send,
+            commands::bot_groups::bots_groups_retry,
             commands::bot_groups::bots_groups_items,
+            commands::bot_groups::bots_set_group_hop_limit,
             // One-way import of the MCP servers another CLI configured.
             commands::mcp_import::mcp_import_preview,
             commands::mcp_import::mcp_import_commit,

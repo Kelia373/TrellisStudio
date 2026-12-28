@@ -387,7 +387,7 @@ export function buildAgentTabs({
   push(pinnedTab(armedConfigId))
   for (const tab of all) {
     if (visible.length >= max) break
-    if (tab.entry?.status === 'ready' && armableConfigId(tab.entry, agentConfigs)) push(tab)
+    if (isInstalledTab(tab) && tab.entry && armableConfigId(tab.entry, agentConfigs)) push(tab)
   }
   const viewTab = pinnedTab(viewConfigId)
   if (viewTab && !visible.some((t) => t.configId === viewTab.configId)) {
@@ -406,12 +406,15 @@ export function buildAgentTabs({
 }
 
 /**
- * Installed on this machine, from the registry's install status: `ready`
- * (not `install-required`, `needs-runtime`, `manual-install`, `unavailable`).
+ * Installed on this machine, from A1's authoritative `installed` flag and
+ * `ready` status (never `installed: false` npx/uvx packages or
+ * `install-required` / `needs-runtime` / `manual-install` / `unavailable`).
  * A tab with no registry entry is a stored custom agent, so it is installed.
  */
 export function isInstalledTab(tab: AgentTab): boolean {
-  return tab.entry ? tab.entry.status === 'ready' : tab.config != null
+  return tab.entry
+    ? tab.entry.installed !== false && tab.entry.status === 'ready'
+    : tab.config != null
 }
 
 /**

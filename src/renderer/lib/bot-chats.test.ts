@@ -30,19 +30,36 @@ describe('a bot’s chats', () => {
     expect(result.chats.map((entry) => entry.id)).toEqual(['a'])
   })
 
-  it('never lets automation, task, or group sessions into the bot tree', () => {
+  it('lists every non-archived chat of a bot, including task and group sessions', () => {
     const entries: BotChatEntry[] = [
       chat('plain', 'dev', 500),
       { ...chat('explicit-chat', 'dev', 400), botSessionKind: 'chat' },
       { ...chat('run', 'dev', 900), botSessionKind: 'automation' },
       { ...chat('task', 'dev', 800), botSessionKind: 'task' },
-      { ...chat('group', 'dev', 700), botSessionKind: 'group' }
+      { ...chat('group', 'dev', 700), botSessionKind: 'group' },
+      { ...chat('archived', 'dev', 1_000), archivedAt: 2_000 }
     ]
 
     const result = chatsOfBot(entries, 'dev')
 
     expect(result.home).toBeNull()
-    expect(result.chats.map((entry) => entry.id)).toEqual(['plain', 'explicit-chat'])
+    expect(result.chats.map((entry) => entry.id)).toEqual([
+      'run',
+      'task',
+      'group',
+      'plain',
+      'explicit-chat'
+    ])
+  })
+
+  it('keeps a marked home chat first even when a newer task chat exists', () => {
+    const entries: BotChatEntry[] = [
+      { ...chat('task-new', 'dev', 900), botSessionKind: 'task' },
+      chat('home', 'dev', 100, true)
+    ]
+    const result = chatsOfBot(entries, 'dev')
+    expect(result.home?.id).toBe('home')
+    expect(result.chats.map((entry) => entry.id)).toEqual(['task-new'])
   })
 
   it('labels an untitled chat instead of showing an empty row', () => {

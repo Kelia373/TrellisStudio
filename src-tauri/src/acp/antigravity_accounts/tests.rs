@@ -56,7 +56,36 @@ fn a_new_store_has_only_the_builtin_default_account() {
     assert!(snapshot.profiles[0].builtin);
     assert_eq!(snapshot.default_account_id, BUILTIN_ACCOUNT_ID);
     assert!(snapshot.project_profiles.is_empty());
-    assert_eq!(store(&f).resolve(Some("p1"), None).config_dir, None);
+    assert_eq!(
+        store(&f).resolve(Some("p1"), None).config_dir,
+        Some(
+            f.state
+                .join("antigravity-accounts")
+                .join(BUILTIN_ACCOUNT_ID)
+        )
+    );
+}
+
+#[test]
+fn the_builtin_account_uses_a_private_trellis_owned_directory() {
+    let f = fixture();
+    let shared_token = f.shared.join("antigravity-acp").join("acp_token.json");
+    fs::create_dir_all(shared_token.parent().unwrap()).unwrap();
+    fs::write(&shared_token, b"global-token-sentinel").unwrap();
+    let s = store(&f);
+    let dir = s
+        .ensure_config_dir(BUILTIN_ACCOUNT_ID)
+        .expect("builtin directory");
+    assert_eq!(
+        dir,
+        f.state
+            .join("antigravity-accounts")
+            .join(BUILTIN_ACCOUNT_ID)
+    );
+    assert!(dir.is_dir());
+    assert!(fs::symlink_metadata(dir.join("antigravity-acp/acp_token.json")).is_err());
+    assert_eq!(fs::read(&shared_token).unwrap(), b"global-token-sentinel");
+    assert_eq!(s.resolve(None, None).config_dir, Some(dir));
 }
 
 #[cfg(unix)]
@@ -86,10 +115,9 @@ fn add_creates_a_linked_account_dir_and_keeps_the_login_private() {
         fs::write(f.shared.join(private), b"secret").unwrap();
     }
     assert_eq!(links::ensure_links(&f.shared, &dir).unwrap(), 0);
-    assert!(is_link_to(
-        &dir.join("antigravity-cli"),
-        &f.shared.join("antigravity-cli")
-    ));
+    // The external CLI's app-data directory holds file tokens, so it is never
+    // linked as a whole even when the shared home has an old one.
+    assert!(fs::symlink_metadata(dir.join("antigravity-cli")).is_err());
     assert!(is_link_to(
         &dir.join("artifacts"),
         &f.shared.join("artifacts")
@@ -976,7 +1004,14 @@ fn a_damaged_store_fails_mutations_but_resolves_to_the_builtin_account() {
     assert!(s.add("Work").is_err());
     let resolution = s.resolve(Some("p1"), None);
     assert_eq!(resolution.account_id, BUILTIN_ACCOUNT_ID);
-    assert_eq!(resolution.config_dir, None);
+    assert_eq!(
+        resolution.config_dir,
+        Some(
+            f.state
+                .join("antigravity-accounts")
+                .join(BUILTIN_ACCOUNT_ID)
+        )
+    );
 }
 
 #[test]
@@ -1036,7 +1071,14 @@ fn account_ids_that_are_not_hex_never_map_to_a_path() {
     let f = fixture();
     let s = store(&f);
     assert_eq!(s.config_dir("../escape"), None);
-    assert_eq!(s.config_dir(BUILTIN_ACCOUNT_ID), None);
+    assert_eq!(
+        s.config_dir(BUILTIN_ACCOUNT_ID),
+        Some(
+            f.state
+                .join("antigravity-accounts")
+                .join(BUILTIN_ACCOUNT_ID)
+        )
+    );
 }
 
 #[test]

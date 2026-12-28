@@ -17,6 +17,7 @@ fn provider() -> ApiProviderConfig {
         models: vec!["gpt-5".into(), "gpt-5-mini".into()],
         default_model: Some("gpt-5".into()),
         enabled: true,
+        agent_id: None,
     }
 }
 
@@ -36,6 +37,73 @@ fn the_generated_config_names_the_provider_its_endpoint_and_its_key() {
 }
 
 #[test]
+fn every_overlay_asks_before_edits_and_shell_commands() {
+    let value = provider_config(&provider(), "sk", ChannelOptions::default(), None);
+    assert_eq!(
+        value["permissions"],
+        json!([
+            { "action": "edit", "resource": "*", "effect": "ask" },
+            { "action": "shell", "resource": "*", "effect": "ask" }
+        ]),
+        "OpenCode's default build agent allows everything; edit/shell must ask so the host can apply the Trellis tier"
+    );
+}
+
+#[test]
+fn user_permissions_for_other_actions_are_kept_and_edit_shell_force_ask() {
+    let user = json!({
+        "permissions": [
+            { "action": "read", "resource": "*.env", "effect": "deny" },
+            { "action": "edit", "resource": "*", "effect": "allow" },
+            { "action": "shell", "resource": "*", "effect": "allow" },
+            { "action": "webfetch", "resource": "*", "effect": "ask" }
+        ]
+    });
+    let value = config_with_providers(
+        Some(&user),
+        &[(provider(), "sk".into())],
+        ChannelOptions::default(),
+        None,
+    );
+    assert_eq!(
+        value["permissions"],
+        json!([
+            { "action": "read", "resource": "*.env", "effect": "deny" },
+            { "action": "webfetch", "resource": "*", "effect": "ask" },
+            { "action": "edit", "resource": "*", "effect": "ask" },
+            { "action": "shell", "resource": "*", "effect": "ask" }
+        ])
+    );
+}
+
+#[test]
+fn enabled_providers_lists_only_the_providers_this_overlay_adds() {
+    let first = provider();
+    let mut second = provider();
+    second.id = "apip-2".into();
+    second.name = "Second".into();
+    let user = json!({ "enabled_providers": ["command-code", "free-models"] });
+    let value = config_with_providers(
+        Some(&user),
+        &[(first, "sk-1".into()), (second, "sk-2".into())],
+        ChannelOptions::default(),
+        None,
+    );
+    assert_eq!(value["enabled_providers"], json!(["apip-1", "apip-2"]));
+    let no_providers = config_with_providers(
+        Some(&user),
+        &[],
+        ChannelOptions::default(),
+        None,
+    );
+    assert_eq!(
+        no_providers["enabled_providers"],
+        json!(["command-code", "free-models"]),
+        "an unmodified user config keeps its own list"
+    );
+}
+
+#[test]
 fn a_background_task_gets_an_explicitly_empty_mcp_list() {
     let value = provider_config(&provider(), "sk", ChannelOptions { disable_mcp: true }, None);
     assert_eq!(value["mcp"], json!({}));
@@ -47,6 +115,34 @@ fn an_anthropic_provider_uses_the_anthropic_plugin() {
     config.kind = ApiProviderKind::Anthropic;
     let value = provider_config(&config, "sk", ChannelOptions::default(), None);
     assert_eq!(value["provider"]["apip-1"]["npm"], json!("@ai-sdk/anthropic"));
+}
+
+#[test]
+fn anthropic_base_url_is_normalized_for_the_sdk() {
+    let mut config = provider();
+    config.kind = ApiProviderKind::Anthropic;
+    config.base_url = "https://api.minimax.cn/anthropic".into();
+    let value = provider_config(&config, "sk", ChannelOptions::default(), None);
+    assert_eq!(
+        value["provider"]["apip-1"]["options"]["baseURL"],
+        json!("https://api.minimax.cn/anthropic/v1")
+    );
+
+    config.base_url = "https://api.minimax.cn/anthropic/v1".into();
+    let value = provider_config(&config, "sk", ChannelOptions::default(), None);
+    assert_eq!(
+        value["provider"]["apip-1"]["options"]["baseURL"],
+        json!("https://api.minimax.cn/anthropic/v1")
+    );
+
+    // OpenAI-compatible bases already carry their own version segment.
+    config.kind = ApiProviderKind::OpenAiCompatible;
+    config.base_url = "https://api.deepseek.com/v1".into();
+    let value = provider_config(&config, "sk", ChannelOptions::default(), None);
+    assert_eq!(
+        value["provider"]["apip-1"]["options"]["baseURL"],
+        json!("https://api.deepseek.com/v1")
+    );
 }
 
 #[test]
@@ -144,6 +240,28 @@ fn bot(instructions: &str, skills: Option<&std::path::Path>) -> crate::bots::Ses
         permission_bias: Default::default(),
         extra_args: Vec::new(),
         default_working_dir: None,
+        fingerprint: String::new(),
+        skills: skills
+            .map(|dir| {
+                let path = dir.join("skills/notes/SKILL.md");
+                if path.is_file() {
+                    let directory = path
+                        .parent()
+                        .and_then(std::path::Path::file_name)
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "notes".to_string());
+                    vec![crate::bots::SkillRef {
+                        directory,
+                        name: "notes".into(),
+                        description: String::new(),
+                        path: path.to_string_lossy().to_string(),
+                        scope: "bot".into(),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -176,6 +294,75 @@ fn a_bot_overlay_writes_the_managed_agents_file_and_links_its_skills() {
         bot_dir.join("skills/notes/SKILL.md").is_file(),
         "the user's skill survives"
     );
+}
+
+#[test]
+fn a_bot_overlay_builds_a_unique_skills_dir_from_resolved_skills_without_global_collision() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    let global_notes = base.join("skills/notes");
+    let global_shared = base.join("skills/shared");
+    let global_secret = base.join("skills/secret");
+    for (path, body) in [
+        (&global_notes, "global notes body"),
+        (&global_shared, "shared body"),
+        (&global_secret, "not allowed for this bot"),
+    ] {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("SKILL.md"), body).unwrap();
+    }
+    let bot_dir = dir.path().join("bot");
+    let private_notes = bot_dir.join("skills/notes");
+    fs::create_dir_all(&private_notes).unwrap();
+    fs::write(private_notes.join("SKILL.md"), "private notes body").unwrap();
+
+    let mut package = bot("## Role\n\nUse the private notes.", Some(&bot_dir));
+    package.skills = vec![
+        crate::bots::SkillRef {
+            directory: "notes".into(),
+            name: "notes".into(),
+            description: String::new(),
+            path: global_notes.join("SKILL.md").to_string_lossy().to_string(),
+            scope: "global".into(),
+        },
+        crate::bots::SkillRef {
+            directory: "notes".into(),
+            name: "notes".into(),
+            description: String::new(),
+            path: private_notes.join("SKILL.md").to_string_lossy().to_string(),
+            scope: "bot".into(),
+        },
+        crate::bots::SkillRef {
+            directory: "shared".into(),
+            name: "shared".into(),
+            description: String::new(),
+            path: global_shared.join("SKILL.md").to_string_lossy().to_string(),
+            scope: "global".into(),
+        },
+    ];
+
+    let overlay = OpenCodeOverlay::create_for_bot(
+        dir.path(),
+        Some(&base),
+        &provider(),
+        "sk",
+        ChannelOptions::default(),
+        Some(&package),
+        None,
+    )
+    .expect("global skills dir must not collide with the bot overlay skills dir");
+
+    let linked = overlay.config_dir().join("skills");
+    assert_eq!(
+        fs::read_to_string(linked.join("notes/SKILL.md")).unwrap(),
+        "private notes body"
+    );
+    assert_eq!(
+        fs::read_to_string(linked.join("shared/SKILL.md")).unwrap(),
+        "shared body"
+    );
+    assert!(!linked.join("secret").exists(), "disallowed global skill stays out");
+    assert!(global_secret.join("SKILL.md").is_file(), "user files stay untouched");
 }
 
 #[test]
@@ -310,6 +497,7 @@ fn second_provider() -> ApiProviderConfig {
         models: vec!["claude-sonnet".into()],
         default_model: None,
         enabled: true,
+        agent_id: None,
     }
 }
 

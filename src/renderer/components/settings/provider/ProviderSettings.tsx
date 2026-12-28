@@ -2,55 +2,41 @@ import type { ClaudeAccountView } from '@shared/types/claude-accounts.types'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { Monitor, Plus, RotateCcw, WifiOff } from '@/components/icons'
+import { Plus } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { useClaudeAccounts } from '@/hooks/use-claude-accounts'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
+import { notifyClaudeAccountListChanged } from '@/lib/claude-account-list'
 import { claudeAccountsApi, isClaudeLoginCancelled } from '@/lib/claude-accounts-api'
-import { getColorClasses } from '@/lib/colors'
-import { cn } from '@/lib/utils'
 import { READ_ONLY_SERVER_REASON } from '@/lib/write-gate'
 import { applyRemovedClaudeAccount } from '@/stores/claude-account-switch'
 import { useProjectStore } from '@/stores/project-store'
 import type { ProjectColor } from '@/types/project'
-import { SETTINGS_CARD_CLASS } from '../SettingsGroup'
 import { AccountGroupFooter } from './AccountGroupFooter'
 import { AccountNameDialog } from './AccountNameDialog'
 import { AddAccountDialog } from './AddAccountDialog'
 import { toastAccountChoiceError } from './account-choice-error'
 import { accountReadiness } from './account-status'
-import { ClaudeAccountActions } from './ClaudeAccountActions'
 import { ClaudeAccountRow, isAccountSignedOut } from './ClaudeAccountRow'
 import { LinkSignInDialog } from './LinkSignInDialog'
+import { ProviderAccountActionsMenu } from './ProviderAccountActionsMenu'
 import { oldestCheck, ProviderGroup } from './ProviderGroupHeader'
+import {
+  MovedProjectsList,
+  ProviderAccountsCard,
+  ProviderCardSkeleton,
+  ProviderErrorCard,
+  ProviderHostCommand,
+  ProviderReadOnlyHint
+} from './ProviderSectionChrome'
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
-function SkeletonRow(): React.JSX.Element {
-  return (
-    <div
-      className="flex items-center gap-4 border-b border-border/60 py-3.5 last:border-b-0"
-      aria-hidden="true"
-    >
-      <span className="size-7 rounded-full bg-muted" />
-      <span className="flex w-40 flex-col gap-1.5">
-        <span className="h-2 w-20 rounded bg-muted" />
-        <span className="h-1.5 w-28 rounded bg-muted" />
-      </span>
-      <span className="flex flex-1 flex-col gap-2">
-        <span className="h-2 w-2/5 rounded bg-muted" />
-        <span className="h-1 w-full rounded-full bg-muted" />
-      </span>
-    </div>
-  )
-}
-
 /**
- * Settings → Provider: the Claude Accounts of this host as flat rows, with
- * each Account's main usage meter. A connection that can make changes can
- * add, rename and remove an Account and sign it in; desktop signs in through
- * the host's browser, the web client with a sign-in link.
+ * Settings → Accounts: the Claude Code accounts of this host as unified rows,
+ * with each account's usage meter. A writable connection can add, rename,
+ * remove and sign in accounts.
  */
 export function ProviderSettings(): React.JSX.Element {
   const { snapshot, usage, loading, error, refreshingUsage, reload, refreshUsage } =
@@ -82,6 +68,7 @@ export function ProviderSettings(): React.JSX.Element {
     toast.success(`${account.name} is signed in`)
     await reload()
     await refreshUsage(true)
+    notifyClaudeAccountListChanged({ reason: 'sign-in', accountId: account.id })
   }
 
   const signIn = async (account: ClaudeAccountView): Promise<void> => {
@@ -168,70 +155,62 @@ export function ProviderSettings(): React.JSX.Element {
             : `${accounts.length} accounts`
           : undefined
       }
-      lastChecked={failed ? null : oldestCheck(usage)}
-      refreshing={refreshingUsage}
-      onRefresh={failed ? undefined : () => void refreshUsage(true)}
       action={addButton}
     >
-      {loading && (
-        <div>
-          <SkeletonRow />
-          <SkeletonRow />
-        </div>
-      )}
+      {loading && <ProviderCardSkeleton label="Loading Claude accounts…" />}
 
       {failed && (
-        <div className="flex items-center gap-3 py-4">
-          <WifiOff size={16} className="shrink-0 text-muted-foreground" />
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-xs font-medium text-foreground">
-              Claude accounts are not available right now
-            </span>
-            <span className="text-2xs text-muted-foreground">
-              {error ? `${error}. ` : ''}Chats keep using the account they started with.
-            </span>
-          </div>
-          <Button type="button" size="xs" variant="outline" onClick={() => void reload()}>
-            <RotateCcw />
-            Try again
-          </Button>
-        </div>
+        <ProviderErrorCard
+          title="Claude accounts are not available right now"
+          description={`${error ? `${error}. ` : ''}Chats keep using the account they started with.`}
+          onRetry={() => void reload()}
+        />
       )}
 
       {!loading && !failed && snapshot && (
-        <div className={cn(SETTINGS_CARD_CLASS, 'px-4')}>
-          {accounts.map((account) => (
-            <ClaudeAccountRow
-              key={account.id}
-              account={account}
-              usage={usage[account.id]}
-              isDefault={account.id === snapshot.defaultAccountId}
-              projectNames={(projectsByAccount[account.id] ?? []).map((p) => p.name)}
-              signingIn={signingInId === account.id}
-              expanded={Boolean(expanded[account.id])}
-              canManage={canManage}
-              onToggle={() => setExpanded((s) => ({ ...s, [account.id]: !s[account.id] }))}
-              onSignIn={() => void signIn(account)}
-              onCancelSignIn={() => void claudeAccountsApi.cancelLogin(account.id)}
-              onRetryUsage={() => void refreshUsage(true)}
-              menu={
-                <ClaudeAccountActions
-                  accountName={account.name}
-                  builtin={account.builtin}
-                  isDefault={account.id === snapshot.defaultAccountId}
-                  signedOut={isAccountSignedOut(account, usage[account.id])}
-                  ready={accountReadiness(account, usage[account.id]) === 'ready'}
-                  canManage={canManage}
-                  busy={signingInId === account.id}
-                  onSignIn={() => void signIn(account)}
-                  onMakeDefault={() => void makeDefault(account)}
-                  onRename={() => setRenaming(account)}
-                  onRemove={() => setRemoving(account)}
-                />
-              }
-            />
-          ))}
-        </div>
+        <ProviderAccountsCard
+          lastChecked={oldestCheck(usage)}
+          refreshing={refreshingUsage}
+          onRefresh={() => void refreshUsage(true)}
+          refreshLabel="Refresh Claude Code usage"
+        >
+          {accounts.map((account) => {
+            const signedOut = isAccountSignedOut(account, usage[account.id])
+            const signingIn = signingInId === account.id
+            return (
+              <ClaudeAccountRow
+                key={account.id}
+                account={account}
+                usage={usage[account.id]}
+                isDefault={account.id === snapshot.defaultAccountId}
+                projectNames={(projectsByAccount[account.id] ?? []).map((p) => p.name)}
+                signingIn={signingIn}
+                expanded={Boolean(expanded[account.id])}
+                canManage={canManage}
+                onToggle={() => setExpanded((s) => ({ ...s, [account.id]: !s[account.id] }))}
+                onSignIn={() => void signIn(account)}
+                onCancelSignIn={() => void claudeAccountsApi.cancelLogin(account.id)}
+                onRetryUsage={() => void refreshUsage(true)}
+                menu={
+                  <ProviderAccountActionsMenu
+                    accountName={account.name}
+                    builtin={account.builtin}
+                    isDefault={account.id === snapshot.defaultAccountId}
+                    signedOut={signedOut}
+                    ready={accountReadiness(account, usage[account.id]) === 'ready'}
+                    canManage={canManage}
+                    busy={signingIn}
+                    primarySignInVisible={canManage && signedOut && !signingIn}
+                    onSignIn={() => void signIn(account)}
+                    onMakeDefault={() => void makeDefault(account)}
+                    onRename={() => setRenaming(account)}
+                    onRemove={() => setRemoving(account)}
+                  />
+                }
+              />
+            )
+          })}
+        </ProviderAccountsCard>
       )}
 
       {!loading && !failed && snapshot && (
@@ -246,18 +225,12 @@ export function ProviderSettings(): React.JSX.Element {
       )}
 
       {!loading && !failed && !canManage && (
-        <p className="flex flex-wrap items-center gap-1.5 pt-2 text-2xs text-muted-foreground">
-          <Monitor size={12} className="shrink-0" />
+        <ProviderReadOnlyHint>
           {READ_ONLY_SERVER_REASON} To add or sign in to an account, use the desktop app, or run
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-secondary-foreground">
-            troupe-server claude account
-          </code>
-          on the host (
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-secondary-foreground">
-            termul-server claude account
-          </code>
+          <ProviderHostCommand>troupe-server claude account</ProviderHostCommand>
+          on the host (<ProviderHostCommand>termul-server claude account</ProviderHostCommand>
           on a server installed before 0.5).
-        </p>
+        </ProviderReadOnlyHint>
       )}
 
       {canManage && (
@@ -270,7 +243,10 @@ export function ProviderSettings(): React.JSX.Element {
             hasSignedInAccount={accounts.some((a) => accountReadiness(a, usage[a.id]) === 'ready')}
             usage={usage}
             onChanged={reload}
-            onSignedIn={() => refreshUsage(true)}
+            onSignedIn={async (account) => {
+              notifyClaudeAccountListChanged({ reason: 'sign-in', accountId: account.id })
+              await refreshUsage(true)
+            }}
           />
           <LinkSignInDialog
             account={linkSignIn}
@@ -303,31 +279,12 @@ export function ProviderSettings(): React.JSX.Element {
         onConfirm={() => void confirmRemove()}
         onCancel={() => setRemoving(null)}
       >
-        {removingProjects.length > 0 && (
-          <div className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3">
-            <span className="text-2xs font-medium text-secondary-foreground">
-              {removingProjects.length === 1
-                ? '1 project moves'
-                : `${removingProjects.length} projects move`}{' '}
-              to the default account
-              {defaultAccount && defaultAccount.id !== removing?.id
-                ? ` (${defaultAccount.name})`
-                : ''}
-            </span>
-            {removingProjects.map((project) => (
-              <span
-                key={project.id}
-                className="flex items-center gap-2 text-2xs text-muted-foreground"
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn('size-2 rounded-sm', getColorClasses(project.color).bg)}
-                />
-                {project.name}
-              </span>
-            ))}
-          </div>
-        )}
+        <MovedProjectsList
+          projects={removingProjects}
+          defaultAccountName={
+            defaultAccount && defaultAccount.id !== removing?.id ? defaultAccount.name : null
+          }
+        />
       </ConfirmDialog>
     </ProviderGroup>
   )

@@ -138,12 +138,25 @@ describe.each(PATHS)('AgentProse same-document links %s', (_label, context) => {
     expect(screen.getByText('docs').hasAttribute('node')).toBe(false)
   })
 
-  it('still confirms an external link before opening the system browser', async () => {
+  it('opens an external link through the compact action popover, not the old modal', async () => {
     renderProse('Visit [docs](https://example.com/docs).', context)
 
     await click(screen.getByText('docs'))
-    await click(screen.getByRole('button', { name: 'Open' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.queryByText('Open external link?')).toBeNull()
+    const popover = screen.getByTestId('chat-link-popover')
+    expect(within(popover).getByTestId('chat-link-popover-target')).toHaveTextContent(
+      'https://example.com/docs'
+    )
+    expect(
+      within(popover).getByRole('button', { name: 'Open in system browser' })
+    ).toBeInTheDocument()
+    expect(
+      within(popover).getByRole('button', { name: 'Open in Trellis browser' })
+    ).toBeInTheDocument()
+    expect(openUrlWithSystemBrowser).not.toHaveBeenCalled()
 
+    await click(within(popover).getByRole('button', { name: 'Open in system browser' }))
     expect(openUrlWithSystemBrowser).toHaveBeenCalledWith('https://example.com/docs')
     expect(scrolled).toEqual([])
   })

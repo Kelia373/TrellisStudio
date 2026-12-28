@@ -70,6 +70,7 @@ export function useAcpAgents(): void {
       const savedAgentId =
         saved?.mode === 'acp' && typeof saved.agentId === 'string' ? saved.agentId : null
       const restorable = (entry: SupportedAcpAgentEntry): boolean =>
+        entry.installed !== false &&
         entry.status === 'ready' &&
         (desktop ||
           Boolean(entry.config) ||

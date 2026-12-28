@@ -25,16 +25,21 @@ import {
 import { getCachedSessionPayload, setCachedSessionPayload } from '@/lib/acp-history-persistence'
 import { AcpTransportError, isOutcomeUncertainError } from '@/lib/acp-transport'
 import { bumpTurnEndNotice } from '@/lib/agent-chat-notify'
+import { hostPermissionTierFromModeId, isHostFullAccessModeId } from '@/lib/agents/permission-tiers'
 import { parseBrowserConsentTicket } from '@/lib/browser-consent-api'
 import { COMMAND_RESEND_DELAYS_MS, settleCommand } from '@/lib/command-engine'
 import { parseComuConsentTicket } from '@/lib/comu-policy-api'
 import { logFrontendError } from '@/lib/log-api'
 import { settleRunningPlan } from '@/lib/plan-session'
+import {
+  logUnconfirmedPromptStagingSkipped,
+  type UnconfirmedPromptIds,
+  unconfirmedPromptStager
+} from '@/lib/unconfirmed-prompt-staging'
 import { randomUUID } from '@/lib/uuid'
 import { isAntigravityAccountRestarting } from '@/stores/antigravity-account-restart'
 import { isCodexAccountRestarting } from '@/stores/codex-account-restart'
 import { useComuControlStore } from '@/stores/comu-control-store'
-import { readOnlyGuardOfSession } from '@/stores/github-chat-links-store'
 import {
   appendQueuedPrompt,
   isAgentDeadError,
@@ -69,7 +74,6 @@ import {
   plainLastError,
   recoverPromptToQueue,
   SWITCH_SPLICE_ID_PREFIX,
-  sessionProjectId,
   waitForReadvertisedOptions,
   writeAgentOptionsCache
 } from '../helpers'
@@ -82,10 +86,12 @@ import {
   bugReportCollectors,
   busyQueueRetries,
   claimPromptTurnEnd,
+  clearWakeTurnAgent,
   commitMessageCollectors,
   echoedWirePromptTurns,
   inFlightPromotions,
   isHistoryCoveredEvent,
+  isWakeTurnAgent,
   nextSeq,
   PROMOTE_SLOW_WARNING_MS,
   persistComposerOptions,
@@ -95,13 +101,23 @@ import {
   rejectTerminalAssistCollector,
   terminalAssistCollectors
 } from '../shared-state'
+import {
+  beginTurnTelemetry,
+  cacheUsageFromPromptUsage,
+  endTurnTelemetry,
+  recordTurnCacheUsageSnapshot
+} from '../turn-telemetry-state'
 import type { AcpSession, AcpState, ChatMessage, TurnEndSetter } from '../types'
 import { reauthenticateOnDemand, withAuthRetry } from './agent'
 import {
   abandonPendingPrompt,
   beginPromptReconcile,
   clearPromptReconcile,
-  recheckPendingPrompt
+  clearPromptReconcileForTurn,
+  createStagedPromptResend,
+  readOnlyGuardOf,
+  recheckPendingPrompt,
+  releaseExpiredPromptTurn
 } from './prompt-reconcile'
 import { clampLiveToolCallFields, flushCoalescedSync } from './transcript'
 
@@ -217,6 +233,7 @@ function scheduleTurnEnd(
     if (!session?.activeTurn) return
     setTimeout(() => {
       let closedTurn = false
+      const wireTurnId = activeWirePromptTurns.get(sessionId)
       set((s) => {
         const current = s.sessions[sessionId]
         // Only clear activeTurn-only sessions; if an openTurnId appeared, leave it.
@@ -237,9 +254,17 @@ function scheduleTurnEnd(
         }
       })
       if (closedTurn) {
+        const telemetrySnapshot = endTurnTelemetry(sessionId, Date.now())
+        if (telemetrySnapshot) {
+          set((s) => ({
+            turnTelemetry: { ...(s.turnTelemetry ?? {}), [sessionId]: telemetrySnapshot }
+          }))
+        }
         activeWirePromptTurns.delete(sessionId)
         echoedWirePromptTurns.delete(sessionId)
-        clearPromptReconcile(sessionId)
+        // Only the prompt command whose turn actually ended is resolved; a
+        // different pending prompt's confirmation stays armed.
+        if (wireTurnId) clearPromptReconcileForTurn(sessionId, wireTurnId)
         const state = useAcpStore.getState()
         if (state.sessions[sessionId] && state.sessionIndex.some((e) => e.id === sessionId)) {
           persistSession(state, sessionId, (entries) => set({ sessionIndex: entries }))
@@ -252,6 +277,7 @@ function scheduleTurnEnd(
 
   setTimeout(() => {
     let closedTurn = false
+    const wireTurnId = activeWirePromptTurns.get(sessionId)
     set((s) => {
       const current = s.sessions[sessionId]
       if (!current?.openTurnId || current.openTurnId !== turnId) return {}
@@ -275,9 +301,17 @@ function scheduleTurnEnd(
     // the persist in `_onPromptComplete`. Guarded against deleted sessions so
     // the write can't resurrect a removed index entry.
     if (closedTurn) {
+      const telemetrySnapshot = endTurnTelemetry(sessionId, Date.now())
+      if (telemetrySnapshot) {
+        set((s) => ({
+          turnTelemetry: { ...(s.turnTelemetry ?? {}), [sessionId]: telemetrySnapshot }
+        }))
+      }
       activeWirePromptTurns.delete(sessionId)
       echoedWirePromptTurns.delete(sessionId)
-      clearPromptReconcile(sessionId)
+      // Match the end to its own wire turn so a late terminator cannot clear a
+      // different pending prompt command.
+      if (wireTurnId) clearPromptReconcileForTurn(sessionId, wireTurnId)
       const state = useAcpStore.getState()
       if (state.sessions[sessionId] && state.sessionIndex.some((e) => e.id === sessionId)) {
         persistSession(state, sessionId, (entries) => set({ sessionIndex: entries }))
@@ -287,20 +321,73 @@ function scheduleTurnEnd(
   }, 0)
 }
 
-/**
- * CAP-6 guard of a read-only GitHub chat (Ask / Review), or null. The chat's
- * link names it on the device that started it; any other device finds it on
- * the replayed turns, since every turn carried it.
- */
-function readOnlyGuardOf(state: AcpState, sessionId: SessionId): string | null {
-  const linked = readOnlyGuardOfSession(sessionProjectId(state, sessionId), sessionId)
-  if (linked) return linked
-  const messages = state.messages[sessionId] ?? []
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const guard = messages[i].readOnlyGuard
-    if (guard) return guard
+/** Unconfirmed staging is text-only: any non-text/attachment block skips it. */
+function textOnlyPromptText(blocks: readonly ContentBlock[]): string | null {
+  if (blocks.length === 0) return null
+  const parts: string[] = []
+  for (const block of blocks) {
+    if (block.type !== 'text') return null
+    const text = block.text ?? ''
+    if (!text.trim()) return null
+    parts.push(text)
   }
-  return null
+  return parts.join('\n')
+}
+
+/**
+ * Display-side text for a staged prompt whose wire blocks differ from what the
+ * user should see/persist (handoff summary vs draft, token/retry display).
+ * Returns `''` for an intentionally empty display override, `null` when any
+ * non-text block is present (skip staging entirely).
+ */
+function textOnlyDisplayText(blocks: readonly ContentBlock[]): string | null {
+  if (blocks.length === 0) return ''
+  const parts: string[] = []
+  for (const block of blocks) {
+    if (block.type !== 'text') return null
+    parts.push(block.text ?? '')
+  }
+  return parts.join('\n')
+}
+
+function clearStagedPrompt(sessionId: SessionId, turnId: string, agentId: string): void {
+  const owner = useAcpStore.getState().sessions[sessionId]
+  unconfirmedPromptStager.clearForReceipt({
+    projectId: owner?.projectId ?? '',
+    sessionId,
+    turnId,
+    agentId
+  })
+}
+
+/**
+ * Validate an in-flight prompt's original turn before any session side effect
+ * from a late success/error reply (busy requeue, failure cleanup, auth retry,
+ * wire tracking, etc.). A staged prompt must still have a valid staging record
+ * unless this exact turn was already echo-confirmed; the local turn must also
+ * still be the open turn on this session. Calling the stager here performs the
+ * expiry sweep even if its timer has not run yet. Newer turns and confirmed
+ * running turns never match the old ids and stay untouched.
+ */
+function originalPromptTurnIsCurrent(
+  sessionId: SessionId,
+  turnId: string,
+  openTurnId: string,
+  stagedIds: UnconfirmedPromptIds | null
+): boolean {
+  if (stagedIds && echoedWirePromptTurns.get(sessionId) !== turnId) {
+    if (!unconfirmedPromptStager.get(stagedIds)) return false
+  }
+  const session = useAcpStore.getState().sessions[sessionId]
+  if (!session || session.status === 'closed') return false
+  // A newer prompt turn owns the session. A same-turn agent error already
+  // cleared the optimistic busy flags (activeTurn/openTurnId null), which is
+  // still the valid original turn and must keep its failure/auth semantics.
+  if (session.latestPromptTurnId !== turnId) return false
+  if (session.openTurnId && session.openTurnId !== openTurnId) return false
+  const activeWire = activeWirePromptTurns.get(sessionId)
+  if (activeWire && activeWire !== turnId) return false
+  return true
 }
 
 /**
@@ -324,7 +411,19 @@ export async function runPromptTurn(
   userBlocks: ContentBlock[],
   dispatch: (session: AcpSession, turnId: string) => Promise<PromptDispatchResult>,
   queuedOrigin?: QueuedPrompt,
-  options?: { skipUserAppend?: boolean; displayBlocks?: ContentBlock[]; leadsQueue?: boolean }
+  options?: {
+    skipUserAppend?: boolean
+    displayBlocks?: ContentBlock[]
+    leadsQueue?: boolean
+    /** Transport family used when re-sending a staged text-only prompt. */
+    stagedTextApi?: 'prompt' | 'blocks'
+    /**
+     * switchAgent handoff prompt: a closed handoff target is an explicit
+     * dispatch failure that must propagate to the caller; expired/superseded
+     * results stay local and silent.
+     */
+    handoff?: boolean
+  }
 ): Promise<void> {
   const session = get().sessions[sessionId]
   if (!session) throw new Error(`unknown session ${sessionId}`)
@@ -359,6 +458,7 @@ export async function runPromptTurn(
   let drainStalledQueue = false
   let userMessage: ChatMessage | null = null
   let openTurnId = ''
+  let stagedIds: UnconfirmedPromptIds | null = null
   const skipUserAppend = Boolean(options?.skipUserAppend)
   // A skipUserAppend send takes over the optimistic turn its caller painted
   // for this same prompt (the launch seed, a crash retry). That turn was never
@@ -375,6 +475,7 @@ export async function runPromptTurn(
   // replay / sweeper settles a turn the old page sent). The in-memory engine
   // reuses it for every resend of THIS dispatch.
   const turnId = randomUUID()
+  const turnStartedAt = Date.now()
 
   // Atomically decide enqueue vs start so rapid sends cannot both reach the backend.
   set((s) => {
@@ -566,6 +667,12 @@ export async function runPromptTurn(
   // `userMessage` is absent ONLY in the deliberate empty-display dispatch —
   // the turn still runs (the optimistic-bubble step was skipped, not failed).
   if (!openTurnId) throw new Error(`unknown session ${sessionId}`)
+  // Turn telemetry starts when the prompt is actually dispatched (queued sends
+  // start later, when their own runPromptTurn runs).
+  const telemetryStart = beginTurnTelemetry(sessionId, turnStartedAt)
+  set((s) => ({
+    turnTelemetry: { ...(s.turnTelemetry ?? {}), [sessionId]: telemetryStart }
+  }))
   // Track the wire turn from the moment the optimistic turn opens (not at
   // dispatch): a replayed `prompt_complete` for the PREVIOUS turn arriving
   // while a warm-pool promotion is awaited must not close this new turn.
@@ -579,6 +686,7 @@ export async function runPromptTurn(
    */
   const settleDispatch = (result: PromptDispatchResult): void => {
     settleCommand(turnId, 'accepted')
+    if (stagedIds) unconfirmedPromptStager.clearForReceipt(stagedIds)
     void logFrontendError({
       level: 'info',
       source: 'acp-store.promptReceipt',
@@ -586,6 +694,21 @@ export async function runPromptTurn(
         isPromptReceipt(result) ? `with a ${result.receipt} receipt` : `with stop reason ${result}`
       }; awaiting its prompt_complete`
     })
+    // A successful dispatch proves the transport path is working again, so
+    // drop a degraded-recovery marker (the error banner stays until dismissed).
+    if (useAcpStore.getState().degradedRecoverySessions[sessionId]) {
+      useAcpStore.setState((s) => ({
+        degradedRecoverySessions: dropRecordKey(s.degradedRecoverySessions, sessionId)
+      }))
+    }
+    // A degraded recovery clears the turn's busy flags while leaving this
+    // command in pending-reconcile with its SAME turn id. Once the resend is
+    // answered and the chat is idle, drain any prompts that were held behind
+    // it so they cannot wedge forever (#98 CH-2). Normal dispatches keep the
+    // turn open, so sessionTurnBusy is true and this is a no-op.
+    if (!sessionTurnBusy(get().sessions[sessionId])) {
+      flushNextQueuedPrompt(set, sessionId)
+    }
   }
   // A definite server rejection (explicit error reply): the turn failed. An
   // agent-dead rejection ("agent thread dropped the reply" / "is no longer
@@ -595,13 +718,18 @@ export async function runPromptTurn(
   // string, and leave the turn finalized so callers can suppress the toast.
   const failTurn = (err: unknown): void => {
     settleCommand(turnId, 'rejected')
+    if (stagedIds) unconfirmedPromptStager.clearForReceipt(stagedIds)
     activeWirePromptTurns.delete(sessionId)
     echoedWirePromptTurns.delete(sessionId)
     clearPromptReconcile(sessionId)
     const agentDead = isAgentDeadError(err)
+    const telemetrySnapshot = endTurnTelemetry(sessionId, Date.now())
     set((s) => {
+      const telemetryPatch = telemetrySnapshot
+        ? { turnTelemetry: { ...(s.turnTelemetry ?? {}), [sessionId]: telemetrySnapshot } }
+        : {}
       const current = s.sessions[sessionId]
-      if (!current) return { messages: finalizeStreaming(s.messages, sessionId) }
+      if (!current) return { messages: finalizeStreaming(s.messages, sessionId), ...telemetryPatch }
       return {
         messages: finalizeStreaming(s.messages, sessionId),
         sessions: {
@@ -612,7 +740,8 @@ export async function runPromptTurn(
             openTurnId: null,
             ...(agentDead ? {} : { lastError: String(err) })
           }
-        }
+        },
+        ...telemetryPatch
       }
     })
   }
@@ -660,14 +789,66 @@ export async function runPromptTurn(
       if (promoteSlowTimer) clearTimeout(promoteSlowTimer)
     }
     dispatchedAgentId = liveSession.agentId
-    settleDispatch(await send(liveSession, turnId))
+    const stagedText = textOnlyPromptText(userBlocks)
+    if (stagedText !== null) {
+      const displayText =
+        options?.displayBlocks === undefined
+          ? undefined
+          : textOnlyDisplayText(options.displayBlocks)
+      if (displayText === null) {
+        logUnconfirmedPromptStagingSkipped('acp-store.promptStaging', 'display-non-text')
+      } else {
+        const ids: UnconfirmedPromptIds = {
+          projectId: liveSession.projectId ?? '',
+          sessionId,
+          turnId,
+          agentId: dispatchedAgentId
+        }
+        if (
+          unconfirmedPromptStager.stage({
+            ...ids,
+            text: stagedText,
+            ...(displayText !== undefined ? { displayText } : {})
+          })
+        ) {
+          stagedIds = ids
+        } else {
+          logUnconfirmedPromptStagingSkipped('acp-store.promptStaging', 'rejected-or-oversize')
+        }
+      }
+    }
+    const result = await send(liveSession, turnId)
+    if (!originalPromptTurnIsCurrent(sessionId, turnId, openTurnId, stagedIds)) {
+      // The turn expired or a newer turn took over while this reply was in
+      // flight: ignore every session side effect of the stale result.
+      settleCommand(turnId, 'rejected')
+      return
+    }
+    settleDispatch(result)
     resetBusyQueueRetry(sessionId)
   } catch (err) {
+    // A late success/error for an expired or superseded original turn must not
+    // touch the session's current turn, queue, wire tracking or auth state.
+    if (!originalPromptTurnIsCurrent(sessionId, turnId, openTurnId, stagedIds)) {
+      settleCommand(turnId, 'rejected')
+      if (stagedIds) unconfirmedPromptStager.clearForReceipt(stagedIds)
+      // A switch handoff whose target session closed is an explicit dispatch
+      // failure: hand it back to switchAgent's durable-teardown path without
+      // resurrecting/transforming the transcript or touching a newer turn.
+      if (options?.handoff === true) {
+        const current = get().sessions[sessionId]
+        if (!current || (current.status === 'closed' && current.latestPromptTurnId === turnId)) {
+          throw err
+        }
+      }
+      return
+    }
     // Only a busy rejection keeps the retry ladder; any other outcome (an
     // echo-accepted or reconciled turn, a definite failure) starts it over.
     if (!isPromptTurnInProgressError(err)) resetBusyQueueRetry(sessionId)
     if (isPromptTurnInProgressError(err)) {
       settleCommand(turnId, 'rejected')
+      if (stagedIds) unconfirmedPromptStager.clearForReceipt(stagedIds)
       activeWirePromptTurns.delete(sessionId)
       echoedWirePromptTurns.delete(sessionId)
       // The empty-display dispatch has no optimistic user message to strip;
@@ -712,7 +893,17 @@ export async function runPromptTurn(
         get().sessions[sessionId]?.openTurnId !== openTurnId ||
         activeWirePromptTurns.get(sessionId) !== turnId
       ) {
-        settleCommand(turnId, 'accepted')
+        // If this turn's 10-minute staging window elapsed, the expiry listener
+        // may already have revoked its wire tracking and/or released the local
+        // turn view. Release any still-open local turn for it (never a newer
+        // or confirmed one), resolve the command without claiming acceptance,
+        // and do not start a fresh pending notice.
+        const released = releaseExpiredPromptTurn(sessionId, turnId, {
+          expectedOpenTurnId: openTurnId
+        })
+        const expired =
+          released || (stagedIds !== null && unconfirmedPromptStager.get(stagedIds) === undefined)
+        settleCommand(turnId, expired ? 'rejected' : 'accepted')
         return
       }
       // The echo for this turn already arrived: the host accepted it, and the
@@ -726,18 +917,39 @@ export async function runPromptTurn(
         })
         return
       }
-      beginPromptReconcile(sessionId, {
-        turnId,
-        resend: () => {
-          const resendSession = get().sessions[sessionId]
-          if (!resendSession) throw new Error(`unknown session ${sessionId}`)
-          return send(resendSession, turnId)
-        },
-        onResult: settleDispatch,
-        onDefiniteFailure: (rejection) => failTurn(rejection),
-        outcomeUnknown:
-          err instanceof AcpTransportError && err.code === WS_ERROR_CODES.OUTCOME_UNKNOWN
-      })
+      if (stagedIds) {
+        // Close the timer/microtask race where the first error returns after
+        // the TTL but before the stager timer ran: get() sweeps and triggers
+        // the same expiry revocation, so no expired pending notice is rehung.
+        if (!unconfirmedPromptStager.get(stagedIds)) {
+          releaseExpiredPromptTurn(sessionId, turnId, { expectedOpenTurnId: openTurnId })
+          settleCommand(turnId, 'rejected')
+          return
+        }
+        beginPromptReconcile(sessionId, {
+          turnId,
+          resend: createStagedPromptResend(stagedIds, {
+            singleText: options?.stagedTextApi === 'prompt'
+          }),
+          onResult: settleDispatch,
+          onDefiniteFailure: (rejection) => failTurn(rejection),
+          outcomeUnknown:
+            err instanceof AcpTransportError && err.code === WS_ERROR_CODES.OUTCOME_UNKNOWN
+        })
+      } else {
+        beginPromptReconcile(sessionId, {
+          turnId,
+          resend: () => {
+            const resendSession = get().sessions[sessionId]
+            if (!resendSession) throw new Error(`unknown session ${sessionId}`)
+            return send(resendSession, turnId)
+          },
+          onResult: settleDispatch,
+          onDefiniteFailure: (rejection) => failTurn(rejection),
+          outcomeUnknown:
+            err instanceof AcpTransportError && err.code === WS_ERROR_CODES.OUTCOME_UNKNOWN
+        })
+      }
       return
     }
     failTurn(err)
@@ -815,6 +1027,7 @@ type PromptSliceState = Pick<
   | 'sendQueuedPromptNow'
   | 'setConfigOption'
   | 'setMode'
+  | 'setSessionFullAccess'
   | 'setModel'
   | 'pickModel'
   | 'respondPermission'
@@ -829,22 +1042,38 @@ type PromptSliceState = Pick<
   | '_onBackgroundCommands'
 >
 
-/** The host's stable `already_resolved` reply: the approval/question ticket was
- *  answered by another connection or released when its turn, session or agent ended. */
 function rejectOlderChat(get: () => AcpState, sessionId: SessionId): Promise<never> | null {
   const state = get()
   const session = state.sessions[sessionId]
   const entry = state.sessionIndex.find((item) => item.id === sessionId)
   const projectId = session?.projectId ?? entry?.projectId
   const kind = session?.kind ?? entry?.kind
-  if (projectId === '__unassigned__' && kind !== 'quick') {
+  // Bot chats are persisted under the unassigned project sentinel (their bot
+  // workspace is the owner); they are never legacy read-only older chats.
+  const botSlug = session?.botSlug ?? entry?.botSlug
+  if (projectId === '__unassigned__' && kind !== 'quick' && !botSlug) {
     return Promise.reject(new Error('This older chat is read-only'))
   }
   return null
 }
 
+/** A ticket resolved elsewhere: both permissions and questions treat this
+ * `already_resolved` reply as terminal, while ordinary/retryable errors stay
+ * retryable. */
 function isAlreadyResolved(err: unknown): boolean {
   return err instanceof AcpTransportError && err.code === WS_ERROR_CODES.ALREADY_RESOLVED
+}
+
+/** Terminal reply for a permission ticket only: first response wins, so it
+ * must not be resurrected after another connection answered it or its turn/
+ * session ended (`already_resolved`, `stale`, or a duplicate answer). */
+function isTerminalPermissionError(err: unknown): boolean {
+  return (
+    err instanceof AcpTransportError &&
+    (err.code === WS_ERROR_CODES.ALREADY_RESOLVED ||
+      err.code === WS_ERROR_CODES.STALE ||
+      err.code === WS_ERROR_CODES.DUPLICATE)
+  )
 }
 
 export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState> = (set, get) => ({
@@ -878,8 +1107,14 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
         })
         .then(() => undefined)
     }
-    return runPromptTurn(set, get, sessionId, [{ type: 'text', text }], (session, turnId) =>
-      acpApi.sendPrompt(session.agentId, sessionId, text, turnId)
+    return runPromptTurn(
+      set,
+      get,
+      sessionId,
+      [{ type: 'text', text }],
+      (session, turnId) => acpApi.sendPrompt(session.agentId, sessionId, text, turnId),
+      undefined,
+      { stagedTextApi: 'prompt' }
     )
   },
 
@@ -917,7 +1152,10 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
 
   cancelPrompt: async (sessionId) => {
     const session = get().sessions[sessionId]
-    if (!session?.activeTurn) {
+    // A pending-reconcile command can remain after degraded recovery cleared
+    // activeTurn: Stop/abandon must still reach it so it cannot wedge forever.
+    const hasPendingPrompt = Boolean(get().promptCommandStates[sessionId])
+    if (!session?.activeTurn && !hasPendingPrompt) {
       // No prompt turn here, but the agent works on its own: `session/cancel`
       // stops that work too, and the host answers with `agent_working` false.
       if (session?.agentWorking) await acpApi.cancelPrompt(session.agentId, sessionId)
@@ -929,6 +1167,7 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
     // because a host that never saw the turn will never send its terminator.
     // A resend already in flight may still start the turn on the host after
     // this cancel: cancel again once it settles.
+    const pendingCommandTurnId = get().promptCommandStates[sessionId]?.commandId
     const abandonedPending = abandonPendingPrompt(sessionId, () => {
       void acpApi.cancelPrompt(session.agentId, sessionId).catch((err: unknown) => {
         void logFrontendError({
@@ -938,6 +1177,14 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
         })
       })
     })
+    if (abandonedPending && pendingCommandTurnId) {
+      unconfirmedPromptStager.clearForAbandon({
+        projectId: session.projectId ?? '',
+        sessionId,
+        turnId: pendingCommandTurnId,
+        agentId: session.agentId
+      })
+    }
     try {
       await acpApi.cancelPrompt(session.agentId, sessionId)
     } catch (err) {
@@ -1146,6 +1393,58 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
   setMode: async (sessionId, modeId) => {
     const session = get().sessions[sessionId]
     if (!session) throw new Error(`unknown session ${sessionId}`)
+    const advertisedModes = session.modes?.availableModes ?? []
+    const hostTier = hostPermissionTierFromModeId(modeId)
+    if (hostTier && hostTier !== 'full-access') {
+      // Host-managed ask/accept-edits tier for engines with no native mode for
+      // it (OpenCode reports none at all). The host intercepts the synthetic
+      // mode id on the standard set_mode path and applies the tier itself.
+      await withAuthRetry(get, session.agentId, 'session/set_mode', 'text', () =>
+        acpApi.setMode(session.agentId, sessionId, modeId)
+      )
+      set((s) => {
+        const current = s.sessions[sessionId]
+        if (!current) return {}
+        return {
+          sessions: {
+            ...s.sessions,
+            [sessionId]: { ...current, hostPermissionTier: hostTier, hostFullAccess: false }
+          }
+        }
+      })
+      cacheOptionsFromSession(set, get, sessionId)
+      const configId = configIdForAgentId(get(), session.agentId)
+      if (configId) {
+        persistComposerOptions(configId, { modeId }, sessionId)
+      }
+      return
+    }
+    const hostManaged =
+      isHostFullAccessModeId(modeId) ||
+      (modeId === 'full-access' && !advertisedModes.some((mode) => mode.id === modeId))
+    if (hostManaged && !advertisedModes.some((mode) => mode.id === modeId)) {
+      // The engine has no native bypass mode: the host-level switch carries
+      // full access instead of a raw `session/set_mode` value.
+      await withAuthRetry(get, session.agentId, 'session/set_session_full_access', 'text', () =>
+        acpApi.setSessionFullAccess(sessionId, true, session.agentId)
+      )
+      set((s) => {
+        const current = s.sessions[sessionId]
+        if (!current) return {}
+        return {
+          sessions: {
+            ...s.sessions,
+            [sessionId]: { ...current, hostFullAccess: true, hostPermissionTier: 'full-access' }
+          }
+        }
+      })
+      return
+    }
+    if (session.hostFullAccess) {
+      // Leaving full access for ask / accept-edits / plan: turn the host switch
+      // off first, then apply the engine's raw mode.
+      await get().setSessionFullAccess(sessionId, false)
+    }
     await withAuthRetry(get, session.agentId, 'session/set_mode', 'text', () =>
       acpApi.setMode(session.agentId, sessionId, modeId)
     )
@@ -1157,6 +1456,8 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
           ...s.sessions,
           [sessionId]: {
             ...current,
+            hostFullAccess: false,
+            hostPermissionTier: undefined,
             modes: { ...current.modes, currentModeId: modeId }
           }
         }
@@ -1167,6 +1468,29 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
     if (configId) {
       persistComposerOptions(configId, { modeId }, sessionId)
     }
+  },
+
+  setSessionFullAccess: async (sessionId, enabled, agentId) => {
+    const session = get().sessions[sessionId]
+    const resolvedAgentId = agentId ?? session?.agentId
+    if (!resolvedAgentId) throw new Error(`unknown session ${sessionId}`)
+    await withAuthRetry(get, resolvedAgentId, 'session/set_session_full_access', 'text', () =>
+      acpApi.setSessionFullAccess(sessionId, enabled, resolvedAgentId)
+    )
+    set((s) => {
+      const current = s.sessions[sessionId]
+      if (!current) return {}
+      return {
+        sessions: {
+          ...s.sessions,
+          [sessionId]: {
+            ...current,
+            hostFullAccess: enabled,
+            hostPermissionTier: enabled ? 'full-access' : undefined
+          }
+        }
+      }
+    })
   },
 
   setModel: async (sessionId, modelId, opts) => {
@@ -1266,7 +1590,7 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
       // Another connection already answered this ticket, or its turn or session
       // ended: the request is gone for good, so restoring it would resurrect a
       // modal nobody can answer. Mirrors the desktop command's idempotent resolve.
-      if (isAlreadyResolved(err)) return
+      if (isTerminalPermissionError(err)) return
       // Restore the entry so the user can retry.
       set((s) => ({ pendingPermissions: { ...s.pendingPermissions, [requestId]: pending } }))
       throw err
@@ -1511,6 +1835,13 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
   },
 
   _onPromptComplete: (e, eventSeq) => {
+    // A terminator from an agent the chat no longer runs on must not close the
+    // current agent's turn or touch its transcript. The tracked background
+    // bot-wake agent is the exception while its wake turn runs.
+    const owner = get().sessions[e.sessionId]
+    const wakeAgent = isWakeTurnAgent(e.sessionId, e.agentId)
+    if (owner && owner.agentId !== e.agentId && !wakeAgent) return
+    if (wakeAgent) clearWakeTurnAgent(e.sessionId, e.agentId)
     // CAP-3 replay contract: drop a replayed turn-end the installed payload
     // already covers — re-running it would re-stamp `lastError` stop-reason
     // notes and re-finalize restored messages on a reopened chat.
@@ -1520,6 +1851,16 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
       // a stale replay of an earlier turn — it must not end the current one.
       const openWireTurn = activeWirePromptTurns.get(e.sessionId)
       if (openWireTurn && openWireTurn !== e.turnId) return
+      // An observer turn (opened by another device's `user_prompt` echo) has
+      // no local activeWirePromptTurns entry; its session.openTurnId is
+      // `turn:<wireTurnId>`. A late terminator for an older turn must not
+      // close it (#98 CH-5).
+      if (!openWireTurn) {
+        const observerTurnId = get().sessions[e.sessionId]?.openTurnId
+        if (observerTurnId?.startsWith('turn:') && observerTurnId !== `turn:${e.turnId}`) {
+          return
+        }
+      }
       // Exactly one terminator per turn: live + replay duplicates (and the
       // dispatch-reply path) are dropped, never re-applied.
       if (!claimPromptTurnEnd(e.turnId)) {
@@ -1546,6 +1887,13 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
       bugReportCollector.complete(e.stopReason)
       return
     }
+    // Standard ACP PromptResponse.usage lands on the per-turn telemetry
+    // snapshot (cache hit rate ring in the composer). Missing/unreported fields
+    // stay null; nothing is estimated here.
+    const cacheInput = cacheUsageFromPromptUsage(e.usage)
+    const cacheTelemetry = cacheInput
+      ? recordTurnCacheUsageSnapshot(e.sessionId, cacheInput, Date.now())
+      : null
     // Flush any coalesced streaming updates so the final transcript is
     // consistent before the turn status flips.
     flushCoalescedSync()
@@ -1602,7 +1950,16 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
         e.agentId
       )
       if (!session) {
-        return { messages, plans, pendingPermissions, pendingQuestions, pendingElicitations }
+        return {
+          messages,
+          plans,
+          pendingPermissions,
+          pendingQuestions,
+          pendingElicitations,
+          ...(cacheTelemetry
+            ? { turnTelemetry: { ...(s.turnTelemetry ?? {}), [e.sessionId]: cacheTelemetry } }
+            : {})
+        }
       }
       return {
         messages,
@@ -1610,6 +1967,9 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
         pendingPermissions,
         pendingQuestions,
         pendingElicitations,
+        ...(cacheTelemetry
+          ? { turnTelemetry: { ...(s.turnTelemetry ?? {}), [e.sessionId]: cacheTelemetry } }
+          : {}),
         ...(e.stopReason === 'end_turn'
           ? withoutRejectedRateLimit(s.sessionUsage, e.sessionId)
           : {}),
@@ -1682,8 +2042,14 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
     ) {
       persistSession(get(), e.sessionId, (entries) => set({ sessionIndex: entries }))
     }
-    // The terminator resolves any pending-reconcile prompt command for the turn.
-    clearPromptReconcile(e.sessionId)
+    // The terminator resolves only the prompt command whose turn it names
+    // (matching receipt/terminator): a legacy no-turnId terminator may resolve
+    // only the currently tracked wire turn, never another pending command.
+    const resolvedTurnId = e.turnId ?? activeWirePromptTurns.get(e.sessionId)
+    if (resolvedTurnId) {
+      clearStagedPrompt(e.sessionId, resolvedTurnId, e.agentId)
+      clearPromptReconcileForTurn(e.sessionId, resolvedTurnId)
+    }
     scheduleTurnEnd(set, e.sessionId, e.stopReason, get().sessions[e.sessionId]?.openTurnId ?? null)
   }
 })

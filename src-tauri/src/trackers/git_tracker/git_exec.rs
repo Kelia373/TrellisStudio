@@ -33,6 +33,9 @@ pub enum GitRunError {
         command: &'static str,
         detail: String,
     },
+    /// The filesystem probe already proved the cwd is not in a git repository;
+    /// no git process was started.
+    NotAGitRepo,
 }
 
 impl std::fmt::Display for GitRunError {
@@ -45,6 +48,7 @@ impl std::fmt::Display for GitRunError {
             GitRunError::GitFailed { command, detail } => {
                 write!(f, "git {command} failed: {detail}")
             }
+            GitRunError::NotAGitRepo => write!(f, "not a git repository"),
         }
     }
 }

@@ -13,7 +13,7 @@ use axum::{
 };
 use crate::bots::groups::{
     post_owner_message, BotGroup, BotGroupHome, BotGroupMessage, CreateGroupRequest, GroupError,
-    Groups, SendGroupMessageRequest, UpdateGroupRequest,
+    Groups, RetryGroupMessageRequest, SendGroupMessageRequest, UpdateGroupRequest,
 };
 use crate::web::fs_api::{check_local_only, IpcBody};
 use crate::web::ws::AppState;
@@ -160,6 +160,58 @@ pub async fn delete(
                 publish_list(&state, Some(&id));
             }
             Json(IpcBody::ok(removed))
+        }
+        Err(error) => refused(error),
+    }
+}
+
+/// `POST /bots/groups/{id}/messages/{messageId}/retry` — manually requeue the
+/// expected still-failed member deliveries of one original group message. The
+/// expected list must match the current failed queue set exactly; otherwise
+/// nothing is requeued and the caller refreshes before retrying again.
+pub async fn retry_message(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    RoutePath((id, message_id)): RoutePath<(String, String)>,
+    body: Bytes,
+) -> Json<IpcBody<BotGroupMessage>> {
+    if let Some(forbidden) = check_local_only::<BotGroupMessage>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/groups/:id/messages/:messageId/retry",
+    ) {
+        return Json(forbidden);
+    }
+    let request: RetryGroupMessageRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => {
+            return Json(IpcBody::err(
+                "Malformed group retry request",
+                "BOT_GROUP_INVALID_INPUT",
+            ))
+        }
+    };
+    let result = (|| {
+        let dispatch = crate::bots::dispatch::installed().ok_or_else(|| {
+            (
+                "Bot dispatch is not running".to_string(),
+                "BOT_GROUP_RETRY_UNAVAILABLE",
+            )
+        })?;
+        dispatch
+            .retry_group_message(
+                &id,
+                &message_id,
+                &request.expected_failed_targets,
+                now_ms(),
+            )
+            .map_err(error_of)
+    })();
+    match result {
+        Ok(message) => {
+            publish_group(&state, &message.group_id);
+            Json(IpcBody::ok(message))
         }
         Err(error) => refused(error),
     }

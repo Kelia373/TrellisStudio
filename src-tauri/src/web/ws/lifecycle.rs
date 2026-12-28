@@ -30,6 +30,7 @@ pub(super) async fn handle_resume_session(
     id: String,
     payload: &Value,
     acp: &Arc<AcpManager>,
+    registry: &Arc<ProjectRegistry>,
 ) -> WsReply {
     let parsed: LoadResumeSessionPayload = match serde_json::from_value(payload.clone()) {
         Ok(p) => p,
@@ -41,7 +42,15 @@ pub(super) async fn handle_resume_session(
             )
         }
     };
-    let cwd = match cwd_for_reopen(acp, &parsed.session_id.0, &parsed.cwd).await {
+    let cwd = match cwd_for_reopen(
+        acp,
+        registry.as_ref(),
+        &parsed.agent_id,
+        &parsed.session_id.0,
+        &parsed.cwd,
+    )
+    .await
+    {
         Ok(cwd) => cwd,
         Err(message) => {
             return WsReply::err(id, WsErrorCode::Unsupported, message);
@@ -315,32 +324,307 @@ fn listing_path_buf(path: &std::path::Path) -> std::path::PathBuf {
 /// A quick session ignores the client path. The host derives
 /// `~/.troupe/quick-chats/<id>`. A client path that claims that root is
 /// refused for every other session, on desktop IPC and on `/ws`.
+///
+/// A persisted project session must reopen in its persisted directory, in a
+/// managed worktree of that project, or inside the worktree recorded on the
+/// session. A missing/invalid recorded worktree, a nested registered project,
+/// or another checkout is refused instead of falling back. Legacy/unassigned
+/// records may only keep their persisted folder. A live ephemeral session is
+/// accepted only when the agent proves it is ephemeral and reports its live
+/// session root; a missing, unreadable or corrupt record is refused with a
+/// relocate hint rather than treated as ephemeral.
 pub(super) async fn cwd_for_reopen(
     acp: &Arc<AcpManager>,
+    registry: &ProjectRegistry,
+    agent_id: &crate::acp::AgentId,
     session_id: &str,
     client_cwd: &str,
 ) -> Result<String, String> {
-    if let Some(persistence) = acp.persistence() {
-        if let Ok(metadata) = persistence.metadata(session_id) {
-            if metadata.kind == crate::acp::session_persistence::SessionKind::Quick {
-                let chat_id = metadata.quick_chat_id.as_deref().unwrap_or("");
-                return crate::acp::quick_chat::cwd_for_quick_session(chat_id);
+    let metadata = match acp.persistence() {
+        Some(persistence) => match persistence.metadata(session_id) {
+            Ok(metadata) => Some(metadata),
+            Err(crate::acp::session_persistence::SessionPersistenceError::SessionNotFound) => None,
+            Err(error) => {
+                return Err(format!(
+                    "this session's saved record could not be read ({error}); reopen it from history or relocate the folder"
+                ));
             }
+        },
+        None => None,
+    };
+    if let Some(metadata) = metadata {
+        return resolve_persisted_cwd(registry, &metadata, client_cwd).await;
+    }
+    cwd_for_live_ephemeral(acp, agent_id, session_id, client_cwd).await
+}
+
+const REOPEN_DIR_UNKNOWN: &str =
+    "cannot determine this session's working directory; reopen it from history or relocate the folder";
+
+async fn cwd_for_live_ephemeral(
+    acp: &Arc<AcpManager>,
+    agent_id: &crate::acp::AgentId,
+    session_id: &str,
+    client_cwd: &str,
+) -> Result<String, String> {
+    let ephemeral = acp
+        .is_ephemeral_session(agent_id, crate::acp::SessionId(session_id.to_string()))
+        .await;
+    if !matches!(ephemeral, Ok(true)) {
+        return Err(REOPEN_DIR_UNKNOWN.to_string());
+    }
+    reject_quick_root(client_cwd)?;
+    let client_trim = client_cwd.trim();
+    if client_trim.is_empty() {
+        return Err("cwd is required".to_string());
+    }
+    let client_dir =
+        canonical_session_dir(client_trim).ok_or_else(|| REOPEN_DIR_UNKNOWN.to_string())?;
+    let roots = acp
+        .agent_session_roots(agent_id)
+        .await
+        .map_err(|_| REOPEN_DIR_UNKNOWN.to_string())?;
+    let live_root = roots
+        .into_iter()
+        .find(|(id, _)| id == session_id)
+        .and_then(|(_, path)| canonical_session_dir(&plain_session_dir(&path)))
+        .ok_or_else(|| REOPEN_DIR_UNKNOWN.to_string())?;
+    if client_dir != live_root {
+        return Err("cwd does not match this session's live working directory".to_string());
+    }
+    Ok(plain_session_dir(&client_dir))
+}
+
+pub(super) async fn resolve_persisted_cwd(
+    registry: &ProjectRegistry,
+    metadata: &crate::acp::session_persistence::SessionMetadata,
+    client_cwd: &str,
+) -> Result<String, String> {
+    if metadata.kind == crate::acp::session_persistence::SessionKind::Quick {
+        let chat_id = metadata.quick_chat_id.as_deref().unwrap_or("");
+        return crate::acp::quick_chat::cwd_for_quick_session(chat_id);
+    }
+    reject_quick_root(client_cwd)?;
+    let client_trim = client_cwd.trim();
+    if client_trim.is_empty() {
+        return Err("cwd is required".to_string());
+    }
+    let client_dir = canonical_session_dir(client_trim)
+        .ok_or_else(|| "the session working directory is not an existing folder".to_string())?;
+    if metadata.cwd.trim().is_empty() {
+        return Err(
+            "this session's saved record has no working directory; reopen it from history or relocate the folder"
+                .to_string(),
+        );
+    }
+    let recorded_worktree = match metadata.worktree_path.as_deref() {
+        Some(path) => Some(canonical_session_dir(path).ok_or_else(|| {
+            "the session's recorded worktree is no longer available; relocate the folder instead of reopening in another checkout"
+                .to_string()
+        })?),
+        None => None,
+    };
+    let persisted_dir = canonical_session_dir(&metadata.cwd).ok_or_else(|| {
+        "the session's persisted working directory is no longer available; relocate the folder"
+            .to_string()
+    })?;
+    let persisted_project = metadata
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .filter(|id| *id != crate::acp::session_persistence::UNASSIGNED_PROJECT_ID);
+    if let Some(project_id) = persisted_project {
+        let snapshot = registry.snapshot();
+        if let Some(project) = snapshot
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+        {
+            let project_root = project
+                .path
+                .as_deref()
+                .and_then(canonical_session_dir)
+                .ok_or_else(|| {
+                    "the session's persisted project folder is no longer available; relocate the folder"
+                        .to_string()
+                })?;
+            let owner =
+                most_specific_project_owner(&snapshot.projects, &client_dir, Some(&project.id));
+            if owner.as_deref().is_some_and(|owner| owner != project.id) {
+                return Err(
+                    "cwd belongs to another registered project and does not belong to this session's persisted project"
+                        .to_string(),
+                );
+            }
+            if let Some(worktree) = recorded_worktree.as_ref() {
+                if !persisted_dir.starts_with(worktree) || !client_dir.starts_with(worktree) {
+                    return Err(
+                        "cwd does not belong to this session's recorded worktree; relocate the worktree instead of reopening in another checkout"
+                            .to_string(),
+                    );
+                }
+                verify_recorded_worktree(&project_root, worktree).await?;
+                return Ok(plain_session_dir(&client_dir));
+            }
+            if !persisted_dir.starts_with(&project_root) {
+                return Err(
+                    "the session's persisted working directory does not belong to its persisted project; relocate the folder"
+                        .to_string(),
+                );
+            }
+            if !client_dir.starts_with(&project_root) {
+                return Err(
+                    "cwd does not belong to this session's persisted project or its worktree"
+                        .to_string(),
+                );
+            }
+            let managed_worktrees = project_root.join(".termul").join("worktrees");
+            let persisted_in_managed = persisted_dir.starts_with(&managed_worktrees);
+            let client_in_managed = client_dir.starts_with(&managed_worktrees);
+            if persisted_in_managed || client_in_managed {
+                let managed_roots = listed_managed_worktree_roots(&project_root).await?;
+                if persisted_in_managed {
+                    let persisted_root = managed_roots
+                        .iter()
+                        .find(|root| persisted_dir.starts_with(root))
+                        .ok_or_else(|| {
+                            "the session's persisted working directory is not a registered worktree of its project; relocate the folder"
+                                .to_string()
+                        })?;
+                    let client_root = managed_roots
+                        .iter()
+                        .find(|root| client_dir.starts_with(root))
+                        .ok_or_else(|| {
+                            "cwd is not inside a registered worktree of this project (the worktrees container and plain folders are not checkouts); relocate the folder"
+                                .to_string()
+                        })?;
+                    if client_root != persisted_root {
+                        return Err(
+                            "cwd belongs to another worktree checkout; reopen the session in its own worktree or relocate the folder"
+                                .to_string(),
+                        );
+                    }
+                    return Ok(plain_session_dir(&client_dir));
+                }
+                if client_dir == persisted_dir {
+                    return Ok(plain_session_dir(&client_dir));
+                }
+                if !managed_roots
+                    .iter()
+                    .any(|root| client_dir.starts_with(root))
+                {
+                    return Err(
+                        "cwd does not match this session's persisted working directory or a registered managed worktree of its project; the worktrees container and plain folders are not checkouts"
+                            .to_string(),
+                    );
+                }
+                return Ok(plain_session_dir(&client_dir));
+            }
+            if client_dir == persisted_dir {
+                return Ok(plain_session_dir(&client_dir));
+            }
+            return Err(
+                "cwd does not match this session's persisted working directory".to_string(),
+            );
         }
     }
-    match crate::acp::quick_chat::listing_decision(client_cwd) {
-        crate::acp::quick_chat::ListingDecision::NotQuick => {
-            if client_cwd.trim().is_empty() {
-                Err("cwd is required".to_string())
-            } else {
-                Ok(client_cwd.to_string())
-            }
+    // Legacy / unassigned / removed-project records: only the persisted folder
+    // itself is trusted, so a stale client cwd can never move the session.
+    if client_dir == persisted_dir {
+        Ok(plain_session_dir(&client_dir))
+    } else {
+        Err("cwd does not match this session's persisted working directory".to_string())
+    }
+}
+
+async fn verify_recorded_worktree(
+    project_root: &std::path::Path,
+    worktree: &std::path::Path,
+) -> Result<(), String> {
+    let root = project_root.to_path_buf();
+    let target = worktree.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        crate::worktree::verify_registered_linked_worktree(&root, &target)
+    })
+    .await
+    .map_err(|_| {
+        "could not verify this session's recorded worktree; relocate the folder instead of reopening in another checkout"
+            .to_string()
+    })?
+    .map_err(|_| {
+        "the session's recorded worktree is not a live worktree registered to this session's project; relocate the folder instead of reopening in another checkout"
+            .to_string()
+    })
+}
+
+async fn listed_managed_worktree_roots(
+    project_root: &std::path::Path,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let root = project_root.to_path_buf();
+    let listed = tokio::task::spawn_blocking(move || {
+        crate::worktree::resolve_registered_worktree_roots(&root)
+    })
+    .await
+    .map_err(|_| "could not verify this project's worktrees; relocate the folder".to_string())?
+    .map_err(|_| "could not verify this project's worktrees; relocate the folder".to_string())?;
+    let container = project_root.join(".termul").join("worktrees");
+    Ok(listed
+        .into_iter()
+        .filter_map(|root| canonical_session_dir(&root.to_string_lossy()))
+        .filter(|root| root.starts_with(&container) && root != &container)
+        .collect())
+}
+
+fn most_specific_project_owner(
+    projects: &[crate::web::project_registry::ProjectSummary],
+    dir: &std::path::Path,
+    preferred: Option<&str>,
+) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for project in projects {
+        let Some(root) = project.path.as_deref().and_then(canonical_session_dir) else {
+            continue;
+        };
+        if !dir.starts_with(&root) {
+            continue;
         }
+        let len = root.as_os_str().len();
+        let wins = best.as_ref().is_none_or(|(best_len, best_id)| {
+            len > *best_len
+                || (len == *best_len
+                    && preferred == Some(project.id.as_str())
+                    && best_id != &project.id)
+        });
+        if wins {
+            best = Some((len, project.id.clone()));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+fn reject_quick_root(client_cwd: &str) -> Result<(), String> {
+    match crate::acp::quick_chat::listing_decision(client_cwd) {
+        crate::acp::quick_chat::ListingDecision::NotQuick => Ok(()),
         crate::acp::quick_chat::ListingDecision::Locked(_) => {
             Err("that folder is reserved for quick chats".to_string())
         }
         crate::acp::quick_chat::ListingDecision::Rejected(message) => Err(message),
     }
+}
+
+fn canonical_session_dir(path: &str) -> Option<std::path::PathBuf> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = crate::path_validation::strip_verbatim_prefix(trimmed);
+    let canonical = std::fs::canonicalize(stripped.as_ref()).ok()?;
+    canonical.is_dir().then_some(canonical)
+}
+
+fn plain_session_dir(path: &std::path::Path) -> String {
+    crate::path_validation::strip_verbatim_prefix(&path.to_string_lossy()).into_owned()
 }
 
 fn listing_path_string(path: &std::path::Path) -> String {

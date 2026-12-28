@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use super::{
     effective_home, AntigravityAgentService, AntigravityLaunchAuth, HomeSource,
-    ANTIGRAVITY_ACP_CONFIG_ID, FORCE_FILE_STORAGE_ENV, GEMINI_HOME_ENV,
+    ANTIGRAVITY_ACP_CONFIG_ID, ANTIGRAVITY_GEMINI_DIR_ENV,
+    FORCE_CLI_FILE_TOKEN_STORAGE_ENV, FORCE_FILE_STORAGE_ENV, GEMINI_HOME_ENV,
     STRIP_ANTIGRAVITY_API_CREDENTIALS,
 };
 use crate::acp::antigravity_accounts::{strip_signed_out_tag, AntigravityAccountStore};
@@ -133,6 +134,14 @@ async fn a_project_account_exports_its_home_strips_keys_and_probes_that_login() 
         config.env.get(FORCE_FILE_STORAGE_ENV).map(String::as_str),
         Some("1")
     );
+    assert_eq!(
+        config
+            .env
+            .get(FORCE_CLI_FILE_TOKEN_STORAGE_ENV)
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(h.runtime.probed.lock().as_slice(), &[Some(dir.clone())]);
     assert!(dir.join("antigravity-acp").join("conversations").is_dir());
 }
 
@@ -182,26 +191,69 @@ async fn a_chat_exports_its_own_home_and_a_sibling_keeps_the_project_home() {
 }
 
 #[tokio::test]
-async fn the_builtin_account_skips_the_login_check_and_keeps_api_keys() {
+async fn the_builtin_account_uses_its_trellis_home_strips_keys_and_checks_login() {
     let h = host(|_| None);
+    let default_dir = h.accounts.ensure_config_dir("default").unwrap();
     let mut config = with_home("relative/home");
     assert!(h
         .service
         .prepare_managed_config_for_project(&mut config, Some("office"))
         .await
         .unwrap());
-    assert!(!config.env.contains_key(GEMINI_HOME_ENV));
     assert_eq!(
-        config.env.get("GEMINI_API_KEY").map(String::as_str),
-        Some("gm-test")
+        config.env.get(GEMINI_HOME_ENV).map(String::as_str),
+        default_dir.to_str()
+    );
+    assert!(!config.env.contains_key("GEMINI_API_KEY"));
+    assert!(!config.env.contains_key("GOOGLE_API_KEY"));
+    assert_eq!(
+        config
+            .env
+            .get(STRIP_ANTIGRAVITY_API_CREDENTIALS)
+            .map(String::as_str),
+        Some("1")
     );
     assert_eq!(
-        config.env.get("GOOGLE_API_KEY").map(String::as_str),
-        Some("goog-test")
+        config.env.get(FORCE_FILE_STORAGE_ENV).map(String::as_str),
+        Some("1")
     );
-    assert!(!config.env.contains_key(STRIP_ANTIGRAVITY_API_CREDENTIALS));
-    assert!(!config.env.contains_key(FORCE_FILE_STORAGE_ENV));
-    assert!(h.runtime.probed.lock().is_empty());
+    assert_eq!(
+        config
+            .env
+            .get(FORCE_CLI_FILE_TOKEN_STORAGE_ENV)
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(h.runtime.probed.lock().as_slice(), &[Some(default_dir)]);
+}
+
+#[tokio::test]
+async fn managed_home_preserves_proxy_but_bypasses_it_for_loopback_callbacks() {
+    let h = host(|_| None);
+    let work = h.accounts.add("Work").unwrap();
+    h.accounts
+        .set_project_account("office", Some(&work.id), None)
+        .unwrap();
+    let mut config = managed();
+    config
+        .env
+        .insert("NO_PROXY".to_string(), "corp.internal,localhost".to_string());
+    assert!(h
+        .service
+        .prepare_managed_config_for_project(&mut config, Some("office"))
+        .await
+        .unwrap());
+    let merged = config.env.get("NO_PROXY").expect("NO_PROXY applied");
+    assert!(merged.contains("corp.internal"));
+    assert!(merged.contains("localhost"));
+    assert!(merged.contains("127.0.0.1"));
+    assert!(merged.contains("[::1]"));
+    assert_eq!(
+        config.env.get("no_proxy").map(String::as_str),
+        Some(merged.as_str())
+    );
+    // External proxy settings for the Google page itself are untouched.
+    assert!(!config.env.contains_key("HTTP_PROXY"));
 }
 
 #[tokio::test]
@@ -344,29 +396,29 @@ fn a_tilde_project_env_home_without_a_home_is_ignored() {
 }
 
 #[tokio::test]
-async fn a_signed_out_builtin_account_still_starts() {
-    let root = tempfile::tempdir().unwrap();
-    let accounts = Arc::new(AntigravityAccountStore::new(
-        &root.path().join("state"),
-        root.path().join("shared"),
-    ));
-    let runtime = Arc::new(RecordingProbe {
-        probed: parking_lot::Mutex::new(Vec::new()),
-        signed_out: None,
-        host_signed_out: true,
-        unavailable: true,
-        require_dir: false,
-    });
-    let service = AntigravityAgentService::with_probe(accounts, runtime.clone());
+async fn a_signed_out_builtin_account_is_rejected_not_bypassed() {
+    let h = host(|accounts| accounts.config_dir("default"));
+    let runtime = Arc::clone(&h.runtime);
     let mut config = managed();
-    assert!(service
+    let error = h
+        .service
         .prepare_managed_config_for_project(&mut config, None)
         .await
-        .unwrap());
-    assert!(runtime.probed.lock().is_empty());
+        .unwrap_err();
+    assert!(
+        strip_signed_out_tag(&error).is_some_and(|message| {
+            message.starts_with("The Antigravity account \"Default\" is not signed in.")
+        }),
+        "{error}"
+    );
+    assert!(!config.env.contains_key(GEMINI_HOME_ENV));
     assert_eq!(
         config.env.get("GEMINI_API_KEY").map(String::as_str),
         Some("gm-test")
+    );
+    assert_eq!(
+        runtime.probed.lock().as_slice(),
+        &[h.accounts.config_dir("default")]
     );
 }
 
@@ -464,6 +516,60 @@ async fn an_unreadable_login_leaves_the_env_unchanged() {
     assert!(error.contains("Antigravity sign-in"), "{error}");
     assert!(!config.env.contains_key(FORCE_FILE_STORAGE_ENV));
     assert!(!config.env.contains_key(STRIP_ANTIGRAVITY_API_CREDENTIALS));
+}
+
+#[tokio::test]
+async fn external_agy_cli_receives_gemini_and_app_data_flags_inside_the_account_home() {
+    let h = host(|_| None);
+    let work = h.accounts.add("Work").unwrap();
+    h.accounts
+        .set_project_account("office", Some(&work.id), None)
+        .unwrap();
+    let dir = h.accounts.config_dir(&work.id).unwrap();
+
+    let mut external = managed();
+    external.command = r"C:\Users\me\AppData\Local\agy\bin\agy.exe".to_string();
+    external.args = vec![
+        "acp".to_string(),
+        "--gemini-dir".to_string(),
+        r"C:\wrong\home".to_string(),
+        "--app-data-dir".to_string(),
+        "antigravity-cli".to_string(),
+    ];
+    assert!(h
+        .service
+        .prepare_managed_config_for_project(&mut external, Some("office"))
+        .await
+        .unwrap());
+    assert_eq!(
+        external.env.get(GEMINI_HOME_ENV).map(String::as_str),
+        dir.to_str()
+    );
+    assert_eq!(
+        external.env.get(ANTIGRAVITY_GEMINI_DIR_ENV).map(String::as_str),
+        dir.to_str()
+    );
+    assert_eq!(
+        external.args,
+        vec![
+            "acp".to_string(),
+            "--gemini-dir".to_string(),
+            dir.to_str().unwrap().to_string(),
+            "--app-data-dir".to_string(),
+            "antigravity-acp".to_string(),
+        ]
+    );
+
+    // The bundled ACP server keeps its existing GEMINI_HOME layout and args.
+    let mut bundled = managed();
+    bundled.args = vec!["acp".to_string()];
+    assert!(h
+        .service
+        .prepare_managed_config_for_project(&mut bundled, Some("office"))
+        .await
+        .unwrap());
+    assert_eq!(bundled.args, vec!["acp".to_string()]);
+    assert!(!bundled.env.contains_key(ANTIGRAVITY_GEMINI_DIR_ENV));
 }
 
 #[tokio::test]

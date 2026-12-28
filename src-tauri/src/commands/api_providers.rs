@@ -6,9 +6,10 @@
 //! A reply never carries a key.
 
 use crate::acp::api_providers::{
-    ApiProviderView, ApiProviders, DeleteApiProviderRequest, DiscoverModelsRequest,
-    DiscoveredModels, SaveApiProviderRequest,
+    ApiProviderHealth, ApiProviderView, ApiProviders, CheckApiProviderHealthRequest,
+    DeleteApiProviderRequest, DiscoverModelsRequest, DiscoveredModels, SaveApiProviderRequest,
 };
+use crate::api_providers::quota::{ApiProviderQuota, FetchApiProviderQuotaRequest};
 use crate::acp::opencode_overlay::{ChannelError, ChannelOptions};
 use crate::secrets::SecretService;
 use crate::web::api_providers_api::{ChannelReadiness, VerifyApiProviderRequest};
@@ -83,6 +84,33 @@ pub async fn api_providers_verify(
     })
 }
 
+/// Run a lightweight API liveness handshake: `{ kind, baseUrl, apiKey?,
+/// providerId? }`. An edit dialog that leaves the key blank uses the saved
+/// vault key for `providerId`; the reply never carries a key.
+#[tauri::command]
+pub async fn api_providers_check_health(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    request: CheckApiProviderHealthRequest,
+) -> Result<ApiProviderHealth, String> {
+    let providers = providers(&data);
+    let target = providers
+        .resolve_health_target(&request)
+        .map_err(|error| error.to_string())?;
+    let health = crate::acp::api_providers::check_health(
+        target.kind,
+        &target.base_url,
+        target.api_key.as_deref().unwrap_or(""),
+    )
+    .await;
+    if let Err(error) = providers.persist_discovered_models(&request, &health) {
+        log::warn!(
+            "[api-providers] could not persist discovered models after health check: {}",
+            error.code()
+        );
+    }
+    Ok(health)
+}
+
 /// Ask a provider which models it serves: `{ providerId }` (key from the
 /// vault) or `{ kind, baseUrl, apiKey }` for one being added.
 #[tauri::command]
@@ -123,4 +151,17 @@ pub async fn api_providers_discover_models(
         .await
         .map_err(|error| format!("{}: {error}", error.code()))?;
     Ok(DiscoveredModels { models })
+}
+
+/// Read the provider's plan windows or account balance using its stored vault
+/// key. The reply is a structured quota model and never carries the key.
+#[tauri::command]
+pub async fn api_providers_fetch_quota(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    request: FetchApiProviderQuotaRequest,
+) -> Result<ApiProviderQuota, String> {
+    let providers = providers(&data);
+    crate::api_providers::quota::fetch_provider_quota(&providers, &request.provider_id)
+        .await
+        .map_err(|error| error.to_string())
 }

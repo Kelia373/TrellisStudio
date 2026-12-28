@@ -2,6 +2,7 @@ use super::git_exec::{git_command, run_git_capture, GitWaitError, StdoutCap, GIT
 use super::*;
 
 pub fn git_get_status_detail(cwd: &str) -> Result<Vec<GitStatusDetail>, String> {
+    ensure_git_repo(cwd)?;
     let output = GitTracker::run_git_command(cwd, &["status", "--porcelain"])
         .ok_or_else(|| "Failed to run git status".to_string())?;
 
@@ -220,6 +221,7 @@ pub(super) fn build_diff_args(path: &str, is_untracked: bool, staged: bool) -> V
 }
 
 pub fn git_get_diff(cwd: &str, path: &str, staged: bool) -> Result<String, String> {
+    ensure_git_repo(cwd)?;
     if is_git_ignored(cwd, path)? {
         return Ok(String::new());
     }
@@ -679,6 +681,12 @@ const LOG_RECORD_SEP: char = '\u{1e}';
 /// Any other non-zero exit (corrupt `.git`, unreadable objects, permission
 /// errors) is propagated as an error so real failures are surfaced.
 pub fn git_get_log(cwd: &str, limit: Option<u32>, all: bool) -> Result<Vec<GitCommit>, String> {
+    // Non-repository paths used to surface as a benign empty history after a
+    // failed git spawn; short-circuit on the filesystem so polling a plain
+    // folder never forks `git.exe`.
+    if !is_git_repo_path(cwd) {
+        return Ok(Vec::new());
+    }
     let limit = limit
         .unwrap_or(GIT_LOG_DEFAULT_LIMIT)
         .clamp(1, GIT_LOG_MAX_LIMIT);
@@ -930,6 +938,7 @@ pub fn git_push_current(cwd: &str) -> Result<(), String> {
 /// Gather the commit-footer context for a repo. Tolerant of no-HEAD and
 /// no-upstream repos: missing values come back as zeros / empty / false.
 pub fn git_get_commit_context(cwd: &str) -> Result<GitCommitContext, String> {
+    ensure_git_repo(cwd)?;
     let branch = GitTracker::check_branch_internal(cwd);
     let has_head = repo_has_head(cwd);
 

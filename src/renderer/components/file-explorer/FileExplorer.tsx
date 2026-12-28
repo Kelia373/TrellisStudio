@@ -2,11 +2,19 @@ import type { DirectoryEntry } from '@shared/types/filesystem.types'
 import { useCallback, useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
+import {
+  useExplorerGitDecorationsAllowed,
+  useExplorerRootPath
+} from '@/hooks/use-explorer-root-path'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { useRegionFontZoom } from '@/hooks/use-region-font-zoom'
-import { clipboardApi, openerApi } from '@/lib/api'
+import { openerApi } from '@/lib/api'
 import { isCanvasDocPath } from '@/lib/canvas-doc'
+import { copyText } from '@/lib/copy-text'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import { openTerminalAtCwd } from '@/lib/terminal-spawn'
 import { useCanvasStore } from '@/stores/canvas-store'
 import { useConnectionStatusStore } from '@/stores/connection-status-store'
 import { useEditorStore } from '@/stores/editor-store'
@@ -16,7 +24,6 @@ import {
   useFileExplorerStore
 } from '@/stores/file-explorer-store'
 import { useProjectStore } from '@/stores/project-store'
-import { useTerminalStore } from '@/stores/terminal-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import {
   ExplorerGitDecorationsProvider,
@@ -30,6 +37,7 @@ import {
 } from './explorer-inline-input'
 import { ExplorerSearchField, ExplorerSearchResults } from './explorer-search'
 import { ExplorerError, ExplorerLoading, ExplorerNoProject } from './explorer-states'
+import { FileExplorerRootContextMenuContent } from './FileExplorerRootContextMenu'
 import { FileTreeContextMenuContent } from './FileTreeContextMenu'
 import { FileTreeNodeWrapper } from './FileTreeNode'
 import { useExplorerEntryFlows } from './use-explorer-entry-flows'
@@ -47,7 +55,10 @@ export function shouldOpenAsCanvas(path: string, isMobileWebShell: boolean): boo
 }
 
 function copyPath(path: string): void {
-  void clipboardApi.writeText(path)
+  void copyText(path).then((copied) => {
+    if (copied) toast.success('Path copied')
+    else toast.error('Failed to copy')
+  })
 }
 
 function openInTerminal(dirPath: string): void {
@@ -57,12 +68,22 @@ function openInTerminal(dirPath: string): void {
     return
   }
 
-  try {
-    useTerminalStore.getState().addTerminal('Terminal', activeProjectId, 'powershell', dirPath)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to open terminal'
-    toast.error(message)
-  }
+  // Reuse the shared terminal spawner: it resolves the project/app default
+  // shell (never a hardcoded `powershell`), wires env vars/worktree symlinks
+  // and the PTY tab. Failures are logged by the spawner; surface a toast here.
+  void openTerminalAtCwd(activeProjectId, dirPath)
+    .then((outcome) => {
+      if (outcome.status === 'no-pane') {
+        toast.error('No active pane', {
+          description: 'Cannot open terminal without an active workspace pane.'
+        })
+      } else if (outcome.status === 'spawn-failed') {
+        toast.error(outcome.error || 'Failed to open terminal')
+      }
+    })
+    .catch((error: unknown) => {
+      toast.error(error instanceof Error ? error.message : 'Failed to open terminal')
+    })
 }
 
 async function openWithExternal(filePath: string): Promise<void> {
@@ -76,6 +97,14 @@ async function showInFileManager(path: string): Promise<void> {
   const result = await openerApi.revealInFileManager(path)
   if (!result.success) {
     toast.error(`Failed to reveal in file manager: ${result.error}`)
+  }
+}
+
+/** Opens a directory itself (inside it) via the native desktop command. */
+async function openRootInFileExplorer(rootPath: string): Promise<void> {
+  const result = await openerApi.revealInFileManager(rootPath)
+  if (!result.success) {
+    toast.error('Could not open the target directory', { description: result.error })
   }
 }
 
@@ -131,7 +160,8 @@ export function FileExplorer(): React.JSX.Element {
 
   const rootEntries = rootPath ? directoryContents.get(rootPath) : undefined
   const isMobileWebShell = useMobileWebShell()
-  const gitDecorations = useExplorerGitDecorations(rootPath)
+  const gitDecorationsAllowed = useExplorerGitDecorationsAllowed()
+  const gitDecorations = useExplorerGitDecorations(rootPath, gitDecorationsAllowed)
 
   // Auto-expand root directory on mount
   useEffect(() => {
@@ -297,8 +327,12 @@ export function FileExplorer(): React.JSX.Element {
   const actionsDisabled = !rootPath || !!rootLoadError
   const showTree = !!rootPath && !!rootEntries && !rootLoadError && search.showsTree
   const { deleteTargets } = flows
+  const isDesktop = isTauriContext()
+  // Root menu reads the live workspace context, never the Explorer store's
+  // possibly stale root or another project as fallback.
+  const rootActionPath = useExplorerRootPath()
 
-  return (
+  const panel = (
     <div
       id="file-explorer-panel"
       ref={containerRef}
@@ -316,7 +350,7 @@ export function FileExplorer(): React.JSX.Element {
 
       {/* Tree / Search Results */}
       <ExplorerInlineInputProvider value={flows.inlineInputContext}>
-        <div className="flex-1 overflow-y-auto overflow-x-hidden pb-2">
+        <div className={`${SIDEBAR_SCROLL_CLASS} flex-1 overflow-y-auto overflow-x-hidden pb-2`}>
           {!rootPath && <ExplorerNoProject />}
 
           {rootPath && rootLoadError && (
@@ -329,7 +363,7 @@ export function FileExplorer(): React.JSX.Element {
 
           {showTree && rootPath && (
             <ExplorerGitDecorationsProvider value={gitDecorations}>
-              <div className="px-2">
+              <div className="pr-1 pl-2">
                 <InlineCreateRow parentPath={rootPath} depth={0} />
                 {rootEntries?.map((entry) => (
                   <FileTreeNodeWrapper
@@ -364,5 +398,16 @@ export function FileExplorer(): React.JSX.Element {
         onCancel={flows.cancelDelete}
       />
     </div>
+  )
+
+  if (!isDesktop) return panel
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{panel}</ContextMenuTrigger>
+      <FileExplorerRootContextMenuContent
+        rootPath={rootActionPath}
+        onOpenInFileExplorer={(dirPath) => void openRootInFileExplorer(dirPath)}
+      />
+    </ContextMenu>
   )
 }

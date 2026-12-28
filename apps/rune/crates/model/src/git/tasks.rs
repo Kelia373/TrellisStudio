@@ -108,11 +108,11 @@ pub(super) enum Spawn {
 
 #[derive(Clone, Debug)]
 pub(super) enum Read {
-    Status { key: String, token: u64 },
+    Status { cwd: String, key: String, token: u64 },
     Context { cwd: String, key: String, token: u64 },
     /// The context came back; its HEAD is being read.
-    Head { key: String, token: u64, context: CommitContext },
-    DiffStat { key: String },
+    Head { cwd: String, key: String, token: u64, context: CommitContext },
+    DiffStat { cwd: String, key: String },
     Diff { cwd: String, key: String, token: u64, notify: bool },
     Stashes { key: String },
     Branches { key: String },
@@ -268,15 +268,15 @@ impl Cx<'_> {
     fn begin_read(&mut self, id: TaskId, spawn: Spawn, cwd: String) -> Poll {
         let read = match spawn {
             Spawn::Status => {
-                let key = self.track(&cwd);
+                let key = normalize_path(&cwd);
                 let token = bump(&mut self.state.book.status_requests, &key);
                 self.state.status_fetch_count += 1;
                 self.state.is_fetching_status = true;
-                self.call(id, Call::Status { cwd });
-                Read::Status { key, token }
+                self.call(id, Call::Status { cwd: cwd.clone() });
+                Read::Status { cwd, key, token }
             }
             Spawn::Context => {
-                let key = self.track(&cwd);
+                let key = normalize_path(&cwd);
                 let token = bump(&mut self.state.book.context_requests, &key);
                 self.call(id, Call::CommitContext { cwd: cwd.clone() });
                 Read::Context { cwd, key, token }
@@ -297,9 +297,8 @@ impl Cx<'_> {
                     return Poll::Ready(Ok(None));
                 }
                 book.last_fetch.insert(key.clone(), self.now);
-                self.track(&cwd);
-                self.call(id, Call::DiffStat { cwd });
-                Read::DiffStat { key }
+                self.call(id, Call::DiffStat { cwd: cwd.clone() });
+                Read::DiffStat { cwd, key }
             }
             Spawn::Stashes => {
                 let key = self.track(&cwd);
@@ -423,11 +422,12 @@ impl Cx<'_> {
 
     fn read_done(&mut self, id: TaskId, read: Read, result: Result<Value, Failure>) -> Poll {
         match read {
-            Read::Status { key, token } => {
+            Read::Status { cwd, key, token } => {
                 let current = self.state.book.status_requests.get(&key) == Some(&token);
                 let outcome = match result.and_then(parse_reply) {
                     Ok(status) => {
                         if current {
+                            self.track(&cwd);
                             self.state.statuses.insert(key.clone(), status);
                             self.state.bump_status_revision();
                             self.state.patch_error(&key, ErrorField::Status, None);
@@ -451,10 +451,10 @@ impl Cx<'_> {
                 let current = self.state.book.context_requests.get(&key) == Some(&token);
                 match result.and_then(parse_reply::<CommitContext>) {
                     Ok(context) if current && context.has_head => {
-                        self.call(id, Call::Head { cwd });
-                        Poll::Pending(Kind::Read(Read::Head { key, token, context }))
+                        self.call(id, Call::Head { cwd: cwd.clone() });
+                        Poll::Pending(Kind::Read(Read::Head { cwd, key, token, context }))
                     }
-                    Ok(context) => Poll::Ready(self.context_read(&key, token, context, current.then(|| Some(String::new())))),
+                    Ok(context) => Poll::Ready(self.context_read(&cwd, &key, token, context, current.then(|| Some(String::new())))),
                     Err(_) if !current => Poll::Ready(Ok(Some(Value::Null))),
                     Err(failure) => {
                         self.state.book.known_heads.remove(&key);
@@ -465,15 +465,16 @@ impl Cx<'_> {
                     }
                 }
             }
-            Read::Head { key, token, context } => {
+            Read::Head { cwd, key, token, context } => {
                 let head = result
                     .ok()
                     .and_then(|log| log.get(0)?.get("hash")?.as_str().map(str::to_owned));
-                Poll::Ready(self.context_read(&key, token, context, Some(head)))
+                Poll::Ready(self.context_read(&cwd, &key, token, context, Some(head)))
             }
-            Read::DiffStat { key } => {
+            Read::DiffStat { cwd, key } => {
                 match result.and_then(parse_reply) {
                     Ok(stat) => {
+                        self.track(&cwd);
                         self.state.diff_stats.insert(key.clone(), stat);
                         self.state.bump_status_revision();
                         self.state.patch_error(&key, ErrorField::DiffStat, None);
@@ -524,11 +525,12 @@ impl Cx<'_> {
     }
 
     /// The end of `fetchCommitContext`: `head` is `None` when no HEAD was read (superseded).
-    fn context_read(&mut self, key: &str, token: u64, context: CommitContext, head: Option<Option<String>>) -> Outcome {
+    fn context_read(&mut self, cwd: &str, key: &str, token: u64, context: CommitContext, head: Option<Option<String>>) -> Outcome {
         let current = self.state.book.context_requests.get(key) == Some(&token);
         if !current {
             return Ok(Some(Value::Null));
         }
+        self.track(cwd);
         if let Some(head) = head {
             self.state.book.known_heads.insert(key.to_owned(), head);
         }

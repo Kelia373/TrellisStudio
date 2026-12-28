@@ -147,10 +147,49 @@ describe('CodexProviderSettings', () => {
     const row = await screen.findByTestId('codex-account-default')
     expect(row).toHaveTextContent('Could not check sign-in')
     expect(row.textContent?.match(/Default/g)).toHaveLength(1)
-    expect(screen.getByTestId('codex-second-account-hint')).toBeInTheDocument()
+    expect(screen.queryByTestId('codex-second-account-hint')).not.toBeInTheDocument()
     expect(
       screen.queryByRole('switch', { name: 'Switch accounts automatically' })
     ).not.toBeInTheDocument()
+  })
+
+  it('shows Sign in left of the menu on a signed-out row and keeps the custom default name after sign-in', async () => {
+    let signedIn = false
+    api.list.mockImplementation(async () => ({
+      ...SNAPSHOT,
+      accounts: [{ id: 'default', name: 'Work', builtin: true, signedIn }],
+      defaultAccountId: 'default',
+      projectAccounts: {}
+    }))
+    render(<CodexProviderSettings />)
+
+    const row = await screen.findByTestId('codex-account-default')
+    expect(row).toHaveTextContent('Work')
+    expect(row).toHaveTextContent('Default')
+    expect(row).toHaveTextContent('Signed out')
+    const signIn = within(row).getByRole('button', { name: 'Sign in' })
+    const menu = within(row).getByRole('button', { name: 'Actions for Work' })
+    expect(signIn.compareDocumentPosition(menu) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(signIn)
+    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Work' })
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Sign in with ChatGPT' }))
+    signedIn = true
+    await waitFor(() => expect(row).toHaveTextContent('Signed in'))
+    expect(row).toHaveTextContent('Work')
+    expect(within(row).getByText('Default')).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
+  })
+
+  it('hides Sign in on a signed-in row and on a read-only connection', async () => {
+    const { rerender } = render(<CodexProviderSettings />)
+    const personal = await screen.findByTestId('codex-account-default')
+    expect(within(personal).queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
+
+    admits.value = false
+    rerender(<CodexProviderSettings />)
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
   })
 
   it('stores the automatic-switching flag without switching chats', async () => {
@@ -180,7 +219,11 @@ describe('CodexProviderSettings', () => {
     expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Use a device code' }))
     await waitFor(() =>
-      expect(signInCodexAccount).toHaveBeenCalledWith('cd34', 'chat-gpt-device-code')
+      expect(signInCodexAccount).toHaveBeenCalledWith(
+        'cd34',
+        'chat-gpt-device-code',
+        expect.objectContaining({ onStage: expect.any(Function) })
+      )
     )
     expect(await screen.findByText('Side is ready')).toBeInTheDocument()
     expect(screen.getByText('No — Personal stays default')).toBeInTheDocument()
@@ -268,6 +311,7 @@ describe('CodexProviderSettings', () => {
     render(<CodexProviderSettings />)
     await screen.findByTestId('codex-account-default')
     expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Actions for/ })).not.toBeInTheDocument()
     expect(screen.getByLabelText('Switch accounts automatically')).toBeDisabled()
     expect(screen.getByText(/troupe-server codex account/)).toBeInTheDocument()

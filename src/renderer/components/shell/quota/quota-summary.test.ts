@@ -7,12 +7,18 @@ import type {
   ClaudeAccountUsage
 } from '@shared/types/claude-accounts.types'
 import type { CodexAccountsSnapshot, CodexAccountUsage } from '@shared/types/codex-accounts.types'
+import type {
+  CommandCodeAccountsSnapshot,
+  CommandCodeAccountUsage
+} from '@shared/types/commandcode-accounts.types'
 import { describe, expect, it } from 'vitest'
 import {
   barFillPercent,
   buildAntigravitySummary,
+  buildApiProviderSummary,
   buildClaudeSummary,
   buildCodexSummary,
+  buildCommandCodeSummary,
   displayPercent,
   overallQuotaTrigger,
   sentenceResetLabel
@@ -23,6 +29,84 @@ const IN_4H_42M = new Date(NOW + (4 * 60 + 42) * 60 * 1000).toISOString()
 const IN_5D_19H = new Date(NOW + (5 * 24 + 19) * 60 * 60 * 1000).toISOString()
 
 describe('quota-summary helpers', () => {
+  it('builds activated API account rows for window plans and balances', () => {
+    const provider = {
+      id: 'apip-minimax',
+      name: 'MiniMaxPlan',
+      kind: 'anthropic' as const,
+      baseUrl: 'https://api.minimax.cn/anthropic',
+      models: ['DeepSeek-Flash'],
+      enabled: true,
+      hasApiKey: true,
+      effectiveAgentId: 'opencode'
+    }
+    const windowed = buildApiProviderSummary(
+      provider,
+      {
+        status: 'ok',
+        kind: 'windows',
+        planName: 'Coding Plan',
+        windows: [
+          {
+            id: 'weekly',
+            label: 'Weekly',
+            percent: 70,
+            resetsAt: IN_5D_19H
+          },
+          {
+            id: '5h',
+            label: '5-hour',
+            percent: 25,
+            resetsAt: IN_4H_42M
+          }
+        ],
+        checkedAt: NOW - 10_000
+      },
+      { loading: false, refreshing: false, error: null },
+      NOW
+    )
+    expect(windowed.id).toBe('api:apip-minimax')
+    expect(windowed.name).toBe('MiniMaxPlan')
+    expect(windowed.activeAccount?.activated).toBe(true)
+    expect(windowed.activeAccount?.plan).toBe('Coding Plan')
+    expect(windowed.primaryWindow?.usedPercent).toBe(70)
+    expect(windowed.nearestReset).toBe('Resets in 4h 42m')
+
+    const balanced = buildApiProviderSummary(
+      { ...provider, id: 'apip-deepseek', name: 'DeepSeek' },
+      {
+        status: 'ok',
+        kind: 'balance',
+        balance: { amount: 18.5, currency: 'CNY' },
+        checkedAt: NOW - 5_000
+      },
+      { loading: false, refreshing: false, error: null },
+      NOW
+    )
+    expect(balanced.id).toBe('api:apip-deepseek')
+    expect(balanced.activeAccount?.statusLabel).toBe('¥18.50')
+    expect(balanced.primaryWindow).toBeNull()
+
+    const disabled = buildApiProviderSummary(
+      { ...provider, enabled: false },
+      { status: 'ok', windows: [], checkedAt: NOW },
+      { loading: false, refreshing: false, error: null },
+      NOW
+    )
+    expect(disabled.activeAccount?.activated).toBe(false)
+
+    const missingKey = buildApiProviderSummary(
+      { ...provider, hasApiKey: false },
+      undefined,
+      { loading: false, refreshing: false, error: null },
+      NOW
+    )
+    expect(missingKey.activeAccount?.activated).toBe(false)
+    expect(missingKey.activeAccount?.statusLabel).toBe('待配置密钥')
+    expect(missingKey.activeAccount?.usageStatus).toBe('unavailable')
+    expect(missingKey.activeAccount?.primaryWindow).toBeNull()
+  })
+
   it('converts used percent cleanly between Remaining and Used modes', () => {
     expect(displayPercent(23, 'remaining')).toBe(77)
     expect(displayPercent(23, 'used')).toBe(23)
@@ -189,5 +273,128 @@ describe('provider quota builders', () => {
 
     const triggerUsed = overallQuotaTrigger([claude, codex], 'used')
     expect(triggerUsed.percent).toBe(82)
+  })
+
+  it('normalizes Command Code tones and ignores a signed-out account stale read', () => {
+    const snapshot: CommandCodeAccountsSnapshot = {
+      defaultAccountId: 'main',
+      accounts: [
+        { id: 'main', name: 'Main', builtin: true, signedIn: true },
+        { id: 'old', name: 'Old', builtin: false, signedIn: false }
+      ],
+      projectAccounts: {},
+      chatAccounts: {},
+      autoSwitch: false
+    }
+    const usage: Record<string, CommandCodeAccountUsage> = {
+      main: {
+        accountId: 'main',
+        status: 'ok',
+        planType: 'goat',
+        checkedAt: NOW - 60_000,
+        message: null,
+        windows: [{ kind: 'credits', percent: 100, resetsAt: IN_4H_42M, windowDurationMins: null }]
+      },
+      old: {
+        accountId: 'old',
+        status: 'ok',
+        planType: 'goat',
+        checkedAt: NOW - 120_000,
+        message: null,
+        windows: [{ kind: 'credits', percent: 23, resetsAt: IN_5D_19H, windowDurationMins: null }]
+      }
+    }
+    const summary = buildCommandCodeSummary(
+      snapshot,
+      usage,
+      { loading: false, refreshing: false, error: null },
+      NOW
+    )
+
+    expect(summary.activeAccount?.plan).toBe('Goat')
+    expect(summary.activeAccount?.windows[0]?.label).toBe('Credits')
+    expect(summary.activeAccount?.windows[0]?.resetLabel).toBe('Resets in 4h 42m')
+    expect(summary.activeAccount?.tone).toBe('critical')
+    expect(summary.primaryWindow?.tone).toBe('critical')
+    expect(summary.tone).toBe('critical')
+    // A signed-out account keeps its name, but its old cached reading is not
+    // shown as live quota or as a meter on the Saved row.
+    expect(summary.savedAccounts[0]?.usageStatus).toBe('signed_out')
+    expect(summary.savedAccounts[0]?.windows).toEqual([])
+    expect(summary.savedAccounts[0]?.primaryWindow).toBeNull()
+    expect(summary.savedAccounts[0]?.statusLabel).toBe('Signed out')
+  })
+
+  it('does not activate a Command Code account whose usage read says signed out', () => {
+    const snapshot: CommandCodeAccountsSnapshot = {
+      defaultAccountId: 'main',
+      accounts: [{ id: 'main', name: 'Main', builtin: true, signedIn: true }],
+      projectAccounts: {},
+      chatAccounts: {},
+      autoSwitch: false
+    }
+    const usage: Record<string, CommandCodeAccountUsage> = {
+      main: {
+        accountId: 'main',
+        status: 'signed_out',
+        planType: null,
+        checkedAt: NOW,
+        message: null,
+        windows: []
+      }
+    }
+    const summary = buildCommandCodeSummary(
+      snapshot,
+      usage,
+      { loading: false, refreshing: false, error: null },
+      NOW
+    )
+    expect(summary.activeAccount?.usageStatus).toBe('signed_out')
+    expect(summary.activeAccount?.tone).toBe('signed-out')
+    expect(summary.activeAccount?.activated).toBe(false)
+  })
+
+  it('labels a signed-in Command Code account without a read as not checked yet', () => {
+    const snapshot: CommandCodeAccountsSnapshot = {
+      defaultAccountId: 'main',
+      accounts: [
+        { id: 'main', name: 'Main', builtin: true, signedIn: true },
+        { id: 'work', name: 'Work', builtin: false, signedIn: true }
+      ],
+      projectAccounts: {},
+      chatAccounts: {},
+      autoSwitch: false
+    }
+    const usage: Record<string, CommandCodeAccountUsage> = {
+      main: {
+        accountId: 'main',
+        status: 'ok',
+        planType: 'goat',
+        checkedAt: NOW,
+        message: null,
+        windows: [{ kind: 'credits', percent: 42, resetsAt: IN_5D_19H, windowDurationMins: null }]
+      }
+    }
+    const summary = buildCommandCodeSummary(
+      snapshot,
+      usage,
+      { loading: false, refreshing: false, error: null },
+      NOW
+    )
+    expect(summary.activeAccount?.statusLabel).toBe('Signed in')
+    expect(summary.savedAccounts[0]?.usageStatus).toBe('not_checked')
+    expect(summary.savedAccounts[0]?.statusLabel).toBe('Usage unknown: not checked yet')
+
+    const refreshing = buildCommandCodeSummary(
+      {
+        ...snapshot,
+        accounts: [{ id: 'main', name: 'Main', builtin: true, signedIn: true }]
+      },
+      {},
+      { loading: false, refreshing: true, error: null },
+      NOW
+    )
+    expect(refreshing.activeAccount?.usageStatus).toBe('loading')
+    expect(refreshing.statusLabel).toBe('Loading…')
   })
 })

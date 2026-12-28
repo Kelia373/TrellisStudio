@@ -526,6 +526,21 @@ impl SessionPersistence {
             }
             return Err(error);
         }
+        // A bot has one home chat at a time. Registering a fresh home chat
+        // demotes the previous one so it stays in history as an ordinary
+        // secondary chat instead of claiming the same pinned row.
+        if registration.bot_home == Some(true) {
+            if let Some(slug) = registration.bot_slug.as_deref() {
+                if let Err(error) = self
+                    .demote_other_bot_homes_locked(slug, &registration.session_id)
+                    .await
+                {
+                    log::warn!(
+                        "[acp-history] could not demote the previous home chat of bot {slug}: {error}"
+                    );
+                }
+            }
+        }
         if let Err(error) = self.persist_index().await {
             self.inner.sessions.lock().remove(&registration.session_id);
             self.remove_catalog_entry(&registration.session_id);
@@ -1169,6 +1184,78 @@ impl SessionPersistence {
             .ok_or(SessionPersistenceError::SessionNotFound)
     }
 
+    /// Clear `bot_home` on every persisted session of `slug` except
+    /// `keep_session_id`. The caller holds `registration_lock`, so the new
+    /// home registration and the demotion cannot interleave. Each changed
+    /// session's metadata goes through its writer when one is installed; the
+    /// caller rewrites the durable index afterwards.
+    async fn demote_other_bot_homes_locked(
+        &self,
+        slug: &str,
+        keep_session_id: &str,
+    ) -> Result<Vec<String>> {
+        let targets: Vec<(String, Arc<Mutex<SessionMetadata>>)> = {
+            let catalog = self.inner.catalog.lock();
+            catalog
+                .iter()
+                .filter(|(session_id, entry)| {
+                    if *session_id == keep_session_id {
+                        return false;
+                    }
+                    let metadata = entry.lock();
+                    metadata.bot_slug.as_deref() == Some(slug) && metadata.bot_home == Some(true)
+                })
+                .map(|(session_id, entry)| (session_id.clone(), Arc::clone(entry)))
+                .collect()
+        };
+        let mut changed = Vec::new();
+        for (session_id, entry) in targets {
+            let previous_home = {
+                let mut metadata = entry.lock();
+                if metadata.bot_slug.as_deref() != Some(slug)
+                    || metadata.bot_home != Some(true)
+                    || session_id == keep_session_id
+                {
+                    continue;
+                }
+                metadata.bot_home = None;
+                Some(true)
+            };
+            let write_error = match self.runtime(&session_id) {
+                Ok(runtime) => {
+                    if self
+                        .send_command(&runtime, &session_id, WriterCommand::PersistMetadata)
+                        .is_err()
+                    {
+                        self.persist_mark_inline(&session_id, &entry)
+                    } else {
+                        let (tx, rx) = oneshot::channel();
+                        if self
+                            .send_command(&runtime, &session_id, WriterCommand::Flush(tx))
+                            .is_err()
+                        {
+                            self.persist_mark_inline(&session_id, &entry)
+                        } else {
+                            match rx.await {
+                                Ok(Ok(())) => None,
+                                Ok(Err(_)) | Err(_) => {
+                                    self.persist_mark_inline(&session_id, &entry)
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(_) => self.persist_mark_inline(&session_id, &entry),
+            };
+            if let Some(error) = write_error {
+                entry.lock().bot_home = previous_home;
+                return Err(error);
+            }
+            changed.push(session_id);
+        }
+        Ok(changed)
+    }
+
     /// Unbind every persisted session that belonged to a deleted bot: clear
     /// `bot_slug` and `bot_home` so the old chats become ordinary unassigned
     /// history instead of ghosts pointing at a bot that no longer exists.
@@ -1264,16 +1351,36 @@ impl SessionPersistence {
         item_id: &str,
         now_ms: u64,
     ) -> Result<Vec<String>> {
+        self.archive_task_sessions_excluding(slug, item_id, now_ms, None)
+            .await
+    }
+
+    /// Same as [`Self::archive_task_sessions`], never touching `exclude_session_id`.
+    pub async fn archive_task_sessions_excluding(
+        &self,
+        slug: &str,
+        item_id: &str,
+        now_ms: u64,
+        exclude_session_id: Option<&str>,
+    ) -> Result<Vec<String>> {
         let registration = self.inner.registration_lock.lock().await;
+        let exclude = exclude_session_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
         let ref_id = format!("item:{item_id}");
         let targets: Vec<(String, Arc<Mutex<SessionMetadata>>)> = {
             let catalog = self.inner.catalog.lock();
             catalog
                 .iter()
-                .filter(|(_, entry)| {
+                .filter(|(session_id, entry)| {
+                    if exclude.is_some_and(|excluded| session_id.as_str() == excluded) {
+                        return false;
+                    }
                     let metadata = entry.lock();
-                    metadata.bot_session_kind
-                        == Some(crate::acp::session_persistence::BotSessionKind::Task)
+                    metadata.bot_slug.as_deref() == Some(slug)
+                        && metadata.bot_home != Some(true)
+                        && metadata.bot_session_kind
+                            == Some(crate::acp::session_persistence::BotSessionKind::Task)
                         && metadata.ref_id.as_deref() == Some(ref_id.as_str())
                         && metadata.archived_at.is_none()
                 })
@@ -1284,8 +1391,10 @@ impl SessionPersistence {
         for (session_id, entry) in targets {
             let previous = {
                 let mut metadata = entry.lock();
-                if metadata.bot_session_kind
-                    != Some(crate::acp::session_persistence::BotSessionKind::Task)
+                if metadata.bot_slug.as_deref() != Some(slug)
+                    || metadata.bot_home == Some(true)
+                    || metadata.bot_session_kind
+                        != Some(crate::acp::session_persistence::BotSessionKind::Task)
                     || metadata.ref_id.as_deref() != Some(ref_id.as_str())
                     || metadata.archived_at.is_some()
                 {
@@ -1924,7 +2033,10 @@ impl SessionPersistence {
                 }
                 _ => false,
             };
-            if !crosses_edge {
+            // Match bounded_tail: a tool boundary can end a chunk run without
+            // including the user prompt that anchors the final turn.
+            let has_prompt = records.iter().any(|record| record.type_ == "user_prompt");
+            if !crosses_edge && (tail.reached_head || has_prompt) {
                 log::info!(
                     "[acp-history] replay_tail session_id={} limit={} tail_records={} oldest_seq={}",
                     crate::logging::redact_session_id(session_id),
@@ -2277,7 +2389,10 @@ impl SessionPersistence {
             let full = self.session_payload_async(session_id).await?;
             let mut full = full;
             if full.messages.len() > limit {
-                full.messages = full.messages.split_off(full.messages.len() - limit);
+                crate::acp::session_payload::keep_tail_with_last_user_prompt(
+                    &mut full.messages,
+                    limit,
+                );
                 full.metadata.message_count = full.messages.len() as u64;
                 // CAP-2: retain switches that fall inside the kept tail slice
                 // (mirrors the toolCalls retain rule) — a switch older than
@@ -2298,7 +2413,10 @@ impl SessionPersistence {
             return Ok(full);
         }
         if payload.messages.len() > limit {
-            payload.messages = payload.messages.split_off(payload.messages.len() - limit);
+            crate::acp::session_payload::keep_tail_with_last_user_prompt(
+                &mut payload.messages,
+                limit,
+            );
             payload.metadata.message_count = payload.messages.len() as u64;
             let oldest_kept_seq = payload.messages.first().map_or(0, |message| message.seq);
             payload

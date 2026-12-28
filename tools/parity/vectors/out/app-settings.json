@@ -45,6 +45,8 @@
     "acpSessionNewTimeoutSecs": null,
     "acpSessionReopenTimeoutSecs": null,
     "agentIdleWindowSecs": null,
+    "groupMaxHops": 6,
+    "quotaProbeInterval": "5m",
     "notifyOnTerminalIdle": true,
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
@@ -86,6 +88,11 @@
      },
      {
       "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "acp",
       "op": "getAgentIdleWindow"
      }
     ],
@@ -124,6 +131,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -182,6 +191,8 @@
     "acpSessionNewTimeoutSecs": null,
     "acpSessionReopenTimeoutSecs": null,
     "agentIdleWindowSecs": null,
+    "groupMaxHops": 6,
+    "quotaProbeInterval": "5m",
     "notifyOnTerminalIdle": true,
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
@@ -231,6 +242,11 @@
      },
      {
       "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "acp",
       "op": "getAgentIdleWindow"
      }
     ],
@@ -269,6 +285,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -327,6 +345,8 @@
     "acpSessionNewTimeoutSecs": null,
     "acpSessionReopenTimeoutSecs": null,
     "agentIdleWindowSecs": null,
+    "groupMaxHops": 6,
+    "quotaProbeInterval": "5m",
     "notifyOnTerminalIdle": true,
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
@@ -376,6 +396,11 @@
      },
      {
       "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "acp",
       "op": "getAgentIdleWindow"
      }
     ],
@@ -414,6 +439,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -473,6 +500,8 @@
     "acpSessionNewTimeoutSecs": null,
     "acpSessionReopenTimeoutSecs": null,
     "agentIdleWindowSecs": null,
+    "groupMaxHops": 6,
+    "quotaProbeInterval": "5m",
     "notifyOnTerminalIdle": true,
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
@@ -566,6 +595,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -609,6 +640,11 @@
      },
      {
       "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "acp",
       "op": "getAgentIdleWindow"
      }
     ],
@@ -647,6 +683,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -722,6 +760,8 @@
     "acpSessionNewTimeoutSecs": null,
     "acpSessionReopenTimeoutSecs": null,
     "agentIdleWindowSecs": null,
+    "groupMaxHops": 6,
+    "quotaProbeInterval": "5m",
     "notifyOnTerminalIdle": true,
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
@@ -783,6 +823,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -810,6 +852,11 @@
       "kind": "acp",
       "op": "setSessionReopenTimeout",
       "secs": null
+     },
+     {
+      "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
      },
      {
       "kind": "acp",
@@ -851,6 +898,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -910,6 +959,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -937,6 +988,11 @@
       "kind": "acp",
       "op": "setSessionReopenTimeout",
       "secs": null
+     },
+     {
+      "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
      },
      {
       "kind": "acp",
@@ -978,6 +1034,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -1047,6 +1105,8 @@
     "acpSessionNewTimeoutSecs": null,
     "acpSessionReopenTimeoutSecs": null,
     "agentIdleWindowSecs": null,
+    "groupMaxHops": 6,
+    "quotaProbeInterval": "5m",
     "notifyOnTerminalIdle": true,
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
@@ -1092,6 +1152,11 @@
      },
      {
       "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "acp",
       "op": "getAgentIdleWindow"
      },
      {
@@ -1130,6 +1195,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": 3600,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -1174,6 +1241,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": 3600,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -1220,6 +1289,11 @@
      },
      {
       "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "acp",
       "op": "getAgentIdleWindow"
      },
      {
@@ -1258,6 +1332,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -1302,6 +1378,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -1344,6 +1422,11 @@
       "kind": "acp",
       "op": "setSessionReopenTimeout",
       "secs": null
+     },
+     {
+      "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
      },
      {
       "kind": "acp",
@@ -1385,6 +1468,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -1427,6 +1512,11 @@
       "kind": "acp",
       "op": "setSessionReopenTimeout",
       "secs": null
+     },
+     {
+      "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
      },
      {
       "kind": "acp",
@@ -1474,6 +1564,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -1532,6 +1624,8 @@
     "acpSessionNewTimeoutSecs": null,
     "acpSessionReopenTimeoutSecs": null,
     "agentIdleWindowSecs": null,
+    "groupMaxHops": 6,
+    "quotaProbeInterval": "5m",
     "notifyOnTerminalIdle": true,
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
@@ -1591,6 +1685,11 @@
      },
      {
       "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "acp",
       "op": "getAgentIdleWindow"
      }
     ],
@@ -1629,6 +1728,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -1698,6 +1799,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -1755,6 +1858,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -1824,6 +1929,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -1881,6 +1988,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -1952,6 +2061,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -2009,6 +2120,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -2079,6 +2192,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -2136,6 +2251,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -2205,6 +2322,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -2262,6 +2381,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -2333,6 +2454,8 @@
     "acpSessionNewTimeoutSecs": null,
     "acpSessionReopenTimeoutSecs": null,
     "agentIdleWindowSecs": null,
+    "groupMaxHops": 6,
+    "quotaProbeInterval": "5m",
     "notifyOnTerminalIdle": true,
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
@@ -2378,6 +2501,11 @@
      },
      {
       "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "acp",
       "op": "getAgentIdleWindow"
      }
     ],
@@ -2416,6 +2544,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -2476,6 +2606,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -2532,6 +2664,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -2592,6 +2726,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -2650,6 +2786,8 @@
     "acpSessionNewTimeoutSecs": null,
     "acpSessionReopenTimeoutSecs": null,
     "agentIdleWindowSecs": null,
+    "groupMaxHops": 6,
+    "quotaProbeInterval": "5m",
     "notifyOnTerminalIdle": true,
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
@@ -2712,6 +2850,11 @@
      },
      {
       "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "acp",
       "op": "getAgentIdleWindow"
      }
     ],
@@ -2750,6 +2893,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -2780,21 +2925,6 @@
     },
     "ids": [],
     "effects": [
-     {
-      "kind": "shellLayout",
-      "action": "setRailExpanded",
-      "value": true
-     },
-     {
-      "kind": "shellLayout",
-      "action": "setSidePanelVisible",
-      "value": false
-     },
-     {
-      "kind": "shellLayout",
-      "action": "setSshSectionVisible",
-      "value": true
-     },
      {
       "kind": "writeSettings",
       "record": {
@@ -2831,6 +2961,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -2851,6 +2983,21 @@
        "onboardingCompletedAt": "2026-11-01T00:00:00Z"
       },
       "immediate": true
+     },
+     {
+      "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "shellLayout",
+      "action": "setRailExpanded",
+      "value": true
+     },
+     {
+      "kind": "shellLayout",
+      "action": "setSshSectionVisible",
+      "value": true
      },
      {
       "kind": "acp",
@@ -2913,6 +3060,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -2987,6 +3136,8 @@
     "acpSessionNewTimeoutSecs": null,
     "acpSessionReopenTimeoutSecs": null,
     "agentIdleWindowSecs": null,
+    "groupMaxHops": 6,
+    "quotaProbeInterval": "5m",
     "notifyOnTerminalIdle": true,
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
@@ -3032,6 +3183,11 @@
      },
      {
       "kind": "acp",
+      "op": "setGroupMaxHops",
+      "limit": 6
+     },
+     {
+      "kind": "acp",
       "op": "getAgentIdleWindow"
      }
     ],
@@ -3070,6 +3226,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -3125,6 +3283,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": 3600,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -3180,6 +3340,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": 3600,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -3235,6 +3397,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": null,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -3284,6 +3448,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": null,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
@@ -3339,6 +3505,8 @@
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
        "agentIdleWindowSecs": 900,
+       "groupMaxHops": 6,
+       "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
@@ -3388,6 +3556,8 @@
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
       "agentIdleWindowSecs": 900,
+      "groupMaxHops": 6,
+      "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,

@@ -2,7 +2,7 @@ import { Check } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { cn } from '@/lib/utils'
-import { AccountAvatar, DefaultPill } from './ClaudeAccountRow'
+import { AccountAvatar, DefaultPill } from './ProviderAccountRow'
 
 /*
  * One option of a Project settings account picker (Codex and Antigravity):

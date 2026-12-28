@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion'
 import { type KeyboardEvent, type ReactNode, useRef } from 'react'
 import { cn } from '@/lib/utils'
+import { RefreshModelsButton } from './RefreshModelsButton'
 import { ROW_FOCUS } from './SelectorOptionRows'
 import { AGENT_TRACK_CLASS } from './selector-model'
 import { PICKER_ROW_SELECTED } from './selector-tokens'
@@ -39,7 +40,8 @@ export function AgentTabStrip({
   followFocus,
   disabled,
   touch,
-  reduced
+  reduced,
+  refresh
 }: {
   id: string
   items: TabItem[]
@@ -48,6 +50,12 @@ export function AgentTabStrip({
   disabled: boolean
   touch: boolean
   reduced: boolean
+  refresh?: {
+    agentName: string
+    busy: boolean
+    disabled: boolean
+    onClick: () => void
+  } | null
 }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const vertical = orientation === 'vertical'
@@ -81,6 +89,69 @@ export function AgentTabStrip({
     tabs[next]?.focus()
     if (followFocus) items[next]?.onSelect()
   }
+  const renderTab = (item: TabItem): React.JSX.Element => {
+    const index = items.indexOf(item)
+    return (
+      <button
+        key={item.key}
+        type="button"
+        role="tab"
+        aria-selected={item.selected}
+        aria-label={item.label}
+        title={item.title}
+        tabIndex={index === stop ? 0 : -1}
+        disabled={disabled}
+        data-testid={`agent-tab-${item.key}`}
+        onClick={item.onSelect}
+        className={cn(
+          'relative flex items-center justify-center transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-60',
+          vertical
+            ? // A square as tall as a list row (28px), so each icon sits on the
+              // list's row grid; 6px radius like the rows.
+              cn('rounded-md', touch ? AGENT_TRACK_CLASS.railTabTouch : AGENT_TRACK_CLASS.railTab)
+            : cn(
+                'rounded-t-md',
+                touch
+                  ? cn(AGENT_TRACK_CLASS.stripTabTouch, 'h-11')
+                  : cn(AGENT_TRACK_CLASS.stripTab, 'h-8')
+              ),
+          // The refresh button takes the auto-margin slot when it is present,
+          // so "More" stays directly beside it (right, or below in the rail).
+          item.end && !refresh && (vertical ? 'mt-auto' : 'ml-auto'),
+          // Icons keep their colour (brand or foreground); state reads from
+          // the icon's opacity, as the active fill alone is too faint.
+          'group/tab text-foreground',
+          !item.selected && (vertical ? 'hover:bg-foreground/5' : 'hover:bg-foreground/[0.06]'),
+          ROW_FOCUS
+        )}
+      >
+        {item.selected ? (
+          <motion.span
+            layoutId={`${id}-indicator`}
+            aria-hidden="true"
+            transition={quick(reduced)}
+            className={cn(
+              'pointer-events-none absolute',
+              // Rail: the popover's active-segment fill (docs/design/colors.md)
+              // filling the tab. Top strip: a bar under the tab.
+              vertical
+                ? cn('inset-0 rounded-md', PICKER_ROW_SELECTED)
+                : 'inset-x-2 -bottom-px h-0.5 rounded-full bg-foreground'
+            )}
+          />
+        ) : null}
+        <span
+          data-tab-glyph=""
+          className={cn(
+            'relative inline-flex transition-opacity duration-150 ease-out motion-reduce:transition-none',
+            item.selected ? 'opacity-100' : 'opacity-55 group-hover/tab:opacity-80'
+          )}
+        >
+          {item.glyph}
+        </span>
+      </button>
+    )
+  }
   return (
     <div
       ref={ref}
@@ -101,64 +172,28 @@ export function AgentTabStrip({
           : cn('border-b-[0.5px] border-border', touch ? 'px-3' : 'px-1')
       )}
     >
-      {items.map((item, index) => (
-        <button
-          key={item.key}
-          type="button"
-          role="tab"
-          aria-selected={item.selected}
-          aria-label={item.label}
-          title={item.title}
-          tabIndex={index === stop ? 0 : -1}
-          disabled={disabled}
-          data-testid={`agent-tab-${item.key}`}
-          onClick={item.onSelect}
+      {items.filter((item) => !item.end).map(renderTab)}
+      {refresh ? (
+        <RefreshModelsButton
+          agentName={refresh.agentName}
+          busy={refresh.busy}
+          disabled={refresh.disabled}
+          touch={touch}
+          onClick={refresh.onClick}
           className={cn(
-            'relative flex items-center justify-center transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-60',
+            vertical ? 'mt-auto' : 'ml-auto',
             vertical
-              ? // A square as tall as a list row (28px), so each icon sits on the
-                // list's row grid; 6px radius like the rows.
-                cn('rounded-md', touch ? AGENT_TRACK_CLASS.railTabTouch : AGENT_TRACK_CLASS.railTab)
-              : cn(
-                  'rounded-t-md',
-                  touch
-                    ? cn(AGENT_TRACK_CLASS.stripTabTouch, 'h-11')
-                    : cn(AGENT_TRACK_CLASS.stripTab, 'h-8')
-                ),
-            item.end && (vertical ? 'mt-auto' : 'ml-auto'),
-            // Icons keep their colour (brand or foreground); state reads from
-            // the icon's opacity, as the active fill alone is too faint.
-            'group/tab text-foreground',
-            !item.selected && (vertical ? 'hover:bg-foreground/5' : 'hover:bg-foreground/[0.06]'),
-            ROW_FOCUS
+              ? touch
+                ? AGENT_TRACK_CLASS.railTabTouch
+                : AGENT_TRACK_CLASS.railTab
+              : touch
+                ? AGENT_TRACK_CLASS.stripTabTouch
+                : AGENT_TRACK_CLASS.stripTab,
+            vertical ? 'rounded-md' : 'rounded-t-md'
           )}
-        >
-          {item.selected ? (
-            <motion.span
-              layoutId={`${id}-indicator`}
-              aria-hidden="true"
-              transition={quick(reduced)}
-              className={cn(
-                'pointer-events-none absolute',
-                // Rail: the popover's active-segment fill (docs/design/colors.md)
-                // filling the tab. Top strip: a bar under the tab.
-                vertical
-                  ? cn('inset-0 rounded-md', PICKER_ROW_SELECTED)
-                  : 'inset-x-2 -bottom-px h-0.5 rounded-full bg-foreground'
-              )}
-            />
-          ) : null}
-          <span
-            data-tab-glyph=""
-            className={cn(
-              'relative inline-flex transition-opacity duration-150 ease-out motion-reduce:transition-none',
-              item.selected ? 'opacity-100' : 'opacity-55 group-hover/tab:opacity-80'
-            )}
-          >
-            {item.glyph}
-          </span>
-        </button>
-      ))}
+        />
+      ) : null}
+      {items.filter((item) => item.end).map(renderTab)}
     </div>
   )
 }

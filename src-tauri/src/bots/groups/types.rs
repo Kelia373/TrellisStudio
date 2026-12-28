@@ -89,6 +89,18 @@ pub struct BotGroupMessage {
     pub created_at: i64,
 }
 
+/// Still-failed member deliveries for one original group message, as read
+/// from the persistent dispatch queue.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct BotGroupFailedDelivery {
+    pub source_message_id: String,
+    #[serde(default)]
+    pub target_bot_slugs: Vec<String>,
+}
+
 /// Aggregated group Home payload.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
@@ -98,6 +110,9 @@ pub struct BotGroupHome {
     pub group: BotGroup,
     pub items: Vec<crate::bots::items::BotItem>,
     pub messages: Vec<BotGroupMessage>,
+    /// Persistent failed queue targets grouped by original message id.
+    #[serde(default)]
+    pub failed_deliveries: Vec<BotGroupFailedDelivery>,
 }
 
 /// Body for creating a group.
@@ -138,6 +153,14 @@ pub struct SendGroupMessageRequest {
     pub mentions: Vec<String>,
     #[serde(default)]
     pub item_id: Option<String>,
+}
+
+/// Body for manually retrying one original group message with the exact
+/// still-failed member scope the user saw in the panel.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryGroupMessageRequest {
+    pub expected_failed_targets: Vec<String>,
 }
 
 /// Something wrong with a group request.

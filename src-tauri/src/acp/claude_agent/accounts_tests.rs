@@ -7,8 +7,8 @@ use super::super::{
     InMemoryClaudeCredentialStore,
 };
 use super::SignInCheck;
-use crate::acp::claude_agent::{ClaudeLaunchAuth, LaunchChat};
 use crate::acp::claude_accounts::{strip_signed_out_tag, ClaudeAccountStore};
+use crate::acp::claude_agent::{ClaudeLaunchAuth, LaunchChat};
 use crate::acp::config::AgentConfig;
 use crate::acp::ClaudeAuthMode;
 
@@ -121,9 +121,17 @@ async fn a_project_account_exports_its_config_dir_and_probes_that_login() {
 }
 
 #[tokio::test]
-async fn the_builtin_account_leaves_the_host_config_dir_alone() {
+async fn the_builtin_account_uses_its_trellis_config_dir_and_strips_keys() {
     let h = host(|_| None);
+    let default_dir = h.accounts.ensure_config_dir("default").unwrap();
     let mut config = managed(&h.entrypoint);
+    config
+        .env
+        .insert("ANTHROPIC_API_KEY".to_string(), "sk-leaked".to_string());
+    config.env.insert(
+        "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+        "oauth-leaked".to_string(),
+    );
     assert_eq!(
         h.service
             .prepare_managed_launch(&mut config, Some("office"), &LaunchChat::None)
@@ -131,8 +139,49 @@ async fn the_builtin_account_leaves_the_host_config_dir_alone() {
             .unwrap(),
         ClaudeLaunchAuth::Account("default".to_string())
     );
-    assert!(!config.env.contains_key("CLAUDE_CONFIG_DIR"));
-    assert_eq!(h.runtime.probed.lock().as_slice(), &[None]);
+    assert_eq!(
+        config.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+        default_dir.to_str()
+    );
+    assert!(!config.env.contains_key("ANTHROPIC_API_KEY"));
+    assert!(!config.env.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
+    assert_eq!(
+        config
+            .env
+            .get(crate::acp::claude_agent::STRIP_CLAUDE_CREDENTIALS)
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(h.runtime.probed.lock().as_slice(), &[Some(default_dir)]);
+}
+
+#[tokio::test]
+async fn a_signed_out_builtin_account_is_rejected_not_bypassed() {
+    let h = host(|accounts| accounts.config_dir("default"));
+    let mut config = managed(&h.entrypoint);
+    config
+        .env
+        .insert("ANTHROPIC_API_KEY".to_string(), "sk-leaked".to_string());
+    let error = h
+        .service
+        .prepare_managed_launch(&mut config, Some("office"), &LaunchChat::None)
+        .await
+        .unwrap_err();
+    assert!(
+        strip_signed_out_tag(&error).is_some_and(|message| {
+            message.starts_with("The Claude account \"Default\" is not signed in.")
+        }),
+        "{error}"
+    );
+    assert_eq!(
+        config.env.get("ANTHROPIC_API_KEY").map(String::as_str),
+        Some("sk-leaked"),
+        "a refused launch leaves the config env unchanged"
+    );
+    assert_eq!(
+        h.runtime.probed.lock().as_slice(),
+        &[h.accounts.config_dir("default")]
+    );
 }
 
 #[tokio::test]
@@ -249,8 +298,9 @@ async fn a_relative_project_env_config_dir_falls_back_to_the_account_dir_for_pro
 }
 
 #[tokio::test]
-async fn a_relative_project_env_config_dir_without_an_account_uses_the_host_dir() {
+async fn a_relative_project_env_config_dir_without_an_account_uses_the_default_trellis_dir() {
     let h = host(|_| None);
+    let default_dir = h.accounts.config_dir("default").unwrap();
     let mut config = with_env_config_dir(&h.entrypoint, "relative/dir");
     assert_eq!(
         h.service
@@ -259,8 +309,11 @@ async fn a_relative_project_env_config_dir_without_an_account_uses_the_host_dir(
             .unwrap(),
         ClaudeLaunchAuth::Account("default".to_string())
     );
-    assert!(!config.env.contains_key("CLAUDE_CONFIG_DIR"));
-    assert_eq!(h.runtime.probed.lock().as_slice(), &[None]);
+    assert_eq!(
+        config.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+        default_dir.to_str()
+    );
+    assert_eq!(h.runtime.probed.lock().as_slice(), &[Some(default_dir)]);
 }
 
 #[test]

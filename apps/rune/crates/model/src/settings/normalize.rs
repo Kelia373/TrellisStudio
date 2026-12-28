@@ -52,6 +52,8 @@ pub fn defaults() -> Map<String, Value> {
         "acpTurnIdleTimeoutSecs": null,
         "acpSessionNewTimeoutSecs": null,
         "acpSessionReopenTimeoutSecs": null,
+        "groupMaxHops": 6,
+        "quotaProbeInterval": "5m",
         "agentIdleWindowSecs": null,
         "notifyOnTerminalIdle": true,
         "notifyOnAgentChatTurnFinished": true,
@@ -90,6 +92,22 @@ pub fn normalize(data: &Value, system_dark: bool, effects: &mut Vec<Effect>) -> 
         onboarding.unwrap_or(Value::Null),
     );
     let mut changed = false;
+
+    // Match normalizeStoredSettings before pushing the saved limit to the host.
+    if !settings["groupMaxHops"]
+        .as_u64()
+        .is_some_and(|n| n > 0 && u32::try_from(n).is_ok())
+    {
+        settings.insert("groupMaxHops".into(), json!(6));
+        changed = true;
+    }
+    if !matches!(
+        settings["quotaProbeInterval"].as_str(),
+        Some("manual" | "5m" | "15m" | "30m" | "1h")
+    ) {
+        settings.insert("quotaProbeInterval".into(), json!("5m"));
+        changed = true;
+    }
 
     // "Open links in" moved from the terminal (`terminalUrlOpenMode`) to the app (`linkOpenMode`).
     if let Some(legacy) = data.get("terminalUrlOpenMode") {

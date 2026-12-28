@@ -8,7 +8,6 @@ import {
   SettingsGroup
 } from '@/components/settings/SettingsGroup'
 import { SettingsSection } from '@/components/settings/SettingsLayout'
-import { SettingsSegmented } from '@/components/settings/SettingsSegmented'
 import { Button } from '@/components/ui/button'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { useAgentSkills } from '@/hooks/use-agent-skills'
@@ -19,11 +18,8 @@ import type { AgentSkillSummary } from '@/lib/skills-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { useEditorStore } from '@/stores/editor-store'
-import { useActiveProject } from '@/stores/project-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
-
-type Scope = 'all' | 'global' | 'project'
 
 /** Rows a long list shows before "Show N more". */
 const FIRST_ROWS = 6
@@ -71,31 +67,20 @@ async function revealSkill(skill: AgentSkillSummary): Promise<void> {
 }
 
 /**
- * The Skills page: a filter and a scope switch, then the open project's
- * skills and the skills in your home folder. A skill's name opens its
- * SKILL.md in the editor; on the desktop a button shows the file in the
- * file manager, with the path in its tooltip.
+ * The App Preferences → Agent → Skills page: a unified global skill list with
+ * search filter, click-to-open SKILL.md, and reveal-in-folder action.
  */
 export function SkillsSection(): React.JSX.Element {
-  const project = useActiveProject()
-  const { skills: listed, loading } = useAgentSkills(project?.path)
+  const { skills: listed, loading } = useAgentSkills(undefined)
   const [filter, setFilter] = useState('')
-  const [scope, setScope] = useState<Scope>('all')
   const query = filter.trim().toLowerCase()
 
-  const { globalSkills, projectSkills } = useMemo(() => {
-    const skills = (Array.isArray(listed) ? listed : []).filter((skill) => matches(skill, query))
-    return {
-      globalSkills: skills.filter((skill) => skill.scope === 'global'),
-      projectSkills: skills.filter((skill) => skill.scope === 'project')
-    }
+  const globalSkills = useMemo(() => {
+    const skills = Array.isArray(listed) ? listed : []
+    return skills.filter((skill) => skill.scope === 'global' && matches(skill, query))
   }, [listed, query])
 
-  const showProject = scope !== 'global'
-  const showGlobal = scope !== 'project'
-  const nothingMatches =
-    query.length > 0 &&
-    (showProject ? projectSkills.length : 0) + (showGlobal ? globalSkills.length : 0) === 0
+  const nothingMatches = query.length > 0 && globalSkills.length === 0
 
   return (
     <SettingsSection id="skills">
@@ -106,17 +91,6 @@ export function SkillsSection(): React.JSX.Element {
           placeholder="Filter by name or description"
           value={filter}
           onValueChange={setFilter}
-        />
-        <SettingsSegmented
-          label="Which skills"
-          size="toolbar"
-          value={scope}
-          onValueChange={setScope}
-          options={[
-            { value: 'all', label: 'All', count: globalSkills.length + projectSkills.length },
-            { value: 'global', label: 'Global', count: globalSkills.length },
-            { value: 'project', label: 'Project', count: projectSkills.length }
-          ]}
         />
       </div>
 
@@ -130,28 +104,9 @@ export function SkillsSection(): React.JSX.Element {
           </Button>
         </div>
       ) : (
-        <>
-          {showProject && (
-            <SettingsGroup
-              title="Project"
-              meta={project ? `${project.name} · ${countText(projectSkills.length)}` : undefined}
-            >
-              {project ? (
-                <SkillList skills={projectSkills} />
-              ) : (
-                <EmptyNote>Open a project to see its skills.</EmptyNote>
-              )}
-            </SettingsGroup>
-          )}
-          {showGlobal && (
-            <SettingsGroup
-              title="Global"
-              meta={`Your home folder · ${countText(globalSkills.length)}`}
-            >
-              <SkillList skills={globalSkills} />
-            </SettingsGroup>
-          )}
-        </>
+        <SettingsGroup title="Skills" meta={`Your home folder · ${countText(globalSkills.length)}`}>
+          <SkillList skills={globalSkills} />
+        </SettingsGroup>
       )}
     </SettingsSection>
   )

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { CreateSnapshotModal } from '@/components/CreateSnapshotModal'
@@ -19,6 +19,7 @@ import {
 } from '@/hooks/use-snapshots'
 import { getColorClasses } from '@/lib/colors'
 import { cn } from '@/lib/utils'
+import { parseWorkspaceTarget, projectTargetId } from '@/lib/workspace-target'
 import {
   useActiveProject,
   useActiveProjectId,
@@ -26,6 +27,7 @@ import {
   useProjectsLoaded
 } from '@/stores/project-store'
 import { useTerminalStore } from '@/stores/terminal-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 import type { Snapshot } from '@/types/project'
 
 export default function WorkspaceSnapshots(): React.JSX.Element {
@@ -42,32 +44,50 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
   const isLoaded = useProjectsLoaded()
   const activeProject = useActiveProject()
   const activeProjectId = useActiveProjectId()
+  const workspaceTargetId = useWorkspaceStore((state) => state.activeProjectId)
+  // A Bot/Group workspace has no project snapshots: never fall back to the
+  // previously selected real project while this routed page is open.
+  const virtualWorkspace = parseWorkspaceTarget(workspaceTargetId).kind !== 'project'
+  const projectId = virtualWorkspace ? null : projectTargetId(activeProjectId)
+  const projectIdRef = useRef(projectId)
+  projectIdRef.current = projectId
+  const displayProject = projectId ? activeProject : undefined
   const { addProject } = useProjectActions()
 
-  // Load snapshots when project changes
-  useSnapshotLoader()
+  // Load snapshots when project changes (explicit target; null in Bot/Group)
+  useSnapshotLoader(projectId)
 
-  // Get snapshots for current project
-  const snapshots = useSnapshots()
-  const createSnapshot = useCreateSnapshot()
-  const restoreSnapshot = useRestoreSnapshot()
+  // Get snapshots for the effective project only
+  const storedSnapshots = useSnapshots()
+  const snapshots = projectId
+    ? storedSnapshots.filter((snapshot) => snapshot.projectId === projectId)
+    : []
+  const createSnapshot = useCreateSnapshot(projectId)
+  const restoreSnapshot = useRestoreSnapshot(projectId)
   const { deleteSnapshot } = useSnapshotActions()
   const terminals = useTerminalStore((state) => state.terminals)
 
   // Check if current project has terminals (running processes)
-  const hasRunningProcesses = terminals.filter((t) => t.projectId === activeProjectId).length > 0
+  const hasRunningProcesses = projectId
+    ? terminals.filter((t) => t.projectId === projectId).length > 0
+    : false
 
   const handleCreateSnapshot = useCallback(
     async (name: string, description?: string) => {
+      if (!projectId) throw new Error('No active project')
       await createSnapshot(name, description)
     },
-    [createSnapshot]
+    [projectId, createSnapshot]
   )
 
-  const handleOpenRestoreModal = useCallback((snapshot: Snapshot) => {
-    setSnapshotToRestore(snapshot)
-    setIsRestoreModalOpen(true)
-  }, [])
+  const handleOpenRestoreModal = useCallback(
+    (snapshot: Snapshot) => {
+      if (!projectId || snapshot.projectId !== projectId) return
+      setSnapshotToRestore(snapshot)
+      setIsRestoreModalOpen(true)
+    },
+    [projectId]
+  )
 
   const handleCloseRestoreModal = useCallback(() => {
     if (!isRestoring) {
@@ -77,26 +97,45 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
   }, [isRestoring])
 
   const handleRestore = useCallback(async () => {
-    if (!snapshotToRestore) return
+    if (!snapshotToRestore || !projectId || snapshotToRestore.projectId !== projectId) return
+    const ownedSnapshot = snapshots.find(
+      (snapshot) => snapshot.id === snapshotToRestore.id && snapshot.projectId === projectId
+    )
+    if (!ownedSnapshot) {
+      setIsRestoreModalOpen(false)
+      setSnapshotToRestore(null)
+      return
+    }
 
+    const restoreProjectId = projectId
     setIsRestoring(true)
     try {
-      await restoreSnapshot(snapshotToRestore.id)
+      await restoreSnapshot(ownedSnapshot.id)
+      if (projectIdRef.current !== restoreProjectId) return
       setIsRestoreModalOpen(false)
       setSnapshotToRestore(null)
       // Navigate to workspace dashboard after restore
       navigate('/')
     } catch (error) {
       console.error('Failed to restore snapshot:', error)
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not restore the snapshot. Your current terminals were left unchanged. Try again.'
+      toast.error(message)
     } finally {
       setIsRestoring(false)
     }
-  }, [snapshotToRestore, restoreSnapshot, navigate])
+  }, [snapshotToRestore, projectId, snapshots, restoreSnapshot, navigate])
 
-  const handleOpenDeleteModal = useCallback((snapshot: Snapshot) => {
-    setSnapshotToDelete(snapshot)
-    setIsDeleteModalOpen(true)
-  }, [])
+  const handleOpenDeleteModal = useCallback(
+    (snapshot: Snapshot) => {
+      if (!projectId || snapshot.projectId !== projectId) return
+      setSnapshotToDelete(snapshot)
+      setIsDeleteModalOpen(true)
+    },
+    [projectId]
+  )
 
   const handleCloseDeleteModal = useCallback(() => {
     if (!isDeleting) {
@@ -106,11 +145,19 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
   }, [isDeleting])
 
   const handleDelete = useCallback(async () => {
-    if (!snapshotToDelete) return
+    if (!snapshotToDelete || !projectId || snapshotToDelete.projectId !== projectId) return
+    const ownedSnapshot = snapshots.find(
+      (snapshot) => snapshot.id === snapshotToDelete.id && snapshot.projectId === projectId
+    )
+    if (!ownedSnapshot) {
+      setIsDeleteModalOpen(false)
+      setSnapshotToDelete(null)
+      return
+    }
 
     setIsDeleting(true)
     try {
-      await deleteSnapshot(snapshotToDelete.id)
+      await deleteSnapshot(ownedSnapshot.id)
       setIsDeleteModalOpen(false)
       setSnapshotToDelete(null)
     } catch (error) {
@@ -118,13 +165,33 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
     } finally {
       setIsDeleting(false)
     }
-  }, [snapshotToDelete, deleteSnapshot])
+  }, [snapshotToDelete, projectId, snapshots, deleteSnapshot])
 
   const isMobileWebShell = useMobileWebShell()
   const renameSnapshot = useRenameSnapshot()
   // Inline rename state — MobileChatShell startRename/confirmRename pattern.
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
+
+  const previousTargetRef = useRef({ projectId, workspaceTargetId })
+
+  // Any effective target change invalidates dialogs and inline rename opened
+  // for the previous project: an old confirmation must not become actionable
+  // again after switching to B, to a Bot/Group workspace, or back again.
+  useEffect(() => {
+    const previous = previousTargetRef.current
+    previousTargetRef.current = { projectId, workspaceTargetId }
+    if (previous.projectId === projectId && previous.workspaceTargetId === workspaceTargetId) {
+      return
+    }
+    setIsCreateSnapshotModalOpen(false)
+    setIsRestoreModalOpen(false)
+    setSnapshotToRestore(null)
+    setIsDeleteModalOpen(false)
+    setSnapshotToDelete(null)
+    setRenamingId(null)
+    setRenameValue('')
+  }, [projectId, workspaceTargetId])
 
   const startRename = useCallback((snapshotId: string, currentName: string): void => {
     setRenamingId(snapshotId)
@@ -133,14 +200,22 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
 
   const confirmRename = useCallback(async (): Promise<void> => {
     const trimmed = renameValue.trim()
-    if (!renamingId) return
+    if (!renamingId || !projectId) return
+    const ownedSnapshot = snapshots.find(
+      (snapshot) => snapshot.id === renamingId && snapshot.projectId === projectId
+    )
+    if (!ownedSnapshot) {
+      setRenamingId(null)
+      setRenameValue('')
+      return
+    }
     if (!trimmed) {
       setRenamingId(null)
       setRenameValue('')
       return
     }
     try {
-      await renameSnapshot(renamingId, trimmed)
+      await renameSnapshot(ownedSnapshot.id, trimmed)
     } catch {
       // Store already rolled the optimistic rename back; surface the failure.
       toast.error('Could not rename the snapshot. Try again.')
@@ -148,9 +223,9 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
       setRenamingId(null)
       setRenameValue('')
     }
-  }, [renamingId, renameValue, renameSnapshot])
+  }, [renamingId, projectId, snapshots, renameValue, renameSnapshot])
 
-  const colors = activeProject ? getColorClasses(activeProject.color) : getColorClasses('blue')
+  const colors = displayProject ? getColorClasses(displayProject.color) : getColorClasses('blue')
 
   const formatTime = (date: Date) => {
     const now = new Date()
@@ -196,7 +271,7 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
                 <span className="truncate">Workspace Snapshots</span>
               </h1>
             </div>
-            {snapshots.length > 0 && (
+            {projectId && snapshots.length > 0 && (
               <Button
                 type="button"
                 size="touch"
@@ -213,16 +288,24 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
           <div className="h-14 bg-card border-b border-border flex items-center justify-between px-6">
             <div className="flex items-center">
               <h1 className="text-lg font-semibold text-foreground flex items-center gap-2">
-                <span className={cn('w-3 h-3 rounded-full shadow-sm', colors.bg, colors.shadow)} />
-                {activeProject?.name}
-                <span className="text-border text-lg mx-1">/</span>
+                {displayProject && (
+                  <>
+                    <span
+                      className={cn('w-3 h-3 rounded-full shadow-sm', colors.bg, colors.shadow)}
+                    />
+                    {displayProject.name}
+                    <span className="text-border text-lg mx-1">/</span>
+                  </>
+                )}
                 <span className="text-secondary-foreground font-normal">Workspace Snapshots</span>
               </h1>
             </div>
-            <Button type="button" size="sm" onClick={() => setIsCreateSnapshotModalOpen(true)}>
-              <Camera />
-              Create New Snapshot
-            </Button>
+            {projectId && (
+              <Button type="button" size="sm" onClick={() => setIsCreateSnapshotModalOpen(true)}>
+                <Camera />
+                Create New Snapshot
+              </Button>
+            )}
           </div>
         )}
 
@@ -230,7 +313,15 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
           /* Snapshot List (mobile): p-2 rhythm, overscroll-contain, safe-area insets, one CTA in the empty state. */
           <div className="flex-1 overflow-y-auto overscroll-contain bg-terminal-bg p-2 pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
             <div className="mx-auto max-w-5xl space-y-3">
-              {snapshots.length === 0 ? (
+              {!projectId ? (
+                <div className="flex flex-col items-center justify-center px-2 py-16 text-center">
+                  <Camera size={48} className="text-muted-foreground/50 mb-4" />
+                  <h3 className="text-lg font-medium text-foreground mb-2">No project selected</h3>
+                  <p className="text-sm text-muted-foreground">
+                    Snapshots belong to a project workspace. Open a project to manage its snapshots.
+                  </p>
+                </div>
+              ) : snapshots.length === 0 ? (
                 <div className="flex flex-col items-center justify-center px-2 py-16 text-center">
                   <Camera size={48} className="text-muted-foreground/50 mb-4" />
                   <h3 className="text-lg font-medium text-foreground mb-2">No snapshots yet</h3>
@@ -273,7 +364,15 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
           /* Snapshot List (desktop) */
           <div className="flex-1 overflow-y-auto bg-terminal-bg p-6">
             <div className="max-w-5xl mx-auto space-y-4">
-              {snapshots.length === 0 ? (
+              {!projectId ? (
+                <div className="flex flex-col items-center justify-center py-16 text-center">
+                  <Camera size={48} className="text-muted-foreground/50 mb-4" />
+                  <h3 className="text-lg font-medium text-foreground mb-2">No project selected</h3>
+                  <p className="text-sm text-muted-foreground">
+                    Snapshots belong to a project workspace. Open a project to manage its snapshots.
+                  </p>
+                </div>
+              ) : snapshots.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 text-center">
                   <Camera size={48} className="text-muted-foreground/50 mb-4" />
                   <h3 className="text-lg font-medium text-foreground mb-2">No snapshots yet</h3>
@@ -312,13 +411,13 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
       />
 
       <CreateSnapshotModal
-        isOpen={isCreateSnapshotModalOpen}
+        isOpen={Boolean(projectId) && isCreateSnapshotModalOpen}
         onClose={() => setIsCreateSnapshotModalOpen(false)}
         onCreateSnapshot={handleCreateSnapshot}
       />
 
       <RestoreSnapshotModal
-        isOpen={isRestoreModalOpen}
+        isOpen={Boolean(projectId) && isRestoreModalOpen}
         snapshot={snapshotToRestore}
         hasRunningProcesses={hasRunningProcesses}
         onClose={handleCloseRestoreModal}
@@ -327,7 +426,7 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
       />
 
       <DeleteSnapshotModal
-        isOpen={isDeleteModalOpen}
+        isOpen={Boolean(projectId) && isDeleteModalOpen}
         snapshot={snapshotToDelete}
         onClose={handleCloseDeleteModal}
         onDelete={handleDelete}

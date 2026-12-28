@@ -1410,6 +1410,46 @@ describe('acp-store', () => {
     await expect(useAcpStore.getState().sendPrompt('s1', 'x')).rejects.toThrow(/closed/)
   })
 
+  it('does not treat a restarted Bot chat under the unassigned project as a read-only older chat', async () => {
+    seedSession('s1', 'agent-1', false)
+    // After restart the persisted Bot session carries the unassigned project
+    // sentinel and is mid-way through its eager history wake (openingHistoryIds
+    // set synchronously by openHistorySession). The send must queue, not reject.
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        s1: {
+          ...s.sessions['s1'],
+          projectId: '__unassigned__',
+          botSlug: 'antigravity-bot',
+          status: 'closed'
+        }
+      },
+      sessionIndex: [
+        { id: 's1', projectId: '__unassigned__', botSlug: 'antigravity-bot' }
+      ] as never,
+      openingHistoryIds: { s1: true }
+    }))
+
+    await expect(useAcpStore.getState().sendPrompt('s1', 'wake up')).resolves.toBeUndefined()
+    expect(useAcpStore.getState().promptQueues['s1']).toHaveLength(1)
+    expect(invoke).not.toHaveBeenCalledWith('acp_send_prompt', expect.anything())
+  })
+
+  it('still rejects a legacy unassigned chat that is not a Bot chat as read-only', async () => {
+    seedSession('s1', 'agent-1', false)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        s1: { ...s.sessions['s1'], projectId: '__unassigned__', status: 'active' }
+      },
+      sessionIndex: [{ id: 's1', projectId: '__unassigned__' }] as never
+    }))
+    await expect(useAcpStore.getState().sendPrompt('s1', 'x')).rejects.toThrow(
+      'This older chat is read-only'
+    )
+  })
+
   it('cancelPrompt is a no-op when no turn is active', async () => {
     seedSession('s1', 'agent-1', false)
     await useAcpStore.getState().cancelPrompt('s1')
@@ -1913,5 +1953,539 @@ describe('sub-agent update ingest', () => {
     expect(message.id).toBe('turn:subagent-wake-3')
     expect(message.subagentUpdate).toEqual(meta['troupe.dev/subagentUpdate'])
     expect(message.blocks[0]?.text).toContain('Patch builder completed')
+  })
+})
+
+describe('chat reconnect and echo regressions (#98 CH-1/CH-2/CH-4/CH-6)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ;(invoke as ReturnType<typeof vi.fn>).mockReset()
+    mockPersistenceApi.read.mockReset()
+    mockPersistenceApi.write.mockReset()
+    mockPersistenceApi.writeDebounced.mockReset()
+    mockPersistenceApi.delete.mockReset()
+    mockPersistenceApi.read.mockResolvedValue({ success: false })
+    mockPersistenceApi.writeDebounced.mockResolvedValue({ success: true })
+    mockPersistenceApi.delete.mockResolvedValue({ success: true })
+    _resetAcpTransportForTests(null)
+    _resetInFlightHistoryOpensForTesting()
+    _resetAcpAuthForTesting()
+    _resetInFlightPreparedForTesting()
+    _resetCoalesceForTesting()
+    _resetEphemeralSessionIdsForTesting()
+    _resetSessionIndexLoadGenerationForTesting()
+    _resetHistorySeqWatermarksForTesting()
+    _resetLiveSwitchSourcesForTesting()
+    _resetBusyQueueRetriesForTesting()
+    _resetPromptReconcileForTesting()
+    useAcpStore.setState(FRESH)
+  })
+
+  // CH-1: converted from the #96 REPRO chat echo dedup case.
+  it('accepts a repeated identical prompt echo from another client as a new turn', () => {
+    seedSession('s1', 'agent-1', false)
+    useAcpStore.setState({
+      messages: {
+        s1: [
+          {
+            id: 'turn:old-turn',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'continue' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'msg-agent-old',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'done' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 2
+          }
+        ]
+      }
+    })
+
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      turnId: 'new-turn',
+      content: [{ type: 'text', text: 'continue' }]
+    })
+
+    const msgs = useAcpStore.getState().messages['s1']
+    expect(msgs.map((m) => m.id)).toEqual(['turn:old-turn', 'msg-agent-old', 'turn:new-turn'])
+    expect(useAcpStore.getState().sessions['s1'].activeTurn).toBe(true)
+    expect(useAcpStore.getState().sessions['s1'].openTurnId).toBe('turn:new-turn')
+  })
+
+  // CH-1: same-turnId echo dedup still collapses into the optimistic bubble.
+  it('dedups a repeated echo with the same turnId and keeps one bubble', () => {
+    seedSession('s1', 'agent-1', false)
+    useAcpStore.setState({
+      messages: {
+        s1: [
+          {
+            id: 'turn:same-turn',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'continue' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1,
+            sentHere: true
+          }
+        ]
+      }
+    })
+
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      turnId: 'same-turn',
+      content: [{ type: 'text', text: 'continue' }]
+    })
+
+    expect(useAcpStore.getState().messages['s1']).toHaveLength(1)
+    expect(useAcpStore.getState().messages['s1'][0].id).toBe('turn:same-turn')
+  })
+
+  // CH-2: converted from the #96 REPRO degraded recovery case, strengthened to
+  // cover streaming finalization and related busy/resync flags.
+  it('clears activeTurn/openTurnId and finalizes streaming when a degraded recovery gives up the live subscription', async () => {
+    seedSession('s1', 'agent-1', true)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        s1: {
+          ...s.sessions['s1'],
+          activeTurn: true,
+          openTurnId: 'turn:live',
+          replaying: 'streaming',
+          agentWorking: true
+        }
+      },
+      messages: {
+        ...s.messages,
+        s1: [
+          {
+            id: 'turn:live',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'continue' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'msg-agent-live',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'partial' }],
+            streaming: true,
+            timestamp: 2,
+            seq: 2
+          }
+        ]
+      },
+      resyncingSessions: { s1: true }
+    }))
+
+    await _installTransportRecoveryForTesting({ sessionId: 's1', degraded: true } as never)
+
+    const state = useAcpStore.getState()
+    expect(state.degradedRecoverySessions['s1']).toBe(true)
+    expect(state.sessions['s1'].activeTurn).toBe(false)
+    expect(state.sessions['s1'].openTurnId).toBeNull()
+    expect(state.sessions['s1'].replaying).toBeNull()
+    expect(state.sessions['s1'].agentWorking).toBe(false)
+    expect(state.resyncingSessions['s1']).toBeUndefined()
+    expect(state.sessions['s1'].lastError).toContain('could not be fully re-synced')
+    expect(state.messages['s1'].every((m) => !m.streaming)).toBe(true)
+    expect(state.messages['s1']).toHaveLength(2)
+  })
+
+  // CH-2: an accepted-unconfirmed prompt keeps its optimistic bubble and command
+  // state; degraded recovery itself must not resend or silently drop it.
+  it('keeps an accepted-unconfirmed prompt without resending or dropping it on degraded recovery', async () => {
+    seedSession('s1', 'agent-1', true)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        s1: { ...s.sessions['s1'], activeTurn: true, openTurnId: 'turn:accepted' }
+      },
+      messages: {
+        ...s.messages,
+        s1: [
+          {
+            id: 'turn:accepted',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'deploy' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1,
+            sentHere: true
+          }
+        ]
+      }
+    }))
+
+    await _installTransportRecoveryForTesting({ sessionId: 's1', degraded: true } as never)
+
+    const state = useAcpStore.getState()
+    expect(state.sessions['s1'].activeTurn).toBe(false)
+    expect(state.messages['s1']).toHaveLength(1)
+    expect(state.messages['s1'][0].blocks).toEqual([{ type: 'text', text: 'deploy' }])
+    expect(state.degradedRecoverySessions['s1']).toBe(true)
+    expect(
+      (invoke as ReturnType<typeof vi.fn>).mock.calls.filter(([cmd]) => cmd === 'acp_send_prompt')
+    ).toHaveLength(0)
+  })
+
+  // CH-2: queued prompts are not permanently wedged after degraded finalizes
+  // the busy flags; with no earlier pending command they drain immediately.
+  it('drains a queued prompt after degraded recovery when no earlier prompt is pending', async () => {
+    const sent: unknown[] = []
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (cmd: string, args: unknown) => {
+      if (cmd === 'acp_send_prompt') sent.push(args)
+      return undefined
+    })
+    seedSession('s1', 'agent-1', true)
+    useAcpStore.setState({
+      promptQueues: {
+        s1: [
+          {
+            id: 'q1',
+            blocks: [{ type: 'text', text: 'queued follow up' }],
+            createdAt: 1
+          }
+        ]
+      }
+    })
+
+    await _installTransportRecoveryForTesting({ sessionId: 's1', degraded: true } as never)
+    await flushTurnEnd()
+
+    const state = useAcpStore.getState()
+    expect(sent).toHaveLength(1)
+    expect(state.promptQueues['s1'] ?? []).toHaveLength(0)
+    expect(
+      state.messages['s1'].some(
+        (m) =>
+          m.role === 'user' &&
+          m.blocks[0]?.type === 'text' &&
+          m.blocks[0].text === 'queued follow up'
+      )
+    ).toBe(true)
+  })
+
+  // CH-4: converted from the #96 REPRO web reload stream merge case.
+  it('merges a live chunk after web reload into the restored partial assistant bubble', () => {
+    seedSession('s1', 'agent-1', true)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        s1: {
+          ...s.sessions['s1'],
+          status: 'active',
+          activeTurn: true,
+          openTurnId: 'turn:t1',
+          replaying: 'streaming'
+        }
+      },
+      messages: {
+        ...s.messages,
+        s1: [
+          {
+            id: 'turn:t1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hi' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'assistant-tail',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'partial ' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 2
+          }
+        ]
+      }
+    }))
+    _setAcpTransportForTests({
+      historyMode: () => 'server',
+      dispose: vi.fn()
+    } as unknown as AcpTransport)
+
+    useAcpStore.getState()._onMessageChunk({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      role: 'agent',
+      content: { type: 'text', text: 'continued' }
+    })
+    _flushCoalescedForTesting()
+
+    const msgs = useAcpStore.getState().messages['s1']
+    expect(msgs).toHaveLength(2)
+    expect(msgs[1].blocks).toEqual([{ type: 'text', text: 'partial continued' }])
+  })
+
+  it('does not merge a live chunk across a tool boundary after web reload', () => {
+    seedSession('s1', 'agent-1', true)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        s1: {
+          ...s.sessions['s1'],
+          status: 'active',
+          activeTurn: true,
+          openTurnId: 'turn:t1',
+          replaying: 'streaming'
+        }
+      },
+      messages: {
+        ...s.messages,
+        s1: [
+          {
+            id: 'turn:t1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hi' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'assistant-tail',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'partial ' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 2
+          }
+        ]
+      },
+      toolCalls: {
+        ...s.toolCalls,
+        s1: [
+          {
+            toolCallId: 'tc-1',
+            title: 'Edit',
+            kind: 'edit',
+            status: 'completed',
+            seq: 3,
+            timestamp: 3
+          }
+        ]
+      }
+    }))
+    _setAcpTransportForTests({
+      historyMode: () => 'server',
+      dispose: vi.fn()
+    } as unknown as AcpTransport)
+
+    useAcpStore.getState()._onMessageChunk({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      role: 'agent',
+      content: { type: 'text', text: 'after tool' }
+    })
+    _flushCoalescedForTesting()
+
+    const msgs = useAcpStore.getState().messages['s1']
+    expect(msgs).toHaveLength(3)
+    expect(msgs[1].blocks).toEqual([{ type: 'text', text: 'partial ' }])
+    expect(msgs[2].blocks).toEqual([{ type: 'text', text: 'after tool' }])
+  })
+
+  // CH-6: coalesced pre-snapshot chunks are flushed BEFORE the snapshot
+  // replaces the transcript, so they cannot append stale text afterwards.
+  it('flushes coalesced chunks before installing a recovery snapshot', async () => {
+    seedSession('s1', 'agent-1', true)
+    useAcpStore.setState((s) => ({
+      messages: {
+        ...s.messages,
+        s1: [
+          {
+            id: 'old-agent',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'old ' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          }
+        ]
+      }
+    }))
+    useAcpStore.getState()._onMessageChunk({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      role: 'agent',
+      content: { type: 'text', text: 'stale ' }
+    })
+
+    await _installTransportRecoveryForTesting({
+      sessionId: 's1',
+      watermark: 10,
+      events: [
+        {
+          sid: 's1',
+          seq: 1,
+          type: 'user_prompt',
+          payload: { turnId: 't1', content: [{ type: 'text', text: 'new' }] }
+        },
+        {
+          sid: 's1',
+          seq: 2,
+          type: 'message_chunk',
+          payload: { role: 'agent', content: { type: 'text', text: 'fresh' } }
+        }
+      ]
+    } as never)
+    _flushCoalescedForTesting()
+
+    const msgs = useAcpStore.getState().messages['s1']
+    expect(msgs.map((m) => m.id)).toEqual(['turn:t1', 'snapshot:agent:2'])
+    expect(msgs[1].blocks).toEqual([{ type: 'text', text: 'fresh' }])
+  })
+})
+
+describe('remaining #98 chat gaps (CH-5 observer turns and agent ownership)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ;(invoke as ReturnType<typeof vi.fn>).mockReset()
+    mockPersistenceApi.read.mockReset()
+    mockPersistenceApi.write.mockReset()
+    mockPersistenceApi.writeDebounced.mockReset()
+    mockPersistenceApi.delete.mockReset()
+    mockPersistenceApi.read.mockResolvedValue({ success: false })
+    mockPersistenceApi.writeDebounced.mockResolvedValue({ success: true })
+    mockPersistenceApi.delete.mockResolvedValue({ success: true })
+    _resetAcpTransportForTests(null)
+    _resetInFlightHistoryOpensForTesting()
+    _resetAcpAuthForTesting()
+    _resetInFlightPreparedForTesting()
+    _resetCoalesceForTesting()
+    _resetEphemeralSessionIdsForTesting()
+    _resetSessionIndexLoadGenerationForTesting()
+    _resetHistorySeqWatermarksForTesting()
+    _resetLiveSwitchSourcesForTesting()
+    _resetBusyQueueRetriesForTesting()
+    _resetPromptReconcileForTesting()
+    useAcpStore.setState(FRESH)
+  })
+
+  it('a stale prompt_complete for an earlier turn cannot close an observer turn', async () => {
+    seedSession('s1', 'agent-1', false)
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      turnId: 'observer-turn',
+      content: [{ type: 'text', text: 'from another device' }]
+    })
+    expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(true)
+    expect(useAcpStore.getState().sessions.s1.openTurnId).toBe('turn:observer-turn')
+
+    useAcpStore.getState()._onPromptComplete({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      stopReason: 'end_turn',
+      turnId: 'earlier-turn'
+    })
+    await flushTurnEnd()
+
+    const session = useAcpStore.getState().sessions.s1
+    expect(session.activeTurn).toBe(true)
+    expect(session.openTurnId).toBe('turn:observer-turn')
+    expect(session.lastError).toBeNull()
+  })
+
+  it('a matching prompt_complete still closes an observer turn', async () => {
+    seedSession('s1', 'agent-1', false)
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      turnId: 'observer-turn',
+      content: [{ type: 'text', text: 'from another device' }]
+    })
+    useAcpStore.getState()._onPromptComplete({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      stopReason: 'end_turn',
+      turnId: 'observer-turn'
+    })
+    await flushTurnEnd()
+    expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(false)
+    expect(useAcpStore.getState().sessions.s1.openTurnId).toBeNull()
+  })
+
+  it('ignores a user_prompt echo from an agent the session no longer runs on', () => {
+    seedSession('s1', 'agent-1', false)
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-old',
+      sessionId: 's1',
+      turnId: 'stale-agent-turn',
+      content: [{ type: 'text', text: 'ghost prompt' }]
+    })
+    expect(useAcpStore.getState().messages.s1).toHaveLength(0)
+    const session = useAcpStore.getState().sessions.s1
+    expect(session.activeTurn).toBe(false)
+    expect(session.openTurnId).toBeNull()
+  })
+
+  it('ignores message_chunk events from an agent the session no longer runs on', () => {
+    seedSession('s1', 'agent-1', false)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        s1: { ...s.sessions.s1, activeTurn: true, openTurnId: 'turn:live' }
+      }
+    }))
+    useAcpStore.getState()._onMessageChunk({
+      agentId: 'agent-old',
+      sessionId: 's1',
+      role: 'agent',
+      content: { type: 'text', text: 'ghost chunk' }
+    })
+    _flushCoalescedForTesting()
+    expect(useAcpStore.getState().messages.s1).toHaveLength(0)
+  })
+
+  it('ignores a buffered chunk from the old agent after the session repoints to a new agent', () => {
+    seedSession('s1', 'agent-1', false)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        s1: { ...s.sessions.s1, activeTurn: true, openTurnId: 'turn:live' }
+      }
+    }))
+    useAcpStore.getState()._onMessageChunk({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      role: 'agent',
+      content: { type: 'text', text: 'old agent chunk' }
+    })
+    // The live switch repoints the record before the coalesced flush runs.
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        s1: { ...s.sessions.s1, agentId: 'agent-2' }
+      }
+    }))
+    _flushCoalescedForTesting()
+    expect(useAcpStore.getState().messages.s1).toHaveLength(0)
+  })
+
+  it('ignores prompt_complete from an agent the session no longer runs on', async () => {
+    seedSession('s1', 'agent-1', true)
+    useAcpStore.getState()._onPromptComplete({
+      agentId: 'agent-old',
+      sessionId: 's1',
+      stopReason: 'end_turn'
+    })
+    await flushTurnEnd()
+    const session = useAcpStore.getState().sessions.s1
+    expect(session.activeTurn).toBe(true)
+    expect(session.openTurnId).toBe('seed-turn')
   })
 })

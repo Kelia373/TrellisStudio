@@ -48,6 +48,11 @@ export class DesktopAcpTransport extends WsAcpTransport {
     return 'tauri_store'
   }
 
+  /** The port boundary is the host's in-process Tauri IPC Channel. */
+  override isDesktopIpcCarrier(): boolean {
+    return true
+  }
+
   protected override authenticateToken(): null {
     return null
   }
@@ -86,6 +91,10 @@ export class DesktopAcpTransport extends WsAcpTransport {
     return invoke<InstallAcpRegistryBinaryOutcome>('acp_install_registry_binary', { request })
   }
 
+  override setSessionFullAccess(sessionId: string, enabled: boolean): Promise<void> {
+    return invoke<void>('acp_set_session_full_access', { sessionId, enabled })
+  }
+
   override probeRuntime(): Promise<AcpRuntimeAvailability> {
     return invoke<AcpRuntimeAvailability>('acp_probe_runtime')
   }
@@ -116,6 +125,14 @@ export class DesktopAcpTransport extends WsAcpTransport {
 
   override setAgentIdleWindow(secs: number | null): Promise<void> {
     return invoke<void>('acp_set_agent_idle_window', { secs })
+  }
+
+  override setFocusedSession(sessionId: string | null): Promise<void> {
+    return invoke<void>('acp_set_focused_session', { sessionId })
+  }
+
+  override setGroupMaxHops(limit: number): Promise<void> {
+    return invoke<void>('bots_set_group_hop_limit', { limit })
   }
 
   override getAgentIdleWindow(): Promise<AgentIdleWindowStatus> {

@@ -68,6 +68,12 @@ impl ComuPolicyService {
         self.files.read_app().await.unwrap_or_default()
     }
 
+    /// Synchronous snapshot of the app policy for tool-definition selection.
+    #[must_use]
+    pub fn read_app_policy_sync(&self) -> ComuAppPolicy {
+        self.files.read_app_sync()
+    }
+
     pub async fn read_project_policy(&self, project_id: &str) -> ComuProjectPolicy {
         self.files
             .read_project(project_id)

@@ -1,10 +1,14 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { armableConfigId } from '@/components/chat/agent-model-selector/selector-model'
 import type { SelectorSource } from '@/components/chat/agent-model-selector/selector-source'
 import type { SwitchModelPick } from '@/components/chat/agent-model-selector/use-agent-switch'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type { PrepareChatError } from '@/lib/agents/acp-spawn-errors'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
+import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
+import { useAcpStore } from '@/stores/acp-store'
+
+const EMPTY_REFRESHING_MODELS: Readonly<Record<string, true>> = {}
 
 /**
  * The model selector's source in the launcher (no session yet). The current
@@ -30,7 +34,8 @@ export function useLauncherSelectorSource({
   canSignIn,
   onSignIn,
   onRetry,
-  updateAgentIds
+  updateAgentIds,
+  quick = false
 }: {
   paneKey: string
   supportedAgents: readonly SupportedAcpAgentEntry[]
@@ -49,7 +54,24 @@ export function useLauncherSelectorSource({
   onSignIn: () => void
   onRetry: () => void
   updateAgentIds: ReadonlySet<string>
+  quick?: boolean
 }): SelectorSource {
+  const refreshingModels = useAcpStore((s) => s.refreshingAgentModels ?? EMPTY_REFRESHING_MODELS)
+  const refreshModels = useCallback(
+    (configId: string, signal?: AbortSignal): Promise<void> => {
+      const store = useAcpStore.getState()
+      return store
+        .refreshAgentModels({
+          configId,
+          cwd: quick ? QUICK_CHAT_AGENT_CWD : cwd,
+          projectId: quick ? '' : projectId,
+          quick,
+          signal
+        })
+        .then(() => undefined)
+    },
+    [cwd, projectId, quick]
+  )
   return useMemo<SelectorSource>(() => {
     // Tabs key agents by the store id when one exists (see buildAgentTabs).
     const tabId = (entry: SupportedAcpAgentEntry): string =>
@@ -69,7 +91,7 @@ export function useLauncherSelectorSource({
       turnBusy: false,
       installingConfigId,
       install: onInstall,
-      workspace: { cwd, projectId },
+      workspace: { cwd, projectId, ...(quick ? { quick: true } : {}) },
       liveCatalog: null,
       pickCurrentModel: noop,
       pickOtherModel: (configId, pick) => {
@@ -89,7 +111,9 @@ export function useLauncherSelectorSource({
         onSignIn: canSignIn ? onSignIn : null,
         onRetry: prepareError ? onRetry : null
       },
-      updateAgentIds
+      updateAgentIds,
+      refreshModels: cwd ? refreshModels : null,
+      refreshingModels
     }
   }, [
     paneKey,
@@ -99,6 +123,7 @@ export function useLauncherSelectorSource({
     installingConfigId,
     cwd,
     projectId,
+    quick,
     onSelectAgent,
     onSelectAgentWithModel,
     onInstall,
@@ -108,6 +133,8 @@ export function useLauncherSelectorSource({
     canSignIn,
     onSignIn,
     onRetry,
-    updateAgentIds
+    updateAgentIds,
+    refreshModels,
+    refreshingModels
   ])
 }

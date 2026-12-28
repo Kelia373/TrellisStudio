@@ -81,6 +81,10 @@ export function FileTreeNode({
   const isIgnored = entry.ignored === true
   const suppressTreeAnimations = useFileExplorerStore((state) => state.suppressTreeAnimations)
   const finalizeDirectoryCollapse = useFileExplorerStore((state) => state.finalizeDirectoryCollapse)
+  const pendingCollapseToken = useFileExplorerStore((state) => {
+    const pending = state.pendingCollapses.get(entry.path.replace(/\\/g, '/'))
+    return pending?.token ?? null
+  })
   const { startFileDrag } = usePaneDnd()
   const { inlineInput } = useExplorerInlineInput()
   const isRenaming = isRenameTarget(inlineInput, entry.path)
@@ -253,7 +257,11 @@ export function FileTreeNode({
         ) : (
           <CollapseExpandMotion
             open={isExpanded}
-            onExitComplete={() => finalizeDirectoryCollapse(entry.path)}
+            onExitComplete={() => {
+              if (pendingCollapseToken !== null) {
+                finalizeDirectoryCollapse(entry.path, pendingCollapseToken)
+              }
+            }}
           >
             {childList}
           </CollapseExpandMotion>

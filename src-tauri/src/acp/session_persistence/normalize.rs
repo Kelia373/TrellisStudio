@@ -559,6 +559,426 @@ fn is_plan_tool(tool: &serde_json::Map<String, Value>) -> bool {
     names.iter().any(|name| is_plan_tool_name(name))
 }
 
+const BOT_ACTIVITY_TOOLS: &[&str] = &[
+    "bot_send",
+    "bot_memory_save",
+    "bot_memory_forget",
+    "bot_item_add",
+    "bot_item_set",
+    "bot_item_snooze",
+    "bot_item_done",
+    "bot_item_cancel",
+    "bot_item_comment",
+];
+const MAX_BOT_TOOL_TEXT_CHARS: usize = 2_000;
+const MAX_BOT_TOOL_BYTES: usize = 64 * 1024;
+
+fn bot_tool_leaf(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let slashed = trimmed.rsplit(['/', ':']).next().unwrap_or(trimmed);
+    let leaf = slashed.rsplit("__").next().unwrap_or(slashed);
+    leaf.trim().to_ascii_lowercase().replace('-', "_")
+}
+
+fn known_bot_tool_name(raw: &str) -> Option<&'static str> {
+    let leaf = bot_tool_leaf(raw);
+    if let Some(name) = BOT_ACTIVITY_TOOLS.iter().find(|name| **name == leaf) {
+        return Some(*name);
+    }
+    let lower = raw.to_ascii_lowercase();
+    BOT_ACTIVITY_TOOLS
+        .iter()
+        .copied()
+        .find(|name| lower.contains(name))
+}
+
+fn parse_bot_json(text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return Some(value);
+    }
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    serde_json::from_str::<Value>(&trimmed[start..=end]).ok()
+}
+
+fn tool_input_map(tool: &serde_json::Map<String, Value>) -> Option<serde_json::Map<String, Value>> {
+    match tool.get("rawInput")? {
+        Value::Object(map) => Some(map.clone()),
+        Value::String(text) => parse_bot_json(text)?.as_object().cloned(),
+        _ => None,
+    }
+}
+
+fn non_empty_str(value: Option<&Value>) -> Option<&str> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+fn schema_bot_tool_name(input: &serde_json::Map<String, Value>) -> Option<&'static str> {
+    let to_bot =
+        non_empty_str(input.get("to_bot_slug")).or_else(|| non_empty_str(input.get("toBotSlug")));
+    let msg_type =
+        non_empty_str(input.get("msg_type")).or_else(|| non_empty_str(input.get("msgType")));
+    let has_subject_or_body =
+        non_empty_str(input.get("subject")).is_some() || non_empty_str(input.get("body")).is_some();
+    if to_bot.is_some() && msg_type.is_some() && has_subject_or_body {
+        return Some("bot_send");
+    }
+    if non_empty_str(input.get("fact")).is_some() {
+        return Some("bot_memory_save");
+    }
+    if non_empty_str(input.get("needle")).is_some() {
+        return Some("bot_memory_forget");
+    }
+    None
+}
+
+fn bot_tool_name(
+    tool: &serde_json::Map<String, Value>,
+    input: Option<&serde_json::Map<String, Value>>,
+) -> Option<&'static str> {
+    let mut candidates: Vec<&str> = Vec::new();
+    for key in ["title", "name"] {
+        if let Some(value) = tool.get(key).and_then(Value::as_str) {
+            candidates.push(value);
+        }
+    }
+    if let Some(meta_name) = tool
+        .get("_meta")
+        .and_then(Value::as_object)
+        .and_then(|meta| meta.get("claudeCode"))
+        .and_then(Value::as_object)
+        .and_then(|claude| claude.get("toolName"))
+        .and_then(Value::as_str)
+    {
+        candidates.push(meta_name);
+    }
+    if let Some(input_map) = input {
+        for key in ["_toolName", "toolName"] {
+            if let Some(value) = input_map.get(key).and_then(Value::as_str) {
+                candidates.push(value);
+            }
+        }
+    }
+    for candidate in candidates {
+        if let Some(name) = known_bot_tool_name(candidate) {
+            return Some(name);
+        }
+    }
+    input.and_then(schema_bot_tool_name)
+}
+
+fn bot_input_keys(name: &str) -> &'static [&'static str] {
+    match name {
+        "bot_send" => &[
+            "to_bot_slug",
+            "toBotSlug",
+            "msg_type",
+            "msgType",
+            "subject",
+            "body",
+            "item_id",
+            "itemId",
+            "thread_id",
+            "threadId",
+            "request_id",
+            "requestId",
+        ],
+        "bot_memory_save" => &["fact", "topic", "detail"],
+        "bot_memory_forget" => &["needle"],
+        "bot_item_add" => &[
+            "title",
+            "doneMeans",
+            "description",
+            "status",
+            "snoozedUntil",
+            "waitingNote",
+            "pendingAsk",
+            "groupId",
+            "worktreePath",
+            "worktreeBranch",
+        ],
+        "bot_item_set" => &[
+            "id",
+            "status",
+            "snoozedUntil",
+            "waitingNote",
+            "pendingAsk",
+            "cancelReason",
+            "comment",
+            "groupId",
+            "worktreePath",
+            "worktreeBranch",
+        ],
+        "bot_item_snooze" => &["id", "snoozedUntil"],
+        "bot_item_done" => &["id"],
+        "bot_item_cancel" => &["id", "note"],
+        "bot_item_comment" => &["id", "body"],
+        _ => &[],
+    }
+}
+
+fn bot_truncate(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (index, ch) in text.chars().enumerate() {
+        if index >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn bounded_bot_string(text: &str) -> String {
+    let redacted = crate::acp::manager::stderr_ring::redact_line(text);
+    bot_truncate(&redacted, MAX_BOT_TOOL_TEXT_CHARS)
+}
+
+fn bounded_bot_value(value: &Value, depth: usize) -> Value {
+    if depth > 3 {
+        return Value::Null;
+    }
+    match value {
+        Value::String(text) => Value::String(bounded_bot_string(text)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .take(20)
+                .map(|item| bounded_bot_value(item, depth + 1))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, entry) in map.iter().take(32) {
+                if is_secret_key(key) {
+                    continue;
+                }
+                out.insert(key.clone(), bounded_bot_value(entry, depth + 1));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn project_bot_input(name: &str, input: &serde_json::Map<String, Value>) -> Option<Value> {
+    let mut out = serde_json::Map::new();
+    for key in bot_input_keys(name) {
+        if let Some(value) = input.get(*key) {
+            if !value.is_null() {
+                out.insert((*key).to_string(), bounded_bot_value(value, 0));
+            }
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+fn collect_bot_output_records(value: &Value, out: &mut Vec<Value>, depth: usize) {
+    if depth > 6 {
+        return;
+    }
+    match value {
+        Value::String(text) => {
+            if let Some(parsed) = parse_bot_json(text) {
+                collect_bot_output_records(&parsed, out, depth + 1);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_bot_output_records(item, out, depth + 1);
+            }
+        }
+        Value::Object(map) => {
+            out.push(value.clone());
+            for key in ["content", "output", "result", "value", "data", "text"] {
+                if let Some(inner) = map.get(key) {
+                    collect_bot_output_records(inner, out, depth + 1);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn bot_mail_result(record: &serde_json::Map<String, Value>) -> Option<Value> {
+    let mail_id =
+        non_empty_str(record.get("mail_id")).or_else(|| non_empty_str(record.get("mailId")));
+    let thread_id =
+        non_empty_str(record.get("thread_id")).or_else(|| non_empty_str(record.get("threadId")));
+    let status = non_empty_str(record.get("status"));
+    if mail_id.is_none() && !(thread_id.is_some() && status.is_some()) {
+        return None;
+    }
+    let mut out = serde_json::Map::new();
+    for key in [
+        "mail_id",
+        "mailId",
+        "thread_id",
+        "threadId",
+        "status",
+        "session_id",
+        "sessionId",
+        "to_bot_slug",
+        "toBotSlug",
+        "error",
+        "message",
+    ] {
+        if let Some(value) = record.get(key) {
+            if !value.is_null() {
+                out.insert(key.to_string(), bounded_bot_value(value, 0));
+            }
+        }
+    }
+    Some(Value::Object(out))
+}
+
+fn bot_item_summary(record: &serde_json::Map<String, Value>) -> Option<Value> {
+    let mut out = serde_json::Map::new();
+    for key in [
+        "id",
+        "title",
+        "status",
+        "snoozedUntil",
+        "waitingNote",
+        "waiting_note",
+    ] {
+        if let Some(value) = record.get(key) {
+            if !value.is_null() {
+                out.insert(key.to_string(), bounded_bot_value(value, 0));
+            }
+        }
+    }
+    let has_identity =
+        out.contains_key("id") || out.contains_key("title") || out.contains_key("status");
+    has_identity.then_some(Value::Object(out))
+}
+
+fn bot_item_result(record: &serde_json::Map<String, Value>) -> Option<Value> {
+    if let Some(item) = record.get("item").and_then(Value::as_object) {
+        let summary = bot_item_summary(item)?;
+        return Some(serde_json::json!({ "item": summary }));
+    }
+    let looks_like_item = non_empty_str(record.get("botSlug")).is_some()
+        || non_empty_str(record.get("bot_slug")).is_some()
+        || non_empty_str(record.get("doneMeans")).is_some()
+        || non_empty_str(record.get("done_means")).is_some();
+    if !looks_like_item {
+        return None;
+    }
+    let summary = bot_item_summary(record)?;
+    Some(serde_json::json!({ "item": summary }))
+}
+
+fn error_text_from_record(record: &serde_json::Map<String, Value>) -> Option<Value> {
+    non_empty_str(record.get("error"))
+        .or_else(|| non_empty_str(record.get("message")))
+        .or_else(|| non_empty_str(record.get("stderr")))
+        .map(|text| serde_json::json!({ "error": bounded_bot_string(text) }))
+}
+
+fn plain_text_error_from_content(tool: &serde_json::Map<String, Value>) -> Option<Value> {
+    let items = tool.get("content")?.as_array()?;
+    for item in items {
+        let Some(record) = item.as_object() else {
+            continue;
+        };
+        let text = record
+            .get("content")
+            .and_then(Value::as_object)
+            .and_then(|content| non_empty_str(content.get("text")))
+            .or_else(|| non_empty_str(record.get("text")))
+            .or_else(|| non_empty_str(record.get("output")));
+        let Some(text) = text else {
+            continue;
+        };
+        if parse_bot_json(text).is_none() {
+            return Some(serde_json::json!({ "error": bounded_bot_string(text) }));
+        }
+    }
+    None
+}
+
+fn bot_result_projection(
+    tool: &serde_json::Map<String, Value>,
+    name: Option<&str>,
+) -> Option<Value> {
+    let mut records = Vec::new();
+    if let Some(raw_output) = tool.get("rawOutput") {
+        collect_bot_output_records(raw_output, &mut records, 0);
+    }
+    if let Some(content) = tool.get("content") {
+        collect_bot_output_records(content, &mut records, 0);
+    }
+    for value in &records {
+        let Some(record) = value.as_object() else {
+            continue;
+        };
+        if let Some(result) = bot_mail_result(record) {
+            return Some(result);
+        }
+        if let Some(result) = bot_item_result(record) {
+            return Some(result);
+        }
+    }
+    if name.is_some() {
+        for value in &records {
+            if let Some(record) = value.as_object() {
+                if let Some(error) = error_text_from_record(record) {
+                    return Some(error);
+                }
+            }
+        }
+        if let Some(error) = plain_text_error_from_content(tool) {
+            return Some(error);
+        }
+        if let Some(raw_output) = tool.get("rawOutput").and_then(Value::as_str) {
+            let trimmed = raw_output.trim();
+            if !trimmed.is_empty() && parse_bot_json(trimmed).is_none() {
+                return Some(serde_json::json!({
+                    "error": bounded_bot_string(trimmed)
+                }));
+            }
+        }
+    }
+    None
+}
+
+fn bot_tool_durable(tool: &serde_json::Map<String, Value>) -> Option<Value> {
+    let input = tool_input_map(tool);
+    let name = bot_tool_name(tool, input.as_ref());
+    let result = bot_result_projection(tool, name);
+    if name.is_none() && result.is_none() {
+        return None;
+    }
+    let mut out = serde_json::Map::new();
+    if let Some(name) = name {
+        out.insert("name".to_string(), Value::String(name.to_string()));
+        if let Some(input) = input.as_ref() {
+            if let Some(projected) = project_bot_input(name, input) {
+                out.insert("input".to_string(), projected);
+            }
+        }
+    }
+    if let Some(result) = result {
+        out.insert("result".to_string(), result);
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let value = Value::Object(out);
+    (serialized_len(&value) <= MAX_BOT_TOOL_BYTES).then_some(value)
+}
+
 pub(super) fn normalize_durable_payload(type_: &str, payload: &Value) -> Value {
     if matches!(type_, "tool_call" | "tool_call_update") {
         // Strict DTO: tool-authored free-form content, arguments, output, and
@@ -616,6 +1036,9 @@ pub(super) fn normalize_durable_payload(type_: &str, payload: &Value) -> Value {
                     add_child_call_summary(tool, &mut reduced);
                 }
                 reduced.insert("_meta".to_string(), meta);
+            }
+            if let Some(bot_tool) = bot_tool_durable(tool) {
+                reduced.insert("botTool".to_string(), bot_tool);
             }
             event.insert(key.to_string(), Value::Object(reduced));
         }

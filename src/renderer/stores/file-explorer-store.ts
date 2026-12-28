@@ -2,13 +2,27 @@ import type { DirectoryEntry, FileSearchResult } from '@shared/types/filesystem.
 import { create } from 'zustand'
 import { useShallow } from 'zustand/shallow'
 import { filesystemApi } from '@/lib/api'
+import { EXPLORER_DIRECTORY_WATCH_OWNER, withDirectoryWatchOwner } from '@/lib/desktop-watch-owner'
 import { renamePathWithOpenEditors } from '@/lib/editor-tab-rename'
 import { logFrontendError } from '@/lib/log-api'
 import { basename } from '@/lib/path-basename'
+import { releaseOrphanedDesktopDirectoryWatches } from '@/lib/tauri-filesystem-api'
 import { useSidePanelVisible } from '@/stores/shell-layout-store'
 
 function normalizePath(p: string): string {
   return p.replace(/\\/g, '/')
+}
+
+function watchExplorerDirectory(dirPath: string) {
+  return withDirectoryWatchOwner(EXPLORER_DIRECTORY_WATCH_OWNER, () =>
+    filesystemApi.watchDirectory(dirPath)
+  )
+}
+
+function unwatchExplorerDirectory(dirPath: string) {
+  return withDirectoryWatchOwner(EXPLORER_DIRECTORY_WATCH_OWNER, () =>
+    filesystemApi.unwatchDirectory(dirPath)
+  )
 }
 
 function isPathWithinRoot(path: string, rootPath: string): boolean {
@@ -50,6 +64,11 @@ export interface FileClipboard {
 interface PendingDirectoryCollapse {
   contentPathsToRemove: string[]
   dirsToUnwatch: string[]
+  /** Root generation when the collapse started; stale exit callbacks are inert. */
+  generation: number
+  /** Monotonic identity of this collapse cycle, so a stale exit callback for
+   * the same path cannot finalize a newer collapse of that path. */
+  token: number
 }
 
 /** Worktree root override - when set, explorer roots at worktree path instead of project root */
@@ -95,7 +114,7 @@ export interface FileExplorerState {
   setRootPath: (path: string | null) => void
   setWorktreeRoot: (path: string | null) => void
   toggleDirectory: (path: string) => Promise<void>
-  finalizeDirectoryCollapse: (path: string) => void
+  finalizeDirectoryCollapse: (path: string, token?: number) => void
   refreshDirectory: (path: string) => Promise<void>
   /** Re-read the root and every expanded directory (GH-540 header Refresh). */
   refreshTree: () => Promise<void>
@@ -237,14 +256,51 @@ function ensureFileNameStreamSubscription(
  * reactive state; nothing renders from it). */
 let retryRootLoadInFlight = false
 /**
- * Story 10: root generation token — bumped by BOTH `setRootPath` and
- * `setWorktreeRoot`. A retry request captures it at start and only applies
- * results / cleans loading markers while it still matches, so a root switch
- * AWAY AND BACK to the same path (rootPath compares equal but the state was
- * reset in between) cannot accept stale results or remove markers owned by
- * a newer request. Module-level like the single-flight guard.
+ * Root generation token — bumped by BOTH `setRootPath` and `setWorktreeRoot`.
+ * Every root-scoped async operation (`retryRootLoad`, `toggleDirectory`,
+ * `refreshDirectory`, deferred collapse cleanup) captures it at start and only
+ * applies results / cleans loading markers while it still matches, so a root
+ * switch AWAY AND BACK to the same path (rootPath compares equal but the state
+ * was reset in between) cannot accept stale results, remove markers owned by a
+ * newer request, or disturb a newer same-path watcher. Module-level like the
+ * single-flight guard.
  */
 let rootGeneration = 0
+/** Monotonic collapse-cycle identity for deferred exit cleanup. */
+let collapseTokenSeq = 0
+/** Latest refreshDirectory request per normalized path (out-of-order discard). */
+const directoryRefreshVersions: Record<string, number> = {}
+
+/**
+ * Release host watchers for directories displaced from the Explorer's current
+ * root. Only older dirs are released and the incoming root path is always kept:
+ * the desktop watcher map holds one listener per normalized path (not a
+ * per-caller refcount) and the web watch bookkeeping maps one directory to its
+ * project ref, so a blind unwatch of the path that is also the new root would
+ * stop a live same-path listener.
+ */
+function releaseDisplacedWatches(
+  expandedDirs: ReadonlySet<string>,
+  pendingCollapses: ReadonlyMap<string, PendingDirectoryCollapse>,
+  keep: string | null
+): void {
+  const released = new Set<string>()
+  const release = (dir: string): void => {
+    if (!dir || dir === keep || released.has(dir)) return
+    released.add(dir)
+    unwatchExplorerDirectory(dir)
+  }
+  expandedDirs.forEach(release)
+  for (const pending of pendingCollapses.values()) {
+    pending.dirsToUnwatch.forEach(release)
+  }
+  // An incoming root that was already owned when re-rooted to itself is
+  // skipped above. If that root is displaced again before the Explorer
+  // expands it, it is no longer in expandedDirs/pendingCollapses; release any
+  // remaining Explorer-owned path except the live root so the owner cannot
+  // leak.
+  releaseOrphanedDesktopDirectoryWatches(EXPLORER_DIRECTORY_WATCH_OWNER, keep)
+}
 
 export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
   rootPath: null,
@@ -273,8 +329,11 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
   refreshingTree: false,
 
   setRootPath: (path: string | null): void => {
-    // Unwatch all previously expanded directories
-    const { expandedDirs, searchRequestId } = get()
+    // Unwatch all directories this root was watching, including collapsed ones
+    // still waiting on their exit animation. Keep the incoming root path: a
+    // same-path listener there may already be live (host watchers are not
+    // per-caller refcounted on desktop).
+    const { expandedDirs, pendingCollapses, searchRequestId } = get()
     if (searchRequestId > 0) {
       const sid = `search-${searchRequestId}`
       filesystemApi.searchContentStreamCancel(sid).catch((e) => {
@@ -284,11 +343,9 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
         console.warn(`[file-explorer] searchFileNamesStreamCancel(${sid}) failed:`, e)
       })
     }
-    expandedDirs.forEach((dir) => {
-      filesystemApi.unwatchDirectory(dir)
-    })
     const normalized = path ? normalizePath(path) : null
-    // Invalidate any in-flight retry's captured generation BEFORE the reset.
+    releaseDisplacedWatches(expandedDirs, pendingCollapses, normalized)
+    // Invalidate any in-flight root-scoped work BEFORE the reset.
     rootGeneration += 1
     set({
       rootPath: normalized,
@@ -317,7 +374,10 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
   },
 
   setWorktreeRoot: (path: string | null): void => {
-    const { scopeRoot, searchRequestId } = get()
+    // Re-rooting to another worktree is a root change too: release the old
+    // scope's expanded and collapsing watchers, keep only the incoming root,
+    // and reset directory state while preserving the project scopeRoot.
+    const { scopeRoot, expandedDirs, pendingCollapses, searchRequestId } = get()
     if (searchRequestId > 0) {
       const sid = `search-${searchRequestId}`
       filesystemApi.searchContentStreamCancel(sid).catch((e) => {
@@ -328,11 +388,20 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
       })
     }
     const worktreeRoot = path ? normalizePath(path) : null
+    const nextRoot = worktreeRoot ?? scopeRoot
+    releaseDisplacedWatches(expandedDirs, pendingCollapses, nextRoot)
     // A worktree override changes the effective root (worktree ?? scope).
     rootGeneration += 1
     set({
       worktreeRoot,
-      rootPath: worktreeRoot ?? scopeRoot,
+      rootPath: nextRoot,
+      expandedDirs: new Set<string>(),
+      directoryContents: new Map<string, DirectoryEntry[]>(),
+      selectedPaths: new Set<string>(),
+      lastClickedPath: null,
+      clipboard: null,
+      loadingDirs: new Set<string>(),
+      rootLoadError: null,
       searchQuery: '',
       searchResults: [],
       searchFileNameMatches: null,
@@ -343,7 +412,9 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
       searchScannedFiles: 0,
       searchFailedFiles: 0,
       searchRequestId: 0,
-      searchLastCompletedQuery: ''
+      searchLastCompletedQuery: '',
+      pendingCollapses: new Map<string, PendingDirectoryCollapse>(),
+      suppressTreeAnimations: false
     })
   },
 
@@ -371,7 +442,12 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
       })
 
       const newPending = new Map(get().pendingCollapses)
-      newPending.set(normalized, { contentPathsToRemove, dirsToUnwatch })
+      newPending.set(normalized, {
+        contentPathsToRemove,
+        dirsToUnwatch,
+        generation: rootGeneration,
+        token: ++collapseTokenSeq
+      })
 
       set({ expandedDirs: newExpandedFiltered, pendingCollapses: newPending })
     } else {
@@ -386,6 +462,7 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
       // Prevent duplicate expand work if already loading
       if (loadingDirs.has(normalized)) return
 
+      const capturedGeneration = rootGeneration
       // Expand - load contents
       const newLoading = new Set(loadingDirs)
       newLoading.add(normalized)
@@ -393,6 +470,10 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
 
       try {
         const result = await filesystemApi.readDirectory(normalized)
+        // A root/worktree switch (including A→B→A) or unmount makes this read
+        // stale. Never apply its contents/error, watch its old directory, or
+        // clean loading markers owned by a newer request.
+        if (rootGeneration !== capturedGeneration) return
         if (result.success) {
           const { expandedDirs: currentExpanded, directoryContents: currentContents } = get()
           const newExpanded = new Set(currentExpanded)
@@ -407,7 +488,7 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
           })
 
           // Watch this directory for changes (fire-and-forget)
-          filesystemApi.watchDirectory(normalized)
+          watchExplorerDirectory(normalized)
         } else if (isRootLoad) {
           set({
             rootLoadError: {
@@ -417,6 +498,7 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
           })
         }
       } catch (error) {
+        if (rootGeneration !== capturedGeneration) return
         if (isRootLoad) {
           const message = error instanceof Error ? error.message : 'Failed to load project files'
           set({
@@ -427,17 +509,34 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
           })
         }
       } finally {
-        const newLoadingDone = new Set(get().loadingDirs)
-        newLoadingDone.delete(normalized)
-        set({ loadingDirs: newLoadingDone })
+        // Both root setters reset loadingDirs along with bumping rootGeneration,
+        // so a stale generation owns no marker in the current state. Only clean
+        // up when this read still owns the generation: after A→B→A (root or
+        // subdirectory) a newer read's marker must survive this completion.
+        if (rootGeneration === capturedGeneration) {
+          const newLoadingDone = new Set(get().loadingDirs)
+          newLoadingDone.delete(normalized)
+          set({ loadingDirs: newLoadingDone })
+        }
       }
     }
   },
 
   refreshDirectory: async (path: string): Promise<void> => {
     const normalized = normalizePath(path)
+    const capturedGeneration = rootGeneration
+    const capturedRoot = get().rootPath
+    const refreshVersion = (directoryRefreshVersions[normalized] ?? 0) + 1
+    directoryRefreshVersions[normalized] = refreshVersion
     try {
       const result = await filesystemApi.readDirectory(normalized)
+      if (
+        rootGeneration !== capturedGeneration ||
+        get().rootPath !== capturedRoot ||
+        directoryRefreshVersions[normalized] !== refreshVersion
+      ) {
+        return
+      }
       if (result.success) {
         const { directoryContents, rootPath } = get()
         const newContents = new Map(directoryContents)
@@ -456,6 +555,7 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
     const { rootPath } = get()
     if (!rootPath || get().refreshingTree) return
 
+    const capturedGeneration = rootGeneration
     set({ refreshingTree: true })
     try {
       const capturedRoot = rootPath
@@ -471,7 +571,9 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
       // of being overwritten by stale in-flight results.
       for (const dir of dirsToRefresh) {
         const state = get()
-        if (state.rootPath !== capturedRoot) return
+        if (rootGeneration !== capturedGeneration || state.rootPath !== capturedRoot) {
+          return
+        }
         if (dir !== capturedRoot && !state.expandedDirs.has(dir)) continue
         await state.refreshDirectory(dir)
       }
@@ -519,7 +621,7 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
           rootLoadError: null
         })
         // Watch this directory for changes (fire-and-forget)
-        filesystemApi.watchDirectory(normalized)
+        watchExplorerDirectory(normalized)
       } else {
         // Durable failure log (operation + timeout bound + error code; the
         // server error text may embed the path — never logged).
@@ -554,11 +656,11 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
     } finally {
       retryRootLoadInFlight = false
       // Loading-marker cleanup is generation-gated too: after a root switch
-      // away and BACK to this same path, the marker at `normalized` may be
-      // owned by a NEWER request (auto-expand or a later retry) — removing it
-      // would strand that request's loading state. When the path is no
-      // longer the root, the marker is orphaned and safe to remove.
-      if (rootGeneration === capturedGeneration || get().rootPath !== normalized) {
+      // (including A→B→A) the marker at `normalized` may be owned by a NEWER
+      // read (auto-expand or a later retry). Both root setters reset loadingDirs
+      // when they bump the generation, so only the matching generation cleans
+      // its own marker.
+      if (rootGeneration === capturedGeneration) {
         const newLoadingDone = new Set(get().loadingDirs)
         newLoadingDone.delete(normalized)
         set({ loadingDirs: newLoadingDone })
@@ -743,10 +845,15 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
     }
   },
 
-  finalizeDirectoryCollapse: (path: string): void => {
+  finalizeDirectoryCollapse: (path: string, token?: number): void => {
     const normalized = normalizePath(path)
     const pending = get().pendingCollapses.get(normalized)
     if (!pending) return
+    // Ignore an exit callback from an older root generation, or from an older
+    // collapse cycle of this same path (A→B→A). Without the token a late
+    // callback could remove the newer tree and unwatch its live listener.
+    if (pending.generation !== rootGeneration) return
+    if (token !== undefined && pending.token !== token) return
 
     const newContents = new Map(get().directoryContents)
     for (const contentPath of pending.contentPathsToRemove) {
@@ -762,18 +869,14 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
     })
 
     for (const dir of pending.dirsToUnwatch) {
-      filesystemApi.unwatchDirectory(dir)
+      unwatchExplorerDirectory(dir)
     }
   },
 
   collapseAll: (): void => {
-    const { rootPath, expandedDirs } = get()
-    // Unwatch all expanded dirs except root
-    expandedDirs.forEach((dir) => {
-      if (dir !== rootPath) {
-        filesystemApi.unwatchDirectory(dir)
-      }
-    })
+    const { rootPath, expandedDirs, pendingCollapses } = get()
+    // Unwatch every expanded/collapsing dir except the live root.
+    releaseDisplacedWatches(expandedDirs, pendingCollapses, rootPath)
     // Keep only root contents
     const newContents = new Map<string, DirectoryEntry[]>()
     if (rootPath) {
@@ -1148,6 +1251,6 @@ export function useFileExplorerActions(): Pick<
   )
 }
 
-export function useFileExplorerVisible(): boolean {
-  return useSidePanelVisible()
+export function useFileExplorerVisible(workspaceId?: string): boolean {
+  return useSidePanelVisible(workspaceId)
 }

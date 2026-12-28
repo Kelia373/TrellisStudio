@@ -113,10 +113,12 @@ export interface RailHoverTooltipContentProps {
   hint?: string
   /** Keyboard shortcut, as a keycap. */
   shortcut?: string
-  /** Defaults to `right` (away from the Rail); the tool strip opens it on the `left`. */
-  side?: 'right' | 'left'
+  /** Defaults to `right` (away from the Rail); footer controls open it `top`. */
+  side?: 'top' | 'right' | 'bottom' | 'left'
   /** Gap to the trigger. Defaults to the Rail's 12px (the panel opens at the Rail edge + 4). */
   sideOffset?: number
+  /** Keep the tooltip label untranslated when DOM i18n is active. */
+  ignoreI18n?: boolean
 }
 
 /**
@@ -129,7 +131,8 @@ export function RailHoverTooltipContent({
   hint,
   shortcut,
   side = 'right',
-  sideOffset = RAIL_HOVER_PANEL_SIDE_OFFSET
+  sideOffset = RAIL_HOVER_PANEL_SIDE_OFFSET,
+  ignoreI18n = false
 }: RailHoverTooltipContentProps): React.JSX.Element {
   return (
     <TooltipPrimitive.Portal>
@@ -142,7 +145,9 @@ export function RailHoverTooltipContent({
           !shortcut && 'pr-2.5'
         )}
       >
-        <span className="text-foreground">{label}</span>
+        <span data-i18n-ignore={ignoreI18n ? 'true' : undefined} className="text-foreground">
+          {label}
+        </span>
         {hint && <span className="text-muted-foreground">{hint}</span>}
         {shortcut && (
           <Kbd className="keycap inline-flex h-4.5 shrink-0 items-center border-0 px-1.25 text-xs leading-4">

@@ -199,7 +199,7 @@ export function BrowserAppPolicy(): React.JSX.Element {
           {switchError ?? clearError}
         </SettingsNotice>
       )}
-      <SettingsGroup title="Ask first" className="scroll-mt-4">
+      <SettingsGroup title="Browser prompts" className="scroll-mt-4">
         <SettingsCard>
           <SwitchRow
             id={BROWSER_ANCHORS.appSitePrompt}

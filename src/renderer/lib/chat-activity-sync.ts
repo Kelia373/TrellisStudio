@@ -9,6 +9,7 @@ import type {
 } from '@shared/types/web-protocol.types'
 import { type AcpTransport, getAcpTransport } from '@/lib/acp-transport'
 import { logFrontendError } from '@/lib/log-api'
+import { reconcileChatActivitySnapshot } from '@/stores/acp-store'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
 
 const SOURCE = 'chat-activity-sync'
@@ -26,6 +27,7 @@ export function startChatActivitySync(transport: AcpTransport = getAcpTransport(
       onState: (state) => {
         const sessions = state?.sessions ?? {}
         store().replace(sessions)
+        reconcileChatActivitySnapshot(sessions)
         void logFrontendError({
           level: 'info',
           source: SOURCE,

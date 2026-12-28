@@ -1,8 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import type { AnimateOptions } from 'streamdown'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ExternalLinkConfirmHost } from '@/components/external-link/ExternalLinkConfirm'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { selectionContextToken } from '@/lib/composer/selection-context'
 import {
@@ -29,10 +28,17 @@ vi.mock('@/lib/copy-text', () => ({
 
 const openUrlWithSystemBrowser = vi.fn(() => Promise.resolve({ success: true, data: undefined }))
 const openFilePathFromTerminal = vi.fn(() => Promise.resolve({ ok: true as const }))
+const resolveChatLocalLink = vi.fn()
+const openResolvedChatLocalFile = vi.fn(() => Promise.resolve({ ok: true as const }))
+const openChatLocalTargetInFileManager = vi.fn(() =>
+  Promise.resolve({ success: true, data: undefined })
+)
 
 vi.mock('@/lib/api', () => ({
   openerApi: {
-    openUrlWithSystemBrowser: (...args: unknown[]) => openUrlWithSystemBrowser(...args)
+    openUrlWithSystemBrowser: (...args: unknown[]) => openUrlWithSystemBrowser(...args),
+    revealInFileManager: vi.fn(() => Promise.resolve({ success: true, data: undefined })),
+    openWithExternalApp: vi.fn(() => Promise.resolve({ success: true, data: undefined }))
   }
 }))
 
@@ -42,8 +48,17 @@ vi.mock('@/lib/media-bytes-api', () => ({
   readMediaBytes: (path: string) => readMediaBytesMock(path)
 }))
 
-vi.mock('@/lib/file-path-links', () => ({
+vi.mock('@/lib/file-path-links', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/file-path-links')>('@/lib/file-path-links')),
   openFilePathFromTerminal: (...args: unknown[]) => openFilePathFromTerminal(...args)
+}))
+
+vi.mock('@/lib/chat-link-actions', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/chat-link-actions')>('@/lib/chat-link-actions')),
+  resolveChatLocalLink: (...args: unknown[]) => resolveChatLocalLink(...args),
+  openResolvedChatLocalFile: (...args: unknown[]) => openResolvedChatLocalFile(...args),
+  openChatLocalTargetInFileManager: (...args: unknown[]) =>
+    openChatLocalTargetInFileManager(...args)
 }))
 
 vi.mock('streamdown', async () => {
@@ -222,6 +237,15 @@ describe('ChatMessage', () => {
   beforeEach(() => {
     openUrlWithSystemBrowser.mockClear()
     openFilePathFromTerminal.mockClear()
+    resolveChatLocalLink.mockReset().mockResolvedValue({
+      ok: true,
+      kind: 'file',
+      path: '/project/src/renderer/App.tsx',
+      line: 42,
+      column: 1
+    })
+    openResolvedChatLocalFile.mockClear()
+    openChatLocalTargetInFileManager.mockClear()
     useReducedMotionMock.mockReturnValue(true)
     copyTextMock.mockClear()
   })
@@ -447,7 +471,7 @@ describe('ChatMessage', () => {
     expect(container.querySelector('img')).toBeNull()
   })
 
-  it('opens file citations on regular click (no Ctrl/Cmd gate)', async () => {
+  it('opens file citations on regular click through the compact action popover', async () => {
     const message: ChatMessageType = {
       ...agentMessage(false),
       blocks: [{ type: 'text', text: 'FILE_PATH:src/renderer/App.tsx:42' }]
@@ -456,8 +480,24 @@ describe('ChatMessage', () => {
 
     const filePathLink = screen.getByTitle('Open in editor')
     fireEvent.click(filePathLink)
-    await act(async () => undefined)
-    expect(openFilePathFromTerminal).toHaveBeenCalledWith('src/renderer/App.tsx:42', {
+
+    expect(openResolvedChatLocalFile).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    const popover = await screen.findByTestId('file-link-popover')
+    expect(within(popover).getByTestId('chat-link-popover-target')).toHaveTextContent(
+      '/project/src/renderer/App.tsx'
+    )
+    fireEvent.click(within(popover).getByRole('button', { name: 'Open file' }))
+    await waitFor(() =>
+      expect(openResolvedChatLocalFile).toHaveBeenCalledWith({
+        ok: true,
+        kind: 'file',
+        path: '/project/src/renderer/App.tsx',
+        line: 42,
+        column: 1
+      })
+    )
+    expect(resolveChatLocalLink).toHaveBeenCalledWith('src/renderer/App.tsx:42', {
       cwd: '/project'
     })
   })
@@ -472,26 +512,32 @@ describe('ChatMessage', () => {
     const filePathLink = screen.getByTitle('Open in editor')
     fireEvent.click(filePathLink, { shiftKey: true })
     await act(async () => undefined)
-    expect(openFilePathFromTerminal).not.toHaveBeenCalled()
+    expect(resolveChatLocalLink).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('file-link-popover')).toBeNull()
+    expect(openResolvedChatLocalFile).not.toHaveBeenCalled()
   })
 
-  it('opens confirmed links via the system browser and closes the safety dialog', async () => {
-    render(
-      <>
-        <ChatMessage message={agentMessage(false)} isLast />
-        <ExternalLinkConfirmHost />
-      </>
-    )
+  it('opens external links through the compact action popover, not the old modal', async () => {
+    render(<ChatMessage message={agentMessage(false)} isLast />)
 
     await act(async () => {
       fireEvent.click(screen.getByTestId('streamdown-link'))
     })
     expect(openUrlWithSystemBrowser).not.toHaveBeenCalled()
-    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
-    expect(openUrlWithSystemBrowser).toHaveBeenCalledWith('https://example.com/docs')
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    const popover = screen.getByTestId('chat-link-popover')
+    expect(within(popover).getByTestId('chat-link-popover-target')).toHaveTextContent(
+      'https://example.com/docs'
+    )
+    expect(
+      within(popover).getByRole('button', { name: 'Open in Trellis browser' })
+    ).toBeInTheDocument()
+
+    fireEvent.click(within(popover).getByRole('button', { name: 'Open in system browser' }))
+    await waitFor(() =>
+      expect(openUrlWithSystemBrowser).toHaveBeenCalledWith('https://example.com/docs')
+    )
+    await waitFor(() => expect(screen.queryByTestId('chat-link-popover')).not.toBeInTheDocument())
   })
 
   it('falls back to the image icon for a persisted image link with a malformed file URI', () => {

@@ -2534,7 +2534,7 @@ describe('Antigravity Accounts parity', () => {
     }
   })
 
-  it('only the Check usage button of an account row starts a usage check', () => {
+  it('limits usage checks to account settings and the quota refresh paths', () => {
     const RENDERER = join(LIB_DIR, '..')
     const sources = (dir: string): string[] =>
       readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -2544,28 +2544,46 @@ describe('Antigravity Accounts parity', () => {
       })
     const callers = sources(RENDERER)
       .filter((file) => /\b(checkUsage|checkAntigravityUsage)\b/.test(readFileSync(file, 'utf-8')))
-      .map((file) => file.slice(RENDERER.length + 1))
+      .map((file) => file.slice(RENDERER.length + 1).replace(/\\/g, '/'))
       .sort()
     expect(callers).toEqual([
       'components/settings/provider/AntigravityProviderSettings.tsx',
+      'components/shell/quota/use-quota-overview.ts',
       'hooks/use-antigravity-accounts.ts',
+      'hooks/use-quota-probe-scheduler.ts',
       'lib/acp-transport/types.ts',
       'lib/acp-transport/ws-transport.ts',
       'lib/antigravity-accounts-api.ts',
-      'lib/test-utils/invoke-acp-transport.ts'
+      'lib/test-utils/invoke-acp-transport.ts',
+      'stores/quota-store.ts'
     ])
   })
 
-  it('the Antigravity host code never calls Google itself', () => {
+  it('limits Google endpoints to Antigravity OAuth and quota services', () => {
     const files = (dir: string): string[] =>
       readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
         const path = join(dir, entry.name)
         return entry.isDirectory() ? files(path) : entry.name.endsWith('.rs') ? [path] : []
       })
-    const offenders = files(join(SRC_TAURI, 'acp'))
-      .filter((file) => file.includes('antigravity'))
-      .filter((file) => /googleapis\.com|cloudcode-pa/.test(readFileSync(file, 'utf-8')))
-    expect(offenders).toEqual([])
+    const endpoints = files(join(SRC_TAURI, 'acp'))
+      .filter((file) => file.includes('antigravity') && !file.endsWith('_tests.rs'))
+      .flatMap((file) => {
+        const source = readFileSync(file, 'utf-8')
+        return source
+          .split('\n')
+          .filter((line) => /googleapis\.com|cloudcode-pa/.test(line))
+          .map((line) => [
+            file.slice(SRC_TAURI.length + 1).replaceAll('\\', '/'),
+            line.split('"')[1]
+          ])
+      })
+      .sort()
+    expect(endpoints).toEqual([
+      ['acp/antigravity_agent/token.rs', 'https://oauth2.googleapis.com/token'],
+      ['acp/antigravity_agent/token.rs', 'https://openidconnect.googleapis.com/v1/userinfo'],
+      ['acp/antigravity_agent/usage/quota.rs', 'https://cloudcode-pa.googleapis.com'],
+      ['acp/antigravity_agent/usage/quota.rs', 'https://daily-cloudcode-pa.googleapis.com']
+    ])
   })
 
   it('a signed-out refusal reads the same on the /ws code and the desktop invoke prefix', () => {
@@ -2776,7 +2794,12 @@ describe('Browser policy parity', () => {
       join(LIB_DIR, '..', 'pages', 'app-preferences', 'categories.tsx'),
       'utf-8'
     )
-    expect(categories).toContain("id: 'browser'")
+    expect(categories).toContain("id: 'controls'")
+    const controls = readFileSync(
+      join(LIB_DIR, '..', 'pages', 'app-preferences', 'controls-section.tsx'),
+      'utf-8'
+    )
+    expect(controls).toContain('<BrowserAppPolicy')
     expect(readFileSync(Facade, 'utf-8')).toContain("from './log-api'")
   })
 })
@@ -3782,12 +3805,20 @@ describe('Sidebar V2 shell parity (tool strip, palette Chats, Projects menu)', (
     expect(chats).not.toMatch(/isTauriContext/)
     expect(read('CommandPalette.tsx')).toMatch(/<CommandPaletteChats project=\{chatsProject\}/)
     // The phone palette has no Chats group: the drawer search covers it.
-    expect(
-      readFileSync(
-        join(LIB_DIR, '..', 'layouts', 'workspace-layout', 'WorkspaceModals.tsx'),
-        'utf-8'
-      )
-    ).toMatch(/chatsProject=\{\s*isMobileWebShell \? undefined :/)
+    const modals = readFileSync(
+      join(LIB_DIR, '..', 'layouts', 'workspace-layout', 'WorkspaceModals.tsx'),
+      'utf-8'
+    )
+    // One target boundary for both guards: mobile never gets Chats, and a
+    // Bot/Group/empty workspace (projectTargetId -> null) never falls back to
+    // the previously selected project's chats. A real desktop project passes
+    // only the project matching the current target id.
+    expect(modals).toMatch(
+      /const projectId = projectTargetId\(activeProjectId\)\s*\n\s*const hasProject = projectId !== null/
+    )
+    expect(modals).toMatch(
+      /chatsProject=\{\s*isMobileWebShell \|\| !hasProject \? undefined : projects\.find\(\(p\) => p\.id === projectId\)\s*\}/
+    )
   })
 
   it('the Projects + menu offers Import chats on every surface, write-gated, not Tauri-gated', () => {
@@ -3986,6 +4017,7 @@ describe('Trellis Comu parity (desktop, web, shared-live, standalone server)', (
       set_ask_before_driving_apps: 'SetAskBeforeDrivingApps',
       set_ask_before_foreground_desktop: 'SetAskBeforeForegroundDesktop',
       set_ask_before_clipboard_read: 'SetAskBeforeClipboardRead',
+      set_turbo_mode: 'SetTurboMode',
       add_app: 'AddApp',
       remove_app: 'RemoveApp'
     }

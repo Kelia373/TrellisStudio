@@ -145,7 +145,11 @@ describe('shell-layout-store', () => {
           p2: 'explorer'
         }
       })
-      expect(record.lastColumnTabByProject).toEqual({ 'bot:arch': 'chats', p2: 'explorer' })
+      expect(record.lastColumnTabByProject).toEqual({
+        'bot:arch': 'chats',
+        'bot:ui': 'changes',
+        p2: 'explorer'
+      })
     })
 
     it('returns defaults for non-object input', () => {
@@ -343,6 +347,8 @@ describe('shell-layout-store', () => {
         gitHistoryDetailWidth: 400,
         chatColumnWidth: 768,
         lastColumnTabByProject: {},
+        sidePanelVisibleByProject: {},
+        botSettingsPageByProject: {},
         worktreePickByProject: { p1: 'c:/repo/.termul/worktrees/feat' },
         chatsHiddenByProject: {}
       })
@@ -377,7 +383,7 @@ describe('shell-layout-store', () => {
     it('resolves a view not visible in the workspace to Explorer', () => {
       expect(resolveColumnTab('p1', 'chats')).toBe('explorer')
       expect(resolveColumnTab('p1', 'home')).toBe('explorer')
-      expect(resolveColumnTab('bot:arch', 'changes')).toBe('explorer')
+      expect(resolveColumnTab('bot:arch', 'changes')).toBe('changes')
       expect(resolveColumnTab('bot:arch', 'github')).toBe('explorer')
       expect(resolveColumnTab('bot:arch', 'chats')).toBe('chats')
       expect(resolveColumnTab('p1', 'notes')).toBe('notes')
@@ -390,7 +396,39 @@ describe('shell-layout-store', () => {
       state().setLastColumnTab('bot:arch', 'github')
       state().setLastColumnTab('p1', 'home')
       state().setLastColumnTab('p1', 'notes')
-      expect(state().lastColumnTabByProject).toEqual({ 'bot:arch': 'chats', p1: 'notes' })
+      state().setLastColumnTab('bot:arch', 'settings')
+      state().setLastColumnTab('p1', 'settings')
+      expect(state().lastColumnTabByProject).toEqual({ 'bot:arch': 'settings', p1: 'notes' })
+    })
+
+    it('keeps the Bot settings page per workspace and validates page ids on hydrate', () => {
+      expect(resolveColumnTab('bot:arch', 'settings')).toBe('settings')
+      const record = sanitizeShellLayout({
+        version: 3,
+        botSettingsPageByProject: {
+          'bot:arch': 'tools',
+          'bot:ui': 'not-a-page',
+          p1: 'general',
+          __proto__: 'soul'
+        }
+      })
+      expect(record.botSettingsPageByProject).toEqual({ 'bot:arch': 'tools' })
+    })
+
+    it('stores per-workspace side panel visibility without changing other workspaces or the global default', () => {
+      useShellLayoutStore.setState({ status: 'ready', sidePanelVisible: false })
+      state().setSidePanelVisible(true, 'bot:arch')
+      state().setSidePanelVisible(true, 'bot:ui')
+      expect(state().sidePanelVisibleByProject).toEqual({ 'bot:arch': true, 'bot:ui': true })
+      expect(state().sidePanelVisible).toBe(false)
+
+      state().setSidePanelVisible(false, 'bot:ui')
+      expect(state().sidePanelVisibleByProject).toEqual({ 'bot:arch': true, 'bot:ui': false })
+      expect(state().sidePanelVisible).toBe(false)
+
+      state().setSidePanelVisible(true)
+      expect(state().sidePanelVisible).toBe(true)
+      expect(state().sidePanelVisibleByProject).toEqual({ 'bot:arch': true, 'bot:ui': false })
     })
   })
 

@@ -4,7 +4,8 @@ use std::path::Path;
 
 use super::{
     node_major_is_supported, probe_node_major_async, resolve_runtime_executable,
-    ClaudeRuntimeProbe, ANTHROPIC_API_KEY_ENV, CLAUDE_CONFIG_DIR_ENV,
+    ClaudeRuntimeProbe, CLAUDE_CONFIG_DIR_ENV, STRIPPED_CLAUDE_CREDENTIALS,
+    STRIP_CLAUDE_CREDENTIALS,
 };
 
 pub(super) struct SystemClaudeRuntimeProbe;
@@ -38,6 +39,31 @@ impl ClaudeRuntimeProbe for SystemClaudeRuntimeProbe {
         &self,
         config_dir: Option<&Path>,
     ) -> Result<Option<bool>, String> {
+        if let Some(dir) = config_dir {
+            if let Some(account_id) = crate::acp::cli_credential_lifecycle::account_id_from_dir(
+                crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+                dir,
+            ) {
+                if let Err(error) = crate::acp::cli_credential_lifecycle::refresh_active(
+                    crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+                    &account_id,
+                    dir,
+                ) {
+                    log::warn!("[claude-accounts] stored credential refresh failed: {error}");
+                }
+                return match crate::acp::cli_credential_lifecycle::load_file(
+                    crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+                    &account_id,
+                    "credentials",
+                ) {
+                    Ok(Some(bytes)) if !bytes.is_empty() => Ok(Some(
+                        serde_json::from_slice::<serde_json::Value>(&bytes).is_ok(),
+                    )),
+                    Ok(Some(_)) | Ok(None) => Ok(Some(false)),
+                    Err(_) => Ok(None),
+                };
+            }
+        }
         let Some(mut command) = claude_cli_command(&["auth", "status"], config_dir)? else {
             return Ok(None);
         };
@@ -75,11 +101,11 @@ pub(super) fn claude_cli_command(
     )?;
     let mut command = tokio::process::Command::new(cli.program);
     crate::process_util::background_command_hygiene(&mut command);
-    command
-        .args(cli.prepend_args)
-        .args(args)
-        .env("PATH", path)
-        .env_remove(ANTHROPIC_API_KEY_ENV);
+    command.args(cli.prepend_args).args(args).env("PATH", path);
+    for name in STRIPPED_CLAUDE_CREDENTIALS {
+        command.env_remove(*name);
+    }
+    command.env_remove(STRIP_CLAUDE_CREDENTIALS);
     if let Some(dir) = config_dir {
         command.env(CLAUDE_CONFIG_DIR_ENV, dir);
     }

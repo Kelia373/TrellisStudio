@@ -4,17 +4,21 @@
  * Provides functions for opening files with external applications
  * and revealing items in the system file manager.
  *
- * Uses @tauri-apps/plugin-opener for cross-platform file operations on the
- * desktop. On web/remote, `openUrlWithSystemBrowser` branches to
- * `window.open(url, '_blank')` so the "View on GitHub" button in
- * `WhatsNewModal` works in a browser. The other two methods
+ * Uses @tauri-apps/plugin-opener for opening paths/URLs on the desktop.
+ * Revealing in the file manager goes through the native Rust
+ * `reveal_in_file_manager` command instead: plugin-opener enforces a static
+ * path capability scope that rejects real project paths on non-allowlisted
+ * drives (for example `F:/…`). On web/remote, `openUrlWithSystemBrowser`
+ * branches to `window.open(url, '_blank')` so the "View on GitHub" button in
+ * `WhatsNewModal` works in a browser. The other methods
  * (`openWithExternalApp`, `revealInFileManager`) have no browser equivalent
  * and return an explicit `WEB_UNSUPPORTED` result when called on web — they
  * never reach the stubbed plugin (which would throw `tauriUnavailable`).
  */
 
 import type { IpcResult } from '@shared/types/ipc.types'
-import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
+import { openPath, openUrl } from '@tauri-apps/plugin-opener'
+import { invokeIpcWrapped } from './ipc/tauri'
 import { platform } from './tauri-os'
 import { isTauriContext } from './tauri-runtime'
 import { shellPath } from './windows-verbatim-path'
@@ -108,15 +112,16 @@ function createTauriOpenerApi(): OpenerApi {
           code: 'WEB_UNSUPPORTED'
         }
       }
-      try {
-        await revealItemInDir(shellPath(path, platform()))
+      const result = await invokeIpcWrapped<void>('reveal_in_file_manager', {
+        path: shellPath(path, platform())
+      })
+      if (result.success) {
         return { success: true, data: undefined }
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : String(error),
-          code: 'REVEAL_ERROR'
-        }
+      }
+      return {
+        success: false,
+        error: result.error ?? 'Could not open the path in the file manager',
+        code: 'REVEAL_ERROR'
       }
     }
   }

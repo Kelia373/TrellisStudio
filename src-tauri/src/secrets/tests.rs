@@ -3,14 +3,17 @@
 //! saved, and a host without a keychain still round-trips through its file.
 
 use std::collections::HashMap;
+#[cfg(not(windows))]
 use std::path::Path;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+#[cfg(not(windows))]
 use serde_json::json;
 
 use super::{
-    account, choose_vault, SecretError, SecretScope, SecretService, SecretVault, FILE_VAULT_NAME,
+    account, choose_vault, SecretError, SecretScope, SecretService, SecretVault,
+    FILE_VAULT_NAME,
 };
 
 #[derive(Default)]
@@ -66,6 +69,7 @@ fn service() -> (SecretService, Arc<MemoryVault>) {
     (service, vault)
 }
 
+#[cfg(not(windows))]
 fn vault_file(dir: &Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(dir.join(FILE_VAULT_NAME)).unwrap()).unwrap()
 }
@@ -90,7 +94,12 @@ fn the_account_key_names_the_scope_the_owner_and_the_value() {
 fn the_three_prefixes_are_isolated_even_for_one_owner_and_name() {
     let (service, vault) = service();
     service
-        .set(SecretScope::Automation, "shared", "TOKEN", "automation-value")
+        .set(
+            SecretScope::Automation,
+            "shared",
+            "TOKEN",
+            "automation-value",
+        )
         .unwrap();
     service
         .set(SecretScope::Mcp, "shared", "TOKEN", "mcp-value")
@@ -122,9 +131,7 @@ fn the_three_prefixes_are_isolated_even_for_one_owner_and_name() {
     );
     assert_eq!(vault.entries.lock().len(), 3);
 
-    service
-        .delete(SecretScope::Mcp, "shared", "TOKEN")
-        .unwrap();
+    service.delete(SecretScope::Mcp, "shared", "TOKEN").unwrap();
     assert!(!service
         .contains(SecretScope::Mcp, "shared", "TOKEN")
         .unwrap());
@@ -198,6 +205,7 @@ fn an_mcp_value_falls_back_from_the_server_to_the_global_owner() {
     assert_eq!(service.resolve_mcp("srv-1", "ABSENT"), None);
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn without_a_keychain_values_round_trip_through_an_owner_only_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -234,10 +242,57 @@ fn without_a_keychain_values_round_trip_through_an_owner_only_file() {
         Some("sk-mcp-1")
     );
 
-    reopened
-        .delete(SecretScope::Mcp, "srv-1", "TOKEN")
-        .unwrap();
+    reopened.delete(SecretScope::Mcp, "srv-1", "TOKEN").unwrap();
     assert_eq!(vault_file(dir.path()), json!({}));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_vault_fails_closed_without_a_plaintext_fallback() {
+    use crate::host_credentials::{
+        install_test_backend, CredentialBackend, MockBackend, DOMAIN_VAULT,
+    };
+
+    let mock = Arc::new(MockBackend::failing());
+    let _guard = install_test_backend(
+        "com.trellis-studio.app.windows-vault-test",
+        Arc::clone(&mock) as Arc<dyn CredentialBackend>,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let vault = choose_vault(dir.path(), || false);
+    let service = SecretService::new(vault);
+    let error = service
+        .set(SecretScope::Mcp, "srv-1", "TOKEN", "sk-do-not-write")
+        .unwrap_err();
+    assert_eq!(error, SecretError::KeychainUnavailable);
+    assert!(!dir.path().join(FILE_VAULT_NAME).exists());
+
+    // Even when an old plaintext vault file exists, Windows never reads or
+    // writes it; the OS credential store is the only path.
+    std::fs::write(dir.path().join(FILE_VAULT_NAME), b"{}").unwrap();
+    let reopened = SecretService::new(super::open_vault(dir.path()));
+    let error = reopened
+        .set(SecretScope::Mcp, "srv-1", "TOKEN", "sk-do-not-write")
+        .unwrap_err();
+    assert_eq!(error, SecretError::KeychainUnavailable);
+    assert_eq!(
+        std::fs::read(dir.path().join(FILE_VAULT_NAME)).unwrap(),
+        b"{}"
+    );
+    let calls = mock.calls();
+    assert!(
+        calls.iter().all(|call| {
+            call.service == "com.trellis-studio.app.windows-vault-test.credentials"
+                && call.account.starts_with("trellis:vault:")
+        }),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|call| {
+            call.op == "get" && call.account == format!("trellis:{DOMAIN_VAULT}:automation:probe")
+        }),
+        "the vault probe uses the unified Trellis namespace: {calls:?}"
+    );
 }
 
 #[test]
@@ -249,8 +304,7 @@ fn a_host_with_a_keychain_keeps_no_secrets_file() {
 
 #[test]
 fn a_value_never_appears_in_an_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let service = SecretService::new(choose_vault(dir.path(), || false));
+    let service = SecretService::new(Arc::new(MemoryVault::default()) as Arc<dyn SecretVault>);
     let error = service
         .set(SecretScope::Mcp, "srv-1", "BAD NAME", "sk-do-not-print")
         .unwrap_err();

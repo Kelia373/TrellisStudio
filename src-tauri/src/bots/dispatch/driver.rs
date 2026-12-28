@@ -8,26 +8,117 @@ use std::time::Duration;
 use agent_client_protocol::schema::v1::{ContentBlock, StopReason, TextContent};
 use async_trait::async_trait;
 
-use super::{BotDriver, TaskSession, TurnOutcome, TurnRequest, BOT_PAUSED_CODE, MAX_TURNS_CODE, TIMEOUT_CODE};
+use super::workspace::ResolvedWorkspace;
+use super::{
+    BotDriver, TaskSession, TurnOutcome, TurnRequest, BOT_PAUSED_CODE, MAX_TURNS_CODE,
+    PERMISSION_REQUIRED_CODE, TIMEOUT_CODE,
+};
 use crate::acp::config::{AgentConfig, SessionId};
-use crate::acp::manager::{AcpManager, SessionCreationContext};
+use crate::acp::manager::{AcpManager, PromptAcceptHook, SessionCreationContext};
 use crate::acp::session_persistence::BotSessionKind;
-use crate::bots::SessionPackage;
+use crate::bots::{EngineKind, PermissionBias, SessionPackage};
+
+/// How long an unattended background task may wait on a non-host permission
+/// request before the host cancels it and escalates to the owner.
+const DEFAULT_PERMISSION_GRACE: Duration = Duration::from_secs(30);
+
+/// Record one accepted prompt on the relay (seq + durable write + live
+/// subscribers) and emit the same payload to every non-relay sink so the
+/// desktop window's event channel receives it too. The relay is never emitted
+/// through `EventSink::emit` here: that would publish a second record and
+/// duplicate both the disk entry and the rendered bubble.
+fn broadcast_user_prompt(
+    sinks: &[Arc<dyn crate::web::EventSink>],
+    sid: &str,
+    payload: serde_json::Value,
+    turn_id: Option<&str>,
+) {
+    let Some(relay) = sinks.iter().find_map(|sink| sink.as_ws_relay()) else {
+        return;
+    };
+    relay.record_user_prompt(sid, payload.clone());
+    let event = crate::web::sink::AcpEvent {
+        sid: Some(sid.to_string()),
+        type_: crate::acp::events::EVENT_USER_PROMPT,
+        payload,
+    };
+    for sink in sinks.iter().filter(|sink| sink.as_ws_relay().is_none()) {
+        sink.emit(&event);
+    }
+    for sink in sinks {
+        sink.note_prompt_accepted(sid, turn_id);
+    }
+}
 
 pub struct AcpBotDriver {
     manager: Arc<AcpManager>,
+    data_dir: PathBuf,
     turn_timeout: Duration,
+    permission_grace: Duration,
+}
+
+enum DeliveryWait {
+    Reply(Result<StopReason, String>),
+    PermissionStall,
 }
 
 impl AcpBotDriver {
-    pub fn new(manager: Arc<AcpManager>, _data_dir: PathBuf) -> Self {
+    pub fn new(manager: Arc<AcpManager>, data_dir: PathBuf) -> Self {
         Self {
             manager,
+            data_dir,
             turn_timeout: Duration::from_secs(10 * 60),
+            permission_grace: DEFAULT_PERMISSION_GRACE,
         }
     }
 
-    fn launch_config(&self, bot: &SessionPackage) -> Result<AgentConfig, String> {
+    /// The bot's permission bias maps to the host-level full-access switch:
+    /// `full-access` auto-approves every permission request; the controlled
+    /// biases keep approval cards and rely on the unattended permission guard.
+    fn bias_requests_full_access(bias: PermissionBias) -> bool {
+        matches!(bias, PermissionBias::FullAccess)
+    }
+
+    /// Background dispatch always opens the bot's dedicated background
+    /// (mcp-off) OpenCode channel, never the shared chat process: releasing a
+    /// task must not kill the chat agent and cold-start the user's next
+    /// message.
+    fn uses_background_bot_channel() -> bool {
+        true
+    }
+
+    async fn apply_permission_bias(
+        &self,
+        agent_id: &crate::acp::AgentId,
+        session_id: &SessionId,
+        bot: &SessionPackage,
+    ) -> Result<(), String> {
+        self.manager
+            .set_session_full_access(
+                agent_id,
+                session_id.clone(),
+                Self::bias_requests_full_access(bot.permission_bias),
+            )
+            .await
+    }
+
+    /// The ACP launch config for this bot, or `None` when the bot runs on the
+    /// host-managed OpenCode API channel (created/reused below through the
+    /// manager's bot-agent path instead of an ACP CLI launch config).
+    fn launch_config(bot: &SessionPackage) -> Result<Option<AgentConfig>, String> {
+        if bot.engine_binding.kind == EngineKind::OpenCodeApi {
+            if bot
+                .engine_binding
+                .provider_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .is_none()
+            {
+                return Err("BOT_PROVIDER_MISSING: this bot has no API provider".to_string());
+            }
+            return Ok(None);
+        }
         let key = bot
             .engine_binding
             .agent_id
@@ -41,7 +132,7 @@ impl AcpBotDriver {
             .launch_config(key)
             .ok_or_else(|| format!("agent {key} is not configured"))?;
         config.args.extend(bot.extra_args.iter().cloned());
-        Ok(config)
+        Ok(Some(config))
     }
 
     fn existing_task_session(
@@ -49,6 +140,7 @@ impl AcpBotDriver {
         bot_slug: &str,
         kind: BotSessionKind,
         ref_id: &str,
+        workspace: &ResolvedWorkspace,
     ) -> Option<(String, String)> {
         let persistence = self.manager.persistence()?;
         let entries = persistence.list_sessions();
@@ -59,19 +151,10 @@ impl AcpBotDriver {
                     && entry.bot_session_kind == Some(kind)
                     && entry.ref_id.as_deref() == Some(ref_id)
                     && entry.archived_at.is_none()
+                    && workspace.matches_metadata(&entry.cwd, entry.project_id.as_deref())
             })
             .max_by_key(|entry| entry.last_activity_at)
             .map(|entry| (entry.session_id, entry.cwd))
-    }
-
-    fn task_cwd(&self, bot: &SessionPackage, turn: &TurnRequest) -> String {
-        if let Some(path) = turn.worktree_path.as_deref() {
-            return path.to_string();
-        }
-        bot.default_working_dir
-            .clone()
-            .filter(|dir| !dir.trim().is_empty())
-            .unwrap_or_else(|| bot.bot_dir.display().to_string())
     }
 
     async fn last_reply(&self, session_id: &str) -> Option<String> {
@@ -106,6 +189,192 @@ impl AcpBotDriver {
         }
         None
     }
+
+    /// Reopen an existing persisted session for `bot` on the freshly spawned
+    /// `agent_id`. Returns `Ok(None)` when the session does not exist, is
+    /// archived, or belongs to another bot.
+    async fn reopen_existing(
+        &self,
+        agent_id: &crate::acp::AgentId,
+        bot_slug: &str,
+        session_id: &str,
+        bot: &SessionPackage,
+        fallback_cwd: &str,
+        allow_archived: bool,
+    ) -> Result<Option<(String, String, Option<String>)>, String> {
+        let Some(entry) = self.manager.persistence().and_then(|persistence| {
+            persistence.list_sessions().into_iter().find(|entry| {
+                entry.session_id == session_id
+                    && entry.bot_slug.as_deref() == Some(bot_slug)
+                    && (allow_archived || entry.archived_at.is_none())
+            })
+        }) else {
+            return Ok(None);
+        };
+        let cwd = if entry.cwd.trim().is_empty() {
+            fallback_cwd.to_string()
+        } else {
+            entry.cwd.clone()
+        };
+        let target = SessionId::new(entry.session_id.clone());
+        let caps = match self.manager.capabilities(agent_id) {
+            Ok(caps) => caps,
+            Err(error) => {
+                let _ = self.manager.kill(agent_id).await;
+                return Err(error);
+            }
+        };
+        let reopened = if caps.session_capabilities.resume.is_some() {
+            self.manager
+                .resume_task_session(agent_id, target.clone(), cwd.clone(), bot)
+                .await
+        } else if caps.load_session {
+            self.manager
+                .load_task_session(agent_id, target.clone(), cwd.clone(), bot)
+                .await
+        } else {
+            Err("agent cannot reopen the requested chat session".to_string())
+        };
+        match reopened {
+            Ok(_) => {
+                if let Err(error) = self.apply_permission_bias(agent_id, &target, bot).await {
+                    let _ = self.manager.kill(agent_id).await;
+                    return Err(error);
+                }
+                Ok(Some((entry.session_id, cwd, entry.project_id)))
+            }
+            Err(error) => Err(format!(
+                "target chat session {} could not be reopened: {error}",
+                crate::logging::redact_session_id(session_id)
+            )),
+        }
+    }
+
+    /// Restart recovery for one interrupted background bot turn: wake the
+    /// bot's agent, restore the session context (`session/resume` when the
+    /// agent advertises it, otherwise `session/load`), and deliver the system
+    /// continuation prompt. The caller has already recorded the single
+    /// automatic attempt, so a crash during this resume parks the turn for
+    /// manual handling on the next boot.
+    pub(crate) async fn recover_interrupted_turn(
+        &self,
+        record: &crate::acp::session_recovery::InFlightTurnRecord,
+    ) -> Result<(), String> {
+        let slug = record
+            .bot_slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "interrupted bot task has no bot slug".to_string())?;
+        let persistence = self
+            .manager
+            .persistence()
+            .ok_or_else(|| "session persistence unavailable".to_string())?;
+        let entry = persistence
+            .list_sessions()
+            .into_iter()
+            .find(|entry| entry.session_id == record.session_id)
+            .ok_or_else(|| {
+                format!(
+                    "interrupted session {} no longer exists",
+                    crate::logging::redact_session_id(&record.session_id)
+                )
+            })?;
+        if entry.archived_at.is_some() {
+            return Err("the interrupted bot session is archived".to_string());
+        }
+        let service = crate::bots::Bots::new(&self.data_dir);
+        let slug = slug.to_owned();
+        let bot = tokio::task::spawn_blocking(move || service.session_package(&slug))
+            .await
+            .map_err(|error| format!("bot recovery package task failed: {error}"))?
+            .map_err(|error| error.to_string())?;
+        let cwd = record
+            .cwd
+            .clone()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                Some(entry.cwd.trim().to_string()).filter(|value| !value.is_empty())
+            })
+            .ok_or_else(|| "interrupted bot session has no working directory".to_string())?;
+        let agent_id = match Self::launch_config(&bot)? {
+            Some(config) => self.manager.spawn(config).await?.agent_id,
+            None => {
+                self.manager
+                    .ensure_bot_agent(&bot, Self::uses_background_bot_channel())
+                    .await?
+                    .agent_id
+            }
+        };
+        let session_id = SessionId::new(record.session_id.clone());
+        let caps = match self.manager.capabilities(&agent_id) {
+            Ok(caps) => caps,
+            Err(error) => {
+                let _ = self.manager.kill(&agent_id).await;
+                return Err(error);
+            }
+        };
+        let reopened = if caps.session_capabilities.resume.is_some() {
+            self.manager
+                .resume_task_session(&agent_id, session_id.clone(), cwd.clone(), &bot)
+                .await
+        } else if caps.load_session {
+            self.manager
+                .load_task_session(&agent_id, session_id.clone(), cwd, &bot)
+                .await
+        } else {
+            Err("agent cannot reopen a persisted task session".to_string())
+        };
+        if let Err(error) = reopened {
+            let _ = self.manager.kill(&agent_id).await;
+            return Err(error);
+        }
+        if let Err(error) = self.apply_permission_bias(&agent_id, &session_id, &bot).await {
+            let _ = self.manager.kill(&agent_id).await;
+            return Err(error);
+        }
+        let content = vec![ContentBlock::Text(TextContent::new(
+            crate::acp::session_recovery::RECOVERY_CONTINUE_PROMPT.to_string(),
+        ))];
+        let started = match self
+            .manager
+            .start_prompt(&agent_id, session_id.clone(), content, None, None)
+            .await
+        {
+            Ok(started) => started,
+            Err(error) => {
+                let _ = self.manager.kill(&agent_id).await;
+                return Err(error);
+            }
+        };
+        let outcome = tokio::time::timeout(
+            self.turn_timeout,
+            self.manager.wait_prompt(started),
+        )
+        .await;
+        if outcome.is_err() {
+            let _ = self
+                .manager
+                .cancel_prompt(&agent_id, session_id.clone())
+                .await;
+        }
+        // Terminal outcome: the interrupted turn is no longer in flight.
+        crate::acp::session_recovery::clear_turn_global(&record.session_id);
+        let _ = self
+            .manager
+            .close_session(&agent_id, session_id)
+            .await;
+        let _ = self.manager.kill(&agent_id).await;
+        match outcome {
+            Ok(Ok(_stop_reason)) => Ok(()),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(format!(
+                "recovery turn timed out after {:?}",
+                self.turn_timeout
+            )),
+        }
+    }
 }
 
 #[async_trait]
@@ -116,17 +385,181 @@ impl BotDriver for AcpBotDriver {
         bot: &SessionPackage,
         turn: &TurnRequest,
     ) -> Result<TaskSession, String> {
-        let config = self.launch_config(bot)?;
-        let spawned = self.manager.spawn(config).await?;
-        let agent_id = spawned.agent_id;
-        let existing = self.existing_task_session(bot_slug, turn.kind, &turn.ref_id);
-        let cwd = existing
-            .as_ref()
-            .map(|(_, cwd)| cwd.clone())
-            .unwrap_or_else(|| self.task_cwd(bot, turn));
+        if turn.cwd.trim().is_empty() {
+            return Err(
+                "turn has no resolved execution directory; refusing to open a session".to_string(),
+            );
+        }
+        let workspace = ResolvedWorkspace {
+            project_id: turn.project_id.clone(),
+            cwd: turn.cwd.clone(),
+            worktree_path: turn.worktree_path.clone(),
+        };
+        let agent_id = match Self::launch_config(bot)? {
+            Some(config) => self.manager.spawn(config).await?.agent_id,
+            // OpenCode API bots run on the host-managed process keyed by
+            // (bot, provider, mcp posture); a background task uses its own
+            // mcp-off channel so releasing it never kills the bot's chat
+            // process (which would cold-start the user's next message).
+            None => {
+                self.manager
+                    .ensure_bot_agent(bot, Self::uses_background_bot_channel())
+                    .await?
+                    .agent_id
+            }
+        };
+        if let Some(target_id) = turn
+            .target_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let reopened = self
+                .reopen_existing(
+                    &agent_id,
+                    bot_slug,
+                    target_id,
+                    bot,
+                    &turn.cwd,
+                    turn.allow_archived_target,
+                )
+                .await?;
+            let Some((session_id, cwd, project_id)) = reopened else {
+                let _ = self.manager.kill(&agent_id).await;
+                return Err(format!(
+                    "target chat session {} does not exist or does not belong to bot {bot_slug}",
+                    crate::logging::redact_session_id(target_id)
+                ));
+            };
+            return Ok(TaskSession {
+                bot_slug: bot_slug.to_string(),
+                agent_id,
+                session_id: SessionId::new(session_id),
+                cwd,
+                project_id,
+                ref_id: turn.ref_id.clone(),
+            });
+        }
+        if let Some(origin_id) = turn
+            .origin_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let origin_entry = self.manager.persistence().and_then(|persistence| {
+                persistence.list_sessions().into_iter().find(|entry| {
+                    entry.session_id == origin_id
+                        && entry.bot_slug.as_deref() == Some(bot_slug)
+                        && entry.archived_at.is_none()
+                })
+            });
+            if let Some(entry) = origin_entry {
+                let cwd = if entry.cwd.trim().is_empty() {
+                    turn.cwd.clone()
+                } else {
+                    entry.cwd.clone()
+                };
+                let session_id = SessionId::new(entry.session_id.clone());
+                let caps = match self.manager.capabilities(&agent_id) {
+                    Ok(caps) => caps,
+                    Err(error) => {
+                        let _ = self.manager.kill(&agent_id).await;
+                        return Err(error);
+                    }
+                };
+                let reopened = if caps.session_capabilities.resume.is_some() {
+                    self.manager
+                        .resume_task_session(&agent_id, session_id.clone(), cwd.clone(), bot)
+                        .await
+                } else if caps.load_session {
+                    self.manager
+                        .load_task_session(&agent_id, session_id.clone(), cwd.clone(), bot)
+                        .await
+                } else {
+                    Err("agent cannot reopen the origin chat session".to_string())
+                };
+                match reopened {
+                    Ok(_) => {
+                        if let Err(error) = self
+                            .apply_permission_bias(&agent_id, &session_id, bot)
+                            .await
+                        {
+                            let _ = self.manager.kill(&agent_id).await;
+                            return Err(error);
+                        }
+                        return Ok(TaskSession {
+                            bot_slug: bot_slug.to_string(),
+                            agent_id,
+                            session_id,
+                            cwd,
+                            project_id: entry.project_id.clone(),
+                            ref_id: turn.ref_id.clone(),
+                        });
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "[bot-dispatch] reopening origin session {} for {} failed ({error}); \
+                             falling back to a task session",
+                            crate::logging::redact_session_id(origin_id),
+                            bot_slug
+                        );
+                    }
+                }
+            }
+        }
+        let recorded = if turn.fresh_session {
+            None
+        } else {
+            turn.session_ref
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_string)
+        };
+        let existing = if let Some(recorded) = recorded.as_deref() {
+            let found_entry = self.manager.persistence().and_then(|persistence| {
+                persistence
+                    .list_sessions()
+                    .into_iter()
+                    .find(|entry| {
+                        entry.session_id.as_str() == recorded
+                            && entry.bot_slug.as_deref() == Some(bot_slug)
+                            && entry.bot_session_kind == Some(turn.kind)
+                            && entry.ref_id.as_deref() == Some(turn.ref_id.as_str())
+                            && entry.archived_at.is_none()
+                    })
+            });
+            let Some(entry) = found_entry else {
+                let _ = self.manager.kill(&agent_id).await;
+                return Err(format!(
+                    "recorded group session {} is unavailable; refusing to fall back to \
+                     another group session",
+                    crate::logging::redact_session_id(recorded)
+                ));
+            };
+            if !workspace.matches_metadata(&entry.cwd, entry.project_id.as_deref()) {
+                let _ = self.manager.kill(&agent_id).await;
+                return Err(format!(
+                    "recorded group session {} does not match the required project or working \
+                     directory; refusing to reopen or fall back to another group session",
+                    crate::logging::redact_session_id(recorded)
+                ));
+            }
+            Some((entry.session_id, turn.cwd.clone()))
+        } else if turn.fresh_session {
+            None
+        } else {
+            self.existing_task_session(bot_slug, turn.kind, &turn.ref_id, &workspace)
+        };
+        let cwd = turn.cwd.clone();
         if let Some((existing_id, _)) = existing {
             let session_id = SessionId::new(existing_id.clone());
-            let caps = self.manager.capabilities(&agent_id)?;
+            let caps = match self.manager.capabilities(&agent_id) {
+                Ok(caps) => caps,
+                Err(error) => {
+                    let _ = self.manager.kill(&agent_id).await;
+                    return Err(error);
+                }
+            };
             let reopened = if caps.session_capabilities.resume.is_some() {
                 self.manager
                     .resume_task_session(&agent_id, session_id.clone(), cwd.clone(), bot)
@@ -138,19 +571,36 @@ impl BotDriver for AcpBotDriver {
             } else {
                 Err("agent cannot reopen a persisted task session".to_string())
             };
-            if reopened.is_ok() {
+            if let Err(error) = reopened {
+                if recorded.is_some() {
+                    let _ = self.manager.kill(&agent_id).await;
+                    return Err(format!(
+                        "recorded group session {} could not be reopened ({error}); refusing \
+                         to fall back to another group session",
+                        crate::logging::redact_session_id(&existing_id)
+                    ));
+                }
+                log::warn!(
+                    "[bot-dispatch] reopening task session {} failed; creating a fresh one",
+                    crate::logging::redact_session_id(&existing_id)
+                );
+            } else {
+                if let Err(error) = self
+                    .apply_permission_bias(&agent_id, &session_id, bot)
+                    .await
+                {
+                    let _ = self.manager.kill(&agent_id).await;
+                    return Err(error);
+                }
                 return Ok(TaskSession {
                     bot_slug: bot_slug.to_string(),
                     agent_id,
                     session_id,
                     cwd,
+                    project_id: turn.project_id.clone(),
                     ref_id: turn.ref_id.clone(),
                 });
             }
-            log::warn!(
-                "[bot-dispatch] reopening task session {} failed; creating a fresh one",
-                crate::logging::redact_session_id(&existing_id)
-            );
         }
         let created = self
             .manager
@@ -159,10 +609,10 @@ impl BotDriver for AcpBotDriver {
                 cwd.clone(),
                 Vec::new(),
                 SessionCreationContext {
-                    project_id: None,
+                    project_id: turn.project_id.clone(),
                     ephemeral: false,
                     bot: Some(bot.clone()),
-                    bot_home: false,
+                    bot_home: turn.create_home,
                     bot_session_kind: Some(turn.kind),
                     ref_id: Some(turn.ref_id.clone()),
                     worktree_path: turn.worktree_path.clone(),
@@ -171,13 +621,46 @@ impl BotDriver for AcpBotDriver {
             )
             .await;
         match created {
-            Ok(outcome) => Ok(TaskSession {
-                bot_slug: bot_slug.to_string(),
-                agent_id,
-                session_id: outcome.session_id,
-                cwd,
-                ref_id: turn.ref_id.clone(),
-            }),
+            Ok(outcome) => {
+                if let Some(title) = turn
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    if let Some(persistence) = self.manager.persistence() {
+                        if let Err(error) = crate::acp::manager::record_local_title(
+                            &persistence,
+                            self.manager.sinks(),
+                            agent_id.clone(),
+                            outcome.session_id.0.clone(),
+                            title.to_string(),
+                        )
+                        .await
+                        {
+                            log::warn!(
+                                "[bot-dispatch] could not title new chat session {}: {error}",
+                                crate::logging::redact_session_id(&outcome.session_id.0)
+                            );
+                        }
+                    }
+                }
+                if let Err(error) = self
+                    .apply_permission_bias(&agent_id, &outcome.session_id, bot)
+                    .await
+                {
+                    let _ = self.manager.kill(&agent_id).await;
+                    return Err(error);
+                }
+                Ok(TaskSession {
+                    bot_slug: bot_slug.to_string(),
+                    agent_id,
+                    session_id: outcome.session_id,
+                    cwd,
+                    project_id: turn.project_id.clone(),
+                    ref_id: turn.ref_id.clone(),
+                })
+            }
             Err(error) => {
                 let _ = self.manager.kill(&agent_id).await;
                 Err(error)
@@ -192,22 +675,124 @@ impl BotDriver for AcpBotDriver {
         turn: &TurnRequest,
     ) -> TurnOutcome {
         let content = vec![ContentBlock::Text(TextContent::new(turn.prompt.clone()))];
+        // Background wakes must behave like an ordinary user message on the
+        // live timeline: record + broadcast one durable `user_prompt` when the
+        // driver accepts it (before any chunk of this turn), so an open chat
+        // sees the `[Orca:ITEMS]` wake boundary in real time.
+        let turn_id = Some(format!("bot-wake-{}", uuid::Uuid::new_v4()));
+        let relay_sink = self
+            .manager
+            .sinks()
+            .iter()
+            .find(|sink| sink.as_ws_relay().is_some())
+            .cloned();
+        let sinks = self.manager.sinks().to_vec();
+        let on_accept: Option<PromptAcceptHook> = (!sinks.is_empty()).then(|| {
+            let sinks = sinks.clone();
+            let sid = session.session_id.0.clone();
+            let payload = serde_json::json!({
+                "agentId": session.agent_id.clone(),
+                "sessionId": session.session_id.clone(),
+                "turnId": turn_id.clone(),
+                "content": content.clone(),
+            });
+            let accepted_turn_id = turn_id.clone();
+            Box::new(move || {
+                broadcast_user_prompt(&sinks, &sid, payload, accepted_turn_id.as_deref());
+            }) as PromptAcceptHook
+        });
         let started = match self
             .manager
             .start_prompt(
                 &session.agent_id,
                 session.session_id.clone(),
                 content,
-                None,
-                None,
+                turn_id,
+                on_accept,
             )
             .await
         {
             Ok(started) => started,
             Err(error) => return classify_error(error),
         };
-        match tokio::time::timeout(self.turn_timeout, self.manager.wait_prompt(started)).await {
-            Ok(Ok(stop)) => {
+        if let Some(relay) = relay_sink.as_ref().and_then(|sink| sink.as_ws_relay()) {
+            if let Err(error) = relay.flush_prompt_record(&session.session_id.0).await {
+                log::warn!(
+                    "[bot-dispatch] failed to flush wake user_prompt for session {}: {error}",
+                    crate::logging::redact_session_id(&session.session_id.0)
+                );
+            }
+        }
+        // Background bot turns are the only ones eligible for automatic
+        // restart recovery. The record is persisted until this turn reaches a
+        // terminal outcome below.
+        let metadata = self
+            .manager
+            .persistence()
+            .and_then(|persistence| persistence.metadata(&session.session_id.0).ok());
+        crate::acp::session_recovery::record_turn_started_global(
+            crate::acp::session_recovery::InFlightTurnRecord {
+                session_id: session.session_id.0.clone(),
+                turn_id: crate::acp::session_recovery::derive_turn_id(
+                    &session.session_id.0,
+                    None,
+                ),
+                started_at_ms: crate::acp::session_recovery::now_ms(),
+                prompt_preview: crate::acp::session_recovery::truncate_prompt_preview(
+                    &turn.prompt,
+                ),
+                bot_slug: Some(session.bot_slug.clone()),
+                is_bot_task: true,
+                item_id: crate::acp::session_recovery::item_id_from_ref(&turn.ref_id),
+                cwd: Some(turn.cwd.clone()),
+                agent_config_id: metadata.as_ref().and_then(|value| {
+                    crate::acp::session_recovery::agent_config_id_from_namespace(
+                        value.stable_agent_namespace.as_deref(),
+                    )
+                }),
+            },
+        );
+        let manager = Arc::clone(&self.manager);
+        let permission_grace = self.permission_grace;
+        let outcome = tokio::time::timeout(self.turn_timeout, async move {
+            let prompt = manager.wait_prompt(started);
+            tokio::pin!(prompt);
+            // Unattended background task: while a non-host permission request
+            // is parked, nobody is watching the card reliably. Give the owner
+            // a bounded grace window, then fail the turn clearly so the slot
+            // is released and the linked item can be escalated to `needs_you`.
+            let poll = (permission_grace / 4)
+                .clamp(Duration::from_millis(5), Duration::from_millis(500));
+            let mut tick = tokio::time::interval(poll);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut permission_since: Option<tokio::time::Instant> = None;
+            loop {
+                tokio::select! {
+                    reply = &mut prompt => return DeliveryWait::Reply(reply),
+                    _ = tick.tick() => {
+                        let waiting = manager
+                            .agent_activity(&session.agent_id)
+                            .await
+                            .map(|activity| activity.pending_permissions > 0)
+                            .unwrap_or(false);
+                        if waiting {
+                            let since = *permission_since.get_or_insert_with(tokio::time::Instant::now);
+                            if since.elapsed() >= permission_grace {
+                                return DeliveryWait::PermissionStall;
+                            }
+                        } else {
+                            permission_since = None;
+                        }
+                    }
+                }
+            }
+        })
+        .await;
+        // Terminal outcome (stop reason, error, permission stall or timeout):
+        // the turn is no longer in flight, so clear the recovery marker.
+        crate::acp::session_recovery::clear_turn_global(&session.session_id.0);
+        match outcome {
+            Ok(DeliveryWait::Reply(Ok(stop))) => {
                 let outcome = stop_outcome(stop);
                 if let TurnOutcome::Completed { stop_reason, .. } = outcome {
                     let reply = self.last_reply(&session.session_id.0).await;
@@ -219,7 +804,17 @@ impl BotDriver for AcpBotDriver {
                     outcome
                 }
             }
-            Ok(Err(error)) => classify_error(error),
+            Ok(DeliveryWait::Reply(Err(error))) => classify_error(error),
+            Ok(DeliveryWait::PermissionStall) => {
+                let _ = self
+                    .manager
+                    .cancel_prompt(&session.agent_id, session.session_id.clone())
+                    .await;
+                TurnOutcome::TimedOut(format!(
+                    "{PERMISSION_REQUIRED_CODE}: background task waited {}s on a non-host permission request",
+                    self.permission_grace.as_secs()
+                ))
+            }
             Err(_) => {
                 let _ = self
                     .manager
@@ -241,10 +836,92 @@ impl BotDriver for AcpBotDriver {
         let _ = self.manager.kill(&session.agent_id).await;
     }
 
+    async fn interrupt_task(&self, session: &TaskSession, notice: &str) -> Result<(), String> {
+        self.manager
+            .cancel_prompt(&session.agent_id, session.session_id.clone())
+            .await?;
+        let content = vec![ContentBlock::Text(TextContent::new(notice.to_string()))];
+        let turn_id = format!("bot-interrupt-{}", uuid::Uuid::new_v4());
+        let relay_sink = self
+            .manager
+            .sinks()
+            .iter()
+            .find(|sink| sink.as_ws_relay().is_some())
+            .cloned();
+        let sinks = self.manager.sinks().to_vec();
+        let on_accept: Option<crate::acp::manager::PromptAcceptHook> =
+            (!sinks.is_empty()).then(|| {
+                let sinks = sinks.clone();
+                let sid = session.session_id.0.clone();
+                let payload = serde_json::json!({
+                    "agentId": session.agent_id.clone(),
+                    "sessionId": session.session_id.clone(),
+                    "turnId": turn_id.clone(),
+                    "content": content.clone(),
+                    "system": true,
+                });
+                let accepted_turn_id = turn_id.clone();
+                Box::new(move || {
+                    broadcast_user_prompt(&sinks, &sid, payload, Some(&accepted_turn_id));
+                }) as crate::acp::manager::PromptAcceptHook
+            });
+        let started = self
+            .manager
+            .start_prompt(
+                &session.agent_id,
+                session.session_id.clone(),
+                content,
+                Some(turn_id),
+                on_accept,
+            )
+            .await;
+        match started {
+            Ok(started) => {
+                let manager = Arc::clone(&self.manager);
+                let flush_sink = relay_sink;
+                let sid = session.session_id.0.clone();
+                tokio::spawn(async move {
+                    if let Some(sink) = flush_sink {
+                        if let Some(relay) = sink.as_ws_relay() {
+                            if let Err(error) = relay.flush_prompt_record(&sid).await {
+                                log::debug!(
+                                    "[bot-dispatch] interruption notice flush failed for {}: {error}",
+                                    crate::logging::redact_session_id(&sid)
+                                );
+                            }
+                        }
+                    }
+                    if let Err(error) = manager.wait_prompt(started).await {
+                        log::debug!("[bot-dispatch] interruption notice turn ended: {error}");
+                    }
+                });
+                Ok(())
+            }
+            Err(error) => {
+                log::warn!(
+                    "[bot-dispatch] interrupted session {} but could not deliver the notice: {error}",
+                    crate::logging::redact_session_id(&session.session_id.0)
+                );
+                Ok(())
+            }
+        }
+    }
+
     async fn archive_item_sessions(
         &self,
         bot_slug: &str,
         item_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<String>, String> {
+        self.archive_item_sessions_excluding(bot_slug, item_id, None, now_ms)
+            .await
+    }
+
+    async fn archive_item_sessions_excluding(
+        &self,
+        bot_slug: &str,
+        item_id: &str,
+        exclude_session_id: Option<&str>,
         now_ms: i64,
     ) -> Result<Vec<String>, String> {
         let persistence = self
@@ -252,7 +929,12 @@ impl BotDriver for AcpBotDriver {
             .persistence()
             .ok_or_else(|| "session persistence unavailable".to_string())?;
         let archived = persistence
-            .archive_task_sessions(bot_slug, item_id, now_ms.max(0) as u64)
+            .archive_task_sessions_excluding(
+                bot_slug,
+                item_id,
+                now_ms.max(0) as u64,
+                exclude_session_id,
+            )
             .await
             .map_err(|error| error.to_string())?;
         if archived.is_empty() {
@@ -272,6 +954,62 @@ impl BotDriver for AcpBotDriver {
             }
         }
         Ok(archived)
+    }
+
+    fn home_chat_session_id(&self, bot_slug: &str) -> Option<String> {
+        let persistence = self.manager.persistence()?;
+        persistence
+            .list_sessions()
+            .into_iter()
+            .filter(|entry| {
+                entry.bot_slug.as_deref() == Some(bot_slug)
+                    && entry.bot_home == Some(true)
+                    && entry.archived_at.is_none()
+            })
+            .max_by_key(|entry| entry.last_activity_at)
+            .map(|entry| entry.session_id)
+    }
+
+    fn session_belongs_to_bot(&self, bot_slug: &str, session_id: &str) -> bool {
+        let Some(persistence) = self.manager.persistence() else {
+            return false;
+        };
+        persistence.list_sessions().into_iter().any(|entry| {
+            entry.session_id == session_id
+                && entry.bot_slug.as_deref() == Some(bot_slug)
+                && entry.archived_at.is_none()
+        })
+    }
+
+    fn linked_session_id(&self, bot_slug: &str, ref_id: &str) -> Option<String> {
+        let persistence = self.manager.persistence()?;
+        persistence
+            .list_sessions()
+            .into_iter()
+            .filter(|entry| {
+                entry.bot_slug.as_deref() == Some(bot_slug)
+                    && entry.ref_id.as_deref() == Some(ref_id)
+                    && entry.archived_at.is_none()
+            })
+            .max_by_key(|entry| entry.last_activity_at)
+            .map(|entry| entry.session_id)
+    }
+
+    fn session_workspace(
+        &self,
+        bot_slug: &str,
+        session_id: &str,
+    ) -> Option<(String, Option<String>)> {
+        let persistence = self.manager.persistence()?;
+        persistence
+            .list_sessions()
+            .into_iter()
+            .find(|entry| {
+                entry.session_id == session_id
+                    && entry.bot_slug.as_deref() == Some(bot_slug)
+                    && entry.archived_at.is_none()
+            })
+            .map(|entry| (entry.cwd, entry.project_id))
     }
 }
 
@@ -300,5 +1038,249 @@ fn classify_error(error: String) -> TurnOutcome {
         TurnOutcome::Failed(format!("{MAX_TURNS_CODE}: {error}"))
     } else {
         TurnOutcome::Failed(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bots::{
+        EngineBinding, EngineKind, McpMode, MemoryMode, PermissionBias, SessionPackage,
+    };
+
+    fn package(binding: EngineBinding) -> SessionPackage {
+        SessionPackage {
+            slug: "dev".to_string(),
+            name: "Dev".to_string(),
+            instructions: String::new(),
+            memory_mode: MemoryMode::Trellis,
+            bot_dir: PathBuf::from("."),
+            engine_binding: binding,
+            mcp_mode: McpMode::Inherit,
+            mcp_server_ids: Vec::new(),
+            extra_args: Vec::new(),
+            permission_bias: PermissionBias::SameAsChat,
+            default_working_dir: None,
+            fingerprint: String::new(),
+            skills: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn opencode_api_bot_uses_the_host_channel_not_an_acp_config() {
+        let binding = EngineBinding {
+            kind: EngineKind::OpenCodeApi,
+            provider_id: Some("provider-1".to_string()),
+            ..EngineBinding::default()
+        };
+        assert!(
+            AcpBotDriver::launch_config(&package(binding))
+                .unwrap()
+                .is_none(),
+            "OpenCode API bots must not require an ACP agent id"
+        );
+    }
+
+    #[test]
+    fn opencode_api_bot_without_a_provider_fails_before_any_turn_start() {
+        let binding = EngineBinding {
+            kind: EngineKind::OpenCodeApi,
+            ..EngineBinding::default()
+        };
+        let error = AcpBotDriver::launch_config(&package(binding)).unwrap_err();
+        assert!(error.contains("BOT_PROVIDER_MISSING"), "{error}");
+    }
+
+    #[test]
+    fn permission_bias_maps_to_host_full_access_only_for_full_access() {
+        assert!(AcpBotDriver::bias_requests_full_access(PermissionBias::FullAccess));
+        assert!(!AcpBotDriver::bias_requests_full_access(PermissionBias::Ask));
+        assert!(!AcpBotDriver::bias_requests_full_access(PermissionBias::SameAsChat));
+    }
+
+    #[test]
+    fn background_dispatch_uses_the_dedicated_bot_channel() {
+        assert!(AcpBotDriver::uses_background_bot_channel());
+    }
+
+    #[test]
+    fn acp_bot_without_an_agent_id_is_refused() {
+        let binding = EngineBinding {
+            kind: EngineKind::Acp,
+            ..EngineBinding::default()
+        };
+        let error = AcpBotDriver::launch_config(&package(binding)).unwrap_err();
+        assert!(error.contains("no configured ACP agent"), "{error}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deliver_broadcasts_one_item_wake_user_prompt_before_the_turn_streams() {
+        use crate::acp::manager::FakeTurn;
+        use crate::acp::session_persistence::{SessionPersistence, SessionRegistration};
+        use crate::acp::{AcpManager, AgentId};
+        use crate::web::sink::StreamItem;
+        use crate::web::WsRelaySink;
+        use tokio_util::sync::CancellationToken;
+
+        #[derive(Default)]
+        struct RecordingSink {
+            events: parking_lot::Mutex<Vec<crate::web::sink::AcpEvent>>,
+            accepted: parking_lot::Mutex<Vec<(String, Option<String>)>>,
+        }
+        impl crate::web::EventSink for RecordingSink {
+            fn emit(&self, event: &crate::web::sink::AcpEvent) {
+                self.events.lock().push(event.clone());
+            }
+            fn note_prompt_accepted(&self, session_id: &str, turn_id: Option<&str>) {
+                self.accepted
+                    .lock()
+                    .push((session_id.to_string(), turn_id.map(str::to_string)));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let session_id = "sess-item-wake".to_string();
+        let persistence = SessionPersistence::open(dir.path().join("sessions"))
+            .await
+            .unwrap();
+        persistence
+            .register_session(SessionRegistration {
+                session_id: session_id.clone(),
+                bot_slug: Some("dev".to_string()),
+                ref_id: Some("item:7".to_string()),
+                cwd: dir.path().to_path_buf(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let relay = Arc::new(WsRelaySink::with_persistence(64, persistence.clone()));
+        let desktop_like_sink = Arc::new(RecordingSink::default());
+        let manager = Arc::new(AcpManager::new(vec![
+            relay.clone(),
+            desktop_like_sink.clone(),
+        ]));
+        let agent_id = AgentId("agent-item-wake".to_string());
+        let mut sessions = std::collections::HashSet::new();
+        sessions.insert(session_id.clone());
+        manager.install_test_agent_with_turns(
+            agent_id.clone(),
+            sessions,
+            vec![FakeTurn::Stop(StopReason::EndTurn)],
+            true,
+        );
+        let driver = AcpBotDriver::new(Arc::clone(&manager), dir.path().to_path_buf());
+        let (_client, mut rx, _replay, _cancel) = relay
+            .subscribe(&session_id, Some(0), None, &CancellationToken::new())
+            .await;
+
+        let prompt = "[Orca:ITEMS] Owner action on item\nitem: #7\ntitle: Ship\naction: comment\ndetail: Check this";
+        let session = TaskSession {
+            bot_slug: "dev".to_string(),
+            agent_id: agent_id.clone(),
+            session_id: SessionId::new(session_id.clone()),
+            cwd: cwd.clone(),
+            project_id: None,
+            ref_id: "item:7".to_string(),
+        };
+        let turn = TurnRequest {
+            job_id: "mail-item-7".to_string(),
+            bot_slug: "dev".to_string(),
+            ref_id: "item:7".to_string(),
+            kind: BotSessionKind::Task,
+            worktree_path: None,
+            cwd,
+            project_id: None,
+            prompt: prompt.to_string(),
+            session_ref: None,
+            fresh_session: false,
+            origin_session_id: None,
+            target_session_id: None,
+            title: None,
+            create_home: false,
+            allow_archived_target: true,
+        };
+        let outcome = driver
+            .deliver(
+                &session,
+                &package(EngineBinding::default()),
+                &turn,
+            )
+            .await;
+        assert!(matches!(outcome, TurnOutcome::Completed { .. }), "{outcome:?}");
+
+        let mut events = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            match item {
+                StreamItem::Event(event) => events.push(event),
+                StreamItem::Gap(sid) => panic!("unexpected gap for {sid}"),
+            }
+        }
+        let user_prompts: Vec<_> = events
+            .iter()
+            .filter(|event| event.type_ == "user_prompt")
+            .collect();
+        assert_eq!(user_prompts.len(), 1, "exactly one wake user_prompt is broadcast");
+        let event = user_prompts[0];
+        assert!(event.seq > 0);
+        assert_eq!(event.payload["sessionId"], session_id);
+        assert_eq!(event.payload["agentId"], serde_json::json!(agent_id.0.clone()));
+        let content = event.payload["content"].to_string();
+        assert!(content.contains("[Orca:ITEMS]"), "{content}");
+        let first_chunk = events
+            .iter()
+            .position(|event| event.type_ == "message_chunk");
+        let user_prompt_pos = events
+            .iter()
+            .position(|event| event.type_ == "user_prompt")
+            .unwrap();
+        assert!(
+            first_chunk.is_none_or(|chunk_pos| user_prompt_pos < chunk_pos),
+            "the wake user_prompt precedes every chunk of its own turn"
+        );
+
+        // The desktop window's non-relay sink receives the exact same wake
+        // prompt once, before any chunk, and the acceptance hook ran for it.
+        let desktop_events = desktop_like_sink.events.lock().clone();
+        let desktop_prompts: Vec<_> = desktop_events
+            .iter()
+            .filter(|event| event.type_ == crate::acp::events::EVENT_USER_PROMPT)
+            .collect();
+        assert_eq!(
+            desktop_prompts.len(),
+            1,
+            "exactly one wake user_prompt reaches the desktop sink"
+        );
+        assert_eq!(desktop_prompts[0].sid.as_deref(), Some(session_id.as_str()));
+        assert_eq!(
+            desktop_prompts[0].payload["turnId"],
+            event.payload["turnId"]
+        );
+        assert!(desktop_prompts[0].payload["content"]
+            .to_string()
+            .contains("[Orca:ITEMS]"));
+        let accepted = desktop_like_sink.accepted.lock().clone();
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].0, session_id);
+        assert!(accepted[0]
+            .1
+            .as_deref()
+            .is_some_and(|turn| turn.starts_with("bot-wake-")));
+
+        // Durable side: one user_prompt record, never duplicated.
+        persistence.flush_session(&session_id).await.unwrap();
+        let records = persistence
+            .replay_after_async(session_id.clone(), 0)
+            .await
+            .unwrap();
+        let persisted: Vec<_> = records
+            .iter()
+            .filter(|record| record.type_ == "user_prompt")
+            .collect();
+        assert_eq!(persisted.len(), 1, "one durable user_prompt record");
+        assert_eq!(persisted[0].seq, event.seq);
+        assert!(persisted[0].payload["content"]
+            .to_string()
+            .contains("[Orca:ITEMS]"));
     }
 }

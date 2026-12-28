@@ -31,6 +31,26 @@ fn a_saved_fact_is_a_dated_line_under_the_comment() {
     let text = memory_text(&dir);
     assert!(text.contains("<!-- One fact per line"), "the comment survives");
     assert!(text.contains("2026-12-13 prefers small diffs\n"));
+    let daily = fs::read_to_string(dir.path().join("memory/2026-12-13.md")).unwrap();
+    assert!(daily.contains("- 2026-12-13 | prefers small diffs"), "{daily}");
+}
+
+#[test]
+fn daily_memory_log_tracks_facts_idempotently_and_blocks_secrets() {
+    let dir = fixture();
+    memory::save(dir.path(), "prefers small diffs", None, None, "2026-12-13").unwrap();
+    let saved = memory::save(dir.path(), "prefers small diffs", None, None, "2026-12-13").unwrap();
+    assert!(!saved.appended);
+    let daily = fs::read_to_string(dir.path().join("memory/2026-12-13.md")).unwrap();
+    assert_eq!(daily.matches("- 2026-12-13 | prefers small diffs").count(), 1);
+
+    memory::save(dir.path(), "prefers small diffs", None, None, "2026-12-14").unwrap();
+    let next_day = fs::read_to_string(dir.path().join("memory/2026-12-14.md")).unwrap();
+    assert!(next_day.contains("- 2026-12-14 | prefers small diffs"), "{next_day}");
+
+    let secret = "token sk-abcdefghijklmnopqrstuvwx must stay out";
+    assert!(memory::save(dir.path(), secret, None, None, "2026-12-15").is_err());
+    assert!(!dir.path().join("memory/2026-12-15.md").exists());
 }
 
 #[test]
@@ -148,4 +168,81 @@ fn a_needle_shorter_than_the_minimum_is_refused() {
 fn forgetting_from_a_bot_with_no_memory_file_settles_at_zero() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(memory::forget(dir.path(), "anything").unwrap(), 0);
+}
+
+#[test]
+fn a_saved_line_wiped_by_a_plain_file_write_is_restored_before_reading() {
+    let dir = fixture();
+    memory::save(dir.path(), "prefers small diffs", None, None, "2026-12-13").unwrap();
+    assert!(dir.path().join(".trellis/memory-snapshot.json").is_file());
+
+    // Simulate an agent rewriting MEMORY.md with an ordinary file tool.
+    fs::write(
+        dir.path().join("MEMORY.md"),
+        "<!-- One fact per line, starting with the date. -->\n",
+    )
+    .unwrap();
+    memory::guard(dir.path());
+
+    let text = memory_text(&dir);
+    assert!(text.contains("2026-12-13 prefers small diffs"), "{text}");
+    assert!(text.contains("<!-- One fact per line"), "the comment survives");
+}
+
+#[test]
+fn a_save_restores_wiped_history_before_appending_the_new_fact() {
+    let dir = fixture();
+    memory::save(dir.path(), "prefers small diffs", None, None, "2026-12-13").unwrap();
+    fs::write(dir.path().join("MEMORY.md"), "").unwrap();
+
+    memory::save(dir.path(), "ships on Fridays", None, None, "2026-12-14").unwrap();
+
+    let text = memory_text(&dir);
+    assert!(text.contains("2026-12-13 prefers small diffs"), "{text}");
+    assert!(text.contains("2026-12-14 ships on Fridays"), "{text}");
+}
+
+#[test]
+fn forget_is_authorized_and_never_restored_while_other_missing_lines_still_are() {
+    let dir = fixture();
+    memory::save(dir.path(), "prefers small diffs", None, None, "2026-12-01").unwrap();
+    memory::save(dir.path(), "ships on Fridays", None, None, "2026-12-02").unwrap();
+
+    assert_eq!(memory::forget(dir.path(), "small diffs").unwrap(), 1);
+    memory::guard(dir.path());
+    let text = memory_text(&dir);
+    assert!(!text.contains("small diffs"), "{text}");
+    assert!(text.contains("ships on Fridays"), "{text}");
+
+    // Accidentally wipe the surviving line, then forget something else: the
+    // unrelated wipe is restored, not silently blessed.
+    fs::write(dir.path().join("MEMORY.md"), "").unwrap();
+    assert_eq!(memory::forget(dir.path(), "nothing here").unwrap(), 0);
+    assert!(memory_text(&dir).contains("ships on Fridays"));
+}
+
+#[test]
+fn an_explicit_snapshot_sync_makes_the_user_deletion_the_new_truth() {
+    let dir = fixture();
+    memory::save(dir.path(), "prefers small diffs", None, None, "2026-12-13").unwrap();
+
+    let body = "<!-- One fact per line. -->\n2026-12-14 replaced by the user\n";
+    fs::write(dir.path().join("MEMORY.md"), body).unwrap();
+    memory::sync_snapshot(dir.path(), body).unwrap();
+    memory::guard(dir.path());
+
+    let text = memory_text(&dir);
+    assert!(!text.contains("small diffs"), "{text}");
+    assert!(text.contains("replaced by the user"), "{text}");
+}
+
+#[test]
+fn a_missing_memory_file_is_restored_from_the_snapshot() {
+    let dir = fixture();
+    memory::save(dir.path(), "prefers small diffs", None, None, "2026-12-13").unwrap();
+    fs::remove_file(dir.path().join("MEMORY.md")).unwrap();
+
+    memory::guard(dir.path());
+
+    assert!(memory_text(&dir).contains("2026-12-13 prefers small diffs"));
 }

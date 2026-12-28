@@ -2,8 +2,10 @@ import type {
   ClaudeAccountsSnapshot,
   ClaudeAccountUsage
 } from '@shared/types/claude-accounts.types'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { claudeAccountsApi } from '@/lib/claude-accounts-api'
+import { useEffect } from 'react'
+import type { AccountListChange } from '@/lib/account-list-change'
+import { subscribeClaudeAccountList } from '@/lib/claude-account-list'
+import { useQuotaStore } from '@/stores/quota-store'
 
 /** The host caches usage for 5 minutes, so polling faster gains nothing. */
 export const CLAUDE_USAGE_POLL_MS = 5 * 60 * 1000
@@ -20,87 +22,47 @@ export interface ClaudeAccountsState {
   refreshUsage: (force?: boolean) => Promise<void>
 }
 
-const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
-
-const mountedLists = new Set<() => void>()
-
-/** Read the Account list again in every mounted {@link useClaudeAccounts}, e.g. after the host moved a chat. */
+/** Read the Account list again in every mounted {@link useClaudeAccounts}. */
 export function reloadClaudeAccounts(): void {
-  for (const reload of mountedLists) reload()
+  void useQuotaStore.getState().reloadClaude()
 }
 
 /**
- * The Claude Account list and its usage, read on mount and every 5 minutes
- * while mounted. `usage: false` skips the usage reads; `enabled: false` reads
- * nothing (a closed modal that stays mounted).
+ * The Claude Account list and usage from the shared quota store. Every surface
+ * reads the same cache; the unified startup scheduler owns periodic probing.
  */
 export function useClaudeAccounts(
   options: { usage?: boolean; enabled?: boolean } = {}
 ): ClaudeAccountsState {
   const withUsage = options.usage ?? true
   const enabled = options.enabled ?? true
-  const [snapshot, setSnapshot] = useState<ClaudeAccountsSnapshot | null>(null)
-  const [usage, setUsage] = useState<Record<string, ClaudeAccountUsage>>({})
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [refreshingUsage, setRefreshingUsage] = useState(false)
-  const mounted = useRef(true)
-
-  const reload = useCallback(async () => {
-    try {
-      const next = await claudeAccountsApi.list()
-      if (!mounted.current) return
-      setSnapshot(next)
-      setError(null)
-    } catch (err) {
-      if (mounted.current) setError(message(err))
-    } finally {
-      if (mounted.current) setLoading(false)
-    }
-  }, [])
-
-  const refreshUsage = useCallback(async (force = false) => {
-    setRefreshingUsage(true)
-    try {
-      const reads = await claudeAccountsApi.usage(force)
-      if (!mounted.current) return
-      setUsage(Object.fromEntries(reads.map((read) => [read.accountId, read])))
-    } catch {
-      // The facade logs the failure; the rows keep their last read.
-    } finally {
-      if (mounted.current) setRefreshingUsage(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    mounted.current = true
-    if (!enabled) {
-      return () => {
-        mounted.current = false
-      }
-    }
-    void reload()
-    if (!withUsage) {
-      return () => {
-        mounted.current = false
-      }
-    }
-    void refreshUsage(false)
-    const timer = setInterval(() => void refreshUsage(false), CLAUDE_USAGE_POLL_MS)
-    return () => {
-      mounted.current = false
-      clearInterval(timer)
-    }
-  }, [reload, refreshUsage, withUsage, enabled])
+  const slice = useQuotaStore((s) => s.claude)
+  const reload = useQuotaStore((s) => s.reloadClaude)
+  const refreshUsage = useQuotaStore((s) => s.refreshClaudeUsage)
 
   useEffect(() => {
     if (!enabled) return
-    const listener = (): void => void reload()
-    mountedLists.add(listener)
+    let active = true
+    void reload()
+    const unsubscribe = subscribeClaudeAccountList((_change?: AccountListChange) => {
+      void reload().then(() => {
+        if (active && withUsage) return refreshUsage(true)
+      })
+    })
+    if (withUsage) void refreshUsage(false)
     return () => {
-      mountedLists.delete(listener)
+      active = false
+      unsubscribe()
     }
-  }, [reload, enabled])
+  }, [enabled, withUsage, reload, refreshUsage])
 
-  return { snapshot, usage, loading, error, refreshingUsage, reload, refreshUsage }
+  return {
+    snapshot: slice.snapshot,
+    usage: slice.usage,
+    loading: slice.loading,
+    error: slice.error,
+    refreshingUsage: slice.refreshing,
+    reload,
+    refreshUsage
+  }
 }

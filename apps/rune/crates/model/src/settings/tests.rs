@@ -15,6 +15,18 @@ fn loaded(data: Value) -> State {
 }
 
 #[test]
+fn saved_group_limits_and_probe_intervals_are_validated_on_load() {
+    for limit in [json!(0), json!(1.5), json!(u64::from(u32::MAX) + 1)] {
+        let state = loaded(json!({ "groupMaxHops": limit, "quotaProbeInterval": "0m" }));
+        assert_eq!(state.get("groupMaxHops"), &json!(6));
+        assert_eq!(state.str("quotaProbeInterval"), "5m");
+    }
+    let state = loaded(json!({ "groupMaxHops": u32::MAX, "quotaProbeInterval": "manual" }));
+    assert_eq!(state.get("groupMaxHops"), &json!(u32::MAX));
+    assert_eq!(state.str("quotaProbeInterval"), "manual");
+}
+
+#[test]
 fn a_stored_system_appearance_takes_the_os_one() {
     let mut state = State::default();
     let effects = step(

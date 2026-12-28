@@ -28,6 +28,7 @@ import { useThreadNotes } from '@/stores/thread-notes-store'
 import { useToolCallRevealStore } from '@/stores/tool-call-reveal-store'
 import { useNoteSources } from '../notes/note-sources'
 import { AgentSwitchSeparator } from './AgentSwitchSeparator'
+import { BotActivityStatusRow } from './activity-row/BotActivityStatusRow'
 import { ChatEmptyState } from './ChatEmptyState'
 import { ChatMessage } from './ChatMessage'
 import { CHAT_GUTTER_X, NOTE_RAIL_GUTTER_L, STATUS_RAIL_GUTTER_X } from './chat-layout'
@@ -38,6 +39,7 @@ import {
   type TimelineItem,
   type TurnTimelineItem
 } from './chat-timeline'
+import { ItemWakeCapsule } from './ItemWakeCapsule'
 import { opencodeStatusLine } from './opencode-status'
 import { RowReveal } from './RowReveal'
 import { SelectionContextLayer } from './SelectionContextLayer'
@@ -80,11 +82,13 @@ export const FIRST_PAINT_TAIL_ROWS = 20
 function estimateRowSize(item: TurnTimelineItem | undefined): number {
   switch (item?.kind) {
     case 'message':
-      return item.message.role === 'user' ? 72 : 160
+      return item.message.role === 'user' ? (item.itemWake ? 36 : 72) : 160
     case 'activity':
     case 'tool':
     case 'thought-group':
       return 44
+    case 'bot-status':
+      return Math.max(44, item.tools.length * 44)
     case 'switch':
     case 'reload':
       return 32
@@ -121,7 +125,8 @@ interface ChatMessageListProps {
 /** Index of the last visible message item in the turn-grouped timeline. */
 function lastMessageIndex(items: TurnTimelineItem[]): number {
   for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].kind === 'message') return i
+    const item = items[i]
+    if (item?.kind === 'message' && !item.itemWake) return i
   }
   return -1
 }
@@ -130,6 +135,7 @@ function lastMessageIndex(items: TurnTimelineItem[]): number {
 function timelineItemId(it: TimelineItem): string {
   if (it.kind === 'message') return it.message.id
   if (it.kind === 'tool') return it.tool.toolCallId
+  if (it.kind === 'bot-status') return it.key
   return it.key
 }
 
@@ -328,6 +334,7 @@ function VirtualizedTimeline({
           active={item.active}
           parentTurn={activityParentTurn(groupedItems, item)}
           durationMs={item.durationMs}
+          startedAt={item.startedAt}
           attentionRequired={item.attentionRequired}
           hasFinalResponse={item.hasFinalResponse}
           enter={enter}
@@ -351,6 +358,20 @@ function VirtualizedTimeline({
         </RowReveal>
       )
     }
+    if (item.kind === 'bot-status') {
+      return (
+        <div data-bot-activity-rows="" className="my-1 flex min-w-0 flex-col">
+          {item.tools.map((tool) => {
+            const id = tool.toolCallId
+            return (
+              <RowReveal key={id} animate={enter.animate(id)} staggerIndex={enter.staggerIndex(id)}>
+                <BotActivityStatusRow toolCall={tool} />
+              </RowReveal>
+            )
+          })}
+        </div>
+      )
+    }
     if (item.kind === 'thought-group') {
       return (
         <RowReveal animate={enter.animate(item.key)} staggerIndex={enter.staggerIndex(item.key)}>
@@ -372,6 +393,13 @@ function VirtualizedTimeline({
       return (
         <RowReveal animate={enter.animate(item.key)} staggerIndex={enter.staggerIndex(item.key)}>
           <WorktreeCreationCard progressId={item.progressId} />
+        </RowReveal>
+      )
+    }
+    if (item.kind === 'message' && item.itemWake) {
+      return (
+        <RowReveal animate={enter.animate(item.key)} staggerIndex={enter.staggerIndex(item.key)}>
+          <ItemWakeCapsule itemWake={item.itemWake} sessionId={sessionId} />
         </RowReveal>
       )
     }
@@ -420,7 +448,7 @@ function VirtualizedTimeline({
           <MessageScrollerItem
             key={item.key}
             messageId={item.key}
-            scrollAnchor={item.kind === 'message' && item.message.role === 'user'}
+            scrollAnchor={item.kind === 'message' && item.message.role === 'user' && !item.itemWake}
           >
             {renderItemContent(item, firstIndex + offset)}
           </MessageScrollerItem>
@@ -446,7 +474,7 @@ function VirtualizedTimeline({
             key={virtualItem.key}
             ref={virtualizer.measureElement}
             messageId={item.key}
-            scrollAnchor={item.kind === 'message' && item.message.role === 'user'}
+            scrollAnchor={item.kind === 'message' && item.message.role === 'user' && !item.itemWake}
             data-index={virtualItem.index}
             style={{ position: 'absolute', left: 0, width: '100%' }}
           >

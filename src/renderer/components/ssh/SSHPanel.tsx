@@ -30,7 +30,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { FOCUS_RING_CLASS, QUIET_ICON_BUTTON_CLASS } from '@/components/ui/panel-styles'
+import {
+  FOCUS_RING_CLASS,
+  QUIET_ICON_BUTTON_CLASS,
+  SIDEBAR_SCROLL_CLASS
+} from '@/components/ui/panel-styles'
 import { addressLabel } from '@/lib/ssh-messages'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
@@ -217,7 +221,12 @@ export function SSHPanel({
         </RailTooltip>
       </SSHSectionHeader>
 
-      <div className="flex-1 overflow-y-auto px-2 pb-1">
+      <div
+        className={cn(
+          'mr-1 flex-1 overflow-y-auto overflow-x-hidden pb-1 pl-2',
+          SIDEBAR_SCROLL_CLASS
+        )}
+      >
         {profiles.length === 0 ? (
           // The Rail's empty-section look ("No projects yet"), plus the two
           // ways to get a first host.

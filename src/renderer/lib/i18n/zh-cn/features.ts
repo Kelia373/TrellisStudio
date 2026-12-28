@@ -11,9 +11,9 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   Features: '功能预览',
   'Off by default. Turning one on adds its entry points; turning it off hides them and leaves the rest of the app as it was.':
     '默认关闭。打开后会出现对应入口；关闭后入口消失，应用其余部分保持原样。',
-  Bot: '机器人',
+  Bot: 'bot',
   'The bot surface, in preview. Nothing else in the app changes while it is off.':
-    '机器人功能预览。关闭时应用其它部分不受影响。',
+    'bot 功能预览。关闭时应用其它部分不受影响。',
   'Applies to this device only. Other devices keep their own choice.':
     '仅对本设备生效，其它设备保留各自的选择。',
   'Try the Rune client': '试用 Rune 客户端',
@@ -91,40 +91,62 @@ export const ZH_CN_FEATURES: Record<string, string> = {
     '来自本机上的这些应用。令牌会移入加密保险库；Trellis',
 
   // Bot panel
-  'No bots yet': '还没有机器人',
+  'No bots yet': '还没有 bot',
   'A bot keeps its own instructions, memory and skills, and runs on an agent you choose.':
-    '机器人有自己的指令、记忆和技能，并运行在你选择的 Agent 上。',
+    'bot 有自己的指令、记忆和技能，并运行在你选择的 Agent 上。',
   'A chat can run as a bot. Its SOUL.md is the only page that says how it works.':
-    '会话可以以机器人的身份运行。SOUL.md 是唯一说明它如何工作的页面。',
-  '1 bot': '1 个机器人',
-  'New bot': '新建机器人',
-  'Edit bot': '编辑机器人',
+    '会话可以以 bot 的身份运行。SOUL.md 是唯一说明它如何工作的页面。',
+  '1 bot': '1 个 bot',
+  'New bot': '新建 bot',
+  'Edit bot': '编辑 bot',
   'Name, engine, memory and permissions': '名称、引擎、记忆与权限',
-  'Delete bot': '删除机器人',
-  'Could not read the bots': '无法读取机器人列表',
-  'Could not save the bot': '无法保存机器人',
-  'Could not save the bot files': '无法保存机器人文件',
+  'Delete bot': '删除 bot',
+  'Could not delete the bot': '无法删除 bot',
+  'Could not delete the bots': '无法删除 bot 列表',
+  'Mail threads': '协作线程',
+  'Could not read the bots': '无法读取 bot 列表',
+  'Could not save the bot': '无法保存 bot',
+  'Could not save the bot files': '无法保存 bot 文件',
   'Could not save the profile': '无法保存共享画像',
   'Saved the shared profile': '已保存共享画像',
   'The preview could not be compiled': '无法生成预览',
-  'A bot needs a name': '机器人需要一个名称',
+  'A bot needs a name': 'bot 需要一个名称',
   'e.g. Release notes': '例如：发布说明',
   'The files are created with the bot; you write SOUL.md afterwards.':
-    '创建机器人时会生成这些文件；之后由你来写 SOUL.md。',
+    '创建 bot 时会生成这些文件；之后由你来写 SOUL.md。',
   'Runs on': '运行于',
   'Agent id, when the chat should reuse one': 'Agent id（需要复用时的可选填写）',
   'Choose a provider': '选择提供商',
   'Model (optional)': '模型（可选）',
-  'Choose the API provider this bot runs on': '选择该机器人使用的 API 提供商',
+  'Choose the API provider this bot runs on': '选择该 bot 使用的 API 提供商',
   'Include the shared profile': '包含共享画像',
-  'USER.md applies to every bot that asks for it.': 'USER.md 对所有勾选它的机器人生效。',
+  'USER.md applies to every bot that asks for it.': 'USER.md 对所有勾选它的 bot 生效。',
   'MCP servers': 'MCP 服务器',
   'Everything a chat gets': '与普通会话相同',
   'Only the ones I pick': '仅使用我勾选的',
   'No MCP servers are configured on this host.': '本机还没有配置 MCP 服务器。',
+  // Private MCP servers inside .trellis/bot-tools.json
+  'Private MCP servers': '私有 MCP 服务器',
+  'Servers that belong to this bot only, stored in .trellis/bot-tools.json. They never change the global MCP list.':
+    '仅属于该 bot 的服务器，保存在 .trellis/bot-tools.json，不会改动全局 MCP 列表。',
+  'Loading private MCP servers...': '正在加载私有 MCP 服务器...',
+  'No private MCP servers yet.': '还没有私有 MCP 服务器。',
+  'Add private MCP': '添加私有 MCP',
+  Type: '类型',
+  'Save private MCP': '保存私有 MCP',
+  "Saved to this bot's .trellis/bot-tools.json only. The global MCP list is never modified.":
+    '仅保存到该 bot 的 .trellis/bot-tools.json，不会改动全局 MCP 列表。',
+  'Saved private MCP servers to .trellis/bot-tools.json.':
+    '已将私有 MCP 服务器保存到 .trellis/bot-tools.json。',
+  'Could not load the private MCP servers.': '无法加载私有 MCP 服务器。',
+  'Could not save the private MCP servers.': '无法保存私有 MCP 服务器。',
+  'A private MCP server needs a name.': '私有 MCP 服务器需要名称。',
+  'A private MCP server with this name already exists.': '已存在同名的私有 MCP 服务器。',
+  'A stdio private MCP server needs a command.': 'stdio 私有 MCP 服务器需要命令。',
+  'An http or sse private MCP server needs a URL.': 'http 或 sse 私有 MCP 服务器需要 URL。',
   Skills: '技能',
   'This bot has no skills yet. Add them under its skills folder.':
-    '该机器人还没有技能。可在它的 skills 目录下添加。',
+    '该 bot 还没有技能。可在它的 skills 目录下添加。',
   'What it may do': '权限倾向',
   'Read only': '只读',
   'Write in the project': '项目内可写',
@@ -136,33 +158,73 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Edit the shared profile': '编辑共享画像',
   'Shared profile': '共享画像',
   'USER.md is included by every bot that asks for it: who you are and what you expect.':
-    'USER.md 会被所有勾选它的机器人包含：你是谁、你有什么期望。',
+    'USER.md 会被所有勾选它的 bot 包含：你是谁、你有什么期望。',
   'SOUL.md is the only page that says how the bot works. MEMORY.md is one dated fact per':
-    'SOUL.md 是唯一说明机器人如何工作的页面。MEMORY.md 一行一条带日期的事实',
+    'SOUL.md 是唯一说明 bot 如何工作的页面。MEMORY.md 一行一条带日期的事实',
   'SOUL.md, the shared profile when included, the memory notes inside their fence, and the':
     'SOUL.md、按需包含的共享画像、围栏中的记忆笔记，以及',
   'what a chat carries': '会话实际携带的内容',
   'No token estimate is made.': '不做 Token 估算。',
 
   // Provider sheet
-  'No API providers': '还没有自定义提供商',
-  '1 provider': '1 个提供商',
-  'Add an OpenAI-compatible or Anthropic provider. Its models appear in the chat model picker.':
-    '添加 OpenAI 兼容或 Anthropic 提供商，其模型会出现在聊天的模型选择器中。',
+  'API accounts': 'API 账号',
+  'No API accounts': '还没有 API 账号',
+  'Add API account': '添加 API 账号',
+  'New API account': '新建 API 账号',
+  'Edit API account': '编辑 API 账号',
+  'Add an OpenAI-compatible or Anthropic API account. Its models appear in the chat model picker.':
+    '添加 OpenAI 兼容或 Anthropic API 账号，其模型会出现在聊天的模型选择器中。',
   "Keys go to this host's vault. A reply only ever says whether one is stored.":
     '密钥保存在本机保险库，接口回复只会说明是否已保存。',
   'Key saved': '密钥已保存',
   'No key': '未保存密钥',
-  'Add provider': '添加提供商',
-  'New provider': '新建提供商',
-  'Edit provider': '编辑提供商',
+  'Key saved · OpenAI-compatible': '密钥已保存 · OpenAI 兼容',
+  'Key saved · Anthropic': '密钥已保存 · Anthropic',
+  'No key · OpenAI-compatible': '未保存密钥 · OpenAI 兼容',
+  'No key · Anthropic': '未保存密钥 · Anthropic',
+  Test: '测试',
+  'Testing…': '正在测试…',
+  'Discovering…': '正在探测…',
+  'Default model': '默认模型',
+  'First listed model': '列表中的第一个模型',
+  Unchanged: '保持不变',
+  'Save an API endpoint, its models, and the coding agent that runs it.':
+    '保存 API 端点、模型列表及运行它的编程智能体。',
+  'Save an API endpoint, verify connectivity, and pair it with an installed coding agent.':
+    '保存 API 端点、验证连通性，并搭配本机已安装的编程智能体。',
+  'Only locally installed agents compatible with this API protocol are listed.':
+    '仅列出本机已安装且支持当前 API 协议的智能体。',
+  'Checking installed agents…': '正在检查已安装智能体…',
+  'No compatible agent': '暂无兼容智能体',
+  'Go to Agents': '前往「智能体」页安装',
+  'Choose agent': '选择智能体',
+  'Verify the endpoint and API key before saving.': '保存前可先测试端点与密钥是否连通。',
+  'Test connection': 'API 存活测试',
+  'Enter an API key first to test the connection.': '请先填写 API 密钥再测试连接。',
+  'Could not reach the API endpoint.': '无法连接到该 API 端点。',
+  Balance: '余额',
+  Refresh: '刷新',
+  'Refresh usage': '刷新额度',
+  'Quota is not available right now.': '暂时无法读取额度信息。',
+  'Refresh API accounts usage': '刷新 API 账号额度',
+  'API accounts are not available right now': '当前无法读取 API 账号',
+  'Could not load saved API accounts. Existing chats keep running.':
+    '无法加载已保存的 API 账号，现有对话不受影响。',
+  'Delete API account?': '删除 API 账号？',
+  'Trellis removes this API account and its saved key from this host. Its chat history stays.':
+    'Trellis 会从此主机移除该 API 账号及其已保存的密钥，对话记录会保留。',
+  'Coding agent': '搭配智能体（Agent）',
+  'Agent:': '智能体：',
+  'OpenCode (default)': 'OpenCode（默认）',
+  'Choose which coding agent runs this API (OpenCode by default; can also pair with Codex or Claude Code based on the protocol).':
+    '选择用哪个编程智能体来运行这套 API（默认 OpenCode，也可按协议配给 Codex / Claude Code 等）',
+  'OpenAI-compatible': 'OpenAI 兼容',
   'A provider needs a name.': '提供商需要一个名称。',
   'The base URL must start with http:// or https://.': 'Base URL 必须以 http:// 或 https:// 开头。',
   'List the models this endpoint serves, one per line.': '每行一个该端点提供的模型。',
   'The default model must be one of the listed models.': '默认模型必须是已列出的模型之一。',
-  'Could not read the providers': '无法读取提供商列表',
-  'Could not read the API providers': '无法读取提供商列表',
-  'Could not save the provider': '无法保存提供商',
+  'Could not read the API accounts': '无法读取 API 账号列表',
+  'Could not save the API account': '无法保存 API 账号',
   'e.g. Work relay': '例如：办公中转',
   'Base URL': 'Base URL',
   Models: '模型',
@@ -180,6 +242,8 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Key will be removed': '保存后将移除密钥',
   'Stored in this host’s vault, never shown again. Leaving the field empty keeps a saved key.':
     '保存在本机保险库，之后不再显示。留空表示保留已保存的密钥。',
+  "Stored in this host's vault, never shown again. Leaving the field empty keeps a saved key.":
+    '保存在本机保险库，之后不再显示。留空表示保留已保存的密钥。',
   'Trellis stores the endpoint and the models; OpenCode 2.x runs the model channel with':
     'Trellis 保存端点与模型；OpenCode 2.x 使用',
   'Ready: OpenCode 2.x is installed and this provider has a key.':
@@ -190,8 +254,8 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Not ready.': '尚未就绪。',
 
   // Launcher
-  'Run as bot': '以机器人身份运行',
-  'No bot': '不使用机器人',
+  'Run as bot': '以 bot 身份运行',
+  'No bot': '不使用 bot',
 
   // Rail: the Bots section (keep "Bots" in English on purpose)
   'Same as chat': '与聊天相同',
@@ -200,16 +264,17 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   "Choose whether a bot chat keeps the chat's own mode, asks for approval, or gets full access.":
     '选择 Bot 对话保持聊天自身模式、请求批准，还是完全访问。',
   'The mode a new chat with this bot starts in.': '此 Bot 的新对话起始模式。',
-  'Pause bot': '暂停机器人',
-  'Resume bot': '恢复机器人',
+  'Pause bot': '暂停 bot',
+  'Resume bot': '恢复 bot',
   'The file was updated on disk. Refresh it before saving again.': '文件已被更新，请刷新后再保存',
-  'Could not pause the bot': '无法暂停机器人',
-  'Could not resume the bot': '无法恢复机器人',
+  'Could not pause the bot': '无法暂停 bot',
+  'Could not resume the bot': '无法恢复 bot',
   Bots: 'Bots',
-  'No bots yet.': '还没有机器人。',
+  'No bots yet.': '还没有 bot。',
   'Open folder': '打开文件夹',
-  'Bot settings': '机器人设置',
-  'Choose an agent for this bot first': '请先为该机器人选择 Agent',
+  'Bot settings': 'bot 设置',
+  'Bot settings sections': 'bot 设置分页',
+  'Choose an agent for this bot first': '请先为该 bot 选择 Agent',
   'Could not start the chat': '无法开始对话',
   'Starting the chat timed out': '开始对话超时',
   'The agent did not answer in time. Check that it is installed and signed in, then try again.':
@@ -233,15 +298,20 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Manage tools and MCP': '管理工具与 MCP',
   "Send a message in this Bot's workspace to start its first chat.":
     '在此 Bot 的工作区中发送一条消息即可开始它的第一个对话。',
-  'Could not open the bot folder': '无法打开机器人文件夹',
+  'Could not open the bot folder': '无法打开 bot 文件夹',
 
   // A bot's tree in the Rail, and its own pages
   'No chats': '暂无聊天',
   '1 chat': '1 个聊天',
   'Main chat': '主聊天',
+  'Open chat': '打开会话',
+  Restart: '重新开始',
+  'Delete chat': '删除会话',
+  'Restart main chat': '重新开始主聊天',
+  'New main chat': '新建主聊天',
   'Not started': '尚未开始',
-  'Search bots': '搜索机器人',
-  'No bots match': '没有匹配的机器人',
+  'Search bots': '搜索 bot',
+  'No bots match': '没有匹配的 bot',
   'New chat': '新建聊天',
   Home: '主页',
   'Not connected': '未连接',
@@ -254,7 +324,7 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'No skills': '暂无技能',
   'No files': '暂无文件',
   Shared: '共享',
-  'The bot folder': '机器人文件夹',
+  'The bot folder': 'bot 文件夹',
   'An ACP agent': '一个 ACP 智能体',
   'Agent id': '智能体 ID',
   'Provider id': '提供方 ID',
@@ -279,46 +349,45 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Save skill': '保存技能',
   'Use lowercase letters, digits, dashes and underscores': '只能使用小写字母、数字、短横线和下划线',
   'Could not save the skill': '无法保存该技能',
-  'Delete bot…': '删除机器人…',
+  'Delete bot…': '删除 bot…',
   'No chats yet.': '还没有聊天。',
   'No topic files yet.': '还没有主题文件。',
-  'A bot keeps its own instructions, memory and skills.': '机器人有自己的指令、记忆和技能。',
-  'The folder is created with the bot.': '保存机器人时会创建文件夹。',
+  'A bot keeps its own instructions, memory and skills.': 'bot 有自己的指令、记忆和技能。',
+  'The folder is created with the bot.': '保存 bot 时会创建文件夹。',
   'Its SOUL.md is the only page that says how it works; its memory and skills are files in its own folder.':
     'SOUL.md 是唯一说明它如何工作的页面；记忆和技能都是它自己文件夹里的文件。',
   'A registry of connectors is coming. Until then nothing can be connected here, and a bot reaches other services only through the MCP servers under Tools.':
-    '连接器注册表仍在开发中。在此之前这里无法连接任何服务，机器人只能通过“工具”里的 MCP 服务器访问其他服务。',
+    '连接器注册表仍在开发中。在此之前这里无法连接任何服务，bot 只能通过“工具”里的 MCP 服务器访问其他服务。',
   "Every file lives in the bot's folder; a skill is a folder with its own SKILL.md.":
-    '所有文件都在机器人的文件夹里；技能是一个带 SKILL.md 的文件夹。',
+    '所有文件都在 bot 的文件夹里；技能是一个带 SKILL.md 的文件夹。',
   'One flag per line; the host passes each as its own argument.':
     '每行一个参数，主机把每个参数单独传入。',
   'The agent a new chat starts with': '新聊天默认使用的智能体',
-  "The bot's own folder when empty": '留空时使用机器人自己的文件夹',
+  "The bot's own folder when empty": '留空时使用 bot 自己的文件夹',
   'The same limit every chat can ask for: reading only, writing in the workspace, or writing in a worktree.':
     '与其他聊天相同的权限上限：只读、在工作区内写入，或在 Worktree 中写入。',
   "Where a chat as this bot starts. The bot's folder holds its notes and skills.":
-    '以该机器人身份开始的聊天所在目录。机器人文件夹存放它的笔记和技能。',
+    '以该 bot 身份开始的聊天所在目录。bot 文件夹存放它的笔记和技能。',
   'The shared profile, included by every bot that asks for it.':
-    '共享档案，所有勾选包含它的机器人都会带上。',
+    '共享档案，所有勾选包含它的 bot 都会带上。',
   'This bot has no skills yet. A skill is a folder under skills/ with its own SKILL.md.':
-    '这个机器人还没有技能。技能是 skills/ 下带 SKILL.md 的文件夹。',
+    '这个 bot 还没有技能。技能是 skills/ 下带 SKILL.md 的文件夹。',
   'Delete this bot? Its SOUL.md, memory and skills are removed with it.':
-    '删除这个机器人？它的 SOUL.md、记忆和技能会一并删除。',
+    '删除这个 bot？它的 SOUL.md、记忆和技能会一并删除。',
   'Its folder, SOUL.md, memory and skills are removed with it.':
     '它的文件夹、SOUL.md、记忆和技能会一并删除。',
   'Offered in the Rail': '在侧边栏中显示',
   'A paused bot keeps its files and stays in this list.':
-    '暂停的机器人保留文件，并继续留在此列表中。',
+    '暂停的 bot 保留文件，并继续留在此列表中。',
   'Paused · not in the Rail': '已暂停 · 不在侧边栏',
   '1 file': '1 个文件',
   '1 line': '1 行',
   '0 lines': '0 行',
   '1 MCP server': '1 个 MCP 服务器',
-  'Every bot is paused': '所有机器人都已暂停',
+  'Every bot is paused': '所有 bot 都已暂停',
   'Could not save the page': '无法保存该页面',
-  'Create bot': '创建机器人',
-  'Offered in the Rail. A paused bot keeps its files.':
-    '在侧边栏中显示。暂停的机器人仍保留其文件。',
+  'Create bot': '创建 bot',
+  'Offered in the Rail. A paused bot keeps its files.': '在侧边栏中显示。暂停的 bot 仍保留其文件。',
   'Add a provider in Settings → Providers first.': '先在「设置 → 提供商」中添加一个，再回来选择。',
 
   // Bot avatar picker
@@ -327,7 +396,7 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   Shuffle: '随机换一个',
   Character: '造型',
   Background: '背景色',
-  'Customize bot avatar': '自定义机器人头像',
+  'Customize bot avatar': '自定义 bot 头像',
 
   // Bot workspace, context menu, new bot dialog & full-screen bot settings
   'Copy path': '复制路径',
@@ -340,46 +409,46 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Tools and skills': '工具与技能',
   Persona: '人格与记忆',
   Identity: '身份信息',
-  'Bot folder': '机器人目录',
+  'Bot folder': 'bot 目录',
   'Danger zone': '危险操作',
   'Save files': '保存文件',
   'Default agent': '默认智能体',
   'Avatar, name, visibility and managed folder.': '头像、名称、侧边栏可见性与托管目录。',
-  'The model this bot runs on and what it may change.': '该机器人使用的模型及默认写入权限。',
+  'The model this bot runs on and what it may change.': '该 bot 使用的模型及默认写入权限。',
   'SOUL.md instructions, shared profile and compiled preview.':
     'SOUL.md 指令、共享画像与编译注入预览。',
   'Memory strategy, MEMORY.md and topic notes.': '记忆策略、MEMORY.md 与主题笔记文件。',
-  'MCP servers and skill folders this bot can reach.': '该机器人可调用的 MCP 服务器与技能目录。',
-  'External channels and integrations for this bot.': '该机器人的外部渠道与连接器集成。',
+  'MCP servers and skill folders this bot can reach.': '该 bot 可调用的 MCP 服务器与技能目录。',
+  'External channels and integrations for this bot.': '该 bot 的外部渠道与连接器集成。',
   'How this bot appears in the sidebar and across its chats.':
-    '该机器人在侧边栏与聊天中的展示方式。',
+    '该 bot 在侧边栏与聊天中的展示方式。',
   'Pick a Thumbs character and soft background color.': '选择一个 Thumbs 造型和柔和背景色。',
   'Display name shown in the Bots sidebar.': '显示在 Bots 侧边栏中的名称。',
   'Managed automatically by the host. Switching to this bot opens this folder in the file explorer.':
-    '由宿主自动托管。切换到该机器人时，右侧文件浏览器会自动打开此目录。',
+    '由宿主自动托管。切换到该 bot 时，右侧文件浏览器会自动打开此目录。',
   'Permanently remove this bot and all files inside its folder.':
-    '永久删除该机器人及其目录中的全部文件。',
+    '永久删除该 bot 及其目录中的全部文件。',
   'Choose the agent and model new chats with this bot start on.':
-    '选择以该机器人发起新聊天时默认使用的智能体与模型。',
+    '选择以该 bot 发起新聊天时默认使用的智能体与模型。',
   'Uses the same model selector as the chat composer.': '复用聊天输入框同款模型选择器。',
-  'Default write boundary when this bot runs tools.': '该机器人运行工具时的默认写入权限边界。',
+  'Default write boundary when this bot runs tools.': '该 bot 运行工具时的默认写入权限边界。',
   'What a session bound to this bot carries as standing instructions.':
-    '绑定到该机器人的会话实际携带的常驻指令。',
-  'Choose how this bot remembers facts across sessions.': '选择该机器人跨会话记忆事实的方式。',
+    '绑定到该 bot 的会话实际携带的常驻指令。',
+  'Choose how this bot remembers facts across sessions.': '选择该 bot 跨会话记忆事实的方式。',
   'Trellis memory keeps MEMORY.md and topic files in the bot folder.':
-    'Trellis 统一记忆会在机器人目录中维护 MEMORY.md 与主题文件。',
+    'Trellis 统一记忆会在 bot 目录中维护 MEMORY.md 与主题文件。',
   'Longer notes stored under memory/<topic>.md.': '较长笔记保存在 memory/<topic>.md 中。',
   'Choose whether this bot inherits every chat server or uses a picked subset.':
     '选择继承聊天全部 MCP 服务器，或仅启用勾选的子集。',
   'Skills live under skills/<name>/SKILL.md in the bot folder.':
-    '技能存放在机器人目录的 skills/<name>/SKILL.md 中。',
-  'External chat and issue-tracker bridges for this bot.': '该机器人的外部聊天与工单桥接。',
-  'Customize bot avatar and background color.': '自定义机器人头像与背景色。',
+    '技能存放在 bot 目录的 skills/<name>/SKILL.md 中。',
+  'External chat and issue-tracker bridges for this bot.': '该 bot 的外部聊天与工单桥接。',
+  'Customize bot avatar and background color.': '自定义 bot 头像与背景色。',
   'Copy path or open the bot folder in your file manager.': '复制路径或在文件管理器中打开目录。',
-  'Remove this bot and all its files.': '删除该机器人及其所有文件。',
-  'Choose the agent and model this bot runs on.': '选择该机器人使用的智能体与模型。',
+  'Remove this bot and all its files.': '删除该 bot 及其所有文件。',
+  'Choose the agent and model this bot runs on.': '选择该 bot 使用的智能体与模型。',
   'Read only, write in project, or write in a worktree.': '只读、项目内可写或在 Worktree 中写入。',
-  'Standing instructions that define how the bot works.': '定义机器人工作方式的常驻指令。',
+  'Standing instructions that define how the bot works.': '定义 bot 工作方式的常驻指令。',
   'MEMORY.md and topic files under memory/.': 'MEMORY.md 与 memory/ 下的主题文件。',
   'MCP servers and skills under skills/.': 'MCP 服务器与 skills/ 下的技能文件。',
   'External connectors registry status.': '外部连接器注册表状态。',
@@ -389,11 +458,11 @@ export const ZH_CN_FEATURES: Record<string, string> = {
     '历史聊天已从磁盘加载。发送消息或唤醒智能体以继续。',
   'Wake agent': '唤醒智能体',
   'Trellis memory is always on: it keeps MEMORY.md and topic files in the bot folder.':
-    'Trellis 统一记忆始终开启：它会在机器人目录中维护 MEMORY.md 与主题文件。',
+    'Trellis 统一记忆始终开启：它会在 bot 目录中维护 MEMORY.md 与主题文件。',
   'Shared skills': '共享技能',
   'Shared pool': '共享技能池',
   'Shared skills come from the host pool (the mounted project overrides global). Private skills live under skills/<name>/SKILL.md in the bot folder.':
-    '共享技能来自宿主技能池（挂载项目会覆盖全局）。私有技能位于机器人目录的 skills/<name>/SKILL.md。',
+    '共享技能来自宿主技能池（挂载项目会覆盖全局）。私有技能位于 bot 目录的 skills/<name>/SKILL.md。',
 
   // Bot Home items and automations
   'In progress': '进行中',
@@ -436,5 +505,24 @@ export const ZH_CN_FEATURES: Record<string, string> = {
     '仅被提及的 Bot 会被唤醒；它们会读取上次回复之后的消息。',
   'No messages yet.': '还没有消息。',
   'Mention a bot with @BotName or @slug to start a group turn.':
-    '提及 @BotName 或 @slug 来发起小组对话。'
+    '提及 @BotName 或 @slug 来发起小组对话。',
+
+  // Wave 2-B: bot group form dialog and automations empty state
+  'A group needs a name': '小组需要一个名称',
+  'Could not update the group': '无法更新小组',
+  'Could not create the group': '无法创建小组',
+  'Members collaborate in one durable chat; only mentioned bots are woken.':
+    '成员在同一个持久对话中协作；只有被提及的 bot 会被唤醒。',
+  'e.g. Review crew': '例如：评审小组',
+  'Description (optional)': '描述（选填）',
+  'What this group works on together.': '描述这个小组一起处理的工作。',
+  'Member bots': '成员 bot',
+  'Mounted project repos': '挂载的项目仓库',
+  'No projects yet.': '还没有项目。',
+  'Create group': '创建小组',
+  'Create in chat': '去聊天创建自动化',
+  'No automations yet': '暂无自动化',
+  'every weekday at 9, summarize open PRs': '每个工作日 9 点，总结未关闭的 PR',
+  'Automations are built in chat. Ask an agent, for example:':
+    '自动化在对话中创建。向智能体提出需求，例如：'
 }

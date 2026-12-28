@@ -387,13 +387,18 @@ async fn bounded_tail_parses_o_limit_records_of_a_large_log() {
         .count();
     assert!(tool_records > 10_000, "tool log too small: {tool_records}");
 
+    // The display limit must never split the final user turn. Derive the
+    // expected suffix from a full replay outside the measured read.
+    let full = persistence.session_payload_async(session_id).await.unwrap();
+    let last_user = full.messages.iter().rposition(|m| m.role == "user").unwrap();
     for limit in [1usize, 10, 50] {
         FULL_PARSES.lock().remove(session_id);
         let payload = persistence
             .session_payload_tail_async(session_id, limit)
             .await
             .unwrap();
-        assert_eq!(payload.messages.len(), limit);
+        let start = full.messages.len().saturating_sub(limit).min(last_user);
+        assert_eq!(payload.messages, &full.messages[start..]);
         let parsed = FULL_PARSES.lock().get(session_id).copied().unwrap_or(0);
         // The window (4x limit lines, deepened at most a few times) plus
         // the re-read of each subagent dispatch's content.

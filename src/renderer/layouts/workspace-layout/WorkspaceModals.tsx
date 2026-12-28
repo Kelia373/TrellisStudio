@@ -13,9 +13,10 @@ import {
   type WorkspaceCloseDialogsProps
 } from '@/layouts/workspace-layout/WorkspaceCloseDialogs'
 import { WorktreeCreateModalHost } from '@/layouts/workspace-layout/WorktreeCreateModalHost'
+import { projectTargetId } from '@/lib/workspace-target'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useReportBugOpen, useReportBugStore } from '@/stores/report-bug-store'
-import { useSettingsModalView } from '@/stores/settings-modal-store'
+import { useSettingsModalStore, useSettingsModalView } from '@/stores/settings-modal-store'
 import { useThemePickerOpen } from '@/stores/theme-picker-store'
 import type { Project } from '@/types/project'
 import type { TerminalProfile } from '@/types/settings'
@@ -47,7 +48,7 @@ const ReportBugDialog = lazy(() =>
 interface WorkspaceModalsProps extends WorkspaceCloseDialogsProps {
   isMobileWebShell: boolean
   projects: Project[]
-  activeProjectId: string
+  activeProjectId: string | null
   addProject: Parameters<typeof NewProjectModal>[0]['onCreateProject']
   selectProject: (id: string) => void
   switchProjectFromPalette: (id: string) => unknown
@@ -102,6 +103,9 @@ export function WorkspaceModals({
   bulkTabClose
 }: WorkspaceModalsProps): React.JSX.Element {
   const settingsModalView = useSettingsModalView()
+  const settingsProjectId = useSettingsModalStore((state) => state.projectId)
+  const projectId = projectTargetId(activeProjectId)
+  const hasProject = projectId !== null
   const isThemePickerOpen = useThemePickerOpen()
   const terminalProfiles = useAppSettingsStore((state) => state.settings.terminalProfiles)
   const isReportBugOpen = useReportBugOpen()
@@ -159,8 +163,8 @@ export function WorkspaceModals({
             onNewBrowserTab={handleNewBrowserTab}
             onOpenCanvas={handleOpenCanvas}
             onNewProject={isMobileWebShell ? () => setIsNewProjectModalOpen(true) : undefined}
-            onSaveSnapshot={handleOpenSnapshotModal}
-            onOpenProjectSettings={handleOpenProjectSettings}
+            onSaveSnapshot={hasProject ? handleOpenSnapshotModal : undefined}
+            onOpenProjectSettings={hasProject ? handleOpenProjectSettings : undefined}
             onOpenAppPreferences={handleOpenAppPreferences}
             onOpenCommandHistory={activeProjectId ? handleOpenCommandHistory : undefined}
             onOpenShortcutMenu={handleOpenShortcutMenu}
@@ -176,14 +180,14 @@ export function WorkspaceModals({
             getShortcutLabel={getShortcutLabel}
             getProjectShortcutLabel={getProjectShortcutLabel}
             chatsProject={
-              isMobileWebShell ? undefined : projects.find((p) => p.id === activeProjectId)
+              isMobileWebShell || !hasProject ? undefined : projects.find((p) => p.id === projectId)
             }
           />
         </Suspense>
       )}
 
       <CreateSnapshotModal
-        isOpen={isCreateSnapshotModalOpen}
+        isOpen={hasProject && isCreateSnapshotModalOpen}
         onClose={() => setIsCreateSnapshotModalOpen(false)}
         onCreateSnapshot={handleCreateSnapshot}
       />
@@ -201,7 +205,7 @@ export function WorkspaceModals({
         </Suspense>
       )}
 
-      {settingsModalView === 'project' && (
+      {settingsModalView === 'project' && (hasProject || Boolean(settingsProjectId)) && (
         <Suspense fallback={null}>
           <ProjectSettingsModal />
         </Suspense>

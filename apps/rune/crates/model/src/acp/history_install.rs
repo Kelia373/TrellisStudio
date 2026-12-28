@@ -562,6 +562,7 @@ impl State {
             return;
         };
         session.active_turn = false;
+        session.agent_working = Some(false);
         session.open_turn_id = None;
         if let Some(plan) = self
             .plans

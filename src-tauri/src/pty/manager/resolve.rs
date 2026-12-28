@@ -70,7 +70,7 @@ impl ResolvedProgram {
             prepend_args: Vec::new(),
         }
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, test))]
     pub fn with_args(program: String, args: Vec<String>) -> Self {
         Self {
             program,
@@ -853,6 +853,7 @@ impl PtyManager {
                     env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string()),
                 );
             }
+            crate::process_util::strip_profile_env_from_map(&mut env_map);
             env_map
         }
 
@@ -883,6 +884,7 @@ impl PtyManager {
                 env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
             }
 
+            crate::process_util::strip_profile_env_from_map(&mut env);
             env
         }
     }

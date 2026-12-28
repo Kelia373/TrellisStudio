@@ -1,4 +1,4 @@
-import { ConfirmedExternalLink } from '@/components/external-link/ExternalLinkConfirm'
+import { ChatExternalLink } from '@/components/chat/ChatExternalLink'
 import { Globe } from '@/components/icons'
 import { useLinkPreview } from '@/hooks/use-link-preview'
 import { linkHostLabel } from '@/lib/chat-links'
@@ -16,8 +16,8 @@ interface LinkChipProps {
  * `<title>`). While the preview loads it shows the host; when the page has no
  * preview it falls back to the URL itself, so a link never loses its target
  * text. The full URL is always the tooltip. Shown in sent user bubbles and
- * agent replies only; the composer keeps links as plain text. Clicks go
- * through the external-link confirm.
+ * agent replies only; the composer keeps links as plain text. Clicks open the
+ * compact anchored link action popover.
  */
 export function LinkChip({ url, resolve = true, className }: LinkChipProps): React.JSX.Element {
   const state = useLinkPreview(url, resolve)
@@ -50,7 +50,7 @@ export function LinkChip({ url, resolve = true, className }: LinkChipProps): Rea
     className
   )
   return (
-    <ConfirmedExternalLink
+    <ChatExternalLink
       href={url}
       title={url}
       className={chipClass}
@@ -59,6 +59,6 @@ export function LinkChip({ url, resolve = true, className }: LinkChipProps): Rea
       data-streamdown="link"
     >
       {body}
-    </ConfirmedExternalLink>
+    </ChatExternalLink>
   )
 }

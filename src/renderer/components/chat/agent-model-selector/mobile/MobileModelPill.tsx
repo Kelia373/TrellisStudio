@@ -42,7 +42,7 @@ export const MobileModelPill = forwardRef<HTMLButtonElement, MobileModelPillProp
           // Composer V2 phone (Paper "2.6b"): a 36px ghost chip, 14/20 muted text,
           // 44px hit area. The name never truncates at real lengths; the
           // toolbar spacer gives way first.
-          "relative inline-flex h-9 min-w-0 items-center gap-1.5 rounded-[10px] pl-1 pr-1.5 text-sm text-muted-foreground transition-[background-color,color] duration-150 ease-out after:absolute after:-inset-y-1 after:inset-x-0 after:content-[''] enabled:active:bg-foreground/[0.06] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:text-disabled-foreground",
+          "relative inline-flex h-9 min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] pl-1 pr-1.5 text-sm text-muted-foreground transition-[background-color,color] duration-150 ease-out after:absolute after:-inset-y-1 after:inset-x-0 after:content-[''] enabled:active:bg-foreground/[0.06] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:text-disabled-foreground",
           className
         )}
         {...props}

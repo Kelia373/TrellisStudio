@@ -187,3 +187,157 @@ pub(super) async fn set_agent_idle_window(
     let data = crate::web::agent_reaper::resolved_agent_idle_window();
     (StatusCode::OK, Json(idle_window_ok(data))).into_response()
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FocusedSessionBody {
+    success: bool,
+    data: FocusedSessionStatus,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FocusedSessionStatus {
+    session_id: Option<String>,
+}
+
+/// `GET /host/focused-session` — the session the main canvas last reported.
+pub(super) async fn focused_session(State(state): State<AppState>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(FocusedSessionBody {
+            success: true,
+            data: FocusedSessionStatus {
+                session_id: state.acp.focused_session_id().map(|id| id.0),
+            },
+        }),
+    )
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SetFocusedSessionRequest {
+    session_id: Option<String>,
+}
+
+/// `POST /host/focused-session` — the renderer reports the active main-canvas
+/// session (`null`: none). The focused agent is never idle-reaped; the previous
+/// focused agent keeps the 2-hour window. View-only peers are refused.
+pub(super) async fn set_focused_session(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(body): Json<SetFocusedSessionRequest>,
+) -> Response {
+    let allowed = crate::web::capabilities::write_decision(
+        peer,
+        crate::web::capabilities::WriteFlags::from_state(&state),
+    )
+    .is_allowed();
+    if !allowed {
+        tracing::info!(
+            target: "termul::web::agent_reaper",
+            "focused session change refused for a view-only peer"
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            Json(AgentIdleWindowError {
+                success: false,
+                error: "this connection cannot change host settings".to_string(),
+                code: "FORBIDDEN".to_string(),
+            }),
+        )
+            .into_response();
+    }
+    state.acp.set_focused_session(
+        body.session_id
+            .filter(|session_id| !session_id.is_empty())
+            .map(crate::acp::SessionId),
+    );
+    (
+        StatusCode::OK,
+        Json(FocusedSessionBody {
+            success: true,
+            data: FocusedSessionStatus {
+                session_id: state.acp.focused_session_id().map(|id| id.0),
+            },
+        }),
+    )
+        .into_response()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupHopLimitBody {
+    success: bool,
+    data: GroupHopLimitStatus,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GroupHopLimitStatus {
+    limit: u32,
+}
+
+pub(super) async fn group_hop_limit() -> impl IntoResponse {
+    let data = GroupHopLimitStatus {
+        limit: crate::commands::bot_groups::current_group_hop_limit(),
+    };
+    (StatusCode::OK, Json(GroupHopLimitBody { success: true, data }))
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SetGroupHopLimitRequest {
+    limit: u32,
+}
+
+/// `POST /host/bot-group-hop-limit` — save the owner's group-chat ceiling.
+/// Peer-mail hop limits are separate. View-only peers are refused.
+pub(super) async fn set_group_hop_limit(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(body): Json<SetGroupHopLimitRequest>,
+) -> Response {
+    let allowed = crate::web::capabilities::write_decision(
+        peer,
+        crate::web::capabilities::WriteFlags::from_state(&state),
+    )
+    .is_allowed();
+    if !allowed {
+        tracing::info!(
+            target: "termul::web::router",
+            "group chat hop limit change refused for a view-only peer"
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            Json(AgentIdleWindowError {
+                success: false,
+                error: "this connection cannot change host settings".to_string(),
+                code: "FORBIDDEN".to_string(),
+            }),
+        )
+            .into_response();
+    }
+    if let Err(error) = crate::commands::bot_groups::apply_group_hop_limit(body.limit) {
+        tracing::info!(
+            target: "termul::web::router",
+            "group chat hop limit rejected (limit {}): {}",
+            body.limit,
+            error
+        );
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(AgentIdleWindowError {
+                success: false,
+                error,
+                code: "INVALID_GROUP_HOP_LIMIT".to_string(),
+            }),
+        )
+            .into_response();
+    }
+    let data = GroupHopLimitStatus {
+        limit: crate::commands::bot_groups::current_group_hop_limit(),
+    };
+    tracing::info!(target: "termul::web::router", limit = data.limit, "group chat hop limit updated");
+    (StatusCode::OK, Json(GroupHopLimitBody { success: true, data })).into_response()
+}

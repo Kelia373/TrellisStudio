@@ -5,7 +5,8 @@ import { clearChatRoute, isChatRouteCurrent, navigateToChatSession } from '@/lib
 export type QuickChatView =
   | { mode: 'closed' }
   /**
-   * The agent launcher for a new quick chat. No session exists until Send,
+   * The agent launcher for a new quick chat. A warm quick draft may exist
+   * behind the scenes to load its models, but no user chat exists until Send,
    * so it owns no `#/c/<id>` route. Each opened launcher gets a new `id`, so a
    * launch can tell its own launcher from one opened after it closed.
    */

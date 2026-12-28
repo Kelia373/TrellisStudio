@@ -319,6 +319,28 @@ describe('chat markdown images', () => {
     it('resolves file:// URLs to OS paths', () => {
       expect(resolveLocalImagePath('file:///E:/proj/chart.png')).toBe('E:/proj/chart.png')
       expect(resolveLocalImagePath('file:///home/u/chart.png')).toBe('/home/u/chart.png')
+      expect(resolveLocalImagePath('file://localhost/F:/work/shot.png')).toBe('F:/work/shot.png')
+      expect(resolveLocalImagePath('file://F:/work/shot.png')).toBe('F:/work/shot.png')
+      expect(resolveLocalImagePath('file:///F:\\work\\shot.png')).toBe('F:/work/shot.png')
+    })
+
+    it('keeps forward- and backslash Windows absolute paths with either drive case', () => {
+      expect(resolveLocalImagePath('F:/workspace/docs/shot.png')).toBe('F:/workspace/docs/shot.png')
+      expect(resolveLocalImagePath('C:\\Users\\Administrator\\shot.png')).toBe(
+        'C:/Users/Administrator/shot.png'
+      )
+      expect(resolveLocalImagePath('file:///C:/Users/Administrator/shot.png')).toBe(
+        'C:/Users/Administrator/shot.png'
+      )
+      expect(resolveLocalImagePath('file:///C:%5CUsers%5Cshot.png')).toBe('C:/Users/shot.png')
+    })
+
+    it('strips query and fragment suffixes from local image paths', () => {
+      expect(resolveLocalImagePath('F:/workspace/shot.png?v=2')).toBe('F:/workspace/shot.png')
+      expect(resolveLocalImagePath('F:/workspace/shot.png#top')).toBe('F:/workspace/shot.png')
+      expect(resolveLocalImagePath('file:///F:/workspace/shot.png?raw=1#top')).toBe(
+        'F:/workspace/shot.png'
+      )
     })
 
     it('joins relative paths against the cwd', () => {

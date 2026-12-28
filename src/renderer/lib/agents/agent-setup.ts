@@ -4,6 +4,7 @@ import {
   installedBinaryConfig,
   isCustomAgentEntry,
   PREFERRED_DEFAULT_ACP_AGENT_IDS,
+  pickDefaultSupportedAgent,
   type SupportedAcpAgentEntry,
   type SupportedAcpAgentInstall,
   type SupportedAcpAgentManagedInstall
@@ -77,6 +78,55 @@ export function featuredAgents(
   )
   const featured = [...preferred, ...entries.filter((e) => !preferred.includes(e) && owned(e))]
   return { featured, rest: entries.filter((entry) => !featured.includes(entry)) }
+}
+
+/**
+ * Onboarding's first-choice agents: the mainstream signed-in providers. When
+ * one is ready on this computer it wins over any other ready catalog entry.
+ */
+export const PREFERRED_ONBOARDING_AGENT_IDS = [
+  'antigravity-acp',
+  'codex-acp',
+  'claude-acp',
+  'command-code-acp'
+] as const
+
+/** A ready catalog entry that only exists because Node/uv can fetch it. */
+function isUnconfiguredRuntimeEntry(
+  entry: SupportedAcpAgentEntry,
+  savedConfigIds: ReadonlySet<string>
+): boolean {
+  if (entry.source === 'custom') return false
+  if (entry.installedVersion !== undefined) return false
+  if (entry.config && savedConfigIds.has(entry.config.id)) return false
+  if (savedConfigIds.has(entry.configId)) return false
+  return (
+    entry.runtimeLauncher === 'npx' ||
+    entry.runtimeLauncher === 'uvx' ||
+    Boolean(entry.agent.distribution?.npx) ||
+    Boolean(entry.agent.distribution?.uvx) ||
+    entry.id === 'gemini' ||
+    /gemini cli/i.test(entry.agent.name)
+  )
+}
+
+/**
+ * Onboarding Step 2 default: prefer a ready mainstream provider; otherwise
+ * the configured/installed ready entry in the usual order. An unconfigured
+ * `npx` agent (Gemini CLI on a Node.js machine) must never be the default
+ * recommendation that lands in `agentConfigs` just because Node.js is present.
+ */
+export function pickOnboardingDefaultAgent(
+  ready: readonly SupportedAcpAgentEntry[],
+  agentConfigs: readonly StoredAgentConfig[]
+): SupportedAcpAgentEntry | null {
+  for (const id of PREFERRED_ONBOARDING_AGENT_IDS) {
+    const match = ready.find((entry) => entry.id === id)
+    if (match) return match
+  }
+  const savedConfigIds = new Set(agentConfigs.map((config) => config.id))
+  const owned = ready.filter((entry) => !isUnconfiguredRuntimeEntry(entry, savedConfigIds))
+  return pickDefaultSupportedAgent(owned)
 }
 
 /** Where to get the runtime a `needs-runtime` agent is missing. */

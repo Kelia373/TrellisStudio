@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { AlertTriangle, RefreshCw } from '@/components/icons'
 import { Button } from '@/components/ui/button'
-import { PANEL_ICON_BUTTON_CLASS } from '@/components/ui/panel-styles'
+import { PANEL_ICON_BUTTON_CLASS, SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
 import {
   Select,
   SelectContent,
@@ -134,7 +134,7 @@ export function GithubPanel({ projectId, cwd, onNavigate }: GithubPanelProps): R
 
   if (blocker || !resolved) {
     return (
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className={cn(SIDEBAR_SCROLL_CLASS, 'min-h-0 flex-1 overflow-y-auto overflow-x-hidden')}>
         <GithubStatusView
           blocker={blocker ?? { kind: 'not_github' }}
           retrying={context.status === 'loading'}
@@ -226,7 +226,10 @@ export function GithubPanel({ projectId, cwd, onNavigate }: GithubPanelProps): R
       ) : (
         <ul
           aria-label="Issues and pull requests"
-          className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2"
+          className={cn(
+            SIDEBAR_SCROLL_CLASS,
+            'min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-0.5 pb-2 pl-1.5'
+          )}
         >
           {items.map((item) => (
             <GithubListRow

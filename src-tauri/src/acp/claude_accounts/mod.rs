@@ -1,11 +1,11 @@
 //! Claude Accounts: several Claude subscription logins on one host, one Claude
 //! config directory per Account (ADR-0004).
 //!
-//! The built-in Account uses the shared Claude config directory itself
-//! (`~/.claude`, or the host's `CLAUDE_CONFIG_DIR`). Every other Account has a
-//! Trellis-owned directory under `<state dir>/claude-accounts/<id>` whose shared
-//! entries link back to the shared directory. A chat uses its own Account when
-//! it has one, else its Project's, else the Default Account.
+//! Every Account, including the built-in default, has a Trellis-owned
+//! directory under `<state dir>/claude-accounts/<id>` whose shared non-secret
+//! entries link back to the host shared directory. The login and
+//! `.claude.json` stay private to that Account. A chat uses its own Account
+//! when it has one, else its Project's, else the Default Account.
 //!
 //! The store keeps no secrets: logins live in Claude Code's own credential
 //! store (OS keychain or `.credentials.json`), keyed by the config directory.
@@ -357,7 +357,8 @@ impl ClaudeAccountStore {
             .filter(|(_, account)| account.as_str() == id)
             .map(|(chat, _)| chat.clone())
             .collect();
-        file.chat_profiles.retain(|_, account| account.as_str() != id);
+        file.chat_profiles
+            .retain(|_, account| account.as_str() != id);
         self.save(&file)?;
         if let Some(dir) = self.account_dir(id) {
             remove_account_dir(&dir);
@@ -510,7 +511,7 @@ impl ClaudeAccountStore {
             Ok(file) => file,
             Err(error) => {
                 log::warn!("[claude-accounts] resolve fell back to the built-in account: {error}");
-                return builtin_resolution(BUILTIN_ACCOUNT_NAME);
+                return self.builtin_resolution(BUILTIN_ACCOUNT_NAME);
             }
         };
         let id = pick(&file);
@@ -519,25 +520,9 @@ impl ClaudeAccountStore {
             .iter()
             .find(|a| a.id == id)
             .map_or_else(|| BUILTIN_ACCOUNT_NAME.to_string(), |a| a.name.clone());
-        if id == BUILTIN_ACCOUNT_ID {
-            return builtin_resolution(&name);
-        }
-        let Some(dir) = self.account_dir(&id) else {
-            return builtin_resolution(BUILTIN_ACCOUNT_NAME);
+        let Some(dir) = self.ensure_config_dir(&id) else {
+            return self.builtin_resolution(BUILTIN_ACCOUNT_NAME);
         };
-        // Repair links that a manual cleanup or a new shared entry left out.
-        // This runs under `self.lock`, so a Windows migration of a large private
-        // directory (merge, rename, junction) blocks other account calls while
-        // it runs. It stays under the lock on purpose: `remove` and a second
-        // `resolve` of the same account would otherwise race the merge and the
-        // rename on one directory. It happens once per account, and only on
-        // Windows for a private directory an earlier version created.
-        if let Err(error) = links::ensure_links(&self.shared_dir, &dir) {
-            log::warn!(
-                "[claude-accounts] could not repair shared links: {:?}",
-                error.kind()
-            );
-        }
         AccountResolution {
             account_id: id,
             account_name: name,
@@ -545,16 +530,60 @@ impl ClaudeAccountStore {
         }
     }
 
-    /// Config directory of an Account; `None` for the built-in Account.
+    /// Config directory of an Account, including the built-in Account's
+    /// Trellis-owned directory. Never a global Claude config directory.
     #[must_use]
     pub fn config_dir(&self, id: &str) -> Option<PathBuf> {
         self.account_dir(id)
     }
 
-    /// The directory of a non-built-in Account. The id is a Trellis-generated
-    /// hex string; anything else never maps to a path.
+    /// Config directory of an Account with its shared non-secret links
+    /// repaired (and the directory created) before a probe or spawn.
+    pub fn ensure_config_dir(&self, id: &str) -> Option<PathBuf> {
+        let dir = self.account_dir(id)?;
+        // Clean only a stale owned materialization before this Account is used;
+        // active leases, old/unmarked files and links are left untouched.
+        crate::acp::cli_credential_lifecycle::cleanup_account_dir(
+            crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+            id,
+            &dir,
+        );
+        // Repair links that a manual cleanup or a new shared entry left out.
+        // This runs under the store lock on the resolve paths, so a Windows
+        // migration of a large private directory (merge, rename, junction)
+        // blocks other account calls while it runs. It happens once per
+        // account, and only on Windows for a private directory an earlier
+        // version created.
+        if let Err(error) = links::ensure_links(&self.shared_dir, &dir) {
+            log::warn!(
+                "[claude-accounts] could not repair shared links: {:?}",
+                error.kind()
+            );
+        }
+        Some(dir)
+    }
+
+    /// Trellis-owned built-in directory returned even when the store cannot be
+    /// read; failure never falls back to the host's old global Claude home.
+    fn builtin_resolution(&self, name: &str) -> AccountResolution {
+        AccountResolution {
+            account_id: BUILTIN_ACCOUNT_ID.to_string(),
+            account_name: name.to_string(),
+            config_dir: Some(self.accounts_root.join(BUILTIN_ACCOUNT_ID)),
+        }
+    }
+
+    /// The directory of an Account. The built-in Account has its own
+    /// Trellis-owned directory; every other id is a Trellis-generated hex
+    /// string. Anything else never maps to a path.
     fn account_dir(&self, id: &str) -> Option<PathBuf> {
-        if id == BUILTIN_ACCOUNT_ID || id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        if id.is_empty() {
+            return None;
+        }
+        if id == BUILTIN_ACCOUNT_ID {
+            return Some(self.accounts_root.join(BUILTIN_ACCOUNT_ID));
+        }
+        if !id.chars().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
         Some(self.accounts_root.join(id))
@@ -605,14 +634,6 @@ impl ClaudeAccountStore {
             log::warn!("[claude-accounts] store write failed: {error}");
             "Could not save the Claude account list".to_string()
         })
-    }
-}
-
-fn builtin_resolution(name: &str) -> AccountResolution {
-    AccountResolution {
-        account_id: BUILTIN_ACCOUNT_ID.to_string(),
-        account_name: name.to_string(),
-        config_dir: None,
     }
 }
 

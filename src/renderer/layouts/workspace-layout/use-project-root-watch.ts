@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react'
-import { useActiveWorkingCopy } from '@/hooks/use-active-working-copy'
 import { reportUnresolvedWorkingCopy } from '@/lib/active-working-copy'
 import { filesystemApi } from '@/lib/api'
-import { parseWorkspaceTarget, resolveWorkspaceCapabilities } from '@/lib/workspace-target'
+import { ROOT_DIRECTORY_WATCH_OWNER, withDirectoryWatchOwner } from '@/lib/desktop-watch-owner'
+import { useWorkspaceContext } from '@/lib/workspace-context-store'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
 import type { Project } from '@/types/project'
 
@@ -11,51 +12,81 @@ interface UseProjectRootWatchOptions {
   activeProjectId: string
 }
 
+function watchRootDirectory(dirPath: string) {
+  return withDirectoryWatchOwner(ROOT_DIRECTORY_WATCH_OWNER, () =>
+    filesystemApi.watchDirectory(dirPath)
+  )
+}
+
+function unwatchRootDirectory(dirPath: string) {
+  return withDirectoryWatchOwner(ROOT_DIRECTORY_WATCH_OWNER, () =>
+    filesystemApi.unwatchDirectory(dirPath)
+  )
+}
+
 /**
- * The single owner of the Explorer root and its file watch (AD-1). The scope
- * root is the project folder (`setRootPath`); the active working copy's
- * worktree is applied through the `setWorktreeRoot` override (`null` for the
- * project folder), and the watch follows the effective root.
+ * The single owner of the Explorer root and its file watch (AD-1, #106). The
+ * context resolver decides what the Explorer is allowed to show: an ordinary
+ * project or its active working copy, a Bot-owned active session's associated
+ * project/worktree, a group's explicitly selected mounted project, or a
+ * project-less Bot's own asset folder. Invalid/ambiguous/unresolved contexts
+ * clear the root instead of falling back to another project.
  *
- * An `unresolved` working copy triggers one reconcile per distinct key. It
- * keeps the current root when the project did not change; on a project switch
- * the root sits at the project folder until the reconcile resolves.
+ * The scope root is the real project folder (or a Bot's asset folder); a
+ * resolved worktree is applied through the `setWorktreeRoot` override. A watch
+ * completion from an older switch is ignored and unwatched.
  */
 export function useProjectRootWatch({
   activeProject,
   activeProjectId
 }: UseProjectRootWatchOptions): void {
-  const workingCopy = useActiveWorkingCopy()
-  const capabilities = resolveWorkspaceCapabilities(parseWorkspaceTarget(activeProjectId), {
-    project: activeProject
-  })
-  // A Bot workspace is its own root (the bot folder), never a project worktree.
-  const wc = capabilities.persistEditorState ? workingCopy : null
-  const projectPath = capabilities.fileExplorerRoot
-  const wcState = wc?.state
-  const wcKey = wc?.key
-  const wcKind = wc?.state === 'resolved' ? wc.kind : null
-  const wcPath = wc?.path
+  const target = parseWorkspaceTarget(activeProjectId)
+  const context = useWorkspaceContext(target, activeProject ?? null)
+  const unresolved = context.state === 'unresolved'
+  const projectPath =
+    context.state === 'resolved'
+      ? context.project?.path || context.directory
+      : context.state === 'bot-assets'
+        ? context.directory
+        : context.state === 'unresolved' && target.kind === 'project'
+          ? context.projectDirectory
+          : null
+  const worktreePath =
+    context.state === 'resolved' &&
+    context.project?.path &&
+    context.directory &&
+    context.directory !== context.project.path
+      ? context.directory
+      : null
+  const wcState = context.workingCopy?.state
+  const wcKey = context.workingCopy?.key
+  const wcKind = context.workingCopy?.state === 'resolved' ? context.workingCopy.kind : null
+  const wcPath = context.workingCopy?.path
 
-  // `${projectId}\0${projectPath}` whose scope root the explorer currently has.
+  // `${projectId}\0${scope root}` whose scope root the explorer currently has.
   const appliedScopeRef = useRef<string | null>(null)
   const watchedRootPathRef = useRef<string | null>(null)
   // The worktree override last applied (`null` = project folder).
   const appliedWorktreePathRef = useRef<string | null>(null)
   const requestIdRef = useRef(0)
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: wcState/wcKey/wcKind/wcPath are the identity of `wc`; the object itself is deliberately not a dependency
+  // biome-ignore lint/correctness/useExhaustiveDependencies: wcState/wcKey/wcKind/wcPath identify the working copy; the object is deliberately not a dependency
   useEffect(() => {
+    if (unresolved && context.projectId) {
+      reportUnresolvedWorkingCopy(context.projectId, context.workingCopy)
+    }
+
     const explorer = useFileExplorerStore.getState()
 
     if (typeof projectPath !== 'string' || projectPath === '') {
-      // Project removed or has no path: clear the explorer root and unwatch.
+      // No permitted root (none/invalid/ambiguous, or a bot/group unresolved
+      // worktree): clear the explorer root and unwatch without any fallback.
       requestIdRef.current += 1
       explorer.setRootPath('')
       explorer.setWorktreeRoot(null)
       appliedWorktreePathRef.current = null
       if (watchedRootPathRef.current) {
-        filesystemApi.unwatchDirectory(watchedRootPathRef.current)
+        unwatchRootDirectory(watchedRootPathRef.current)
         watchedRootPathRef.current = null
       }
       appliedScopeRef.current = null
@@ -65,20 +96,19 @@ export function useProjectRootWatch({
     const scopeKey = `${activeProjectId}\0${projectPath}`
     const projectChanged = appliedScopeRef.current !== scopeKey
 
-    if (wc?.state === 'unresolved') {
-      reportUnresolvedWorkingCopy(activeProjectId, wc)
+    if (unresolved && !projectChanged) {
       // Same project: keep the current root and watch until it resolves.
-      if (!projectChanged) return
+      return
     }
 
     // Unresolved on a project switch roots at the project folder (read-only).
-    const worktreePath = wc?.state === 'resolved' && wc.kind === 'worktree' ? wc.path : null
-    const watchPath = worktreePath ?? projectPath
+    const approvedWorktreePath = unresolved ? null : worktreePath
+    const watchPath = approvedWorktreePath ?? projectPath
 
     if (
       !projectChanged &&
       watchedRootPathRef.current === watchPath &&
-      appliedWorktreePathRef.current === worktreePath
+      appliedWorktreePathRef.current === approvedWorktreePath
     ) {
       return
     }
@@ -93,23 +123,31 @@ export function useProjectRootWatch({
         store.setRootPath(projectPath as string)
         appliedScopeRef.current = scopeKey
       }
-      if (projectChanged || appliedWorktreePathRef.current !== worktreePath) {
-        useFileExplorerStore.getState().setWorktreeRoot(worktreePath)
-        appliedWorktreePathRef.current = worktreePath
+      if (projectChanged || appliedWorktreePathRef.current !== approvedWorktreePath) {
+        useFileExplorerStore.getState().setWorktreeRoot(approvedWorktreePath)
+        appliedWorktreePathRef.current = approvedWorktreePath
       }
     }
 
     function releasePrevious(keep: string | null): void {
       const previous = watchedRootPathRef.current
-      if (previous && previous !== keep) filesystemApi.unwatchDirectory(previous)
+      if (previous && previous !== keep) unwatchRootDirectory(previous)
     }
 
     async function applyWorkingCopy(): Promise<void> {
       try {
-        const watchResult = await filesystemApi.watchDirectory(watchPath)
+        const watchResult = await watchRootDirectory(watchPath)
 
         if (isStale()) {
-          if (watchedRootPathRef.current !== watchPath) filesystemApi.unwatchDirectory(watchPath)
+          // Never stop a watcher for A after an A→B→A switch when A is the
+          // live root again (host watchers are shared per path, not refcounted
+          // per caller; another owner may already have re-armed A).
+          if (
+            watchedRootPathRef.current !== watchPath &&
+            useFileExplorerStore.getState().rootPath !== watchPath
+          ) {
+            unwatchRootDirectory(watchPath)
+          }
           return
         }
 
@@ -143,12 +181,23 @@ export function useProjectRootWatch({
     return () => {
       cancelled = true
     }
-  }, [activeProjectId, projectPath, wcState, wcKey, wcKind, wcPath])
+  }, [
+    activeProjectId,
+    projectPath,
+    worktreePath,
+    unresolved,
+    target.kind,
+    context.projectId,
+    wcState,
+    wcKey,
+    wcKind,
+    wcPath
+  ])
 
   useEffect(() => {
     return () => {
       if (watchedRootPathRef.current) {
-        filesystemApi.unwatchDirectory(watchedRootPathRef.current)
+        unwatchRootDirectory(watchedRootPathRef.current)
       }
     }
   }, [])

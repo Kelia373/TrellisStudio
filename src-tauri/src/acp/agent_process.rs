@@ -25,8 +25,8 @@
 //! Job creation failure is logged (`warn`) and the agent runs without
 //! tree-kill, exactly as before this transport existed.
 
-use std::collections::VecDeque;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,11 +42,17 @@ type DebugCallback = Arc<dyn Fn(&str, LineDirection) + Send + Sync + 'static>;
 /// Apply ACP stdio env entries. When the Codex account gate set
 /// [`STRIP_CODEX_API_CREDENTIALS`](crate::acp::codex_agent::STRIP_CODEX_API_CREDENTIALS),
 /// also drop that marker and the two credential names from the child,
-/// including values inherited from this process. The Antigravity account gate
-/// does the same with
+/// including values inherited from this process. Value `"api-key"` is the
+/// provider-bound mode: it keeps the explicit `OPENAI_API_KEY` the host
+/// injected but still removes inherited `CODEX_ACCESS_TOKEN`. The Antigravity
+/// account gate does the same with
 /// [`STRIP_ANTIGRAVITY_API_CREDENTIALS`](crate::acp::antigravity_agent::STRIP_ANTIGRAVITY_API_CREDENTIALS)
-/// for `GEMINI_API_KEY` and `GOOGLE_API_KEY`. The host environment is left
-/// unchanged.
+/// for `GEMINI_API_KEY` and `GOOGLE_API_KEY`. The Claude account gate uses
+/// [`STRIP_CLAUDE_CREDENTIALS`](crate::acp::claude_agent::STRIP_CLAUDE_CREDENTIALS):
+/// value `"1"` removes inherited/client `ANTHROPIC_API_KEY`,
+/// `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`; value `"api-key"`
+/// removes the inherited tokens but keeps the managed `ANTHROPIC_API_KEY`
+/// supplied in the config env. The host environment is left unchanged.
 pub(super) fn apply_stdio_env(
     command: &mut std::process::Command,
     env: &[agent_client_protocol::schema::v1::EnvVariable],
@@ -54,23 +60,39 @@ pub(super) fn apply_stdio_env(
     let marked = |marker: &str| env.iter().any(|var| var.name == marker && var.value == "1");
     let codex_marker = crate::acp::codex_agent::STRIP_CODEX_API_CREDENTIALS;
     let antigravity_marker = crate::acp::antigravity_agent::STRIP_ANTIGRAVITY_API_CREDENTIALS;
-    let strip_codex = marked(codex_marker);
+    let claude_marker_name = crate::acp::claude_agent::STRIP_CLAUDE_CREDENTIALS;
+    let codex_marker_value = env
+        .iter()
+        .find(|var| var.name == codex_marker)
+        .map(|var| var.value.as_str());
+    let strip_codex = codex_marker_value.is_some();
+    let keep_codex_api_key = codex_marker_value == Some("api-key");
     let strip_antigravity = marked(antigravity_marker);
+    let claude_marker = env.iter().find(|var| var.name == claude_marker_name);
+    let strip_claude = claude_marker.is_some();
+    let keep_claude_api_key = claude_marker.is_some_and(|var| var.value == "api-key");
     // Project env values arrive unexpanded from the renderer (it has no
     // process env): expand `$VAR`/`${VAR}`/`%VAR%` against the host process
     // env, the same expansion the PTY spawn path applies in
     // `merge_environment`, so an ACP agent does not receive a literal `$HOME`.
     // Non-Unicode entries are skipped: they cannot be named by a reference.
     let base: HashMap<String, String> = std::env::vars_os()
-        .filter_map(|(key, value)| {
-            Some((key.to_str()?.to_string(), value.to_str()?.to_string()))
-        })
+        .filter_map(|(key, value)| Some((key.to_str()?.to_string(), value.to_str()?.to_string())))
+        // The launcher's real-profile bookkeeping is host-internal: never let
+        // a project env value expand `$TRELLIS_REAL_*` into a CLI child.
+        .filter(|(key, _)| !crate::process_util::is_profile_env_source(key))
         .collect();
     for env_var in env {
-        if strip_codex && is_stripped_codex_credential(&env_var.name) {
+        if crate::process_util::is_profile_env_source(&env_var.name) {
+            continue;
+        }
+        if strip_codex && is_stripped_codex_credential(&env_var.name, keep_codex_api_key) {
             continue;
         }
         if strip_antigravity && is_stripped_antigravity_credential(&env_var.name) {
+            continue;
+        }
+        if strip_claude && is_stripped_claude_credential(&env_var.name, keep_claude_api_key) {
             continue;
         }
         let value = crate::pty::env_expand::expand_env_references(
@@ -82,7 +104,9 @@ pub(super) fn apply_stdio_env(
     }
     if strip_codex {
         command.env_remove(codex_marker);
-        command.env_remove("OPENAI_API_KEY");
+        if !keep_codex_api_key {
+            command.env_remove("OPENAI_API_KEY");
+        }
         command.env_remove("CODEX_ACCESS_TOKEN");
     }
     if strip_antigravity {
@@ -91,17 +115,46 @@ pub(super) fn apply_stdio_env(
             command.env_remove(name);
         }
     }
+    if strip_claude {
+        command.env_remove(claude_marker_name);
+        for name in crate::acp::claude_agent::STRIPPED_CLAUDE_CREDENTIALS {
+            command.env_remove(*name);
+        }
+    }
+    // Every ACP agent is a CLI: remove the launcher's real-profile source
+    // variables from its inherited environment (and any explicit client env
+    // entry was skipped above). Only the direct host browser opener restores
+    // the real profile target variables.
+    crate::process_util::strip_profile_env_from_command(command);
+    // Go-based ACP agents ignore the Windows registry proxy, so mirror the
+    // per-user system proxy into the child env when the caller did not set
+    // one explicitly. Never overrides explicit/inherited proxy variables.
+    crate::process_util::apply_system_proxy_fallback(command, env);
 }
 
-fn is_stripped_codex_credential(name: &str) -> bool {
-    name == "OPENAI_API_KEY"
-        || name == "CODEX_ACCESS_TOKEN"
-        || name == crate::acp::codex_agent::STRIP_CODEX_API_CREDENTIALS
+fn is_stripped_codex_credential(name: &str, keep_api_key: bool) -> bool {
+    if name == crate::acp::codex_agent::STRIP_CODEX_API_CREDENTIALS {
+        return true;
+    }
+    if name == "OPENAI_API_KEY" {
+        return !keep_api_key;
+    }
+    name == "CODEX_ACCESS_TOKEN"
 }
 
 fn is_stripped_antigravity_credential(name: &str) -> bool {
     crate::acp::antigravity_agent::STRIPPED_CREDENTIALS.contains(&name)
         || name == crate::acp::antigravity_agent::STRIP_ANTIGRAVITY_API_CREDENTIALS
+}
+
+fn is_stripped_claude_credential(name: &str, keep_api_key: bool) -> bool {
+    if name == crate::acp::claude_agent::STRIP_CLAUDE_CREDENTIALS {
+        return true;
+    }
+    if name == "ANTHROPIC_API_KEY" {
+        return !keep_api_key;
+    }
+    crate::acp::claude_agent::STRIPPED_CLAUDE_CREDENTIALS.contains(&name)
 }
 
 const STDERR_CAPTURE_LIMIT: usize = 64 * 1024;

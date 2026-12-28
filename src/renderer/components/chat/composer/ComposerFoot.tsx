@@ -1,4 +1,4 @@
-import { Fragment, useRef } from 'react'
+import { useRef } from 'react'
 import { ChevronDown, Folder, FolderGit2, RefreshCw, Settings2 } from '@/components/icons'
 import {
   DropdownMenu,
@@ -11,15 +11,21 @@ import {
 import { MENU_SHORTCUT_CLASS } from '@/components/ui/menu-styles'
 import { SwitchMark } from '@/components/ui/switch'
 import { useChatIsolationContext } from '@/hooks/use-chat-isolation-context'
+import { showBotSettingsPanelForSlug } from '@/lib/bot-settings-panel'
+import { emptyBotConnectorsConfig } from '@/lib/bots-api'
+import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { workingCopyOf } from '@/lib/working-copy'
 import type { AcpSession } from '@/stores/acp-store'
 import { useProjectStore } from '@/stores/project-store'
-import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { COMPOSER_RAISED_CLASS } from '../chat-layout'
-import type { McpServerListProps } from '../McpServerList'
 import { ConnectorLogo, connectorBrand, SAMPLE_CONNECTOR_BRANDS } from './connector-logos'
-import { type ConnectorsHost, connectorsMenuModel } from './connectors-menu-model'
+import {
+  type ComposerConnectorsProps,
+  type ConnectorRow,
+  type ConnectorsHost,
+  connectorsMenuModel
+} from './connectors-menu-model'
 
 const NOTE = 'px-2 py-1.5 text-xs text-muted-foreground'
 
@@ -118,13 +124,30 @@ export function ComposerWorktreeLabel({
   )
 }
 
-function openConnectorSettings(): void {
-  useSettingsModalStore.getState().openApp('mcp-servers')
-}
-
 /** First letter of a connector name, the tile for a server with no known logo. */
 function connectorInitial(name: string): string {
   return Array.from(name.trim())[0]?.toUpperCase() ?? '?'
+}
+
+function connectorStatusLabel(row: ConnectorRow, botSurface: boolean): string {
+  if (row.comingSoon) return '即将支持'
+  if (row.connected) {
+    if (botSurface) {
+      if (row.id === 'composio') {
+        if (!row.enabled) return '已连接 · 未启用'
+        return row.account ? `已启用 · ${row.account}` : (row.detail ?? '已启用 · 尚未勾选应用')
+      }
+      return row.enabled
+        ? row.account
+          ? `已启用 · ${row.account}`
+          : '已启用 · 已连接'
+        : '已连接 · 未启用'
+    }
+    if (row.id === 'composio' && row.account) return `已连接 · ${row.account}`
+    return row.account ? `已连接 · ${row.account}` : '已连接'
+  }
+  if (row.state === 'not_installed') return '未安装'
+  return '未连接'
 }
 
 function ConnectorTile({ name, size }: { name: string; size: 14 | 16 }): React.JSX.Element {
@@ -145,33 +168,47 @@ function ConnectorTile({ name, size }: { name: string; size: 14 | 16 }): React.J
 }
 
 /**
- * The foot row's Connectors button and its menu (Paper "5.1 Connectors / Menu
- * open"): the project's MCP servers with a switch each, Sign in when the
- * probe says so, Manage, and the host's footnote. It replaces the Connectors
- * sub-menu of the desktop `+` menu.
+ * The foot row's Connectors button and its panel: the real external-platform
+ * connectors (GitHub, Google / Gmail, …) for the current Bot or host, never
+ * MCP servers. In a Bot chat only connectors that are both enabled in that
+ * Bot's binding and connected on this host are highlighted; the panel shows
+ * each connector's live state and links to the Bot's Settings → 连接器 page.
  */
 export function ComposerConnectorsButton({
   connectors,
   connectorsHost,
   onClosed
 }: {
-  connectors: McpServerListProps
+  connectors: ComposerConnectorsProps
   connectorsHost: ConnectorsHost
   /** Focus goes back here when the menu closes on its own (Escape). */
   onClosed?: () => void
 }): React.JSX.Element {
-  const model = connectorsMenuModel(connectors.servers, connectors.probeStatus, connectorsHost)
+  const t = useT()
+  const botSurface = Boolean(connectors.botSlug)
+  const binding = botSurface ? (connectors.binding ?? emptyBotConnectorsConfig()) : null
+  const model = connectorsMenuModel(
+    connectors.statuses,
+    binding,
+    connectorsHost,
+    connectors.composio
+  )
   const onRows = model.rows.filter((row) => row.on)
   const logos = onRows.slice(0, MAX_FOOT_LOGOS)
   // A click outside or a settings page takes focus itself: leave it alone.
   const keepFocusRef = useRef(false)
+  const openBotConnectorSettings = (): void => {
+    if (!connectors.botSlug) return
+    keepFocusRef.current = true
+    showBotSettingsPanelForSlug(connectors.botSlug, 'connectors')
+  }
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          aria-label={`Connectors, ${model.onCount} on`}
+          aria-label={t(`Connectors, ${model.onCount} on`)}
           // Same box and hover as the worktree pick on its left
           // (ROW_TRIGGER_CLASS): 24px, radius 6, `muted` fill on hover and
           // while open; the hit area grows 8px up and down (40px).
@@ -188,7 +225,7 @@ export function ComposerConnectorsButton({
               ) : null}
             </span>
           ) : (
-            // No server is on: sample app logos, decoration only, so the
+            // No connector is on: sample app logos, decoration only, so the
             // button reads as "connect apps" (Paper "Connect apps" reference).
             <span data-connector-samples="true" className="flex items-center gap-1.5">
               {SAMPLE_CONNECTOR_BRANDS.map((brand) => (
@@ -218,59 +255,96 @@ export function ComposerConnectorsButton({
         }}
       >
         <DropdownMenuLabel className="flex items-center justify-between font-normal">
-          MCP servers
-          <span className="tabular-nums">{model.onCount} on</span>
+          Connectors
+          <span className="tabular-nums">{t(`${model.onCount} on`)}</span>
         </DropdownMenuLabel>
         {model.rows.length === 0 ? <p className={NOTE}>No connectors yet</p> : null}
-        {model.rows.map((row) => (
-          <Fragment key={row.id}>
+        {model.rows.map((row) => {
+          const statusLabel = connectorStatusLabel(row, botSurface)
+          const canToggle = botSurface && row.available && Boolean(connectors.onToggle)
+          return (
             <DropdownMenuItem
-              role="menuitemcheckbox"
-              aria-checked={row.on}
+              key={row.id}
+              data-testid={`composer-connector-${row.id}`}
+              disabled={!row.available}
+              role={canToggle ? 'menuitemcheckbox' : undefined}
+              aria-checked={canToggle ? row.enabled : undefined}
               onSelect={(event) => {
                 event.preventDefault()
-                connectors.onToggle?.(row.id, !row.on)
+                if (canToggle) connectors.onToggle?.(row.id, !row.enabled)
+                else if (row.available && row.loginCommand) openBotConnectorSettings()
               }}
             >
               <ConnectorTile name={row.name} size={16} />
-              <span className={cn('fade-end min-w-0 flex-1', !row.on && 'text-muted-foreground')}>
-                {row.name}
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className={cn('truncate', !row.on && 'text-muted-foreground')}>
+                  {row.name}
+                </span>
+                <span className="truncate text-2xs text-muted-foreground">{statusLabel}</span>
               </span>
-              <span className="ml-auto shrink-0 pl-4">
-                <SwitchMark on={row.on} />
-              </span>
+              {canToggle ? (
+                <span className="ml-auto shrink-0 pl-4">
+                  <SwitchMark on={row.enabled} />
+                </span>
+              ) : row.comingSoon ? (
+                <span className="ml-auto shrink-0 pl-4 text-2xs text-muted-foreground">
+                  即将支持
+                </span>
+              ) : null}
             </DropdownMenuItem>
-            {row.needsSignIn ? (
-              <DropdownMenuItem
-                aria-label={`Sign in to ${row.name}`}
-                className="pl-8 text-muted-foreground"
-                onSelect={() => {
-                  keepFocusRef.current = true
-                  openConnectorSettings()
-                }}
-              >
-                <span className="min-w-0 flex-1 truncate text-xs">Needs sign-in</span>
-                <span className={MENU_SHORTCUT_CLASS}>Sign in</span>
-              </DropdownMenuItem>
-            ) : null}
-          </Fragment>
-        ))}
+          )
+        })}
         <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onSelect={() => {
-            keepFocusRef.current = true
-            openConnectorSettings()
-          }}
-        >
-          <Settings2 size={14} aria-hidden="true" className="shrink-0 text-muted-foreground" />
-          Manage MCP servers
-        </DropdownMenuItem>
+        {connectors.botSlug ? (
+          <DropdownMenuItem
+            data-testid="composer-connectors-manage"
+            onSelect={(event) => {
+              event.preventDefault()
+              openBotConnectorSettings()
+            }}
+          >
+            <Settings2 size={14} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+            管理连接器
+            <span className={MENU_SHORTCUT_CLASS}>Bot 设置</span>
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem
+            data-testid="composer-connectors-manage"
+            onSelect={(event) => {
+              event.preventDefault()
+              keepFocusRef.current = true
+            }}
+          >
+            <Settings2 size={14} aria-hidden="true" className="shrink-0 text-muted-foreground" />在
+            Bot 设置 → 连接器中按 Bot 启用
+          </DropdownMenuItem>
+        )}
+        {connectors.onRefresh ? (
+          <DropdownMenuItem
+            data-testid="composer-connectors-refresh"
+            disabled={connectors.refreshing}
+            onSelect={(event) => {
+              event.preventDefault()
+              connectors.onRefresh?.()
+            }}
+          >
+            <RefreshCw
+              size={14}
+              aria-hidden="true"
+              className={cn(
+                'shrink-0 text-muted-foreground',
+                connectors.refreshing && 'animate-spin'
+              )}
+            />
+            {connectors.refreshing ? '正在刷新探测…' : '刷新连接状态'}
+          </DropdownMenuItem>
+        ) : null}
         {model.footnote === 'next-chat' ? (
           <p className={NOTE}>Changes apply to the next chat you start.</p>
         ) : null}
         {model.footnote === 'reload-chat' ? (
           <>
-            <p className={NOTE}>This chat still uses the previous servers.</p>
+            <p className={NOTE}>This chat still uses the previous connectors.</p>
             <DropdownMenuItem
               disabled={connectors.reloadDisabled || connectors.reloading}
               title={

@@ -1,7 +1,7 @@
 import { motion, useReducedMotion } from 'framer-motion'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Components, Streamdown } from 'streamdown'
-import { ConfirmedExternalLink } from '@/components/external-link/ExternalLinkConfirm'
+import { ChatExternalLink } from '@/components/chat/ChatExternalLink'
 import { ArrowDown, Brain, ChevronRight, Maximize2, Minimize2 } from '@/components/icons'
 import { CollapseExpandMotion } from '@/components/ui/collapse-expand-motion'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -19,14 +19,14 @@ import { ThinkingStatus } from './ThinkingStatus'
  * to the live edge. Mirrors MessageScroller's BOTTOM_THRESHOLD_PX. */
 const BOTTOM_THRESHOLD_PX = 48
 
-// Thinking links go through the same confirm-then-open path as replies, not
+// Thinking links go through the same compact action popover as replies, not
 // Streamdown's built-in link safety (its modal opens with `window.open`).
-// `#` links (footnotes) scroll within the thought: see `ConfirmedExternalLink`.
+// `#` links (footnotes) scroll within the thought: see `ChatExternalLink`.
 const THOUGHT_COMPONENTS: Components = {
   a: ({ href, children, node: _node, target: _target, rel: _rel, ...props }) => (
-    <ConfirmedExternalLink href={href} {...props}>
+    <ChatExternalLink href={href} {...props}>
       {children}
-    </ConfirmedExternalLink>
+    </ChatExternalLink>
   )
 }
 const LINK_SAFETY_OFF = { enabled: false } as const

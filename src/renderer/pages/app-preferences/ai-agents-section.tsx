@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
 import { AcpAgentsSettings } from '@/components/settings/AcpAgentsSettings'
 import { rowId } from '@/components/settings/row-id'
 import { SettingsDisclosure } from '@/components/settings/SettingsDisclosure'
@@ -7,13 +8,15 @@ import { SettingsSection } from '@/components/settings/SettingsLayout'
 import { SettingsNotice } from '@/components/settings/SettingsNotice'
 import { SettingsRow, settingsDescriptionId } from '@/components/settings/SettingsRow'
 import { SettingsSelect } from '@/components/settings/SettingsSelect'
+import { SettingsStepper } from '@/components/settings/SettingsStepper'
 import { SettingsSwitchRow } from '@/components/settings/SettingsSwitchRow'
-import { useUpdateAppSetting } from '@/hooks/use-app-settings'
+import { applyGroupMaxHopsSetting, useUpdateAppSetting } from '@/hooks/use-app-settings'
 import type { AgentIdleWindowStatus } from '@/lib/acp-api'
 import { acpApi } from '@/lib/api'
+import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
-import { useSuggestAutomations } from '@/stores/app-settings-store'
+import { useGroupMaxHops, useSuggestAutomations } from '@/stores/app-settings-store'
 import {
   ACP_SESSION_NEW_TIMEOUT_OPTIONS,
   ACP_SESSION_REOPEN_TIMEOUT_OPTIONS,
@@ -67,12 +70,13 @@ function TimeoutRow({
   help: string
   onChange: (value: number | null) => void
 }): React.JSX.Element {
+  const t = useT()
   return (
-    <SettingsRow id={rowId(id)} htmlFor={id} label={label} description={help}>
+    <SettingsRow id={rowId(id)} htmlFor={id} label={t(label)} description={t(help)}>
       <SettingsSelect
         id={id}
         aria-describedby={settingsDescriptionId(id)}
-        options={toOptions(options)}
+        options={toOptions(options).map((option) => ({ ...option, label: t(option.label) }))}
         value={value === null ? 'none' : String(value)}
         onValueChange={(next) => onChange(next === 'none' ? null : Number.parseInt(next, 10))}
       />
@@ -144,6 +148,7 @@ export function AiAgentsSection({
             help="A chat closes after you leave it this long. A running answer or a waiting question keeps it open."
           />
           <SuggestAutomationsRow />
+          <GroupMaxHopsRow />
         </SettingsCard>
         {(envLocksWindow || operatorLocksWindow) && liveWindow ? (
           <SettingsNotice>
@@ -225,5 +230,53 @@ function SuggestAutomationsRow(): React.JSX.Element {
       checked={enabled}
       onToggle={(on) => void updateSetting('suggestAutomations', on)}
     />
+  )
+}
+
+function GroupMaxHopsRow(): React.JSX.Element {
+  const limit = useGroupMaxHops()
+  const [error, setError] = useState<string | null>(null)
+  const handleChange = async (next: number): Promise<void> => {
+    if (!Number.isInteger(next) || next < 1) return
+    setError(null)
+    const result = await applyGroupMaxHopsSetting(next)
+    if (!result.success) {
+      const message = result.error || 'Could not save the group chat limit.'
+      setError(message)
+      toast.error('Could not save group chat limit', { description: message })
+      void logFrontendError({
+        level: 'warn',
+        source: 'AiAgentsSection.groupMaxHops',
+        message
+      })
+    }
+  }
+  return (
+    <>
+      <SettingsRow
+        id={rowId('group-max-hops')}
+        label="Group chat bot reply limit"
+        describes="group-max-hops"
+        description="Pause a group and ask you after this many consecutive bot replies. Applies to group chats only; peer mail keeps its own thread limit."
+      >
+        <SettingsStepper
+          role="group"
+          aria-label="Group chat bot reply limit"
+          aria-describedby={settingsDescriptionId('group-max-hops')}
+          value={limit}
+          min={1}
+          max={1000}
+          onValueChange={(next) => void handleChange(next)}
+          format={(next) => `${next}`}
+          decrementLabel="Decrease group chat limit"
+          incrementLabel="Increase group chat limit"
+        />
+      </SettingsRow>
+      {error ? (
+        <SettingsNotice tone="danger" role="alert">
+          {error}
+        </SettingsNotice>
+      ) : null}
+    </>
   )
 }

@@ -17,7 +17,7 @@ use crate::shell_paths::git_bash_paths;
 #[cfg(target_os = "windows")]
 use parking_lot::Mutex as ParkingMutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -94,6 +94,9 @@ pub struct PtyManager {
     /// Set when the app window is minimized/hidden to prevent
     /// ConPTY lifecycle issues on Windows.
     is_hidden: Arc<AtomicBool>,
+    /// Terminal ids whose `kill` arrived while hidden. `set_hidden(false)`
+    /// drains this queue and tears down exactly those tracked terminals.
+    pending_kills: parking_lot::Mutex<HashSet<String>>,
     /// Told when a project's terminal set changes (the `terminals` watch).
     set_observer: TerminalSetObserver,
     /// Detached terminal teardowns (#1300). `kill_all` waits on this so the
@@ -121,6 +124,7 @@ impl PtyManager {
             exited_ttl_ms: Arc::new(AtomicU64::new(EXITED_TERMINAL_TTL_MS)),
             exit_sweeper_started: Arc::new(AtomicBool::new(false)),
             is_hidden: Arc::new(AtomicBool::new(false)),
+            pending_kills: parking_lot::Mutex::new(HashSet::new()),
             cwd_tracker,
             git_tracker,
             exit_code_tracker,

@@ -14,6 +14,8 @@ export interface AppComuPolicy {
   askBeforeForegroundDesktop: boolean
   askBeforeClipboardRead: boolean
   allowedApps: string[]
+  /** Experimental Turbo Comu: action auto-receipts, compact UIA, robust batched waits. */
+  turboMode: boolean
 }
 
 export interface ProjectComuPolicy {
@@ -30,6 +32,7 @@ export type AppComuPolicyOp =
   | { op: 'set_ask_before_driving_apps'; enabled: boolean }
   | { op: 'set_ask_before_foreground_desktop'; enabled: boolean }
   | { op: 'set_ask_before_clipboard_read'; enabled: boolean }
+  | { op: 'set_turbo_mode'; enabled: boolean }
   | { op: 'add_app'; app: string }
   | { op: 'remove_app'; app: string }
 

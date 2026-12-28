@@ -9,8 +9,11 @@ vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { warning: vi.fn(), err
 
 import { toast } from 'sonner'
 import { filesystemApi } from '@/lib/api'
+import { cancelAllAutoSaves } from '@/lib/editor-auto-save'
 import { flushEditorContent } from '@/lib/editor-content-flush'
 import { sha256Hex } from '@/lib/sha256-hex'
+import { DEFAULT_APP_SETTINGS } from '@/types/settings'
+import { useAppSettingsStore } from './app-settings-store'
 
 const path = '/project/file.ts'
 const readHash = 'a'.repeat(64)
@@ -190,7 +193,108 @@ describe('editor-store save preconditions (web host)', () => {
     })
   })
 
-  it('a file read without a hash (desktop) saves without a precondition', async () => {
+  it('manual save: edits during an in-flight checked save keep the saved snapshot as originalContent', async () => {
+    open(readHash)
+    let releaseFirst!: (value: { success: true; data: undefined }) => void
+    vi.mocked(filesystemApi.writeFile).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseFirst = resolve
+        })
+    )
+
+    const firstSave = useEditorStore.getState().saveFile(path)
+    await vi.waitFor(() => expect(filesystemApi.writeFile).toHaveBeenCalledTimes(1))
+    expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'edited', {
+      expected: { sha256: readHash }
+    })
+
+    // User keeps typing while the checked write is in flight.
+    useEditorStore.getState().updateContent(path, 'edited more')
+    releaseFirst({ success: true, data: undefined })
+    expect(await firstSave).toBe(true)
+
+    const afterFirst = useEditorStore.getState().openFiles.get(path)
+    expect(afterFirst).toMatchObject({
+      content: 'edited more',
+      // Disk holds the finished snapshot, not the newer buffer.
+      originalContent: 'edited',
+      isDirty: true,
+      contentHash: sha256Hex('edited')
+    })
+
+    // Returning the buffer to the snapshot on disk really is clean now.
+    useEditorStore.getState().updateContent(path, 'edited')
+    expect(useEditorStore.getState().openFiles.get(path)?.isDirty).toBe(false)
+
+    // Typing again after that clean return stays dirty and saves the newer
+    // buffer against the hash that is actually on disk.
+    useEditorStore.getState().updateContent(path, 'edited v2')
+    expect(useEditorStore.getState().openFiles.get(path)?.isDirty).toBe(true)
+    vi.mocked(filesystemApi.writeFile).mockResolvedValueOnce({ success: true, data: undefined })
+    expect(await useEditorStore.getState().saveFile(path)).toBe(true)
+    expect(filesystemApi.writeFile).toHaveBeenLastCalledWith(path, 'edited v2', {
+      expected: { sha256: sha256Hex('edited') }
+    })
+    expect(useEditorStore.getState().openFiles.get(path)).toMatchObject({
+      content: 'edited v2',
+      originalContent: 'edited v2',
+      isDirty: false,
+      contentHash: sha256Hex('edited v2')
+    })
+  })
+
+  it('auto-save: an edit made while the first auto-save is in flight is saved next with the chained hash', async () => {
+    vi.useFakeTimers()
+    useAppSettingsStore.setState({
+      settings: { ...DEFAULT_APP_SETTINGS, editorAutoSave: true, editorAutoSaveDelayMs: 500 },
+      isLoaded: true
+    })
+    try {
+      open(readHash)
+      let releaseFirst!: (value: { success: true; data: undefined }) => void
+      vi.mocked(filesystemApi.writeFile).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseFirst = resolve
+          })
+      )
+      vi.mocked(filesystemApi.writeFile).mockResolvedValue({ success: true, data: undefined })
+
+      useEditorStore.getState().updateContent(path, 'v1')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(filesystemApi.writeFile).toHaveBeenCalledTimes(1)
+      expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'v1', {
+        expected: { sha256: readHash }
+      })
+
+      // Edit while the first write is in flight: auto-save must not think
+      // reverting to the old buffer is clean or lose this second edit.
+      useEditorStore.getState().updateContent(path, 'v2')
+      releaseFirst({ success: true, data: undefined })
+      await vi.advanceTimersByTimeAsync(500)
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(filesystemApi.writeFile).toHaveBeenCalledTimes(2)
+      expect(filesystemApi.writeFile).toHaveBeenLastCalledWith(path, 'v2', {
+        expected: { sha256: sha256Hex('v1') }
+      })
+      expect(useEditorStore.getState().openFiles.get(path)).toMatchObject({
+        content: 'v2',
+        originalContent: 'v2',
+        isDirty: false,
+        contentHash: sha256Hex('v2')
+      })
+    } finally {
+      cancelAllAutoSaves()
+      useAppSettingsStore.setState({
+        settings: { ...DEFAULT_APP_SETTINGS },
+        isLoaded: true
+      })
+      vi.useRealTimers()
+    }
+  })
+  it('a file read without a hash falls back to an unchecked host write (explicit Overwrite path)', async () => {
     open(undefined)
     vi.mocked(filesystemApi.writeFile).mockResolvedValue({ success: true, data: undefined })
 

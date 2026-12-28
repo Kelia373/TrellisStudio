@@ -21,6 +21,132 @@ import { webServerBots } from '@/lib/web-server-api'
 /** Where the bot's model channel runs. */
 export type EngineKind = 'acp' | 'opencode-api'
 
+/** Transport a bot-private MCP server speaks. Omitted, it follows command/url. */
+export type PrivateMcpTransport = 'stdio' | 'http' | 'sse'
+
+/** One entry in a bot's own `.trellis/bot-tools.json`. */
+export interface PrivateMcpServer {
+  name: string
+  command?: string
+  args?: string[]
+  url?: string
+  transport?: PrivateMcpTransport
+  env?: Record<string, string>
+  headers?: Record<string, string>
+}
+
+/** The on-disk `.trellis/bot-tools.json` body the host reads and saves. */
+export interface PrivateMcpConfig {
+  servers: PrivateMcpServer[]
+}
+
+/** One native external-platform connector's live host state. */
+export type ConnectorId = 'github' | 'google' | 'composio' | 'slack' | 'linear'
+export type ConnectorState = 'connected' | 'not_installed' | 'not_connected' | 'coming_soon'
+
+export interface ConnectorStatus {
+  id: ConnectorId
+  name: string
+  description: string
+  state: ConnectorState
+  connected: boolean
+  available: boolean
+  account?: string | null
+  host?: string | null
+  detail?: string | null
+  loginCommand?: string | null
+  guidance?: string | null
+}
+
+/** One bot's persisted binding for a connector. */
+export interface BotConnectorBinding {
+  enabled: boolean
+  repos?: string[]
+  account?: string | null
+}
+
+/** A bot's Composio binding: enabled + whitelisted connected app slugs. */
+export interface BotComposioBinding {
+  enabled: boolean
+  apps: string[]
+}
+
+/** `.trellis/connectors.json` for a bot: connectors are separate from MCP. */
+export interface BotConnectorsConfig {
+  github: BotConnectorBinding
+  google: BotConnectorBinding
+  composio: BotComposioBinding
+}
+
+/** One connected account under the host's Composio project. */
+export interface ComposioConnectedAccount {
+  id: string
+  appSlug: string
+  status: string
+  accountLabel?: string | null
+  active: boolean
+}
+
+/** Composio key custody state plus the connected accounts (never the key). */
+export interface ComposioStatus {
+  configured: boolean
+  accounts: ComposioConnectedAccount[]
+}
+
+/** Browser OAuth link returned by Composio for one app. */
+export interface ComposioOAuthLink {
+  appSlug: string
+  redirectUrl: string
+  authConfigId?: string | null
+  connectedAccountId?: string | null
+  expiresAt?: string | null
+}
+
+export function emptyBotConnectorsConfig(): BotConnectorsConfig {
+  return {
+    github: { enabled: false, repos: [] },
+    google: { enabled: false, account: null },
+    composio: { enabled: false, apps: [] }
+  }
+}
+
+export function normalizeBotConnectorsConfig(
+  raw: Partial<BotConnectorsConfig> | null | undefined
+): BotConnectorsConfig {
+  const seenApps = new Set<string>()
+  const apps: string[] = []
+  if (Array.isArray(raw?.composio?.apps)) {
+    for (const value of raw.composio.apps) {
+      if (typeof value !== 'string') continue
+      const slug = value.trim().toLowerCase()
+      if (!slug || seenApps.has(slug)) continue
+      seenApps.add(slug)
+      apps.push(slug)
+    }
+  }
+  return {
+    github: {
+      enabled: Boolean(raw?.github?.enabled),
+      repos: Array.isArray(raw?.github?.repos)
+        ? raw.github.repos.filter(
+            (repo): repo is string => typeof repo === 'string' && repo.trim() !== ''
+          )
+        : []
+    },
+    google: {
+      enabled: Boolean(raw?.google?.enabled),
+      account:
+        typeof raw?.google?.account === 'string' && raw.google.account.trim()
+          ? raw.google.account.trim()
+          : null
+    },
+    composio: {
+      enabled: Boolean(raw?.composio?.enabled),
+      apps
+    }
+  }
+}
+
 export interface EngineBinding {
   kind: EngineKind
   agentId?: string | null
@@ -70,6 +196,8 @@ export interface BotView extends BotMeta {
   folderPath: string
   memoryLines: number
   skills: string[]
+  /** How many private MCP servers live in the bot's `.trellis/bot-tools.json`. */
+  privateMcpCount?: number
 }
 
 /** A save sends the manifest; `slug` absent creates a bot from the name. */
@@ -109,6 +237,27 @@ export interface BotMemoryTopic {
   bytes: number
 }
 
+/** One structured dated fact parsed from `MEMORY.md`. */
+export interface BotMemoryEntry {
+  id: string
+  lineIndex: number
+  date: string
+  time?: string | null
+  content: string
+  rawLine: string
+}
+
+/** One persisted `MEMORY.md` change-log record. */
+export interface BotMemoryChangelogEntry {
+  id: string
+  op: 'add' | 'forget' | 'edit'
+  content: string
+  previousContent?: string | null
+  actor: 'bot' | 'owner'
+  createdAt: number
+  date: string
+}
+
 /** One `skills/<name>/SKILL.md`, as a bot's page lists it. */
 export interface BotSkillEntry {
   name: string
@@ -130,6 +279,9 @@ export interface BotOutcome<T> {
   /** Stable host error code when known (e.g. `BOT_FILE_CONFLICT`). */
   code?: string
 }
+
+/** Alias used by the structured-memory facade contract. */
+export type BotApiOutcome<T> = BotOutcome<T>
 
 /** Stable code for an optimistic-lock conflict on a bot file save. */
 export const BOT_FILE_CONFLICT_CODE = 'BOT_FILE_CONFLICT'
@@ -288,6 +440,172 @@ export function writeBotFile(
   })
 }
 
+/**
+ * Read the bot's own private MCP servers from `.trellis/bot-tools.json`.
+ * A missing file reads as `{ servers: [] }`.
+ */
+export function readBotPrivateMcp(slug: string): Promise<BotOutcome<PrivateMcpConfig>> {
+  return run('private-mcp-read', async () => {
+    if (isTauriContext()) {
+      const config = await invoke<PrivateMcpConfig>('bots_private_mcp_read', {
+        request: { slug }
+      })
+      return { ok: true, data: { servers: config?.servers ?? [] } }
+    }
+    const result = await webServerBots.readPrivateMcp(slug)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: { servers: result.data?.servers ?? [] } }
+  })
+}
+
+/** Save the bot's private MCP servers to `.trellis/bot-tools.json` only. */
+export function saveBotPrivateMcp(
+  slug: string,
+  servers: PrivateMcpServer[]
+): Promise<BotOutcome<PrivateMcpConfig>> {
+  return run('private-mcp-save', async () => {
+    if (isTauriContext()) {
+      const config = await invoke<PrivateMcpConfig>('bots_private_mcp_save', {
+        request: { slug, servers }
+      })
+      return { ok: true, data: { servers: config?.servers ?? [] } }
+    }
+    const result = await webServerBots.savePrivateMcp(slug, servers)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: { servers: result.data?.servers ?? [] } }
+  })
+}
+
+/** Probe the host's real connector statuses (GitHub, Google/Gmail, …). */
+export function listConnectorStatuses(refresh = false): Promise<BotOutcome<ConnectorStatus[]>> {
+  return run('connectors-status', async () => {
+    if (isTauriContext()) {
+      const statuses = await invoke<ConnectorStatus[]>('bots_connectors_status', {
+        request: { refresh }
+      })
+      return { ok: true, data: statuses }
+    }
+    const result = await webServerBots.connectorsStatus(refresh)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: result.data ?? [] }
+  })
+}
+
+/** Read a bot's own connector bindings from `.trellis/connectors.json`. */
+export function readBotConnectors(slug: string): Promise<BotOutcome<BotConnectorsConfig>> {
+  return run('connectors-read', async () => {
+    if (isTauriContext()) {
+      const config = await invoke<BotConnectorsConfig>('bots_connectors_read', {
+        request: { slug }
+      })
+      return { ok: true, data: normalizeBotConnectorsConfig(config) }
+    }
+    const result = await webServerBots.readConnectors(slug)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: normalizeBotConnectorsConfig(result.data) }
+  })
+}
+
+/** Save a bot's connector bindings; the next chat picks them up. */
+export function saveBotConnectors(
+  slug: string,
+  config: BotConnectorsConfig
+): Promise<BotOutcome<BotConnectorsConfig>> {
+  return run('connectors-save', async () => {
+    if (isTauriContext()) {
+      const saved = await invoke<BotConnectorsConfig>('bots_connectors_save', {
+        request: { slug, config }
+      })
+      return { ok: true, data: normalizeBotConnectorsConfig(saved) }
+    }
+    const result = await webServerBots.saveConnectors(slug, config)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: normalizeBotConnectorsConfig(result.data) }
+  })
+}
+
+/** Composio key custody state + connected accounts for this host. */
+export function getComposioStatus(): Promise<BotOutcome<ComposioStatus>> {
+  return run('composio-status', async () => {
+    if (isTauriContext()) {
+      const status = await invoke<ComposioStatus>('bots_composio_status')
+      return {
+        ok: true,
+        data: { configured: Boolean(status?.configured), accounts: status?.accounts ?? [] }
+      }
+    }
+    const result = await webServerBots.composioStatus()
+    if (!result.success) return outcomeFailure(result)
+    const status = result.data
+    return {
+      ok: true,
+      data: { configured: Boolean(status?.configured), accounts: status?.accounts ?? [] }
+    }
+  })
+}
+
+/** Validate and save the Composio API key in the host's encrypted vault. */
+export function saveComposioKey(apiKey: string): Promise<BotOutcome<ComposioStatus>> {
+  return run('composio-key-save', async () => {
+    if (isTauriContext()) {
+      const status = await invoke<ComposioStatus>('bots_composio_key_save', {
+        request: { apiKey }
+      })
+      return {
+        ok: true,
+        data: { configured: Boolean(status?.configured), accounts: status?.accounts ?? [] }
+      }
+    }
+    const result = await webServerBots.saveComposioKey(apiKey)
+    if (!result.success) return outcomeFailure(result)
+    const status = result.data
+    return {
+      ok: true,
+      data: { configured: Boolean(status?.configured), accounts: status?.accounts ?? [] }
+    }
+  })
+}
+
+/** Clear the stored Composio API key from the host's encrypted vault. */
+export function deleteComposioKey(): Promise<BotOutcome<ComposioStatus>> {
+  return run('composio-key-delete', async () => {
+    if (isTauriContext()) {
+      const status = await invoke<ComposioStatus>('bots_composio_key_delete')
+      return {
+        ok: true,
+        data: { configured: Boolean(status?.configured), accounts: status?.accounts ?? [] }
+      }
+    }
+    const result = await webServerBots.deleteComposioKey()
+    if (!result.success) return outcomeFailure(result)
+    const status = result.data
+    return {
+      ok: true,
+      data: { configured: Boolean(status?.configured), accounts: status?.accounts ?? [] }
+    }
+  })
+}
+
+/** Ask Composio for the browser OAuth redirect link of one app slug. */
+export function startComposioOAuth(
+  appSlug: string,
+  authConfigId?: string
+): Promise<BotOutcome<ComposioOAuthLink>> {
+  return run('composio-oauth-start', async () => {
+    const request = {
+      appSlug,
+      ...(authConfigId?.trim() ? { authConfigId: authConfigId.trim() } : {})
+    }
+    if (isTauriContext()) {
+      const link = await invoke<ComposioOAuthLink>('bots_composio_oauth_start', { request })
+      return { ok: true, data: link }
+    }
+    const result = await webServerBots.startComposioOAuth(appSlug, authConfigId)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: result.data as ComposioOAuthLink }
+  })
+}
+
 /** Opens the bot's own folder in the file manager. */
 export function openBotFolder(slug: string): Promise<BotOutcome<string>> {
   return run('open-folder', async () => {
@@ -311,6 +629,108 @@ export function listBotMemoryTopics(slug: string): Promise<BotOutcome<BotMemoryT
     const result = await webServerBots.memoryTopics(slug)
     if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data ?? [] }
+  })
+}
+
+/** Structured dated facts parsed from the bot's `MEMORY.md`. */
+export function listBotMemoryEntries(slug: string): Promise<BotOutcome<BotMemoryEntry[]>> {
+  return run('memory-entries', async () => {
+    if (isTauriContext()) {
+      const entries = await invoke<BotMemoryEntry[]>('bots_memory_entries', {
+        request: { slug }
+      })
+      return { ok: true, data: entries }
+    }
+    const result = await webServerBots.listMemoryEntries(slug)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: result.data ?? [] }
+  })
+}
+
+/** Add one memory fact; the host also appends the matching change-log record. */
+export function addBotMemoryEntry(
+  slug: string,
+  content: string
+): Promise<BotOutcome<BotMemoryEntry>> {
+  return run('memory-entry-add', async () => {
+    if (isTauriContext()) {
+      const entry = await invoke<BotMemoryEntry>('bots_memory_entry_add', {
+        request: { slug, content }
+      })
+      return { ok: true, data: entry }
+    }
+    const result = await webServerBots.addMemoryEntry(slug, content)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: result.data as BotMemoryEntry }
+  })
+}
+
+/** Edit one memory fact by its stable id. */
+export function updateBotMemoryEntry(
+  slug: string,
+  id: string,
+  content: string
+): Promise<BotOutcome<BotMemoryEntry>> {
+  return run('memory-entry-update', async () => {
+    if (isTauriContext()) {
+      const entry = await invoke<BotMemoryEntry>('bots_memory_entry_update', {
+        request: { slug, id, content }
+      })
+      return { ok: true, data: entry }
+    }
+    const result = await webServerBots.updateMemoryEntry(slug, id, content)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: result.data as BotMemoryEntry }
+  })
+}
+
+/** Delete one memory fact by its stable id. */
+export function deleteBotMemoryEntry(
+  slug: string,
+  id: string
+): Promise<BotOutcome<{ deleted: boolean }>> {
+  return run('memory-entry-delete', async () => {
+    if (isTauriContext()) {
+      const result = await invoke<{ deleted: boolean }>('bots_memory_entry_delete', {
+        request: { slug, id }
+      })
+      return { ok: true, data: result }
+    }
+    const result = await webServerBots.deleteMemoryEntry(slug, id)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: result.data ?? { deleted: false } }
+  })
+}
+
+/** The bot's persisted `MEMORY.md` change log, newest first. */
+export function listBotMemoryChangelog(
+  slug: string
+): Promise<BotOutcome<BotMemoryChangelogEntry[]>> {
+  return run('memory-changelog', async () => {
+    if (isTauriContext()) {
+      const entries = await invoke<BotMemoryChangelogEntry[]>('bots_memory_changelog', {
+        request: { slug }
+      })
+      return { ok: true, data: entries }
+    }
+    const result = await webServerBots.memoryChangelog(slug)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: result.data ?? [] }
+  })
+}
+
+/** Open the bot's `MEMORY.md` and return its local absolute path. */
+export function openBotMemoryFile(slug: string): Promise<BotOutcome<{ path: string }>> {
+  return run('memory-open-file', async () => {
+    if (isTauriContext()) {
+      const file = await invoke<{ path: string }>('bots_memory_open_file', {
+        request: { slug }
+      })
+      return { ok: true, data: file }
+    }
+    const result = await webServerBots.openMemoryFile(slug)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: result.data ?? { path: '' } }
   })
 }
 

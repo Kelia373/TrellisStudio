@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   armMobileOverlayBackStack,
@@ -159,6 +160,39 @@ describe('WorkspaceSnapshots modals and the overlay back stack (mobile shell)', 
       })
       await waitForSentinelDepth(0)
       expect(stackIds()).toEqual([])
+    })
+
+    it('a failed restore keeps the modal open, shows the retryable error, and allows retry', async () => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      mocks.restoreSnapshot
+        .mockRejectedValueOnce(
+          new Error(
+            'Failed to inspect preserved terminals before restore. Your current terminals were left unchanged. Try again.'
+          )
+        )
+        .mockResolvedValueOnce(undefined)
+      renderPage()
+      fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+      await waitForSentinelDepth(1)
+
+      fireEvent.click(screen.getAllByRole('button', { name: 'Restore' }).at(-1) as HTMLElement)
+
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith(
+          expect.stringMatching(/left unchanged.*Try again/i)
+        )
+      )
+      expect(screen.getByText('Restore Snapshot')).toBeInTheDocument()
+      expect(screen.queryByText('Restoring...')).not.toBeInTheDocument()
+      expect(stackIds()).toHaveLength(1)
+
+      fireEvent.click(screen.getAllByRole('button', { name: 'Restore' }).at(-1) as HTMLElement)
+
+      await waitFor(() => expect(screen.queryByText('Restore Snapshot')).not.toBeInTheDocument(), {
+        timeout: 3000
+      })
+      expect(mocks.restoreSnapshot).toHaveBeenCalledTimes(2)
+      expect(consoleError).toHaveBeenCalled()
     })
   })
 

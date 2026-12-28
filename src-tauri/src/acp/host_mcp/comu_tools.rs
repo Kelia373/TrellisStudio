@@ -5,6 +5,13 @@
 //! `troupe-server` serves lightweight fail-closed schemas without linking X11,
 //! Wayland, or desktop toolkit symbols.
 //!
+//! Turbo v3 exposure lives on the parent: when the app policy's `turbo_mode` is
+//! on, `DescribeComu` returns the 3 self-contained `comu_fast_*` native schemas
+//! (`comu_fast_observe`, `comu_fast_batch`, `comu_fast_window`) and `FrameKind::Comu`
+//! forwards those names unchanged to the fast engine. Classic `comu_*` schemas
+//! remain the whole surface when the switch is off (zero behavior change), and
+//! classic tool calls still route for compatibility while the switch is on.
+//!
 //! Tool calls travel over `FrameKind::Comu` with a 64 MiB reply limit so
 //! base64 PNG screenshots from `comu_get_window_state`, `comu_get_desktop_state`,
 //! and `comu_zoom` never truncate.
@@ -22,6 +29,14 @@ use crate::comu::{ComuCallOutput, ComuContentBlock};
 
 /// Maximum reply payload size for `FrameKind::Comu` (64 MiB covers multi-display PNG captures).
 pub const MAX_COMU_REPLY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Turbo v3 fast tool family names (advertised by the parent when `turbo_mode`
+/// is enabled; the generic forward path below routes them unchanged).
+pub const FAST_COMU_TOOL_NAMES: [&str; 3] = [
+    "comu_fast_observe",
+    "comu_fast_batch",
+    "comu_fast_window",
+];
 
 /// Maximum round-trip duration for a Comu call: matches the single shared
 /// [`crate::comu::consent::CONSENT_WAIT_TIMEOUT`] deadline across all interactive

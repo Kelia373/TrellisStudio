@@ -301,6 +301,67 @@ describe('terminal-store', () => {
     })
   })
 
+  describe('replaceTerminalPtyId', () => {
+    it('atomically replaces the binding, clears the stale claim and attachment count, and updates the index', () => {
+      const store = useTerminalStore.getState()
+      store.setTerminalPtyId('t1', 'pty-old')
+      store.setTerminalClaim('pty-old', 'old-claim')
+      store.setRendererAttached('pty-old', true)
+
+      const didReplace = store.replaceTerminalPtyId('t1', 'pty-new')
+
+      expect(didReplace).toBe(true)
+      const terminal = useTerminalStore.getState().terminals.find((t) => t.id === 't1')
+      expect(terminal?.ptyId).toBe('pty-new')
+      expect(terminal?.claim).toBeUndefined()
+      expect(terminal?.rendererAttachmentCount).toBeUndefined()
+      expect(store.findTerminalByPtyId('pty-old')).toBeUndefined()
+      expect(store.findTerminalByPtyId('pty-new')?.id).toBe('t1')
+    })
+
+    it('rejects stealing a ptyId owned by another terminal and leaves state untouched', () => {
+      const store = useTerminalStore.getState()
+      store.setTerminalPtyId('t1', 'pty-one')
+      store.setTerminalPtyId('t2', 'pty-two')
+
+      const didReplace = store.replaceTerminalPtyId('t1', 'pty-two')
+
+      expect(didReplace).toBe(false)
+      expect(store.findTerminalByPtyId('pty-one')?.id).toBe('t1')
+      expect(store.findTerminalByPtyId('pty-two')?.id).toBe('t2')
+    })
+
+    it('does not clear another terminal that shares the old ptyId (corrupt state)', () => {
+      const store = useTerminalStore.getState()
+      useTerminalStore.setState((state) => ({
+        terminals: state.terminals.map((t) => {
+          if (t.id === 't1') return { ...t, ptyId: 'pty-shared', claim: 'claim-t1' }
+          if (t.id === 't2') return { ...t, ptyId: 'pty-shared', claim: 'claim-t2' }
+          return t
+        }),
+        ptyIdIndex: new Map([['pty-shared', 't1']])
+      }))
+
+      const didReplace = store.replaceTerminalPtyId('t1', 'pty-new')
+
+      expect(didReplace).toBe(true)
+      const state = useTerminalStore.getState()
+      const t1 = state.terminals.find((t) => t.id === 't1')
+      const t2 = state.terminals.find((t) => t.id === 't2')
+      expect(t1?.ptyId).toBe('pty-new')
+      expect(t1?.claim).toBeUndefined()
+      expect(t2?.ptyId).toBe('pty-shared')
+      expect(t2?.claim).toBe('claim-t2')
+      expect(state.ptyIdIndex.get('pty-shared')).toBe('t2')
+      expect(state.ptyIdIndex.get('pty-new')).toBe('t1')
+    })
+
+    it('returns false for an unknown terminal id', () => {
+      const didReplace = useTerminalStore.getState().replaceTerminalPtyId('missing', 'pty-new')
+      expect(didReplace).toBe(false)
+    })
+  })
+
   describe('findTerminalByPtyId', () => {
     it('should find terminal by ptyId', () => {
       const { setTerminalPtyId, findTerminalByPtyId } = useTerminalStore.getState()

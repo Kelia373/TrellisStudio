@@ -644,7 +644,8 @@ fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
 
 fn git(cwd: &std::path::Path, args: &[&str]) -> std::process::Output {
     let out =
-        GitTracker::run_git_command(cwd.to_str().unwrap(), args).expect("git command should run");
+        GitTracker::run_git_command_with_timeout(cwd.to_str().unwrap(), args, 30_000)
+            .expect("git command should run");
     assert!(
         out.status.success(),
         "git {:?} failed: {}",
@@ -1596,6 +1597,11 @@ fn it_status_detail_expands_directory_named_like_a_pathspec_magic() {
     if git_missing() {
         return;
     }
+    // `:` is not valid in Windows path names; this pathspec-magic name cannot
+    // be created there (same platform guard as the quoted-name tests).
+    if cfg!(windows) {
+        return;
+    }
     let repo = init_repo("untracked-magic");
     std::fs::write(repo.join("a.txt"), "one\n").unwrap();
     git(&repo, &["add", "-A"]);
@@ -1649,4 +1655,70 @@ fn it_status_detail_expansion_is_root_relative_from_nested_cwd() {
         "expansion must be root-relative like the status row, got {untracked:?}"
     );
     std::fs::remove_dir_all(&repo).ok();
+}
+
+// ---- filesystem repo fast-path (0 git.exe launches for non-repos) ----
+
+#[test]
+fn git_repo_probe_checks_git_dir_file_and_ancestors() {
+    let dir = unique_temp_dir("repo-probe");
+    let nested = dir.join("a").join("b");
+    std::fs::create_dir_all(&nested).unwrap();
+    assert!(!is_git_repo_path(dir.to_str().unwrap()), "no .git yet");
+    assert!(
+        !is_git_repo_path(nested.to_str().unwrap()),
+        "nested dir has no git ancestor yet"
+    );
+
+    // A normal repository uses a .git directory; a subdirectory inherits it.
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    assert!(is_git_repo_path(dir.to_str().unwrap()));
+    assert!(is_git_repo_path(nested.to_str().unwrap()));
+
+    // A linked worktree/submodule uses a .git file instead of a directory.
+    let linked = unique_temp_dir("repo-probe-linked");
+    std::fs::write(linked.join(".git"), "gitdir: /somewhere/else\n").unwrap();
+    assert!(
+        is_git_repo_path(linked.to_str().unwrap()),
+        ".git file must count as a repository marker"
+    );
+
+    // A missing cwd is not a repository.
+    let missing = dir.join("does-not-exist");
+    assert!(!is_git_repo_path(missing.to_str().unwrap()));
+
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&linked).ok();
+}
+
+#[test]
+fn non_git_cwd_short_circuits_without_spawning_git() {
+    // No `git_missing` guard: this must pass even when git is installed, and
+    // by construction returns before any git process is spawned.
+    let dir = unique_temp_dir("not-a-git-repo");
+    let cwd = dir.to_str().unwrap();
+
+    let status_err = git_get_status_detail(cwd).expect_err("status must reject non-repo");
+    assert!(
+        status_err.starts_with("NOT_A_GIT_REPO"),
+        "status error should be explicit NOT_A_GIT_REPO, got: {status_err}"
+    );
+
+    let context_err = git_get_commit_context(cwd).expect_err("context must reject non-repo");
+    assert!(
+        context_err.starts_with("NOT_A_GIT_REPO"),
+        "context error should be explicit NOT_A_GIT_REPO, got: {context_err}"
+    );
+
+    let log = git_get_log(cwd, None, false).expect("log on non-repo is an empty list");
+    assert!(log.is_empty());
+
+    let stat_err = git_get_diff_stat(cwd).expect_err("diff stat must reject non-repo");
+    assert_eq!(stat_err.code(), "NOT_A_GIT_REPO");
+
+    // Terminal polling helpers must also skip the git spawns for this cwd.
+    assert!(GitTracker::check_branch_internal(cwd).is_none());
+    assert!(GitTracker::check_status_internal(cwd).is_none());
+
+    std::fs::remove_dir_all(&dir).ok();
 }

@@ -1,20 +1,28 @@
 /**
- * Bot workspace right-panel Home: the bot's live Items + Automations.
- * Needs-you items stay pinned on top with quick options and a custom reply;
- * active and closed items expand to their event trail, comment box and close
- * actions; automations bound to the bot can be toggled, run and created here.
+ * Bot workspace right-panel Home: clean two-section layout —
+ * Top: Items (list + dedicated Orca-grade Item Detail subview)
+ * Bottom: Automations (bot-bound scheduled/event automations & attention runs).
  */
 
 import type { Automation, AutomationRun } from '@shared/types/automation.types'
-import { startTransition, useCallback, useEffect, useMemo, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { ChatMessage } from '@/components/chat/ChatMessage'
-import { AlertTriangle, CircleCheck, ListChecks, Zap } from '@/components/icons'
+import { BotSidePanelShell } from '@/components/bots/BotSidePanelShell'
+import { RUNNING_STATUS_COLOR_CLASS } from '@/components/chat/activity-row/ActivityStatusRow'
+import {
+  CalendarClock,
+  ChevronRight,
+  CircleCheck,
+  CircleDashed,
+  CircleDot,
+  Clock,
+  ListChecks
+} from '@/components/icons'
 import { SidePanelHeader } from '@/components/shell/SidePanelHeader'
 import { Button } from '@/components/ui/button'
-import { PANEL_FIELD_CLASS } from '@/components/ui/panel-styles'
+import { CollapseExpandMotion } from '@/components/ui/collapse-expand-motion'
+import { FOCUS_RING_CLASS, SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
 import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
-import { loadSessionPayload } from '@/lib/acp-history-persistence'
 import {
   createBotAutomation,
   listAutomationRuns,
@@ -24,324 +32,125 @@ import {
   setAutomationEnabled
 } from '@/lib/automation-api'
 import {
+  type BotHomeItemTaskSession,
+  listItemTaskSessions,
+  mailBelongsToBot,
+  selectItemTaskSession
+} from '@/lib/bot-home-threads'
+import type {
+  BotApprovalOriginLink,
+  BotGroupOriginLink,
+  BotMailThreadOriginLink
+} from '@/lib/bot-item-origin-links'
+import {
   answerBotItem,
   type BotItem,
   type BotItemAsk,
+  type BotItemDetail,
+  type BotItemEvent,
+  type BotItemStatus,
   cancelBotItem,
   commentBotItem,
   doneBotItem,
-  getBotItem
+  getBotItem,
+  isOwnerNeedsYouItem,
+  setBotItemStatus
 } from '@/lib/bot-items-api'
 import { type BotMail, getBotMailThread, listBotMail } from '@/lib/bot-mail-api'
+import {
+  acquireItemActionLock,
+  itemActionLockKey,
+  releaseItemActionLock,
+  useItemActionLocks
+} from '@/lib/item-action-locks'
+import { openAgentChatInOwnProject } from '@/lib/open-agent-chat'
 import { cn } from '@/lib/utils'
-import type { ChatMessage as ChatMessageType } from '@/stores/acp-store'
+import { botWorkspaceId } from '@/lib/workspace-target'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
+import { sessionTurnBusy } from '@/stores/prompt-queue-orchestration'
+import {
+  type BotHomeAutomation,
+  type BotHomeAutomationRun,
+  type BotHomeEvent,
+  type BotHomeItem,
+  type BotHomePanelData,
+  type BotHomeReplay,
+  buildBotNameLookup,
+  callSnoozeBotItem,
+  EMPTY_BOT_HOME_DATA,
+  triggerSummary
+} from './home/bot-home-types'
+import { HomeAutomationsSection } from './home/HomeAutomationsSection'
+import { HomeItemDetailView } from './home/HomeItemDetailView'
+import { HomeItemRow } from './home/HomeItemRow'
+import { HomeReplayDrawer } from './home/HomeReplayDrawer'
+import { useHomeNavigation } from './home-navigation'
+import { useHomeItemOriginActions } from './use-home-item-origin-actions'
 
-export interface BotHomeItem {
-  id: string
-  title: string
-  detail?: string
-  status?: string
-  description?: string
-  waitingNote?: string | null
-  pendingAsk?: BotItemAsk | null
-  doneMeans?: string
-  closedAt?: number | null
-  events?: readonly BotHomeEvent[]
-  /** Peer mail messages linked to this item. */
-  mails?: readonly BotMail[]
-  /** Linked task session id (`item:<id>` ref) for read-only replay. */
-  taskSessionId?: string | null
-  /** Owning bot slug when items are aggregated across a group. */
-  botSlug?: string
-  /** Managed worktree bound to this item while it is open. */
-  worktreePath?: string | null
-  worktreeBranch?: string | null
+export type {
+  BotHomeAutomation,
+  BotHomeAutomationRun,
+  BotHomeEvent,
+  BotHomeItem,
+  BotHomeMailThread,
+  BotHomePanelData,
+  BotHomeReplay,
+  BotHomeRunStatus
+} from './home/bot-home-types'
+export {
+  buildBotNameLookup,
+  EMPTY_BOT_HOME_DATA,
+  triggerSummary
+} from './home/bot-home-types'
+
+const EMPTY_MAILS: readonly BotMail[] = []
+
+/**
+ * Forward-compatible extensions that the parallel backend contract adds to
+ * `BotItem` / `BotItemEvent` without modifying `src/renderer/lib/bot-items-api.ts`.
+ */
+type ExtendedBotItem = Omit<BotItem, 'status'> & {
+  status: BotItemStatus | 'snoozed' | (string & {})
+  number?: number | null
+  sessionId?: string | null
+  sessionTitle?: string | null
+  cancelReason?: string | null
+  snoozedUntil?: number | null
 }
 
-export interface BotHomeEvent {
-  id: string
-  authorKind: string
-  kind: string
-  body: string
-  createdAt: number
+type ExtendedBotItemEvent = BotItemEvent & {
+  authorName?: string | null
+  authorSlug?: string | null
+  attachments?: readonly unknown[]
 }
 
-export interface BotHomeAutomation {
-  id: string
-  name: string
-  schedule?: string
-  detail?: string
-  enabled?: boolean
-  approved?: boolean
-}
-
-export type BotHomeRunStatus = AutomationRun['status'] | 'needs_you'
-
-export interface BotHomeAutomationRun {
-  id: string
-  automationName: string
-  status: BotHomeRunStatus
-  detail?: string | null
-  finishedAt?: number | null
-}
-
-export type BotHomeReplay =
-  | { kind: 'mail'; title: string; mails: readonly BotMail[] }
-  | { kind: 'session'; title: string; messages: readonly ChatMessageType[] }
-
-/** What the presentational Home panel renders. */
-export interface BotHomePanelData {
-  needsYou: readonly BotHomeItem[]
-  active: readonly BotHomeItem[]
-  closed: readonly BotHomeItem[]
-  automations: readonly BotHomeAutomation[]
-  /** Recent automation runs; failures and needs-you are surfaced, routine successes collapsed. */
-  automationRuns?: readonly BotHomeAutomationRun[]
-}
-
-export const EMPTY_BOT_HOME_DATA: BotHomePanelData = {
-  needsYou: [],
-  active: [],
-  closed: [],
-  automations: [],
-  automationRuns: []
-}
-
-function runStatusLabel(status: BotHomeRunStatus): string {
-  switch (status) {
-    case 'needs_you':
-      return 'Needs you'
-    case 'failed':
-      return 'Failed'
-    case 'running':
-      return 'Running'
-    case 'cancelled':
-      return 'Cancelled'
-    case 'skipped':
-      return 'Skipped'
-    default:
-      return 'Succeeded'
-  }
-}
-
-function RunRow({ run }: { run: BotHomeAutomationRun }): React.JSX.Element {
-  const attention = run.status === 'failed' || run.status === 'needs_you'
-  return (
-    <div
-      data-testid={`bot-home-run-${run.id}`}
-      data-status={run.status}
-      data-attention={attention ? 'true' : undefined}
-      className={
-        attention
-          ? 'flex flex-col gap-0.5 rounded-md border-[0.5px] border-destructive/50 bg-destructive/5 px-2.5 py-2'
-          : 'flex flex-col gap-0.5 rounded-md border-[0.5px] border-border bg-background/50 px-2.5 py-2'
-      }
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-xs font-medium text-foreground">{run.automationName}</span>
-        <span
-          className={
-            attention
-              ? 'shrink-0 text-2xs font-medium text-destructive'
-              : 'shrink-0 text-2xs text-muted-foreground'
-          }
-        >
-          {runStatusLabel(run.status)}
-        </span>
-      </div>
-      {run.detail ? (
-        <span className="text-2xs leading-relaxed text-muted-foreground">{run.detail}</span>
-      ) : null}
-    </div>
-  )
-}
-
-export function triggerSummary(automation: Pick<Automation, 'trigger'>): string {
-  if (automation.trigger.kind === 'manual') return 'Manual'
-  const schedule = automation.trigger.schedule
-  if (schedule.kind === 'cron') return `${schedule.expr} (${schedule.timezone})`
-  if (schedule.kind === 'every') {
-    const minutes = Math.round(schedule.every_ms / 60_000)
-    return minutes >= 60 ? `Every ${Math.round(minutes / 60)}h` : `Every ${minutes}m`
-  }
-  return new Date(schedule.at).toLocaleString()
-}
-
-function askFor(item: BotItem): BotItemAsk | null {
-  return item.pendingAsk ?? null
-}
-
-function eventLine(event: BotHomeEvent): string {
-  const label =
-    event.kind === 'answer'
-      ? 'Answer'
-      : event.kind === 'ask'
-        ? 'Ask'
-        : event.kind === 'comment'
-          ? 'Comment'
-          : 'Status'
-  return `${label}: ${event.body}`
-}
-
-function ItemLinks({
-  item,
-  onOpenMailThread,
-  onOpenTaskSession
-}: {
-  item: BotHomeItem
-  onOpenMailThread?: (mail: BotMail) => void
-  onOpenTaskSession?: (sessionId: string) => void
-}): React.JSX.Element | null {
-  const mails = item.mails ?? []
-  if (mails.length === 0 && !item.taskSessionId) return null
-  return (
-    <div
-      data-testid={`bot-home-item-collab-${item.id}`}
-      className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2"
-    >
-      {mails.map((mail) => (
-        <button
-          key={mail.id}
-          type="button"
-          data-testid={`bot-home-mail-capsule-${mail.id}`}
-          onClick={() => onOpenMailThread?.(mail)}
-          className="inline-flex max-w-full items-center gap-1 rounded-full border-[0.5px] border-border bg-background px-2 py-0.5 text-left text-2xs text-secondary-foreground transition-colors hover:bg-foreground/[0.04]"
-        >
-          <span className="truncate">
-            {mail.fromBotSlug} → {mail.toBotSlug}: {mail.subject}
-          </span>
-          <span
-            className={
-              mail.msgType === 'nack'
-                ? 'shrink-0 font-medium text-destructive'
-                : 'shrink-0 text-muted-foreground'
-            }
-          >
-            {mail.msgType}
-          </span>
-        </button>
-      ))}
-      {item.taskSessionId ? (
-        <button
-          type="button"
-          data-testid={`bot-home-task-session-${item.id}`}
-          onClick={() => onOpenTaskSession?.(item.taskSessionId ?? '')}
-          className="inline-flex items-center gap-1 rounded-full border-[0.5px] border-border bg-background px-2 py-0.5 text-2xs text-secondary-foreground transition-colors hover:bg-foreground/[0.04]"
-        >
-          Task session
-        </button>
-      ) : null}
-    </div>
-  )
-}
-
-function mailToChatMessage(mail: BotMail, index: number): ChatMessageType {
-  const text = `${mail.fromBotSlug} → ${mail.toBotSlug} · ${mail.msgType} · ${mail.subject}\n\n${mail.body}`
+function toHomeEvent(event: ExtendedBotItemEvent): BotHomeEvent {
   return {
-    id: `peer-mail-${mail.id}`,
-    role: 'agent',
-    blocks: [{ type: 'text', text }],
-    streaming: false,
-    timestamp: mail.createdAt,
-    seq: index + 1
+    id: event.id,
+    authorKind: event.authorKind,
+    authorName: event.authorName ?? null,
+    authorSlug: event.authorSlug ?? null,
+    kind: event.kind,
+    body: event.body,
+    createdAt: event.createdAt,
+    attachments: event.attachments
   }
-}
-
-function ReplayDrawer({
-  replay,
-  onClose
-}: {
-  replay: BotHomeReplay
-  onClose: () => void
-}): React.JSX.Element {
-  const messages =
-    replay.kind === 'mail'
-      ? replay.mails.map((mail, index) => ({
-          key: mail.id,
-          message: mailToChatMessage(mail, index)
-        }))
-      : replay.messages.map((message) => ({ key: message.id, message }))
-  return (
-    <aside
-      data-testid="bot-home-replay"
-      role="dialog"
-      aria-label="Read-only replay"
-      className="absolute inset-y-0 right-0 z-30 flex w-[min(24rem,100%)] flex-col border-l border-border bg-card shadow-xl"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-        <div className="flex min-w-0 flex-col">
-          <span className="truncate text-xs font-medium text-foreground">{replay.title}</span>
-          <span className="text-2xs text-muted-foreground">Read-only replay</span>
-        </div>
-        <Button size="xs" variant="ghost" aria-label="Close replay" onClick={onClose}>
-          Close
-        </Button>
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2">
-        {messages.length === 0 ? (
-          <p className="m-auto max-w-[16rem] text-center text-xs text-muted-foreground">
-            No replay messages yet.
-          </p>
-        ) : (
-          messages.map(({ key, message }) => (
-            <div key={key} data-testid={`bot-home-replay-message-${key}`}>
-              <ChatMessage message={message} showHeader={false} animateEnter={false} />
-            </div>
-          ))
-        )}
-      </div>
-    </aside>
-  )
-}
-
-function HomeSection({
-  id,
-  title,
-  icon,
-  emptyTitle,
-  emptyDetail,
-  children
-}: {
-  id: string
-  title: string
-  icon: React.ReactNode
-  emptyTitle?: string
-  emptyDetail?: string
-  children: React.ReactNode
-}): React.JSX.Element {
-  return (
-    <section
-      data-testid={`bot-home-${id}`}
-      aria-label={title}
-      className="flex flex-col gap-2 rounded-lg border-[0.5px] border-border bg-card p-3"
-    >
-      <div className="flex items-center gap-1.5">
-        <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
-          {icon}
-        </span>
-        <h3 className="text-xs font-medium text-foreground">{title}</h3>
-      </div>
-      {children}
-      {emptyTitle ? (
-        <div className="flex flex-col gap-1 rounded-md border-[0.5px] border-dashed border-border px-3 py-3">
-          <p className="text-xs font-medium text-secondary-foreground">{emptyTitle}</p>
-          {emptyDetail ? (
-            <p className="text-xs leading-relaxed text-muted-foreground">{emptyDetail}</p>
-          ) : null}
-        </div>
-      ) : null}
-    </section>
-  )
 }
 
 export interface BotHomePanelViewProps {
   data?: BotHomePanelData
+  /** When set, wraps the view in `BotSidePanelShell`. */
+  botSlug?: string
+  /** Optional section rendered at the top of the scrollable body, below the panel header. */
+  topSection?: React.ReactNode
   onAnswer?: (item: BotHomeItem, input: { answer?: string; optionIndex?: number }) => void
   onComment?: (item: BotHomeItem, body: string) => void
   onDone?: (item: BotHomeItem) => void
-  onCancel?: (item: BotHomeItem) => void
+  onSnooze?: (item: BotHomeItem, snoozedUntil: number) => void
+  onCancel?: (item: BotHomeItem, note?: string) => void
+  onSetStatus?: (item: BotHomeItem, status: BotItemStatus, note?: string) => void
   onExpand?: (item: BotHomeItem) => void
   onToggleAutomation?: (automation: BotHomeAutomation) => void
   onRunAutomation?: (automation: BotHomeAutomation) => void
@@ -351,217 +160,77 @@ export interface BotHomePanelViewProps {
   replay?: BotHomeReplay | null
   onCloseReplay?: () => void
   busy?: boolean
+  isItemBusy?: (item: BotHomeItem) => boolean
+  focusedItemId?: string | null
+  onOpenGroupSource?: (item: BotHomeItem, link: BotGroupOriginLink) => void
+  onOpenMailSource?: (item: BotHomeItem, link: BotMailThreadOriginLink) => void
+  onOpenApprovalSource?: (item: BotHomeItem, link: BotApprovalOriginLink) => void
   /** Group aggregate Home hides the single-bot automations sections. */
   showAutomations?: boolean
 }
 
-interface ItemCardProps {
-  item: BotHomeItem
-  needsYou?: boolean
-  busy?: boolean
-  onAnswer?: BotHomePanelViewProps['onAnswer']
-  onComment?: BotHomePanelViewProps['onComment']
-  onDone?: BotHomePanelViewProps['onDone']
-  onCancel?: BotHomePanelViewProps['onCancel']
-  onExpand?: BotHomePanelViewProps['onExpand']
-  onOpenMailThread?: BotHomePanelViewProps['onOpenMailThread']
-  onOpenTaskSession?: BotHomePanelViewProps['onOpenTaskSession']
-}
-
-function worktreeStatusLabel(item: BotHomeItem): string | null {
-  if (!item.worktreePath) return null
-  const label = item.worktreeBranch
-    ? `${item.worktreeBranch} · ${item.worktreePath}`
-    : item.worktreePath
-  return `Worktree: ${label}`
-}
-
-function WorktreeStatus({ item }: { item: BotHomeItem }): React.JSX.Element | null {
-  const label = worktreeStatusLabel(item)
-  if (!label) return null
+function CollapsibleItemGroup({
+  id,
+  title,
+  icon,
+  count,
+  open,
+  onToggle,
+  children
+}: {
+  id: string
+  title: string
+  icon: React.ReactNode
+  count: number
+  open: boolean
+  onToggle: (open: boolean) => void
+  children: React.ReactNode
+}): React.JSX.Element {
   return (
-    <span
-      data-testid={`bot-home-item-worktree-${item.id}`}
-      className="truncate text-2xs text-muted-foreground"
+    <section
+      data-testid={`bot-home-${id}`}
+      data-group={id}
+      aria-label={title}
+      className="flex flex-col py-2"
     >
-      {label}
-    </span>
-  )
-}
-
-function ItemCard({
-  item,
-  needsYou,
-  busy,
-  onAnswer,
-  onComment,
-  onDone,
-  onCancel,
-  onExpand,
-  onOpenMailThread,
-  onOpenTaskSession
-}: ItemCardProps): React.JSX.Element {
-  const [draft, setDraft] = useState('')
-  const [comment, setComment] = useState('')
-  const ask = item.pendingAsk ?? null
-  if (needsYou) {
-    return (
-      <div
-        data-testid={`bot-home-item-${item.id}`}
-        className="flex flex-col gap-2 rounded-md border-[0.5px] border-border bg-background/60 p-2.5"
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => onToggle(!open)}
+        className={cn(
+          'flex w-full items-center gap-1.5 px-3 py-1 text-left text-2xs font-medium text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground',
+          FOCUS_RING_CLASS
+        )}
       >
-        <div className="flex flex-col gap-0.5">
-          <span className="text-xs font-medium text-foreground">{item.title}</span>
-          {ask?.question ? (
-            <span className="text-xs leading-relaxed text-secondary-foreground">
-              {ask.question}
-            </span>
-          ) : item.description ? (
-            <span className="text-xs text-muted-foreground">{item.description}</span>
-          ) : null}
-          {item.waitingNote ? (
-            <span className="text-2xs text-muted-foreground">{item.waitingNote}</span>
-          ) : null}
-          <WorktreeStatus item={item} />
-        </div>
-        {ask?.options?.length ? (
-          <div className="flex flex-wrap gap-1.5">
-            {ask.options.map((option, index) => (
-              <Button
-                key={`${item.id}-option-${index}`}
-                size="xs"
-                variant={index === ask.recommended ? 'default' : 'secondary'}
-                disabled={busy}
-                onClick={() => onAnswer?.(item, { optionIndex: index })}
-              >
-                {option}
-              </Button>
-            ))}
-          </div>
-        ) : null}
-        <form
-          className="flex items-center gap-1.5"
-          onSubmit={(event) => {
-            event.preventDefault()
-            const answer = draft.trim()
-            if (!answer) return
-            onAnswer?.(item, { answer })
-            setDraft('')
-          }}
-        >
-          <input
-            aria-label={`Reply to ${item.title}`}
-            placeholder="Reply…"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
-          />
-          <Button size="xs" variant="secondary" type="submit" disabled={busy || !draft.trim()}>
-            Reply
-          </Button>
-        </form>
-        <ItemLinks
-          item={item}
-          onOpenMailThread={onOpenMailThread}
-          onOpenTaskSession={onOpenTaskSession}
+        <span className="inline-flex size-3.5 shrink-0 items-center justify-center">{icon}</span>
+        <span>{title}</span>
+        <span className="ml-auto tabular-nums">{count} 项</span>
+        <ChevronRight
+          size={12}
+          aria-hidden="true"
+          className={cn(
+            'shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none',
+            open && 'rotate-90'
+          )}
         />
-      </div>
-    )
-  }
-
-  const closed = item.status === 'done' || item.status === 'cancelled'
-  return (
-    <details
-      data-testid={`bot-home-item-${item.id}`}
-      className="rounded-md border-[0.5px] border-border bg-background/50 px-2.5 py-2"
-      onToggle={(event) => {
-        if (event.currentTarget.open) onExpand?.(item)
-      }}
-    >
-      <summary className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-foreground">
-        <span className="truncate">{item.title}</span>
-        <span className="shrink-0 text-2xs font-normal text-muted-foreground">
-          {item.status === 'done'
-            ? 'Done'
-            : item.status === 'cancelled'
-              ? 'Cancelled'
-              : item.status === 'waiting'
-                ? 'Waiting'
-                : item.status === 'in_progress'
-                  ? 'In progress'
-                  : 'Planned'}
-        </span>
-      </summary>
-      <div className="mt-2 flex flex-col gap-2 text-xs">
-        {item.description ? (
-          <p className="leading-relaxed text-muted-foreground">{item.description}</p>
-        ) : null}
-        {item.doneMeans ? (
-          <p className="text-2xs text-muted-foreground">Done means: {item.doneMeans}</p>
-        ) : null}
-        {item.waitingNote ? (
-          <p className="text-2xs text-muted-foreground">{item.waitingNote}</p>
-        ) : null}
-        <WorktreeStatus item={item} />
-        {item.events?.length ? (
-          <ul className="flex flex-col gap-1 border-l border-border pl-2">
-            {item.events.map((event) => (
-              <li key={event.id} className="text-2xs text-muted-foreground">
-                {eventLine(event)}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {!closed && onComment ? (
-          <form
-            className="flex items-center gap-1.5"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const body = comment.trim()
-              if (!body) return
-              onComment(item, body)
-              setComment('')
-            }}
-          >
-            <input
-              aria-label={`Comment on ${item.title}`}
-              placeholder="Add a comment…"
-              value={comment}
-              onChange={(event) => setComment(event.target.value)}
-              className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
-            />
-            <Button size="xs" variant="secondary" type="submit" disabled={busy || !comment.trim()}>
-              Comment
-            </Button>
-          </form>
-        ) : null}
-        {!closed ? (
-          <div className="flex items-center gap-1.5">
-            <Button size="xs" variant="secondary" disabled={busy} onClick={() => onDone?.(item)}>
-              Done
-            </Button>
-            <Button size="xs" variant="ghost" disabled={busy} onClick={() => onCancel?.(item)}>
-              Cancel
-            </Button>
-          </div>
-        ) : null}
-        <ItemLinks
-          item={item}
-          onOpenMailThread={onOpenMailThread}
-          onOpenTaskSession={onOpenTaskSession}
-        />
-      </div>
-    </details>
+      </button>
+      <CollapseExpandMotion open={open}>
+        <div className="divide-y-[0.5px] divide-border/60">{children}</div>
+      </CollapseExpandMotion>
+    </section>
   )
 }
 
-/** Presentational Home panel: feed it data, get the four fixed sections. */
 export function BotHomePanelView({
   data = EMPTY_BOT_HOME_DATA,
+  botSlug,
+  topSection,
   onAnswer,
   onComment,
   onDone,
+  onSnooze,
   onCancel,
+  onSetStatus,
   onExpand,
   onToggleAutomation,
   onRunAutomation,
@@ -571,12 +240,31 @@ export function BotHomePanelView({
   replay,
   onCloseReplay,
   busy,
-  botName,
+  isItemBusy,
+  focusedItemId,
+  onOpenGroupSource,
+  onOpenMailSource,
+  onOpenApprovalSource,
   showAutomations = true
-}: BotHomePanelViewProps & { botName?: string }): React.JSX.Element {
-  const [newName, setNewName] = useState('New automation')
+}: BotHomePanelViewProps): React.JSX.Element {
+  const bots = useBotWorkspaceStore((state) => state.bots)
+  const botNames = useMemo(() => buildBotNameLookup(bots), [bots])
   const [fallbackReplay, setFallbackReplay] = useState<BotHomeReplay | null>(null)
+  const [plannedOpen, setPlannedOpen] = useState(true)
+  const [waitingOpen, setWaitingOpen] = useState(true)
+  const [snoozedOpen, setSnoozedOpen] = useState(true)
+  const [closedOpen, setClosedOpen] = useState(false)
+  const [closedLimit, setClosedLimit] = useState(5)
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null)
+
+  useEffect(() => {
+    void botSlug
+    setSelectedItemId(null)
+  }, [botSlug])
+
   const activeReplay = replay ?? fallbackReplay
+  const itemBusy = (item: BotHomeItem): boolean => busy === true || isItemBusy?.(item) === true
+
   const openMail = (mail: BotMail): void => {
     if (onOpenMailThread) {
       onOpenMailThread(mail)
@@ -584,223 +272,395 @@ export function BotHomePanelView({
     }
     setFallbackReplay({ kind: 'mail', title: mail.subject, mails: [mail] })
   }
+
   const openTask = (sessionId: string): void => {
     if (onOpenTaskSession) {
       onOpenTaskSession(sessionId)
       return
     }
-    setFallbackReplay({ kind: 'session', title: 'Task session', messages: [] })
+    openAgentChatInOwnProject(sessionId, 'bot-home-item-session')
   }
+
   const closeReplay = (): void => {
     if (onCloseReplay) onCloseReplay()
     else setFallbackReplay(null)
   }
+
+  const plannedItems = data.planned ?? data.active.filter((item) => item.status === 'planned')
+  const snoozedItems =
+    data.snoozed ??
+    [...data.active, ...(data.waiting ?? [])].filter(
+      (item, index, list) =>
+        item.status === 'snoozed' && list.findIndex((entry) => entry.id === item.id) === index
+    )
+  const waitingItems = (
+    data.waiting ?? data.active.filter((item) => item.status === 'waiting')
+  ).filter((item) => item.status !== 'snoozed')
+  const activeItems = data.active.filter(
+    (item) => item.status !== 'waiting' && item.status !== 'planned' && item.status !== 'snoozed'
+  )
+  const closedItems = [...data.closed].sort(
+    (left, right) =>
+      (right.closedAt ?? right.updatedAt ?? 0) - (left.closedAt ?? left.updatedAt ?? 0)
+  )
+  const visibleClosed = closedItems.slice(0, closedLimit)
+  const hiddenClosedCount = Math.max(0, closedItems.length - visibleClosed.length)
+  const totalItems =
+    data.needsYou.length +
+    activeItems.length +
+    plannedItems.length +
+    waitingItems.length +
+    snoozedItems.length +
+    closedItems.length
   const automationRuns = data.automationRuns ?? []
-  const highlightedRuns = automationRuns.filter(
-    (run) => run.status !== 'succeeded' && run.status !== 'skipped'
+
+  const allItems = useMemo(
+    () => [
+      ...data.needsYou,
+      ...activeItems,
+      ...plannedItems,
+      ...waitingItems,
+      ...snoozedItems,
+      ...closedItems
+    ],
+    [data.needsYou, activeItems, plannedItems, waitingItems, snoozedItems, closedItems]
   )
-  const routineRuns = automationRuns.filter(
-    (run) => run.status === 'succeeded' || run.status === 'skipped'
+  const selectedItem = useMemo(
+    () => (selectedItemId ? (allItems.find((item) => item.id === selectedItemId) ?? null) : null),
+    [allItems, selectedItemId]
   )
-  return (
-    <div className="relative flex h-full min-h-0 flex-col" data-testid="bot-home-panel">
-      <SidePanelHeader title="Home" />
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
-        <HomeSection
-          id="needs-you"
-          title="Needs you"
-          icon={<ListChecks size={13} aria-hidden />}
-          emptyTitle={data.needsYou.length === 0 ? 'Nothing needs you right now.' : undefined}
-          emptyDetail={
-            data.needsYou.length === 0
-              ? 'Items waiting on your decision will show up here.'
-              : undefined
-          }
+
+  const handleSelectItem = useCallback(
+    (item: BotHomeItem) => {
+      setSelectedItemId(item.id)
+      onExpand?.(item)
+    },
+    [onExpand]
+  )
+
+  const body = (
+    <div className="relative flex h-full min-h-0 flex-col">
+      {selectedItem ? (
+        <HomeItemDetailView
+          item={selectedItem}
+          botNames={botNames}
+          busy={itemBusy(selectedItem)}
+          onBack={() => setSelectedItemId(null)}
+          onAnswer={onAnswer}
+          onComment={onComment}
+          onDone={onDone}
+          onSnooze={onSnooze}
+          onCancel={onCancel}
+          onSetStatus={onSetStatus}
+          onOpenMailThread={openMail}
+          onOpenTaskSession={openTask}
+          onOpenGroupSource={onOpenGroupSource}
+          onOpenMailSource={onOpenMailSource}
+          onOpenApprovalSource={onOpenApprovalSource}
+        />
+      ) : (
+        <div
+          className={cn(
+            SIDEBAR_SCROLL_CLASS,
+            'flex min-h-0 flex-1 flex-col divide-y-[0.5px] divide-border overflow-y-auto overflow-x-hidden'
+          )}
         >
-          {data.needsYou.map((item) => (
-            <ItemCard
-              key={item.id}
-              item={item}
-              needsYou
-              busy={busy}
-              onAnswer={onAnswer}
-              onOpenMailThread={openMail}
-              onOpenTaskSession={openTask}
-            />
-          ))}
-        </HomeSection>
-        <HomeSection
-          id="active"
-          title="In progress"
-          icon={<ListChecks size={13} aria-hidden />}
-          emptyTitle={data.active.length === 0 ? 'Nothing in progress.' : undefined}
-          emptyDetail={
-            data.active.length === 0 ? 'Planned and waiting items will show up here.' : undefined
-          }
-        >
-          {data.active.map((item) => (
-            <ItemCard
-              key={item.id}
-              item={item}
-              busy={busy}
-              onComment={onComment}
-              onDone={onDone}
-              onCancel={onCancel}
-              onExpand={onExpand}
-              onOpenMailThread={openMail}
-              onOpenTaskSession={openTask}
-            />
-          ))}
-        </HomeSection>
-        <HomeSection
-          id="closed"
-          title="Closed"
-          icon={<CircleCheck size={13} aria-hidden />}
-          emptyTitle={data.closed.length === 0 ? 'Nothing closed yet.' : undefined}
-          emptyDetail={
-            data.closed.length === 0 ? 'Completed items will be listed here.' : undefined
-          }
-        >
-          {data.closed.map((item) => (
-            <ItemCard
-              key={item.id}
-              item={item}
-              busy={busy}
-              onExpand={onExpand}
-              onOpenMailThread={openMail}
-              onOpenTaskSession={openTask}
-            />
-          ))}
-        </HomeSection>
-        {showAutomations ? (
-          <>
-            <HomeSection
-              id="automations"
-              title="Automations"
-              icon={<Zap size={13} aria-hidden />}
-              emptyTitle={data.automations.length === 0 ? 'No automations yet.' : undefined}
-              emptyDetail={
-                data.automations.length === 0
-                  ? `Scheduled and event-driven runs for${botName ? ` ${botName}` : ' this bot'} will appear here.`
-                  : undefined
-              }
-            >
-              {data.automations.map((automation) => (
-                <div
-                  key={automation.id}
-                  data-testid={`bot-home-automation-${automation.id}`}
-                  className="flex items-start justify-between gap-2 rounded-md border-[0.5px] border-border bg-background/50 p-2"
-                >
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-xs font-medium text-foreground">
-                      {automation.name}
-                    </span>
-                    {automation.schedule || automation.detail ? (
-                      <span className="text-2xs text-muted-foreground">
-                        {automation.schedule ?? automation.detail}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      aria-label={`${automation.enabled ? 'Pause' : 'Resume'} ${automation.name}`}
-                      onClick={() => onToggleAutomation?.(automation)}
-                    >
-                      {automation.enabled ? 'Pause' : 'Resume'}
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      aria-label={`Run ${automation.name}`}
-                      onClick={() => onRunAutomation?.(automation)}
-                    >
-                      Run
-                    </Button>
-                  </div>
-                </div>
-              ))}
-              <form
-                className="flex items-center gap-1.5"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  const name = newName.trim()
-                  if (!name) return
-                  onCreateAutomation?.(name)
-                }}
+          {topSection}
+
+          {/* Top Section: Items */}
+          <div data-testid="bot-home-items-section" className="flex flex-col">
+            {totalItems === 0 ? (
+              <div
+                data-testid="bot-home-items-empty"
+                className="flex flex-col items-center gap-2 px-5 py-8 text-center"
               >
-                <input
-                  aria-label="New automation name"
-                  value={newName}
-                  onChange={(event) => setNewName(event.target.value)}
-                  className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
-                />
-                <Button size="xs" variant="secondary" type="submit" disabled={!newName.trim()}>
-                  New automation
-                </Button>
-              </form>
-            </HomeSection>
-            <HomeSection
-              id="automation-runs"
-              title="Automation runs health"
-              icon={<AlertTriangle size={13} aria-hidden />}
-              emptyTitle={automationRuns.length === 0 ? 'No automation runs yet.' : undefined}
-              emptyDetail={
-                automationRuns.length === 0
-                  ? 'Failures and runs that need you are highlighted here; routine successes stay collapsed.'
-                  : undefined
-              }
-            >
-              {highlightedRuns.map((run) => (
-                <RunRow key={run.id} run={run} />
-              ))}
-              {routineRuns.length > 0 ? (
-                <details
-                  data-testid="bot-home-run-routine"
-                  className="rounded-md border-[0.5px] border-border bg-background/40 px-2.5 py-2"
-                >
-                  <summary className="cursor-pointer text-2xs text-muted-foreground">
-                    {routineRuns.length === 1
-                      ? '1 routine run'
-                      : `${routineRuns.length} routine runs`}
-                  </summary>
-                  <div className="mt-1.5 flex flex-col gap-1.5">
-                    {routineRuns.map((run) => (
-                      <RunRow key={run.id} run={run} />
+                <ListChecks size={16} aria-hidden="true" className="text-muted-foreground/70" />
+                <div className="flex flex-col gap-0.5">
+                  <p className="text-xs font-medium text-foreground">
+                    没有需要你处理的事项，也没有正在运行的工作
+                  </p>
+                  <p className="text-2xs leading-relaxed text-muted-foreground">
+                    当该 Bot 创建任务、等待拍板或挂起确认时，会实时汇总在这里。
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col divide-y-[0.5px] divide-border">
+                {data.needsYou.length > 0 ? (
+                  <section
+                    data-testid="bot-home-needs-you"
+                    data-group="needs-you"
+                    aria-label="需要你处理"
+                    className="flex flex-col gap-2 px-3 py-3"
+                  >
+                    <div className="flex items-center justify-between px-0.5">
+                      <h3 className="flex items-center gap-1.5 text-2xs font-medium text-warning">
+                        <ListChecks size={12} aria-hidden="true" />
+                        <span>需要你处理</span>
+                      </h3>
+                      <span className="text-2xs font-medium tabular-nums text-warning">
+                        {data.needsYou.length}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {data.needsYou.map((item) => (
+                        <HomeItemRow
+                          key={item.id}
+                          item={item}
+                          botNames={botNames}
+                          needsYou
+                          busy={itemBusy(item)}
+                          focused={focusedItemId === item.id}
+                          onSelect={handleSelectItem}
+                          onAnswer={onAnswer}
+                          onDone={onDone}
+                          onSnooze={onSnooze}
+                          onCancel={onCancel}
+                          onOpenMailThread={openMail}
+                          onOpenTaskSession={openTask}
+                          onOpenGroupSource={onOpenGroupSource}
+                          onOpenMailSource={onOpenMailSource}
+                          onOpenApprovalSource={onOpenApprovalSource}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ) : null}
+
+                {activeItems.length > 0 ? (
+                  <section
+                    data-testid="bot-home-active"
+                    data-group="active"
+                    aria-label="进行中"
+                    className="flex flex-col py-2"
+                  >
+                    <div className="flex items-center justify-between px-3 py-1">
+                      <h3 className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+                        <CircleDot
+                          size={12}
+                          aria-hidden="true"
+                          className={RUNNING_STATUS_COLOR_CLASS}
+                        />
+                        <span>进行中</span>
+                      </h3>
+                      <span className="text-2xs tabular-nums text-muted-foreground">
+                        {activeItems.length}
+                      </span>
+                    </div>
+                    <div className="divide-y-[0.5px] divide-border/60">
+                      {activeItems.map((item) => (
+                        <HomeItemRow
+                          key={item.id}
+                          item={item}
+                          botNames={botNames}
+                          busy={itemBusy(item)}
+                          focused={focusedItemId === item.id}
+                          onSelect={handleSelectItem}
+                          onDone={onDone}
+                          onSnooze={onSnooze}
+                          onCancel={onCancel}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ) : null}
+
+                {plannedItems.length > 0 ? (
+                  <CollapsibleItemGroup
+                    id="planned"
+                    title="已计划"
+                    icon={<CircleDashed size={12} aria-hidden="true" />}
+                    count={plannedItems.length}
+                    open={plannedOpen}
+                    onToggle={setPlannedOpen}
+                  >
+                    {plannedItems.map((item) => (
+                      <HomeItemRow
+                        key={item.id}
+                        item={item}
+                        botNames={botNames}
+                        busy={itemBusy(item)}
+                        focused={focusedItemId === item.id}
+                        onSelect={handleSelectItem}
+                        onDone={onDone}
+                        onSnooze={onSnooze}
+                        onCancel={onCancel}
+                      />
                     ))}
-                  </div>
-                </details>
-              ) : null}
-            </HomeSection>
-          </>
-        ) : null}
-      </div>
-      {activeReplay ? <ReplayDrawer replay={activeReplay} onClose={closeReplay} /> : null}
+                  </CollapsibleItemGroup>
+                ) : null}
+
+                {waitingItems.length > 0 ? (
+                  <CollapsibleItemGroup
+                    id="waiting"
+                    title="等待中"
+                    icon={<Clock size={12} aria-hidden="true" />}
+                    count={waitingItems.length}
+                    open={waitingOpen}
+                    onToggle={setWaitingOpen}
+                  >
+                    {waitingItems.map((item) => (
+                      <HomeItemRow
+                        key={item.id}
+                        item={item}
+                        botNames={botNames}
+                        busy={itemBusy(item)}
+                        focused={focusedItemId === item.id}
+                        onSelect={handleSelectItem}
+                        onDone={onDone}
+                        onSnooze={onSnooze}
+                        onCancel={onCancel}
+                      />
+                    ))}
+                  </CollapsibleItemGroup>
+                ) : null}
+
+                {snoozedItems.length > 0 ? (
+                  <CollapsibleItemGroup
+                    id="snoozed"
+                    title="已暂缓"
+                    icon={<CalendarClock size={12} aria-hidden="true" />}
+                    count={snoozedItems.length}
+                    open={snoozedOpen}
+                    onToggle={setSnoozedOpen}
+                  >
+                    {snoozedItems.map((item) => (
+                      <HomeItemRow
+                        key={item.id}
+                        item={item}
+                        botNames={botNames}
+                        busy={itemBusy(item)}
+                        focused={focusedItemId === item.id}
+                        onSelect={handleSelectItem}
+                        onDone={onDone}
+                        onSnooze={onSnooze}
+                        onCancel={onCancel}
+                      />
+                    ))}
+                  </CollapsibleItemGroup>
+                ) : null}
+
+                {closedItems.length > 0 ? (
+                  <CollapsibleItemGroup
+                    id="closed"
+                    title="已关闭"
+                    icon={<CircleCheck size={12} aria-hidden="true" />}
+                    count={closedItems.length}
+                    open={closedOpen}
+                    onToggle={setClosedOpen}
+                  >
+                    {visibleClosed.map((item) => (
+                      <HomeItemRow
+                        key={item.id}
+                        item={item}
+                        botNames={botNames}
+                        busy={itemBusy(item)}
+                        focused={focusedItemId === item.id}
+                        onSelect={handleSelectItem}
+                      />
+                    ))}
+                    {hiddenClosedCount > 0 ? (
+                      <div className="px-2 py-1.5">
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="w-full text-2xs text-muted-foreground"
+                          data-testid="bot-home-closed-show-more"
+                          onClick={() => setClosedLimit(closedItems.length)}
+                        >
+                          显示更多 {hiddenClosedCount} 项
+                        </Button>
+                      </div>
+                    ) : null}
+                  </CollapsibleItemGroup>
+                ) : null}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Section: Automations */}
+          {showAutomations ? (
+            <HomeAutomationsSection
+              automations={data.automations}
+              automationRuns={automationRuns}
+              onToggleAutomation={onToggleAutomation}
+              onRunAutomation={onRunAutomation}
+              onCreateAutomation={onCreateAutomation}
+            />
+          ) : null}
+        </div>
+      )}
+
+      {activeReplay ? (
+        <HomeReplayDrawer
+          replay={activeReplay}
+          onClose={closeReplay}
+          botNames={botNames}
+          onOpenTaskSession={openTask}
+        />
+      ) : null}
+    </div>
+  )
+
+  if (botSlug) {
+    return (
+      <BotSidePanelShell botSlug={botSlug} activeTab="home" testId="bot-home-panel">
+        {body}
+      </BotSidePanelShell>
+    )
+  }
+
+  return (
+    <div
+      className="relative flex h-full min-h-0 flex-col bg-background"
+      data-testid="bot-home-panel"
+    >
+      <SidePanelHeader title="事项" />
+      <div className="min-h-0 flex-1 overflow-hidden">{body}</div>
     </div>
   )
 }
 
+function askFor(item: BotItem): BotItemAsk | null {
+  return item.pendingAsk ?? null
+}
+
 function toViewItem(
-  item: BotItem,
+  raw: BotItem,
   events?: readonly BotHomeEvent[],
   mails?: readonly BotMail[],
-  taskSessionId?: string | null
+  taskSessionId?: string | null,
+  taskSessions?: readonly BotHomeItemTaskSession[],
+  options?: { isLiveBusy?: boolean; resolvedSessionTitle?: string | null }
 ): BotHomeItem {
+  const item = raw as unknown as ExtendedBotItem
   return {
     id: item.id,
+    number: item.number ?? null,
     title: item.title,
     detail: item.description,
     status: item.status,
     description: item.description,
     waitingNote: item.waitingNote ?? null,
-    pendingAsk: askFor(item),
+    cancelReason: item.cancelReason ?? null,
+    snoozedUntil: item.snoozedUntil ?? null,
+    isLiveBusy: options?.isLiveBusy ?? false,
+    pendingAsk: askFor(raw),
     doneMeans: item.doneMeans,
     closedAt: item.closedAt ?? null,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
     events,
     mails,
+    sessionId: item.sessionId ?? null,
+    sessionTitle: item.sessionTitle?.trim() || options?.resolvedSessionTitle || null,
     taskSessionId,
+    taskSessions,
     botSlug: item.botSlug,
+    links: item.links,
+    groupId: item.groupId ?? null,
+    parentItemId: item.parentItemId ?? null,
+    handoffToBotSlug: item.handoffToBotSlug ?? null,
     worktreePath: item.worktreePath ?? null,
     worktreeBranch: item.worktreeBranch ?? null
   }
@@ -815,7 +675,7 @@ interface RecentAutomationRun {
 }
 
 function itemNeedsRunApproval(item: BotItem, runId: string): boolean {
-  if (item.status !== 'needs_you' || !Array.isArray(item.links)) return false
+  if (!isOwnerNeedsYouItem(item) || !Array.isArray(item.links)) return false
   return item.links.some((entry) => {
     if (!entry || typeof entry !== 'object') return false
     const link = entry as Record<string, unknown>
@@ -828,37 +688,89 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
   const items = useBotItemsStore((state) => state.itemsBySlug[botSlug])
   const refresh = useBotItemsStore((state) => state.refresh)
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
+  const sessions = useAcpStore((state) => state.sessions)
   const [automations, setAutomations] = useState<Automation[]>([])
   const [recentRuns, setRecentRuns] = useState<RecentAutomationRun[]>([])
-  const [mails, setMails] = useState<BotMail[]>([])
+  const [mailsByBot, setMailsByBot] = useState<Record<string, BotMail[]>>({})
   const [replay, setReplay] = useState<BotHomeReplay | null>(null)
   const [eventsById, setEventsById] = useState<Record<string, BotHomeEvent[]>>({})
-  const [busy, setBusy] = useState(false)
+  const [focusedItemId, setFocusedItemId] = useState<string | null>(null)
+  const [readySlug, setReadySlug] = useState<string | null>(null)
+  const busyKeys = useItemActionLocks()
+  const activeBotRef = useRef<string | null>(botSlug)
+  const replayRequestRef = useRef(0)
+  const mails = mailsByBot[botSlug] ?? EMPTY_MAILS
+  const workspaceId = botWorkspaceId(botSlug)
+  const itemFocus = useHomeNavigation((state) => state.homeItemRequests[workspaceId])
+  const { openGroupSource, openMailSource, openApprovalSource } = useHomeItemOriginActions({
+    workspaceId,
+    replayRequestRef,
+    onMailReplay: setReplay
+  })
 
-  const loadMails = useCallback(async () => {
-    const result = await listBotMail(botSlug)
-    if (result.ok && result.data) startTransition(() => setMails(result.data ?? []))
-  }, [botSlug])
+  useEffect(() => {
+    void workspaceId
+    setFocusedItemId(null)
+  }, [workspaceId])
+
+  useEffect(() => {
+    if (!itemFocus) return
+    const current = useHomeNavigation.getState().homeItemRequests[workspaceId]
+    if (!current || current.requestId !== itemFocus.requestId) return
+    if (readySlug !== botSlug) return
+    const list = items ?? []
+    const present = list.some((item) => item.id === itemFocus.itemId)
+    useHomeNavigation.getState().clearHomeItem(workspaceId, itemFocus.requestId)
+    if (!present) {
+      toast.error('原事项已不存在', {
+        description: '该任务已不在当前 Bot 事项列表中。'
+      })
+      return
+    }
+    setFocusedItemId(itemFocus.itemId)
+  }, [itemFocus, items, readySlug, botSlug, workspaceId])
 
   const openMailThread = useCallback(
     async (mail: BotMail) => {
-      const result = await getBotMailThread(botSlug, mail.threadId)
-      const thread = result.ok ? result.data : undefined
-      startTransition(() =>
-        setReplay({ kind: 'mail', title: mail.subject, mails: thread?.messages ?? [mail] })
-      )
+      replayRequestRef.current += 1
+      const requestId = replayRequestRef.current
+      let threadMails: readonly BotMail[] | undefined
+      try {
+        const result = await getBotMailThread(botSlug, mail.threadId)
+        threadMails = result.ok ? result.data?.messages : undefined
+      } catch {
+        threadMails = undefined
+      }
+      if (replayRequestRef.current !== requestId) return
+      setReplay({ kind: 'mail', title: mail.subject, mails: threadMails ?? [mail] })
     },
     [botSlug]
   )
 
-  const openTaskSession = useCallback(async (sessionId: string) => {
-    setReplay({ kind: 'session', title: 'Task session', messages: [] })
-    try {
-      const payload = await loadSessionPayload(sessionId)
-      setReplay({ kind: 'session', title: 'Task session', messages: payload?.messages ?? [] })
-    } catch {
-      setReplay({ kind: 'session', title: 'Task session', messages: [] })
-    }
+  const openTaskSession = useCallback(
+    async (sessionId: string) => {
+      // Opening a chat supersedes the drawer, including an in-flight mail fetch.
+      const requestId = ++replayRequestRef.current
+      setReplay(null)
+      const workspace = useBotWorkspaceStore.getState()
+      let bot = workspace.bots.find((entry) => entry.slug === botSlug)
+      if (!bot) {
+        const bots = await workspace.refreshBots().catch(() => [])
+        if (replayRequestRef.current !== requestId) return
+        bot = bots.find((entry) => entry.slug === botSlug)
+      }
+      if (!bot) {
+        toast.error('无法打开该任务会话，未找到所属 Bot')
+        return
+      }
+      useBotWorkspaceStore.getState().openBotChat(bot, sessionId)
+    },
+    [botSlug]
+  )
+
+  const closeReplay = useCallback(() => {
+    replayRequestRef.current += 1
+    setReplay(null)
   }, [])
 
   const loadAutomations = useCallback(async () => {
@@ -898,13 +810,39 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
   }, [botSlug])
 
   useEffect(() => {
-    void refresh(botSlug, true)
+    let cancelled = false
+    void Promise.resolve(refresh(botSlug, true)).finally(() => {
+      if (!cancelled) setReadySlug(botSlug)
+    })
+    return () => {
+      cancelled = true
+    }
   }, [botSlug, refresh])
 
   useEffect(() => {
+    void botSlug
+    activeBotRef.current = botSlug
+    replayRequestRef.current += 1
+    setReplay(null)
+    return () => {
+      activeBotRef.current = null
+      replayRequestRef.current += 1
+    }
+  }, [botSlug])
+
+  useEffect(() => {
     void items
-    void loadMails()
-  }, [loadMails, items])
+    let cancelled = false
+    void (async () => {
+      const result = await listBotMail(botSlug)
+      if (cancelled || !result.ok || !result.data) return
+      const loaded = result.data ?? []
+      startTransition(() => setMailsByBot((current) => ({ ...current, [botSlug]: loaded })))
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [botSlug, items])
 
   useEffect(() => {
     void loadAutomations()
@@ -914,28 +852,17 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
     })
   }, [botSlug, loadAutomations, refresh])
 
-  const run = useCallback(
-    async (work: () => Promise<{ ok: boolean; message?: string }>) => {
-      setBusy(true)
-      try {
-        const outcome = await work()
-        if (!outcome.ok) toast.error(outcome.message ?? 'Could not update the item')
-        await refresh(botSlug, true)
-      } finally {
-        setBusy(false)
-      }
-    },
-    [botSlug, refresh]
-  )
-
   const openDetail = useCallback(
     async (item: BotHomeItem) => {
       const detail = await getBotItem(botSlug, item.id)
-      if (detail.ok && detail.data) {
+      if (detail.ok && detail.data && activeBotRef.current === botSlug) {
+        const events = (detail.data.events ?? []).map((entry) =>
+          toHomeEvent(entry as ExtendedBotItemEvent)
+        )
         startTransition(() =>
           setEventsById((current) => ({
             ...current,
-            [item.id]: detail.data?.events ?? []
+            [item.id]: events
           }))
         )
       }
@@ -943,28 +870,90 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
     [botSlug]
   )
 
+  const runItem = useCallback(
+    async (
+      item: BotHomeItem,
+      work: () => Promise<{ ok: boolean; data?: BotItemDetail; message?: string }>
+    ) => {
+      const token = acquireItemActionLock(botSlug, item.id)
+      if (!token) return
+      try {
+        const outcome = await work()
+        if (!outcome.ok && activeBotRef.current === botSlug) {
+          toast.error(outcome.message ?? '无法更新该事项')
+        } else if (outcome.ok && outcome.data?.events && activeBotRef.current === botSlug) {
+          const nextEvents = outcome.data.events.map((entry) =>
+            toHomeEvent(entry as ExtendedBotItemEvent)
+          )
+          startTransition(() =>
+            setEventsById((current) => ({
+              ...current,
+              [item.id]: nextEvents
+            }))
+          )
+        }
+        await refresh(botSlug, true)
+      } finally {
+        releaseItemActionLock(botSlug, item.id, token)
+      }
+    },
+    [botSlug, refresh]
+  )
+
+  const run = useCallback(
+    async (work: () => Promise<{ ok: boolean; message?: string }>) => {
+      const outcome = await work()
+      if (!outcome.ok && activeBotRef.current === botSlug) {
+        toast.error(outcome.message ?? '操作失败')
+      }
+      await refresh(botSlug, true)
+    },
+    [botSlug, refresh]
+  )
+
   const data = useMemo<BotHomePanelData>(() => {
     const list = items ?? []
+    const visibleMails = mails.filter((mail) => mailBelongsToBot(mail, botSlug))
     const mailsByItem = new Map<string, BotMail[]>()
-    for (const mail of mails) {
+    for (const mail of visibleMails) {
       if (!mail.itemId) continue
       const bucket = mailsByItem.get(mail.itemId) ?? []
       bucket.push(mail)
       mailsByItem.set(mail.itemId, bucket)
     }
-    const taskByItem = new Map<string, string>()
+    const indexById = new Map<string, SessionIndexEntry>()
     for (const entry of sessionIndex as readonly SessionIndexEntry[]) {
-      if (entry.botSlug !== botSlug || entry.botSessionKind !== 'task') continue
-      if (!entry.refId?.startsWith('item:')) continue
-      taskByItem.set(entry.refId.slice(5), entry.id)
+      indexById.set(entry.id, entry)
     }
-    const view = (item: BotItem): BotHomeItem =>
-      toViewItem(
+    const isSessionBusy = (sessionId: string | null | undefined): boolean => {
+      const id = sessionId?.trim()
+      if (!id) return false
+      if (sessionTurnBusy(sessions?.[id])) return true
+      return indexById.get(id)?.turnActive === true
+    }
+    const view = (item: BotItem): BotHomeItem => {
+      const ext = item as unknown as ExtendedBotItem
+      const taskSessions = listItemTaskSessions(sessionIndex, item.botSlug, item.id)
+      const primaryTaskId = selectItemTaskSession(sessionIndex, item.botSlug, item.id)
+      const linkedIds = [
+        ext.sessionId ?? null,
+        primaryTaskId,
+        ...taskSessions.map((entry) => entry.id)
+      ]
+      const isLiveBusy = linkedIds.some((id) => isSessionBusy(id))
+      const primaryIndexEntry = ext.sessionId ? indexById.get(ext.sessionId) : undefined
+      return toViewItem(
         item,
         eventsById[item.id],
         mailsByItem.get(item.id),
-        taskByItem.get(item.id) ?? null
+        primaryTaskId,
+        taskSessions,
+        {
+          isLiveBusy,
+          resolvedSessionTitle: primaryIndexEntry?.title?.trim() || null
+        }
       )
+    }
     const runsById = new Map<string, BotHomeAutomationRun>()
     for (const entry of sessionIndex as readonly SessionIndexEntry[]) {
       if (entry.botSlug !== botSlug || entry.botSessionKind !== 'automation') continue
@@ -979,53 +968,82 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
         finishedAt: entry.lastActivityAt
       })
     }
-    for (const run of recentRuns) {
-      runsById.set(run.id, {
-        id: run.id,
-        automationName: run.automationName,
-        status: run.status,
-        detail: run.detail,
-        finishedAt: run.finishedAt
+    for (const entry of recentRuns) {
+      runsById.set(entry.id, {
+        id: entry.id,
+        automationName: entry.automationName,
+        status: entry.status,
+        detail: entry.detail,
+        finishedAt: entry.finishedAt
       })
     }
-    const automationRuns = [...runsById.values()].map((run) => {
-      const needsYou = list.some((item) => itemNeedsRunApproval(item, run.id))
+    const automationRuns = [...runsById.values()].map((entry) => {
+      const needsYou = list.some((item) => itemNeedsRunApproval(item, entry.id))
       return {
-        ...run,
-        status: needsYou ? ('needs_you' as const) : run.status,
-        detail: needsYou ? 'Waiting for your approval' : run.detail
+        ...entry,
+        status: needsYou ? ('needs_you' as const) : entry.status,
+        detail: needsYou ? '等待你的审批' : entry.detail
       }
     })
     return {
-      needsYou: list.filter((item) => item.status === 'needs_you').map(view),
-      active: list
-        .filter((item) => ['planned', 'in_progress', 'waiting'].includes(item.status))
-        .map(view),
+      needsYou: list.filter((item) => isOwnerNeedsYouItem(item)).map(view),
+      active: list.filter((item) => item.status === 'in_progress').map(view),
+      planned: list.filter((item) => item.status === 'planned').map(view),
+      waiting: list.filter((item) => item.status === 'waiting').map(view),
+      snoozed: list.filter((item) => (item.status as string) === 'snoozed').map(view),
       closed: list.filter((item) => ['done', 'cancelled'].includes(item.status)).map(view),
       automations: automations.map((automation) => ({
         id: automation.id,
         name: automation.name,
         schedule: triggerSummary(automation),
-        detail: automation.enabled ? 'Enabled' : 'Paused',
+        detail: automation.enabled ? '已启用' : '已暂停',
         enabled: automation.enabled,
         approved: automation.approved_revision === automation.revision
       })),
       automationRuns
     }
-  }, [items, eventsById, automations, recentRuns, sessionIndex, botSlug, mails])
+  }, [items, eventsById, automations, recentRuns, sessionIndex, sessions, botSlug, mails])
 
   return (
     <BotHomePanelView
+      botSlug={botSlug}
       data={data}
-      busy={busy}
+      isItemBusy={(item) => busyKeys.has(itemActionLockKey(botSlug, item.id))}
+      focusedItemId={focusedItemId}
+      onOpenGroupSource={(item, link) => void openGroupSource(item, link)}
+      onOpenMailSource={(item, link) => void openMailSource(item, link)}
+      onOpenApprovalSource={(item, link) => void openApprovalSource(item, link)}
       replay={replay}
-      onCloseReplay={() => setReplay(null)}
+      onCloseReplay={closeReplay}
       onOpenMailThread={(mail) => void openMailThread(mail)}
-      onOpenTaskSession={(sessionId) => void openTaskSession(sessionId)}
-      onAnswer={(item, input) => void run(() => answerBotItem(botSlug, item.id, input))}
-      onComment={(item, body) => void run(() => commentBotItem(botSlug, item.id, body))}
-      onDone={(item) => void run(() => doneBotItem(botSlug, item.id))}
-      onCancel={(item) => void run(() => cancelBotItem(botSlug, item.id))}
+      onOpenTaskSession={openTaskSession}
+      onAnswer={(item, input) => void runItem(item, () => answerBotItem(botSlug, item.id, input))}
+      onComment={(item, body) => void runItem(item, () => commentBotItem(botSlug, item.id, body))}
+      onDone={(item) => void runItem(item, () => doneBotItem(botSlug, item.id))}
+      onSnooze={(item, snoozedUntil) =>
+        void runItem(item, () => callSnoozeBotItem(botSlug, item.id, snoozedUntil))
+      }
+      onCancel={(item, note) => void runItem(item, () => cancelBotItem(botSlug, item.id, note))}
+      onSetStatus={(item, status, note) => {
+        if (status === 'done') {
+          void runItem(item, () => doneBotItem(botSlug, item.id))
+          return
+        }
+        if (status === 'cancelled') {
+          void runItem(item, () => cancelBotItem(botSlug, item.id, note))
+          return
+        }
+        if (status === 'waiting') {
+          void runItem(item, () =>
+            setBotItemStatus(botSlug, item.id, {
+              status: 'waiting',
+              ...(note ? { waitingNote: note } : {})
+            })
+          )
+          return
+        }
+        void runItem(item, () => setBotItemStatus(botSlug, item.id, { status }))
+      }}
       onExpand={(item) => void openDetail(item)}
       onToggleAutomation={(automation) =>
         void run(async () => {
@@ -1035,7 +1053,7 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
           await loadAutomations()
           return result.success
             ? { ok: true }
-            : { ok: false, message: result.error ?? 'Could not update the automation' }
+            : { ok: false, message: result.error ?? '无法更新自动化状态' }
         })
       }
       onRunAutomation={(automation) =>
@@ -1043,7 +1061,7 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
           const result = await runAutomationNow(automation.id as never)
           return result.success
             ? { ok: true }
-            : { ok: false, message: result.error ?? 'Could not run the automation' }
+            : { ok: false, message: result.error ?? '无法运行自动化' }
         })
       }
       onCreateAutomation={(name) =>
@@ -1052,7 +1070,7 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
           await loadAutomations()
           return result.success
             ? { ok: true }
-            : { ok: false, message: result.error ?? 'Could not create the automation' }
+            : { ok: false, message: result.error ?? '无法创建自动化' }
         })
       }
     />

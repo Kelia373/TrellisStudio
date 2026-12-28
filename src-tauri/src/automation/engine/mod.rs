@@ -43,6 +43,15 @@ pub const OVERLAP_REASON: &str = "overlap";
 pub const MAX_TURNS_REASON: &str = "max_turns_exceeded";
 pub const TIMEOUT_REASON: &str = "timeout_exceeded";
 
+/// Log which item record step failed and its stable error code. Run ids are
+/// opaque; titles, approval messages, paths and credentials are never logged.
+fn log_item_record_failure(operation: &str, run_id: &RunId, error: &crate::bots::items::ItemError) {
+    log::warn!(
+        "[Automation] {operation} failed for run {run_id}: code={}",
+        error.code()
+    );
+}
+
 /// Why a bot-bound automation cannot run now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotReadyError {
@@ -436,7 +445,7 @@ impl Engine {
         });
     }
 
-    fn load_bot_package(
+    async fn load_bot_package(
         &self,
         slug: &str,
         project_id: &str,
@@ -446,18 +455,27 @@ impl Engine {
             crate::path_validation::strip_verbatim_prefix(&path.to_string_lossy()).into_owned()
         });
         let bots = crate::bots::Bots::new(&self.data_dir);
-        bots.session_package_with_project(slug, root.as_deref())
-            .map_err(|error| match error {
-                crate::bots::BotError::NotFound(_) => {
-                    BotReadyError::NotFound(format!("no bot named {slug}"))
-                }
-                other => BotReadyError::Io(other.to_string()),
-            })
+        let owned_slug = slug.to_owned();
+        tokio::task::spawn_blocking(move || {
+            bots.session_package_with_project(&owned_slug, root.as_deref())
+        })
+        .await
+        .map_err(|error| BotReadyError::Io(format!("bot package task failed: {error}")))?
+        .map_err(|error| match error {
+            crate::bots::BotError::NotFound(_) => {
+                BotReadyError::NotFound(format!("no bot named {slug}"))
+            }
+            other => BotReadyError::Io(other.to_string()),
+        })
     }
 
     fn record_bot_limit_breach(&self, slug: &str, run: &Run, reason: &str) {
-        let Ok(items) = crate::bots::items::BotItems::open(&self.data_dir) else {
-            return;
+        let items = match crate::bots::items::BotItems::open(&self.data_dir) {
+            Ok(items) => items,
+            Err(error) => {
+                log_item_record_failure("limit-breach item open", &run.id, &error);
+                return;
+            }
         };
         let name = self
             .store
@@ -468,9 +486,10 @@ impl Engine {
             .unwrap_or_else(|| run.automation_id.to_string());
         let title = format!("Automation stopped: {name}");
         let description = format!("Run {} stopped: {reason}", run.id);
-        let _ = items.create(
+        let result = items.create(
             slug,
             crate::bots::items::CreateItemRequest {
+                parent_item_id: None,
                 title: title.chars().take(200).collect(),
                 done_means: String::new(),
                 description,
@@ -485,15 +504,25 @@ impl Engine {
                 group_id: None,
                 worktree_path: None,
                 worktree_branch: None,
+                session_id: None,
+                session_title: None,
+                snoozed_until: None,
             },
             crate::bots::items::ItemAuthorKind::System,
             self.now_ms(),
         );
+        if let Err(error) = result {
+            log_item_record_failure("limit-breach item create", &run.id, &error);
+        }
     }
 
     fn record_bot_approval_item(&self, slug: &str, run: &Run, node_id: &str, message: &str) {
-        let Ok(items) = crate::bots::items::BotItems::open(&self.data_dir) else {
-            return;
+        let items = match crate::bots::items::BotItems::open(&self.data_dir) {
+            Ok(items) => items,
+            Err(error) => {
+                log_item_record_failure("approval item open", &run.id, &error);
+                return;
+            }
         };
         let link = serde_json::json!({
             "kind": "automation_approval",
@@ -517,14 +546,22 @@ impl Engine {
             }
         }
         let title = format!("Approval needed: {message}");
+        let ask_question: String = message
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(140)
+            .collect();
         let ask = crate::bots::items::ItemAsk {
-            question: message.to_string(),
+            question: ask_question,
             options: vec!["Allow".to_string(), "Deny".to_string()],
             recommended: None,
         };
         let result = items.create(
             slug,
             crate::bots::items::CreateItemRequest {
+                parent_item_id: None,
                 title: title.chars().take(200).collect(),
                 done_means: String::new(),
                 description: format!("Automation run {} needs approval at {node_id}", run.id),
@@ -535,12 +572,15 @@ impl Engine {
                 group_id: None,
                 worktree_path: None,
                 worktree_branch: None,
+                session_id: None,
+                session_title: None,
+                snoozed_until: None,
             },
             crate::bots::items::ItemAuthorKind::Bot,
             self.now_ms(),
         );
         if let Err(error) = result {
-            log::warn!("[Automation] could not record approval item for run {}: {error}", run.id);
+            log_item_record_failure("approval item create", &run.id, &error);
         }
     }
 
@@ -600,7 +640,7 @@ impl Engine {
         cancel: CancellationToken,
     ) {
         let bot_package = match budget.bot_slug.as_deref() {
-            Some(slug) => match self.load_bot_package(slug, &project_id) {
+            Some(slug) => match self.load_bot_package(slug, &project_id).await {
                 Ok(package) => Some(package),
                 Err(error) => {
                     let message = error.message();
@@ -631,7 +671,12 @@ impl Engine {
         .await
         {
             Ok(dir) => Ok(dir),
-            Err(_reason) if bot_package.is_some() => {
+            // A bot run that never asked for a per-run worktree can fall back
+            // to its own directory when the project root is unavailable. A
+            // WorktreePerRun run must fail instead: falling back after its
+            // worktree vanished or was replaced runs the graph in another
+            // directory (the wrong checkouts/branch).
+            Err(_reason) if bot_package.is_some() && run.worktree_id.is_none() => {
                 let bot = bot_package.as_ref().expect("checked");
                 let cwd = bot
                     .default_working_dir

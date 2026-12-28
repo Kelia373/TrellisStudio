@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { Terminal } from '@xterm/xterm'
 import { act, useState } from 'react'
 import { toast } from 'sonner'
@@ -381,7 +381,17 @@ vi.mock('@/stores/app-settings-store', () => ({
 import { useTerminalRenderer } from '@/stores/app-settings-store'
 
 const mockTerminalStoreState = {
-  terminals: [] as Array<{ id: string; ptyId?: string; healthStatus?: string }>,
+  terminals: [] as Array<{
+    id: string
+    ptyId?: string
+    healthStatus?: string
+    shell?: string
+    cwd?: string
+    projectId?: string
+    kind?: 'shell' | 'agent'
+    agentProgram?: string
+    agentArgs?: string[]
+  }>,
   activeTerminalId: '',
   selectTerminal: vi.fn(),
   addTerminal: vi.fn(),
@@ -4252,6 +4262,9 @@ describe('ConnectedTerminal', () => {
 
       // A FRESH shell was spawned (second spawn call) and its claim captured.
       await vi.waitFor(() => expect(vi.mocked(terminalApi).spawn).toHaveBeenCalledTimes(2))
+      // Server-restarted path: the old PTY is already gone server-side, so
+      // the respawn must not attempt to kill it.
+      expect(vi.mocked(terminalApi).kill).not.toHaveBeenCalled()
       expect(mockTerminalStoreState.setTerminalClaim).toHaveBeenCalledWith(
         'terminal-fresh-999',
         'fresh-lease-after-restart'
@@ -4268,6 +4281,374 @@ describe('ConnectedTerminal', () => {
       // The dead-session overlay cleared.
       await act(async () => {})
       expect(container.textContent).not.toContain('server restarted — session ended')
+    })
+  })
+
+  // ---------------------------------------------------------------------------
+  // TM-1: the crash overlay "Reconnect Session" and the context-menu "Restart
+  // Terminal" must run a real safe respawn cycle (spawn replacement, rebind
+  // store + claim, mark running, re-register xterm, kill only a verified
+  // still-owned old PTY once, tolerate an already-gone old PTY, and keep the
+  // previous state recoverable with a visible error on failure).
+  // ---------------------------------------------------------------------------
+  describe('TM-1 safe terminal respawn', () => {
+    const freshSpawnData = {
+      id: 'terminal-fresh-999',
+      shell: 'bash',
+      cwd: '/projects/a',
+      pid: 2,
+      cols: 80,
+      rows: 24,
+      claim: 'fresh-claim'
+    }
+
+    beforeEach(() => {
+      mockTerminalStoreState.terminals = []
+      vi.mocked(terminalApi).spawn.mockReset()
+      vi.mocked(terminalApi).spawn.mockResolvedValue({
+        success: true,
+        data: freshSpawnData
+      })
+      vi.mocked(terminalApi).kill.mockReset()
+      vi.mocked(terminalApi).kill.mockResolvedValue({ success: true, data: undefined })
+    })
+
+    afterEach(() => {
+      mockTerminalStoreState.terminals = []
+    })
+
+    it('crash overlay Reconnect Session spawns once, rebinds store + claim, kills old once, and clears the overlay', async () => {
+      mockTerminalStoreState.terminals = [
+        {
+          id: 'store-term-1',
+          ptyId: 'external-123',
+          healthStatus: 'crashed',
+          shell: 'bash',
+          cwd: '/projects/a',
+          projectId: 'proj-a'
+        }
+      ]
+      const { container } = render(
+        <ConnectedTerminal
+          terminalId="external-123"
+          storeTerminalId="store-term-1"
+          autoSpawn={false}
+        />
+      )
+      const button = await screen.findByRole('button', { name: /Reconnect Session/i })
+      await act(async () => {
+        fireEvent.click(button)
+      })
+
+      await vi.waitFor(() => expect(vi.mocked(terminalApi).spawn).toHaveBeenCalledTimes(1))
+      expect(vi.mocked(terminalApi).spawn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectId: 'proj-a',
+          shell: 'bash',
+          cwd: '/projects/a',
+          cols: 80,
+          rows: 24
+        })
+      )
+      await vi.waitFor(() =>
+        expect(vi.mocked(terminalApi).kill).toHaveBeenCalledExactlyOnceWith('external-123')
+      )
+      expect(mockTerminalStoreState.clearTerminalPtyId).toHaveBeenCalledWith('external-123')
+      expect(mockTerminalStoreState.setTerminalPtyId).toHaveBeenCalledWith(
+        'store-term-1',
+        'terminal-fresh-999'
+      )
+      expect(mockTerminalStoreState.setTerminalClaim).toHaveBeenCalledWith(
+        'terminal-fresh-999',
+        'fresh-claim'
+      )
+      expect(mockTerminalStoreState.setTerminalHealthStatus).toHaveBeenCalledWith(
+        'store-term-1',
+        'running'
+      )
+      expect(mockTerminalStoreState.restartTerminal).not.toHaveBeenCalled()
+      expect(mockTerminalStoreState.setRendererAttached).toHaveBeenCalledWith(
+        'terminal-fresh-999',
+        true
+      )
+      await vi.waitFor(() => expect(container.textContent).not.toContain('Session Interrupted'))
+
+      // xterm listeners follow the new ptyId, not the replaced old one.
+      vi.mocked(mockTerminalInstance.write).mockClear()
+      capturedDataCallback?.('external-123', new TextEncoder().encode('old output'))
+      expect(mockTerminalInstance.write).not.toHaveBeenCalled()
+      capturedDataCallback?.('terminal-fresh-999', new TextEncoder().encode('new output'))
+      expect(mockTerminalInstance.write).toHaveBeenCalled()
+    })
+
+    it('context menu Restart Terminal spawns a replacement PTY, kills the old running PTY, and rebinds', async () => {
+      mockTerminalStoreState.terminals = [
+        {
+          id: 'store-term-1',
+          ptyId: 'external-123',
+          healthStatus: 'running',
+          shell: 'bash',
+          cwd: '/projects/a',
+          projectId: 'proj-a'
+        }
+      ]
+      const { container } = render(
+        <ConnectedTerminal
+          terminalId="external-123"
+          storeTerminalId="store-term-1"
+          autoSpawn={false}
+        />
+      )
+      fireEvent.contextMenu(container.firstElementChild as Element)
+      const restartItem = await screen.findByRole('menuitem', { name: /Restart Terminal/i })
+      await act(async () => {
+        fireEvent.click(restartItem)
+      })
+
+      // A live terminal asks before killing the running shell and its processes.
+      const dialog = await screen.findByRole('alertdialog')
+      expect(vi.mocked(terminalApi).spawn).not.toHaveBeenCalled()
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))
+      })
+
+      await vi.waitFor(() => expect(vi.mocked(terminalApi).spawn).toHaveBeenCalledTimes(1))
+      expect(vi.mocked(terminalApi).spawn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectId: 'proj-a',
+          shell: 'bash',
+          cwd: '/projects/a'
+        })
+      )
+      await vi.waitFor(() =>
+        expect(vi.mocked(terminalApi).kill).toHaveBeenCalledExactlyOnceWith('external-123')
+      )
+      expect(mockTerminalStoreState.setTerminalPtyId).toHaveBeenCalledWith(
+        'store-term-1',
+        'terminal-fresh-999'
+      )
+      expect(mockTerminalStoreState.setTerminalClaim).toHaveBeenCalledWith(
+        'terminal-fresh-999',
+        'fresh-claim'
+      )
+      expect(mockTerminalStoreState.setTerminalHealthStatus).toHaveBeenCalledWith(
+        'store-term-1',
+        'running'
+      )
+      expect(mockTerminalStoreState.restartTerminal).not.toHaveBeenCalled()
+      expect(mockTerminalInstance.write).toHaveBeenCalledWith(
+        expect.stringContaining('terminal restarted')
+      )
+    })
+
+    it('cancelling the restart confirmation keeps the running terminal alive', async () => {
+      mockTerminalStoreState.terminals = [
+        {
+          id: 'store-term-1',
+          ptyId: 'external-123',
+          healthStatus: 'running',
+          shell: 'bash',
+          cwd: '/projects/a',
+          projectId: 'proj-a'
+        }
+      ]
+      const { container } = render(
+        <ConnectedTerminal
+          terminalId="external-123"
+          storeTerminalId="store-term-1"
+          autoSpawn={false}
+        />
+      )
+      fireEvent.contextMenu(container.firstElementChild as Element)
+      const restartItem = await screen.findByRole('menuitem', { name: /Restart Terminal/i })
+      await act(async () => {
+        fireEvent.click(restartItem)
+      })
+      const dialog = await screen.findByRole('alertdialog')
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      })
+      expect(vi.mocked(terminalApi).spawn).not.toHaveBeenCalled()
+      expect(vi.mocked(terminalApi).kill).not.toHaveBeenCalled()
+    })
+
+    it('double-clicking Reconnect spawns and kills exactly once', async () => {
+      let resolveSpawn:
+        | ((value: { success: true; data: typeof freshSpawnData }) => void)
+        | undefined
+      vi.mocked(terminalApi).spawn.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSpawn = resolve
+          })
+      )
+      mockTerminalStoreState.terminals = [
+        { id: 'store-term-1', ptyId: 'external-123', healthStatus: 'crashed' }
+      ]
+      render(
+        <ConnectedTerminal
+          terminalId="external-123"
+          storeTerminalId="store-term-1"
+          autoSpawn={false}
+        />
+      )
+      const button = await screen.findByRole('button', { name: /Reconnect Session/i })
+      await act(async () => {
+        fireEvent.click(button)
+        fireEvent.click(button)
+      })
+      expect(vi.mocked(terminalApi).spawn).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        resolveSpawn?.({ success: true, data: freshSpawnData })
+      })
+      await vi.waitFor(() =>
+        expect(vi.mocked(terminalApi).kill).toHaveBeenCalledExactlyOnceWith('external-123')
+      )
+      expect(vi.mocked(terminalApi).spawn).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(terminalApi).kill).toHaveBeenCalledTimes(1)
+    })
+
+    it('never kills an old PTY owned by another terminal/store record', async () => {
+      mockTerminalStoreState.terminals = [
+        {
+          id: 'store-term-1',
+          ptyId: 'external-123',
+          healthStatus: 'crashed',
+          shell: 'bash',
+          cwd: '/projects/a',
+          projectId: 'proj-a'
+        },
+        { id: 'other-term', ptyId: 'external-123', healthStatus: 'running' }
+      ]
+      const { container } = render(
+        <ConnectedTerminal
+          terminalId="external-123"
+          storeTerminalId="store-term-1"
+          autoSpawn={false}
+        />
+      )
+      const button = await screen.findByRole('button', { name: /Reconnect Session/i })
+      await act(async () => {
+        fireEvent.click(button)
+      })
+
+      await vi.waitFor(() => expect(vi.mocked(terminalApi).spawn).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() =>
+        expect(mockTerminalStoreState.setTerminalPtyId).toHaveBeenCalledWith(
+          'store-term-1',
+          'terminal-fresh-999'
+        )
+      )
+      await act(async () => {})
+      expect(vi.mocked(terminalApi).kill).not.toHaveBeenCalled()
+      expect(container.textContent).not.toContain('Session Interrupted')
+    })
+
+    it('tolerates an old PTY that is already gone without failing the respawn', async () => {
+      vi.mocked(terminalApi).kill.mockResolvedValue({
+        success: false,
+        error: 'Terminal not found',
+        code: 'TERMINAL_NOT_FOUND'
+      })
+      mockTerminalStoreState.terminals = [
+        {
+          id: 'store-term-1',
+          ptyId: 'external-123',
+          healthStatus: 'crashed',
+          shell: 'bash',
+          cwd: '/projects/a',
+          projectId: 'proj-a'
+        }
+      ]
+      const { container } = render(
+        <ConnectedTerminal
+          terminalId="external-123"
+          storeTerminalId="store-term-1"
+          autoSpawn={false}
+        />
+      )
+      const button = await screen.findByRole('button', { name: /Reconnect Session/i })
+      await act(async () => {
+        fireEvent.click(button)
+      })
+
+      await vi.waitFor(() =>
+        expect(vi.mocked(terminalApi).kill).toHaveBeenCalledExactlyOnceWith('external-123')
+      )
+      await vi.waitFor(() =>
+        expect(mockTerminalStoreState.setTerminalPtyId).toHaveBeenCalledWith(
+          'store-term-1',
+          'terminal-fresh-999'
+        )
+      )
+      expect(mockTerminalStoreState.setTerminalClaim).toHaveBeenCalledWith(
+        'terminal-fresh-999',
+        'fresh-claim'
+      )
+      expect(mockTerminalStoreState.setTerminalHealthStatus).toHaveBeenCalledWith(
+        'store-term-1',
+        'running'
+      )
+      expect(vi.mocked(toast.error)).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect(container.textContent).not.toContain('Session Interrupted'))
+    })
+
+    it('failure path leaves existing state intact with a visible error and can be retried', async () => {
+      vi.mocked(terminalApi).spawn.mockResolvedValueOnce({
+        success: false,
+        error: 'Shell not found',
+        code: 'SPAWN_FAILED'
+      })
+      mockTerminalStoreState.terminals = [
+        {
+          id: 'store-term-1',
+          ptyId: 'external-123',
+          healthStatus: 'crashed',
+          shell: 'bash',
+          cwd: '/projects/a',
+          projectId: 'proj-a'
+        }
+      ]
+      const { container } = render(
+        <ConnectedTerminal
+          terminalId="external-123"
+          storeTerminalId="store-term-1"
+          autoSpawn={false}
+        />
+      )
+      const button = await screen.findByRole('button', { name: /Reconnect Session/i })
+      await act(async () => {
+        fireEvent.click(button)
+      })
+
+      await vi.waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledWith('Shell not found'))
+      expect(vi.mocked(terminalApi).spawn).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(terminalApi).kill).not.toHaveBeenCalled()
+      expect(mockTerminalStoreState.clearTerminalPtyId).not.toHaveBeenCalled()
+      expect(mockTerminalStoreState.setTerminalPtyId).not.toHaveBeenCalled()
+      expect(mockTerminalStoreState.setTerminalClaim).not.toHaveBeenCalled()
+      expect(mockTerminalStoreState.setTerminalHealthStatus).not.toHaveBeenCalled()
+      expect(container.textContent).toContain('Session Interrupted')
+      const alert = await screen.findByRole('alert')
+      expect(alert.textContent).toContain('Shell not found')
+
+      // Retry with a healthy spawn succeeds from the same recoverable state.
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Reconnect Session/i }))
+      })
+      await vi.waitFor(() => expect(vi.mocked(terminalApi).spawn).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() =>
+        expect(vi.mocked(terminalApi).kill).toHaveBeenCalledExactlyOnceWith('external-123')
+      )
+      await vi.waitFor(() =>
+        expect(mockTerminalStoreState.setTerminalPtyId).toHaveBeenCalledWith(
+          'store-term-1',
+          'terminal-fresh-999'
+        )
+      )
+      await vi.waitFor(() => expect(container.textContent).not.toContain('Session Interrupted'))
+      expect(screen.queryByRole('alert')).toBeNull()
     })
   })
 })

@@ -2,6 +2,7 @@ import type { DirectoryEntry } from '@shared/types/filesystem.types'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { filesystemApi } from '@/lib/api'
+import { EXPLORER_DIRECTORY_WATCH_OWNER, withDirectoryWatchOwner } from '@/lib/desktop-watch-owner'
 import { renamePathWithOpenEditors } from '@/lib/editor-tab-rename'
 import { useEditorStore } from '@/stores/editor-store'
 import { useFileExplorerActions, useFileExplorerStore } from '@/stores/file-explorer-store'
@@ -82,7 +83,9 @@ function forgetDeletedEntry(entry: DirectoryEntry): void {
     if (key.startsWith(`${deletedPath}/`) || key === deletedPath) {
       newExpanded.delete(key)
       newContents.delete(key)
-      void filesystemApi.unwatchDirectory(key)
+      void withDirectoryWatchOwner(EXPLORER_DIRECTORY_WATCH_OWNER, () =>
+        filesystemApi.unwatchDirectory(key)
+      )
     }
   }
   useFileExplorerStore.setState({ expandedDirs: newExpanded, directoryContents: newContents })

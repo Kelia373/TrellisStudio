@@ -36,6 +36,11 @@ interface BrowserPanelProps {
   isVisible: boolean
 }
 
+/** Fast poll cadence while annotation activity is recent. */
+export const ANNOTATION_POLL_MS = 120
+/** Idle backoff cap once the outbox has been empty for a while. */
+export const ANNOTATION_POLL_MAX_MS = 1000
+
 function parseRulerGuides(raw: unknown): RulerGuideItem[] {
   if (!Array.isArray(raw)) return []
   const guides: RulerGuideItem[] = []
@@ -180,16 +185,46 @@ export function BrowserPanel({ browserTabId, isVisible }: BrowserPanelProps): Re
   }, [browserTabId, removePendingAnnotation])
 
   // Drain overlay annotations/actions via the CSP- and mixed-content-proof host
-  // bridge while annotation mode is active on desktop.
+  // bridge while annotation mode is active on desktop. Fast (120ms) while the
+  // outbox yields work; backs off exponentially when idle and stops entirely
+  // while the document is hidden so a background window never spins at 8.3Hz.
   useEffect(() => {
     if (!isVisible || !annotateMode || !isTauriContext()) return
     let active = true
     let inFlight = false
+    let idleDelay = ANNOTATION_POLL_MS
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const isPageVisible = () =>
+      typeof document === 'undefined' || document.visibilityState === 'visible'
+
+    const clearTimer = () => {
+      if (timer === undefined) return
+      clearTimeout(timer)
+      timer = undefined
+    }
+
+    const schedule = (delay: number) => {
+      clearTimer()
+      if (!active || !isPageVisible()) return
+      timer = window.setTimeout(poll, delay)
+    }
+
     const poll = () => {
-      if (!active || inFlight) return
+      if (!active || !isPageVisible()) return
+      if (inFlight) {
+        schedule(ANNOTATION_POLL_MS)
+        return
+      }
       inFlight = true
       void browserTabPollAnnotationOutbox(browserTabId)
+        .then((result) => {
+          if (!active) return
+          const drained = result.success ? (result.data ?? 0) : 0
+          idleDelay =
+            drained > 0 ? ANNOTATION_POLL_MS : Math.min(ANNOTATION_POLL_MAX_MS, idleDelay * 2)
+        })
         .catch((err) => {
+          if (active) idleDelay = Math.min(ANNOTATION_POLL_MAX_MS, idleDelay * 2)
           void logFrontendError({
             level: 'warn',
             source: 'BrowserPanel',
@@ -200,12 +235,26 @@ export function BrowserPanel({ browserTabId, isVisible }: BrowserPanelProps): Re
         })
         .finally(() => {
           inFlight = false
+          if (active) schedule(idleDelay)
         })
     }
-    const timer = window.setInterval(poll, 120)
+
+    const onVisibilityChange = () => {
+      if (!active) return
+      if (!isPageVisible()) {
+        clearTimer()
+        return
+      }
+      clearTimer()
+      poll()
+    }
+
+    poll()
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       active = false
-      window.clearInterval(timer)
+      clearTimer()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [annotateMode, browserTabId, isVisible])
 

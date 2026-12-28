@@ -83,7 +83,7 @@ pub async fn validate_and_save(
         return Err("A non-empty Factory API key is required".to_string());
     }
     // Check storage availability before launching a potentially expensive agent.
-    credentials::open_entry(ACCOUNT)?;
+    credentials::check_available(ACCOUNT)?;
     config.env.insert(ENV.to_string(), key.clone());
     let agent = manager.spawn_factory_candidate(config).await.map_err(|_| {
         log::warn!("[acp-factory-key] validation spawn failed");

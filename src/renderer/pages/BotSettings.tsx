@@ -11,12 +11,7 @@ import { SettingsLayout } from '@/components/settings/SettingsLayout'
 import { SettingsWindow } from '@/components/settings/SettingsWindow'
 import { Button } from '@/components/ui/button'
 import { useT } from '@/lib/i18n'
-import { BotConnectorsSection } from './bot-settings/connectors-section'
-import { BotGeneralSection } from './bot-settings/general-section'
-import { BotMemorySection } from './bot-settings/memory-section'
-import { BotModelSection } from './bot-settings/model-section'
-import { BotSoulSection } from './bot-settings/soul-section'
-import { BotToolsSection } from './bot-settings/tools-section'
+import { BotSettingsSections } from './bot-settings/form-sections'
 import { useBotSettings } from './bot-settings/use-bot-settings'
 
 export function BotSettingsModal(): React.JSX.Element {
@@ -33,27 +28,7 @@ export function BotSettingsModal(): React.JSX.Element {
     draft,
     busy,
     deleteConfirmOpen,
-    setDeleteConfirmOpen,
-    mcpServers,
-    soul,
-    setSoul,
-    memory,
-    setMemory,
-    userMd,
-    setUserMd,
-    topics,
-    topicName,
-    setTopicName,
-    topicBody,
-    setTopicBody,
-    skills,
-    skillName,
-    setSkillName,
-    skillBody,
-    setSkillBody,
-    preview,
-    previewOpen,
-    patchDraft
+    setDeleteConfirmOpen
   } = settings
 
   const subtitle = bot ? (
@@ -105,83 +80,7 @@ export function BotSettingsModal(): React.JSX.Element {
           onPageChange={setBotPage}
           footer={footer}
         >
-          {bot && draft ? (
-            <>
-              <BotGeneralSection
-                slug={bot.slug}
-                name={draft.name}
-                avatar={draft.avatar}
-                enabled={draft.enabled}
-                folderPath={bot.folderPath}
-                busy={busy}
-                onNameChange={(name) => patchDraft({ name })}
-                onAvatarChange={(encoded) => void settings.handleAvatarChange(encoded)}
-                onEnabledChange={(enabled) => void settings.handleEnabledChange(enabled)}
-                onCopyPath={() => void settings.handleCopyPath()}
-                onOpenFolder={() => void settings.handleOpenFolder()}
-                onRequestDelete={() => setDeleteConfirmOpen(true)}
-              />
-              <BotModelSection
-                engineBinding={draft.engineBinding}
-                permissionBias={draft.permissionBias}
-                folderPath={bot.folderPath}
-                busy={busy}
-                onEngineChange={(engineBinding) => patchDraft({ engineBinding })}
-                onPermissionChange={(permissionBias) => patchDraft({ permissionBias })}
-              />
-              <BotSoulSection
-                soul={soul}
-                userMd={userMd}
-                includeUserMd={draft.includeUserMd}
-                preview={preview}
-                previewOpen={previewOpen}
-                busy={busy}
-                onSoulChange={setSoul}
-                onUserMdChange={setUserMd}
-                onIncludeUserMdChange={(includeUserMd) => patchDraft({ includeUserMd })}
-                onSaveSoulFiles={() => void settings.handleSaveSoulFiles()}
-                onTogglePreview={() => void settings.handleTogglePreview()}
-              />
-              <BotMemorySection
-                memory={memory}
-                topics={topics}
-                topicName={topicName}
-                topicBody={topicBody}
-                busy={busy}
-                onMemoryChange={setMemory}
-                onSaveMemory={() => void settings.handleSaveMemory()}
-                onOpenTopic={(name) => void settings.handleOpenTopic(name)}
-                onNewTopic={settings.handleNewTopic}
-                onTopicNameChange={setTopicName}
-                onTopicBodyChange={setTopicBody}
-                onSaveTopic={() => void settings.handleSaveTopic()}
-              />
-              <BotToolsSection
-                mcpMode={draft.mcpMode}
-                mcpServerIds={draft.mcpServerIds}
-                availableMcpServers={mcpServers}
-                skillMode={draft.skillMode}
-                skillNames={draft.skillNames}
-                sharedSkills={settings.sharedSkills}
-                sharedSkillsLoading={settings.sharedSkillsLoading}
-                skills={skills}
-                skillName={skillName}
-                skillBody={skillBody}
-                busy={busy}
-                onMcpModeChange={(mcpMode) => patchDraft({ mcpMode })}
-                onMcpServerIdsChange={(mcpServerIds) => patchDraft({ mcpServerIds })}
-                onSkillModeChange={(skillMode) => patchDraft({ skillMode })}
-                onSkillNamesChange={(skillNames) => patchDraft({ skillNames })}
-                onOpenSkill={(name) => void settings.handleOpenSkill(name)}
-                onNewSkill={settings.handleNewSkill}
-                onSkillNameChange={setSkillName}
-                onSkillBodyChange={setSkillBody}
-                onSaveSkill={() => void settings.handleSaveSkill()}
-                onOpenFolder={() => void settings.handleOpenFolder()}
-              />
-              <BotConnectorsSection />
-            </>
-          ) : null}
+          <BotSettingsSections settings={settings} />
         </SettingsLayout>
       </SettingsWindow>
 

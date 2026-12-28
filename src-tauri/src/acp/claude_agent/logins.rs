@@ -436,6 +436,9 @@ impl ClaudeAgentService {
         let Some(mut command) = claude_cli_command(&["auth", "login"], dir.as_deref())? else {
             return Err("Claude Code CLI is not installed or is not on PATH".to_string());
         };
+        let lease = self
+            .acquire_sign_in_lease(id)?
+            .ok_or_else(|| "The Claude account folder path is not supported".to_string())?;
         command
             .kill_on_drop(true)
             .stdin(std::process::Stdio::piped())
@@ -475,6 +478,7 @@ impl ClaudeAgentService {
         let logins = Arc::clone(&self.logins);
         let id = id.to_string();
         tokio::spawn(async move {
+            let _lease = lease;
             run_link_session(cli, phase, codes, now + LOGIN_TIMEOUT).await;
             logins.end(&id, ticket);
         });

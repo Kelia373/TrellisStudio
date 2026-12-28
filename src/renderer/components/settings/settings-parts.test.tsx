@@ -181,13 +181,13 @@ describe('SettingsDisclosure search reveal', () => {
 })
 
 describe('catalogColumnsForWidth', () => {
-  it('returns 1 column below 520px, 2 from 520px to 859px, and 3 at 860px or wider', () => {
+  it('returns 1 column below 560px and caps wide grids at 2 columns', () => {
     expect(catalogColumnsForWidth(320)).toBe(1)
-    expect(catalogColumnsForWidth(519)).toBe(1)
-    expect(catalogColumnsForWidth(520)).toBe(2)
+    expect(catalogColumnsForWidth(559)).toBe(1)
+    expect(catalogColumnsForWidth(560)).toBe(2)
     expect(catalogColumnsForWidth(859)).toBe(2)
-    expect(catalogColumnsForWidth(860)).toBe(3)
-    expect(catalogColumnsForWidth(1080)).toBe(3)
+    expect(catalogColumnsForWidth(860)).toBe(2)
+    expect(catalogColumnsForWidth(1080)).toBe(2)
   })
 })
 

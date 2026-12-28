@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::bots::items::{
     AnswerRequest, BotItem, BotItemDetail, BotItems, CreateItemRequest, ItemAuthorKind,
-    ItemError, ItemStatus, SetStatusRequest,
+    ItemError, ItemStatus, SetStatusRequest, UpdateItemRequest,
 };
 use crate::web::fs_api::{check_local_only, IpcBody};
 use crate::web::ws::AppState;
@@ -132,7 +132,15 @@ pub struct CommentRequest {
 #[serde(rename_all = "camelCase")]
 pub struct CancelRequest {
     #[serde(default)]
+    pub cancel_reason: Option<String>,
+    #[serde(default)]
     pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkRequest {
+    pub links: Vec<serde_json::Value>,
 }
 
 /// `POST /bots/{slug}/items/{id}/status` → change status.
@@ -156,6 +164,48 @@ pub async fn set_status(
     };
     match with_items(&state, |items| {
         items.set_status(&slug, &id, request, ItemAuthorKind::Owner, now_ms())
+    }) {
+        Ok(detail) => {
+            publish(&state, &slug);
+            Json(IpcBody::ok(detail))
+        }
+        Err(error) => refused(error),
+    }
+}
+
+/// `POST /bots/{slug}/items/{id}/snooze` - snooze until a future timestamp.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeRequest {
+    pub snoozed_until: i64,
+}
+
+pub async fn snooze(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    RoutePath((slug, id)): RoutePath<(String, String)>,
+    body: Bytes,
+) -> Json<IpcBody<BotItemDetail>> {
+    if let Some(forbidden) = check_local_only::<BotItemDetail>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/:slug/items/:id/snooze",
+    ) {
+        return Json(forbidden);
+    }
+    let request: SnoozeRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return Json(IpcBody::err("Malformed snooze request", "BOT_ITEM_INVALID_INPUT")),
+    };
+    match with_items(&state, |items| {
+        items.snooze(
+            &slug,
+            &id,
+            request.snoozed_until,
+            ItemAuthorKind::Owner,
+            now_ms(),
+        )
     }) {
         Ok(detail) => {
             publish(&state, &slug);
@@ -265,16 +315,92 @@ pub async fn cancel(
     ) {
         return Json(forbidden);
     }
-    let note = if body.is_empty() {
-        None
+    let request = if body.is_empty() {
+        CancelRequest {
+            cancel_reason: None,
+            note: None,
+        }
     } else {
         match serde_json::from_slice::<CancelRequest>(&body) {
-            Ok(request) => request.note,
+            Ok(request) => request,
             Err(_) => return Json(IpcBody::err("Malformed cancel", "BOT_ITEM_INVALID_INPUT")),
         }
     };
+    let reason = request.cancel_reason.as_deref().or(request.note.as_deref());
     match with_items(&state, |items| {
-        items.cancel(&slug, &id, ItemAuthorKind::Owner, now_ms(), note.as_deref())
+        items.cancel(
+            &slug,
+            &id,
+            ItemAuthorKind::Owner,
+            now_ms(),
+            reason,
+        )
+    }) {
+        Ok(detail) => {
+            publish(&state, &slug);
+            Json(IpcBody::ok(detail))
+        }
+        Err(error) => refused(error),
+    }
+}
+
+/// `POST /bots/{slug}/items/{id}/link` — append links and write `linked`.
+pub async fn link(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    RoutePath((slug, id)): RoutePath<(String, String)>,
+    body: Bytes,
+) -> Json<IpcBody<BotItemDetail>> {
+    if let Some(forbidden) = check_local_only::<BotItemDetail>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/:slug/items/:id/link",
+    ) {
+        return Json(forbidden);
+    }
+    let request: LinkRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return Json(IpcBody::err("Malformed link request", "BOT_ITEM_INVALID_INPUT")),
+    };
+    match with_items(&state, |items| {
+        items.link(
+            &slug,
+            &id,
+            request.links,
+            ItemAuthorKind::Owner,
+            now_ms(),
+        )
+    }) {
+        Ok(detail) => {
+            publish(&state, &slug);
+            Json(IpcBody::ok(detail))
+        }
+        Err(error) => refused(error),
+    }
+}
+
+/// `POST /bots/{slug}/items/{id}/update` — edit open item fields.
+pub async fn update(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    RoutePath((slug, id)): RoutePath<(String, String)>,
+    body: Bytes,
+) -> Json<IpcBody<BotItemDetail>> {
+    if let Some(forbidden) = check_local_only::<BotItemDetail>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/:slug/items/:id/update",
+    ) {
+        return Json(forbidden);
+    }
+    let request: UpdateItemRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return Json(IpcBody::err("Malformed update request", "BOT_ITEM_INVALID_INPUT")),
+    };
+    match with_items(&state, |items| {
+        items.update(&slug, &id, request, now_ms())
     }) {
         Ok(detail) => {
             publish(&state, &slug);
@@ -297,6 +423,10 @@ pub struct ItemActionRequest {
     pub waiting_note: Option<String>,
     #[serde(default)]
     pub pending_ask: Option<crate::bots::items::ItemAsk>,
+    #[serde(default)]
+    pub cancel_reason: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
     #[serde(default)]
     pub body: Option<String>,
     #[serde(default)]
@@ -341,6 +471,9 @@ pub async fn item_action(
                     group_id: None,
                     worktree_path: None,
                     worktree_branch: None,
+                    cancel_reason: request.cancel_reason,
+                    comment: request.comment,
+                    snoozed_until: None,
                 },
                 ItemAuthorKind::Owner,
                 now,
@@ -364,7 +497,13 @@ pub async fn item_action(
             now,
         ),
         "done" => items.done(&slug, &id, ItemAuthorKind::Owner, now),
-        "cancel" => items.cancel(&slug, &id, ItemAuthorKind::Owner, now, request.note.as_deref()),
+        "cancel" => items.cancel(
+            &slug,
+            &id,
+            ItemAuthorKind::Owner,
+            now,
+            request.cancel_reason.as_deref().or(request.note.as_deref()),
+        ),
         other => Err(ItemError::InvalidInput(format!(
             "unknown item action {other:?}; use status, comment, answer, done or cancel"
         ))),

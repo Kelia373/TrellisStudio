@@ -13,6 +13,10 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createTermulTheme } from '@/components/editor/codemirror-theme'
 import { editorFind, editorFindKeymap } from '@/components/editor/find/codemirror-find'
+import {
+  currentEditorContentGeneration,
+  registerPendingEditorContent
+} from '@/lib/editor-pending-content'
 import { requestSaveEditorFile } from '@/lib/editor-save'
 import { logFrontendError } from '@/lib/log-api'
 import {
@@ -196,6 +200,12 @@ export function useCodeMirror(
   const onSaveRef = useRef(options.onSave)
   const contentRef = useRef(options.content)
   const isExternalUpdate = useRef(false)
+  const pendingChangeRef = useRef(false)
+  // Content-session generation this editor instance belongs to, and the one
+  // captured when the pending debounce was armed. A project switch bumps the
+  // module generation before swapping stores; stale timers/flushes drop.
+  const hookGenerationRef = useRef(currentEditorContentGeneration())
+  const pendingGenerationRef = useRef(hookGenerationRef.current)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scrollDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const visibleRangeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -226,11 +236,17 @@ export function useCodeMirror(
 
     const updateListener = EditorView.updateListener.of((update) => {
       if (update.docChanged && !isExternalUpdate.current) {
+        pendingChangeRef.current = true
+        pendingGenerationRef.current = currentEditorContentGeneration()
         if (debounceTimerRef.current) {
           clearTimeout(debounceTimerRef.current)
         }
         debounceTimerRef.current = setTimeout(() => {
+          debounceTimerRef.current = null
           const content = update.state.doc.toString()
+          const generation = pendingGenerationRef.current
+          pendingChangeRef.current = false
+          if (generation !== currentEditorContentGeneration()) return
           onChangeRef.current(content)
         }, 300)
       }
@@ -345,7 +361,11 @@ export function useCodeMirror(
         debounceTimerRef.current = null
         // Flush the pending change so the last edit isn't lost
         if (viewRef.current) {
-          onChangeRef.current(viewRef.current.state.doc.toString())
+          const generation = pendingGenerationRef.current
+          pendingChangeRef.current = false
+          if (generation === currentEditorContentGeneration()) {
+            onChangeRef.current(viewRef.current.state.doc.toString())
+          }
         }
       }
       if (scrollDebounceRef.current) {
@@ -423,6 +443,11 @@ export function useCodeMirror(
     }
     const view = viewRef.current
     if (view) {
+      const generation = pendingChangeRef.current
+        ? pendingGenerationRef.current
+        : hookGenerationRef.current
+      pendingChangeRef.current = false
+      if (generation !== currentEditorContentGeneration()) return
       onChangeRef.current(view.state.doc.toString())
     }
   }, [])
@@ -432,14 +457,34 @@ export function useCodeMirror(
     if (!view) return
 
     const currentContent = view.state.doc.toString()
-    if (currentContent === content) return
+    if (currentContent === content) {
+      if (!pendingChangeRef.current) {
+        hookGenerationRef.current = currentEditorContentGeneration()
+        pendingGenerationRef.current = hookGenerationRef.current
+      }
+      return
+    }
 
+    // External reload replaces the document: a pending debounced change from
+    // the old content must not fire afterwards and overwrite this reload.
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = null
+    }
+    pendingChangeRef.current = false
+    hookGenerationRef.current = currentEditorContentGeneration()
+    pendingGenerationRef.current = hookGenerationRef.current
     isExternalUpdate.current = true
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: content }
     })
     isExternalUpdate.current = false
   }, [])
+
+  useEffect(
+    () => registerPendingEditorContent(options.filePath, () => pendingChangeRef.current),
+    [options.filePath]
+  )
 
   const scrollToLine = useCallback((lineNumber: number, highlightTerm?: string) => {
     const view = viewRef.current

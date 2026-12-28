@@ -167,6 +167,12 @@ pub(crate) fn sanitize_log_field(value: &str) -> String {
     out
 }
 
+#[tauri::command]
+pub fn reveal_in_file_manager(path: String) -> Result<(), String> {
+    crate::bots::reveal_in_file_manager(std::path::Path::new(&path))
+        .map_err(|error| error.to_string())
+}
+
 /// Forward a renderer-side error to the backend log file (issue #244).
 ///
 /// Global `window.onerror` / `onunhandledrejection` handlers and the React

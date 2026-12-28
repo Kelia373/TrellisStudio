@@ -11,69 +11,96 @@ pub struct WorktreeManager;
 impl WorktreeManager {
     /// List all worktrees for a git repo at the given path.
     /// Uses `git worktree list --porcelain`.
-    /// Filters out bare worktrees and detached-HEAD worktrees (v1 scope only branch-based).
+    /// Filters out bare worktrees, detached-HEAD worktrees (v1 scope only
+    /// branch-based), and `prunable` stale entries whose directory is gone or
+    /// no longer backed by a live linked-worktree metadata directory.
     pub fn list(project_path: &str) -> Result<Vec<GitWorktreeEntry>, WorktreeError> {
+        Self::list_entries(project_path, false)
+    }
+
+    /// Internal listing that keeps `prunable` entries too. Automation runs
+    /// need to find their own vanished run worktree so they can release its
+    /// stale metadata and branch instead of recreating a branch that already
+    /// exists; normal callers keep `list`'s stale-entry filtering.
+    pub(crate) fn list_including_prunable(
+        project_path: &str,
+    ) -> Result<Vec<GitWorktreeEntry>, WorktreeError> {
+        Self::list_entries(project_path, true)
+    }
+
+    fn list_entries(
+        project_path: &str,
+        include_prunable: bool,
+    ) -> Result<Vec<GitWorktreeEntry>, WorktreeError> {
         let (stdout, _) = run_git(&["worktree", "list", "--porcelain"], Some(project_path))?;
 
         let mut entries = Vec::new();
         let mut current_path: Option<String> = None;
         let mut current_head: Option<String> = None;
         let mut current_branch: Option<String> = None;
+        let mut current_prunable = false;
 
         for line in stdout.lines() {
             let line = line.trim();
             if line.is_empty() {
-                // End of an entry — flush if branch-based (not bare/detached)
-                if let (Some(path), Some(head), Some(branch)) = (
-                    current_path.take(),
-                    current_head.take(),
-                    current_branch.take(),
-                ) {
-                    let name = Path::new(&path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| branch.clone());
+                // End of an entry — flush if branch-based and not prunable.
+                let path = current_path.take();
+                let head = current_head.take();
+                let branch = current_branch.take();
+                let prunable = std::mem::replace(&mut current_prunable, false);
+                if include_prunable || !prunable {
+                    if let (Some(path), Some(head), Some(branch)) = (path, head, branch) {
+                        let name = Path::new(&path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| branch.clone());
 
-                    entries.push(GitWorktreeEntry {
-                        name,
-                        branch,
-                        path,
-                        head_commit: head,
-                    });
-                } else {
-                    // Reset partial entry (bare/detached — filtered)
-                    current_path = None;
-                    current_head = None;
-                    current_branch = None;
+                        entries.push(GitWorktreeEntry {
+                            name,
+                            branch,
+                            path,
+                            head_commit: head,
+                        });
+                    }
                 }
                 continue;
             }
 
             if let Some(val) = line.strip_prefix("worktree ") {
                 current_path = Some(val.to_string());
+                current_head = None;
+                current_branch = None;
+                current_prunable = false;
             } else if let Some(val) = line.strip_prefix("HEAD ") {
                 current_head = Some(val.to_string());
             } else if let Some(val) = line.strip_prefix("branch refs/heads/") {
                 // Only capture branch-based worktrees (skip bare/detached)
                 current_branch = Some(val.to_string());
+            } else if line.starts_with("prunable") {
+                // Stale metadata that Git reports as prunable: never surface it
+                // as a live worktree.
+                current_prunable = true;
             }
             // Skip bare/detached lines — they don't start with "branch refs/heads/"
         }
 
-        // Flush last entry
-        if let (Some(path), Some(head), Some(branch)) = (current_path, current_head, current_branch)
-        {
-            let name = Path::new(&path)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| branch.clone());
+        // Flush last entry (porcelain output may omit the trailing blank line).
+        if include_prunable || !current_prunable {
+            if let (Some(path), Some(head), Some(branch)) =
+                (current_path, current_head, current_branch)
+            {
+                let name = Path::new(&path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| branch.clone());
 
-            entries.push(GitWorktreeEntry {
-                name,
-                branch,
-                path,
-                head_commit: head,
-            });
+                entries.push(GitWorktreeEntry {
+                    name,
+                    branch,
+                    path,
+                    head_commit: head,
+                });
+            }
         }
 
         Ok(entries)
@@ -224,6 +251,21 @@ impl WorktreeManager {
         worktree_path: &str,
         force: bool,
     ) -> Result<(), WorktreeError> {
+        Self::remove_exact(project_path, worktree_path, force)?;
+
+        // Prune stale metadata
+        let _ = run_git(&["worktree", "prune"], Some(project_path));
+
+        Ok(())
+    }
+
+    /// Remove exactly one registered worktree without a repo-wide
+    /// `git worktree prune`, which could discard unrelated stale entries.
+    pub(crate) fn remove_exact(
+        project_path: &str,
+        worktree_path: &str,
+        force: bool,
+    ) -> Result<(), WorktreeError> {
         let mut args = vec!["worktree", "remove"];
         if force {
             args.push("--force");
@@ -232,13 +274,7 @@ impl WorktreeManager {
         // `remove_all_managed`'s JSON list; git.exe rejects that form (#1724).
         let worktree_path = crate::path_validation::git_path(worktree_path);
         args.push(worktree_path.as_ref());
-
-        run_git(&args, Some(project_path))?;
-
-        // Prune stale metadata
-        let _ = run_git(&["worktree", "prune"], Some(project_path));
-
-        Ok(())
+        run_git(&args, Some(project_path)).map(|_| ())
     }
 
     /// Force-delete a local branch (`git branch -D`), for callers that own a

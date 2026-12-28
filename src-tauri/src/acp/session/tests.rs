@@ -488,3 +488,36 @@ fn a_bot_preamble_is_sent_exactly_once() {
     assert_eq!(state.take_bot_preamble("s-1"), None);
     assert_eq!(state.take_bot_preamble("s-2"), None, "another session has none");
 }
+
+#[test]
+fn bypass_and_all_frontend_full_access_modes_are_recognized() {
+    for mode in [
+        "bypasspermissions",
+        "bypasspermission",
+        "bypass",
+        "dontask",
+        "fullaccess",
+        "yolo",
+        "auto",
+        "agentfullaccess",
+        "dangerfullaccess",
+        "fullauto",
+        "unrestricted",
+        "autoapproveall",
+        "approveall",
+        "acceptall",
+        "allowall",
+        "alldangerous",
+        "skipall",
+        "skippermissions",
+        "neverask",
+    ] {
+        assert!(super::is_full_access_mode(mode), "{mode} must be full access");
+    }
+    assert!(!super::is_full_access_mode("default"));
+
+    let registry = super::SessionAccessRegistry::default();
+    registry.set_mode("bypass-session", Some("bypass"));
+    assert!(registry.has_full_access("bypass-session"));
+    assert!(!registry.has_full_access("plain-session"));
+}

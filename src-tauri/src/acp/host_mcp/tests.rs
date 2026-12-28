@@ -146,6 +146,7 @@ fn title_frame_round_trips_with_kind_and_title() {
         comu_input: None,
         bot_tool: None,
         bot_input: None,
+        request_id: None,
     };
     let value = serde_json::to_value(&frame).unwrap();
     assert_eq!(value["kind"], "set_title");
@@ -483,6 +484,7 @@ fn title_frame_carries_the_optional_branch_slug() {
         comu_input: None,
         bot_tool: None,
         bot_input: None,
+        request_id: None,
     };
     let value = serde_json::to_value(&frame).unwrap();
     assert_eq!(value["branch"], "fix-login");
@@ -537,6 +539,8 @@ fn the_memory_tools_are_offered_only_to_a_bot_that_keeps_its_memory_here() {
             permission_bias: Default::default(),
             extra_args: Vec::new(),
             default_working_dir: None,
+            fingerprint: String::new(),
+            skills: Vec::new(),
         }
     }
 

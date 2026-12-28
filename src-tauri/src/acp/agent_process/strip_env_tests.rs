@@ -32,6 +32,28 @@ fn account_mode_removes_inherited_api_credentials_from_the_child() {
 }
 
 #[test]
+fn provider_api_key_mode_keeps_the_injected_key_and_removes_inherited_oauth_tokens() {
+    let mut command = print_credentials();
+    apply_stdio_env(
+        &mut command,
+        &[
+            EnvVariable::new(
+                crate::acp::codex_agent::STRIP_CODEX_API_CREDENTIALS,
+                "api-key",
+            ),
+            EnvVariable::new("OPENAI_API_KEY", "provider-key"),
+            EnvVariable::new("CODEX_ACCESS_TOKEN", "client-token"),
+        ],
+    );
+    let output = command.output().expect("sh");
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "provider-key||"
+    );
+}
+
+#[test]
 fn without_the_marker_an_inherited_api_credential_stays() {
     let mut command = print_credentials();
     apply_stdio_env(
@@ -92,6 +114,60 @@ fn without_the_antigravity_marker_google_credentials_stay() {
     );
 }
 
+fn print_claude_credentials() -> std::process::Command {
+    let mut command = std::process::Command::new("sh");
+    command.arg("-c").arg(
+        "printf '%s|%s|%s|%s|%s' \"$ANTHROPIC_API_KEY\" \"$ANTHROPIC_AUTH_TOKEN\" \"$CLAUDE_CODE_OAUTH_TOKEN\" \"$TERMUL_STRIP_CLAUDE_CREDENTIALS\" \"$CLAUDE_CONFIG_DIR\"",
+    );
+    command.env("ANTHROPIC_API_KEY", "host-key");
+    command.env("ANTHROPIC_AUTH_TOKEN", "host-token");
+    command.env("CLAUDE_CODE_OAUTH_TOKEN", "host-oauth");
+    command
+}
+
+#[test]
+fn claude_login_mode_removes_inherited_and_client_credentials() {
+    let mut command = print_claude_credentials();
+    apply_stdio_env(
+        &mut command,
+        &[
+            EnvVariable::new(crate::acp::claude_agent::STRIP_CLAUDE_CREDENTIALS, "1"),
+            EnvVariable::new("ANTHROPIC_API_KEY", "client-key"),
+            EnvVariable::new("ANTHROPIC_AUTH_TOKEN", "client-token"),
+            EnvVariable::new("CLAUDE_CONFIG_DIR", "/tmp/claude-default"),
+        ],
+    );
+    let output = command.output().expect("sh");
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "||||/tmp/claude-default"
+    );
+}
+
+#[test]
+fn claude_api_key_mode_keeps_only_the_managed_key_and_removes_inherited_tokens() {
+    let mut command = print_claude_credentials();
+    apply_stdio_env(
+        &mut command,
+        &[
+            EnvVariable::new(
+                crate::acp::claude_agent::STRIP_CLAUDE_CREDENTIALS,
+                "api-key",
+            ),
+            EnvVariable::new("ANTHROPIC_API_KEY", "managed-key"),
+            EnvVariable::new("ANTHROPIC_AUTH_TOKEN", "client-token"),
+            EnvVariable::new("CLAUDE_CONFIG_DIR", "/tmp/claude-default"),
+        ],
+    );
+    let output = command.output().expect("sh");
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "managed-key||||/tmp/claude-default"
+    );
+}
+
 #[test]
 fn stdio_env_expands_references_against_host_env() {
     let home = std::env::var("HOME").expect("HOME is set");
@@ -107,4 +183,24 @@ fn stdio_env_expands_references_against_host_env() {
         String::from_utf8(output.stdout).unwrap(),
         format!("{home}/expanded")
     );
+}
+
+#[test]
+fn stdio_env_never_leaks_launcher_real_profile_sources_to_the_agent() {
+    let mut command = std::process::Command::new("sh");
+    command.arg("-c").arg(
+        "printf '%s|%s|%s' \"$TRELLIS_REAL_USERPROFILE\" \"$TRELLIS_REAL_APPDATA\" \"$TRELLIS_REAL_EXPANDED\"",
+    );
+    command.env("TRELLIS_REAL_USERPROFILE", r"C:\Users\real");
+    command.env("TRELLIS_REAL_APPDATA", r"C:\Users\real\AppData\Roaming");
+    apply_stdio_env(
+        &mut command,
+        &[
+            EnvVariable::new("TRELLIS_REAL_EXPLICIT", "explicit"),
+            EnvVariable::new("TRELLIS_REAL_EXPANDED", "$TRELLIS_REAL_USERPROFILE/x"),
+        ],
+    );
+    let output = command.output().expect("sh");
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "||");
 }

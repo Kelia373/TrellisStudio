@@ -41,6 +41,8 @@ fn request(to: &str) -> SendMailRequest {
         thread_id: None,
         worktree_path: None,
         diff_only: false,
+        chat: None,
+        request_id: None,
     }
 }
 
@@ -107,6 +109,58 @@ fn body_limit_msg_type_and_thread_linkage_are_enforced() {
     assert_eq!(second.thread_id, first.thread_id);
     assert_eq!(second.hop_count, 2);
     assert_eq!(second.item_id.as_deref(), Some("item-7"));
+}
+
+#[test]
+fn request_id_replays_same_sender_and_rejects_different_content() {
+    let (_dir, _root, store) = fixture();
+    let mut first = request("writer");
+    first.request_id = Some("  req-1  ".to_string());
+    let original = store.create_from_bot("arch", first.clone(), 1_000).unwrap();
+    assert_eq!(original.request_id.as_deref(), Some("req-1"));
+    let replay = store.create_from_bot("arch", first, 2_000).unwrap();
+    assert_eq!(replay.id, original.id, "same sender + id + content replays");
+    assert_eq!(
+        store
+            .list_for_bot("arch", &MailFilter::default())
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let mut conflict = request("writer");
+    conflict.request_id = Some("req-1".to_string());
+    conflict.body = "different body".to_string();
+    let error = store.create_from_bot("arch", conflict, 3_000).unwrap_err();
+    assert!(matches!(error, MailError::InvalidInput(_)), "{error}");
+    assert_eq!(
+        store
+            .list_for_bot("arch", &MailFilter::default())
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let mut same_text_new_id = request("writer");
+    same_text_new_id.request_id = Some("req-2".to_string());
+    let second = store
+        .create_from_bot("arch", same_text_new_id, 4_000)
+        .unwrap();
+    assert_ne!(second.id, original.id);
+
+    // Same request_id is scoped to the sender, not global.
+    let mut other_sender = request("arch");
+    other_sender.request_id = Some("req-1".to_string());
+    let from_writer = store
+        .create_from_bot("writer", other_sender, 5_000)
+        .unwrap();
+    assert_ne!(from_writer.id, original.id);
+
+    // No request_id keeps legacy behavior: identical sends are separate mail.
+    let legacy = request("writer");
+    let legacy_a = store.create_from_bot("arch", legacy.clone(), 6_000).unwrap();
+    let legacy_b = store.create_from_bot("arch", legacy, 7_000).unwrap();
+    assert_ne!(legacy_a.id, legacy_b.id);
 }
 
 

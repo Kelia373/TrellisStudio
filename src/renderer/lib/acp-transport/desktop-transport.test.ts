@@ -53,6 +53,7 @@ describe('DesktopAcpTransport host-local domain commands', () => {
     await transport.setSessionNewTimeout(45)
     await transport.setSessionReopenTimeout(60)
     await transport.setAgentIdleWindow(7200)
+    await transport.setGroupMaxHops(7)
     tauri.invoke.mockResolvedValueOnce({ secs: 1800, source: 'default' })
     await expect(transport.getAgentIdleWindow()).resolves.toEqual({
       secs: 1800,
@@ -70,6 +71,7 @@ describe('DesktopAcpTransport host-local domain commands', () => {
       ['acp_set_session_new_timeout', { secs: 45 }],
       ['acp_set_session_reopen_timeout', { secs: 60 }],
       ['acp_set_agent_idle_window', { secs: 7200 }],
+      ['bots_set_group_hop_limit', { limit: 7 }],
       ['acp_get_agent_idle_window']
     ])
     transport.dispose()
@@ -88,7 +90,10 @@ describe('DesktopAcpTransport history and cursors', () => {
   it('reports the Tauri store as history whatever the relay negotiates', () => {
     const transport = new DesktopAcpTransport()
     expect(transport.historyMode()).toBe('tauri_store')
-    expect(new WsAcpTransport({ url: 'ws://x/ws' }).historyMode()).toBe('live_only')
+    expect(transport.isDesktopIpcCarrier()).toBe(true)
+    const ws = new WsAcpTransport({ url: 'ws://x/ws' })
+    expect(ws.historyMode()).toBe('live_only')
+    expect(ws.isDesktopIpcCarrier()).toBe(false)
     transport.dispose()
   })
 

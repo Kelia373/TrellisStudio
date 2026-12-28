@@ -16,6 +16,7 @@ import {
   waitForSentinelDepth
 } from '@/lib/test-utils/overlay-back-stack'
 import { useConfirmTerminalClose } from '@/stores/app-settings-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { useGitSheetStore } from '@/stores/git-sheet-store'
 import { readOverlaySentinelDepth, useOverlayStackStore } from '@/stores/overlay-stack-store'
@@ -950,6 +951,22 @@ describe('WorkspaceLayout mobile branch', () => {
     ).toBeInTheDocument()
     // The home-indicator inset sits on the scrolling body around GitPanel.
     expect(sheetContent?.innerHTML).toContain('pb-[env(safe-area-inset-bottom)]')
+  })
+
+  it('omits mobile Git changes for a project-less Bot workspace (asset browsing)', async () => {
+    useBotWorkspaceStore.setState({
+      bots: [{ slug: 'dev', name: 'Dev', folderPath: '/bots/dev' } as never]
+    })
+    useWorkspaceStore.setState({ activeProjectId: 'bot:dev' })
+    try {
+      renderLayout()
+      await openMoreSheet()
+      expect(screen.getByRole('button', { name: 'Command palette' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Git changes' })).not.toBeInTheDocument()
+    } finally {
+      useBotWorkspaceStore.setState({ bots: [] })
+      useWorkspaceStore.setState({ activeProjectId: '' })
+    }
   })
 
   it('omits the Git changes row when no active project path', async () => {

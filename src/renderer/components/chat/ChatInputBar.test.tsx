@@ -3,6 +3,18 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+
+// Composer mechanics suite: keep every catalogue agent selectable; account
+// activation filtering is covered by its own selector suite.
+vi.mock('@/components/chat/agent-model-selector/use-activated-agents', () => ({
+  useActivatedAgents: () => ({
+    loaded: false,
+    oauthActiveAgentIds: new Set<string>(),
+    apiActiveAgentIds: new Set<string>()
+  }),
+  filterActivatedAgentEntries: (entries: readonly unknown[]) => [...entries]
+}))
+
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type { SessionConfigOption } from '@/lib/acp-api'
 import { getAgentIconCatalog } from '@/lib/agents/agent-icon-catalog'
@@ -599,9 +611,9 @@ describe('ChatInputBar config controls', () => {
     expect(mockSetConfig).toHaveBeenCalledWith('model', 'sonnet')
 
     mockSetConfig.mockClear()
-    expect(screen.getAllByRole('button', { name: /^Agent$/ })).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: /^Agent$/ }))
-    clickMenuOption('Plan')
+    expect(screen.getAllByRole('button', { name: /^Accept edits$/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: /^Accept edits$/ }))
+    clickMenuOption('Plan mode')
     expect(mockSetMode).toHaveBeenCalledWith('plan')
     expect(mockSetConfig).not.toHaveBeenCalled()
   })
@@ -967,7 +979,7 @@ describe('ChatInputBar agent switch chip (Story 4, spec-in-chat-agent-switch)', 
       name: /Switch agent\. Currently Cursor/
     })
     expect(trigger).toBeDisabled()
-    expect(screen.getByRole('button', { name: /^Agent$/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^Accept edits$/ })).toBeDisabled()
     expect(screen.queryByText('Session closed')).not.toBeInTheDocument()
     await waitFor(() => {
       expect(document.querySelector('[data-composer-editor="true"] p')).toHaveAttribute(
@@ -1428,14 +1440,14 @@ describe('ChatInputBar morph button', () => {
     expect(screen.queryByRole('button', { name: 'Send message' })).not.toBeInTheDocument()
   })
 
-  it('morphs to a single queue send button when the user types during a turn', async () => {
+  it('keeps a Stop button beside the queue send button while the user types during a turn', async () => {
     renderInputBar({ busy: true })
 
     setComposerValue('follow up')
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Queue message' })).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: 'Cancel turn' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Cancel turn' })).toBeInTheDocument()
     })
   })
 
@@ -2195,6 +2207,31 @@ describe('ChatInputBar skill chips (inline tokens)', () => {
     expect(onSendBlocks).not.toHaveBeenCalled()
   })
 
+  it('shows the real send error in the toast description and logs a warning', async () => {
+    mockToastError.mockReset()
+    mockLogFrontendError.mockReset()
+    const onSend = vi.fn(() => {
+      throw new Error('session is closed')
+    })
+    renderInputBar({ onSend })
+
+    setComposerValue('hello')
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+
+    await waitFor(() =>
+      expect(mockToastError).toHaveBeenCalledWith('Could not send your message. Try again.', {
+        description: 'session is closed'
+      })
+    )
+    expect(mockLogFrontendError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'warn',
+        source: 'ChatInputBar.submit',
+        message: expect.stringContaining('session is closed')
+      })
+    )
+  })
+
   it('shows no Skills section and no chips when no skills are available (web parity)', async () => {
     mockSkills.current = []
     renderInputBar()
@@ -2895,6 +2932,35 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     fakePersistenceApi.readFails = false
   })
 
+  it('shows the unified three permission tiers for an OpenCode body with no native modes', async () => {
+    const opencode = {
+      ...session(),
+      modes: null,
+      hostFullAccess: false,
+      hostPermissionTier: undefined
+    }
+    const onSetMode = vi.fn()
+    renderInputBar({ session: opencode, modes: null, onSetMode })
+
+    // No modes advertised: the permission chip still renders (Ask by default).
+    const chip = await screen.findByRole('button', { name: /^Ask for approval$/ })
+    expect(chip).toHaveAttribute('data-permission-tier', 'ask')
+    fireEvent.click(chip)
+
+    const tiers = await screen.findByRole('group', { name: 'Permission mode' })
+    const ask = within(tiers).getByRole('button', { name: /^Ask for approval/ })
+    const accept = within(tiers).getByRole('button', { name: /^Accept edits/ })
+    const full = within(tiers).getByRole('button', { name: /^Full access/ })
+    expect(ask).toBeEnabled()
+    expect(accept).toBeEnabled()
+    expect(full).toBeEnabled()
+    expect(accept).toHaveAttribute('data-host-managed', 'true')
+    expect(full).toHaveAttribute('data-host-managed', 'true')
+
+    fireEvent.click(accept)
+    await waitFor(() => expect(onSetMode).toHaveBeenCalledWith('__host_permission_accept_edits__'))
+  })
+
   it('rests on one line with an icon-only mode chip that keeps its full name', async () => {
     const s = bypassSession()
     renderInputBar({ session: s, modes: s.modes })
@@ -2902,8 +2968,8 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     const chip = document.querySelector('[data-mode-risk="danger"]') as HTMLElement
     // At rest the chip is a square icon; a risky mode keeps its warning tint.
     expect(chip.textContent).toBe('')
-    expect(chip).toHaveAccessibleName('Bypass permissions')
-    expect(chip).toHaveAttribute('title', 'Bypass permissions')
+    expect(chip).toHaveAccessibleName('Full access')
+    expect(chip).toHaveAttribute('title', 'Full access')
     expect(chip).toHaveClass('text-warning', 'bg-warning/[0.12]', 'w-7', 'px-0', 'justify-center')
     // 28px pill, 36×40 hit area: 4px either side, 6px above and below.
     expect(chip).toHaveClass(
@@ -2924,12 +2990,12 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     fireEvent.focusIn(editor())
     expect(body()).toHaveAttribute('data-composer-body', 'open')
     const chip = document.querySelector('[data-mode-risk="danger"]') as HTMLElement
-    expect(chip).toHaveTextContent('Bypass permissions')
+    expect(chip).toHaveTextContent('Full access')
     expect(chip).not.toHaveAttribute('aria-label')
     expect(chip).not.toHaveAttribute('title')
     expect(chip).not.toHaveClass('w-7')
     // The name fades in after a 60ms delay, once the placeholder has risen.
-    expect(within(chip).getByText('Bypass permissions')).toHaveClass('animate-label-in')
+    expect(within(chip).getByText('Full access')).toHaveClass('animate-label-in')
     // The warning tint widens on the same delay (a clip-path, no layout change).
     expect(chip).toHaveClass('animate-chip-tint-in')
     await focusAway()

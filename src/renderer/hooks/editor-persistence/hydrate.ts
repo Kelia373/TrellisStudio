@@ -50,7 +50,10 @@ async function stageFile(filePath: string): Promise<EditorFileState | null> {
  * the file on disk is not newer than the draft; a newer file shows a conflict.
  */
 function applyPersistedDraft(file: TextFileState, persisted: PersistedEditorFile): TextFileState {
-  if (!persisted.isDirty || !persisted.draftContent) return file
+  // An emptied file stores `draftContent: ""`; only an absent field means no
+  // draft to restore (a truthiness check would drop the user's deleted text
+  // and resurrect the older disk content).
+  if (!persisted.isDirty || persisted.draftContent === undefined) return file
   return reconcileDraft(file, { content: persisted.draftContent, savedAt: persisted.lastModified })
 }
 

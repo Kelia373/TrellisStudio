@@ -9,6 +9,7 @@
 import {
   Copy,
   FolderOpen,
+  Home,
   MessageSquarePlus,
   Pause,
   RefreshCw,
@@ -27,6 +28,7 @@ const MENU_ICON = 'mr-2 size-3.5 shrink-0'
 export interface BotContextMenuContentProps {
   bot: BotView
   busy?: boolean
+  onRestartMainChat: (bot: BotView) => void
   onNewChat: (bot: BotView) => void
   onToggleEnabled: (bot: BotView) => void
   onOpenSettings: (bot: BotView) => void
@@ -38,6 +40,7 @@ export interface BotContextMenuContentProps {
 export function BotContextMenuContent({
   bot,
   busy = false,
+  onRestartMainChat,
   onNewChat,
   onToggleEnabled,
   onOpenSettings,
@@ -48,6 +51,10 @@ export function BotContextMenuContent({
   const paused = bot.enabled === false
   return (
     <ContextMenuContent className="w-48">
+      <ContextMenuItem disabled={busy} onSelect={() => onRestartMainChat(bot)}>
+        <Home className={MENU_ICON} />
+        Restart main chat
+      </ContextMenuItem>
       <ContextMenuItem disabled={busy} onSelect={() => onNewChat(bot)}>
         <MessageSquarePlus className={MENU_ICON} />
         New chat

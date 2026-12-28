@@ -275,6 +275,9 @@ impl GitTracker {
     /// Runs `git rev-parse --abbrev-ref HEAD` and returns the branch name.
     /// Returns None if not in a git repository or in detached HEAD state.
     pub(super) fn check_branch_internal(cwd: &str) -> Option<String> {
+        if !is_git_repo_path(cwd) {
+            return None;
+        }
         let output = Self::run_git_command(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?;
 
         if !output.status.success() {
@@ -297,6 +300,9 @@ impl GitTracker {
     /// and returns parsed status.
     /// Returns None if not in a git repository.
     pub(super) fn check_status_internal(cwd: &str) -> Option<GitStatus> {
+        if !is_git_repo_path(cwd) {
+            return None;
+        }
         log::debug!("[GitTracker] Polling git status for cwd: {}", cwd);
         let output = Self::run_git_command(cwd, &["status", "--porcelain"])?;
 

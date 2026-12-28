@@ -6,6 +6,7 @@ use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
+use super::quota::{self, QuotaFetchError};
 use super::report::parse_usage_reply;
 use super::CheckRun;
 use crate::acp::antigravity_accounts::usage::{AntigravityAccountUsage, AntigravityUsageStatus};
@@ -22,6 +23,9 @@ const COMMANDS_WAIT: Duration = Duration::from_secs(10);
 /// Covers the agent's own start: up to 120 s on Windows (see
 /// `manager::timeouts::ANTIGRAVITY_INIT_TIMEOUT`), then a session and `/usage`.
 const CHECK_BUDGET: Duration = Duration::from_secs(180);
+/// Direct Cloud Code quota requests are bounded by their per-request timeout;
+/// this covers a refresh plus both fallback hosts.
+const DIRECT_CHECK_BUDGET: Duration = Duration::from_secs(75);
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 
 const NO_USAGE_COMMAND: &str =
@@ -56,16 +60,38 @@ async fn run_check(
     let began = Instant::now();
     log::info!("[antigravity-usage] check started");
     let mut session_tier = None;
-    let outcome = match signed_in(&acp, &account_id).await {
+    let result = match signed_in(&acp, &account_id).await {
         Some(true) => {
             match tokio::time::timeout(
-                CHECK_BUDGET,
-                run_usage_command(&acp, &account_id, config, scratch, &mut session_tier),
+                DIRECT_CHECK_BUDGET,
+                quota::fetch_quota(&account_id),
             )
             .await
             {
-                Ok(outcome) => outcome,
-                Err(_) => Err(Failure::TimedOut),
+                Ok(Ok(success)) => {
+                    if success.plan.is_some() {
+                        session_tier = Some(success.plan);
+                    }
+                    log::info!("[antigravity-usage] direct quota read finished");
+                    Ok(success.report)
+                }
+                Ok(Err(QuotaFetchError::LegacyFallback)) => {
+                    log::info!(
+                        "[antigravity-usage] direct quota credentials unavailable; trying /usage"
+                    );
+                    match tokio::time::timeout(
+                        CHECK_BUDGET,
+                        run_usage_command(&acp, &account_id, config, scratch, &mut session_tier),
+                    )
+                    .await
+                    {
+                        Ok(Ok(reply)) => Ok(parse_usage_reply(&reply)),
+                        Ok(Err(failure)) => Err(failure),
+                        Err(_) => Err(Failure::TimedOut),
+                    }
+                }
+                Ok(Err(error)) => Err(Failure::from_quota(error)),
+                Err(_) => Err(Failure::DirectTimedOut),
             }
         }
         Some(false) => Err(Failure::SignedOut(
@@ -76,8 +102,8 @@ async fn run_check(
         )),
     };
     let now = chrono::Utc::now().timestamp_millis();
-    let usage = match outcome {
-        Ok(reply) => parse_usage_reply(&reply).into_usage(&account_id, now),
+    let usage = match result {
+        Ok(report) => report.into_usage(&account_id, now),
         Err(failure) => failure.into_usage(&account_id, now),
     };
     log::info!(
@@ -106,6 +132,9 @@ enum Failure {
     SignedOut(String),
     NoUsageCommand,
     TimedOut,
+    DirectTimedOut,
+    QuotaUnavailable(String),
+    QuotaFailed(String),
     Failed(String),
 }
 
@@ -118,6 +147,17 @@ impl Failure {
             return Self::SignedOut("Antigravity asks this account to sign in again.".to_string());
         }
         Self::Failed(error)
+    }
+
+    fn from_quota(error: QuotaFetchError) -> Self {
+        match error {
+            QuotaFetchError::LegacyFallback => Self::Failed(
+                "The quota check could not use this account's login.".to_string(),
+            ),
+            QuotaFetchError::SignedOut(message) => Self::SignedOut(message),
+            QuotaFetchError::Unavailable(message) => Self::QuotaUnavailable(message),
+            QuotaFetchError::Failed(message) => Self::QuotaFailed(message),
+        }
     }
 
     fn into_usage(self, account_id: &str, checked_at: i64) -> AntigravityAccountUsage {
@@ -136,6 +176,15 @@ impl Failure {
                     CHECK_BUDGET.as_secs()
                 ),
             ),
+            Self::DirectTimedOut => (
+                AntigravityUsageStatus::Error,
+                format!(
+                    "Antigravity did not answer the quota check within {} seconds.",
+                    DIRECT_CHECK_BUDGET.as_secs()
+                ),
+            ),
+            Self::QuotaUnavailable(message) => (AntigravityUsageStatus::Unavailable, message),
+            Self::QuotaFailed(message) => (AntigravityUsageStatus::Error, message),
             Self::Failed(error) => (
                 AntigravityUsageStatus::Error,
                 format!("Could not run Antigravity's /usage: {error}"),

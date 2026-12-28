@@ -116,6 +116,10 @@ pub struct Record {
     pub git_history_detail_width: f64,
     /// User preference for the chat reading column; the drawn width clamps to the pane.
     pub chat_column_width: f64,
+    #[serde(default)]
+    pub bot_settings_page_by_project: BTreeMap<String, String>,
+    #[serde(default)]
+    pub side_panel_visible_by_project: BTreeMap<String, bool>,
     pub last_column_tab_by_project: BTreeMap<String, Tab>,
     /// A normalized working-copy path (a key, not a cwd) per project.
     pub worktree_pick_by_project: BTreeMap<String, String>,
@@ -136,6 +140,8 @@ impl Default for Record {
             ssh_section_height: SSH_SECTION_HEIGHT.default,
             git_history_detail_width: GIT_HISTORY_DETAIL_WIDTH.default,
             chat_column_width: CHAT_COLUMN_WIDTH.default,
+            bot_settings_page_by_project: BTreeMap::new(),
+            side_panel_visible_by_project: BTreeMap::new(),
             last_column_tab_by_project: BTreeMap::new(),
             worktree_pick_by_project: BTreeMap::new(),
             chats_hidden_by_project: BTreeMap::new(),
@@ -252,6 +258,10 @@ pub fn sanitize(raw: &Value) -> Record {
         ssh_section_height: size("sshSectionHeight", SSH_SECTION_HEIGHT),
         git_history_detail_width: size("gitHistoryDetailWidth", GIT_HISTORY_DETAIL_WIDTH),
         chat_column_width: size("chatColumnWidth", CHAT_COLUMN_WIDTH),
+        bot_settings_page_by_project: sanitize_map(raw.get("botSettingsPageByProject"), |v| {
+            v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+        }),
+        side_panel_visible_by_project: sanitize_map(raw.get("sidePanelVisibleByProject"), Value::as_bool),
         last_column_tab_by_project: sanitize_map(raw.get("lastColumnTabByProject"), Tab::parse),
         worktree_pick_by_project: sanitize_map(raw.get("worktreePickByProject"), |v| {
             v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
@@ -329,6 +339,8 @@ fn mutate(state: &mut State, effects: &mut Vec<Effect>, update: impl FnOnce(&mut
 }
 
 fn drop_project(record: &mut Record, project_id: &str) {
+    record.bot_settings_page_by_project.remove(project_id);
+    record.side_panel_visible_by_project.remove(project_id);
     record.last_column_tab_by_project.remove(project_id);
     record.worktree_pick_by_project.remove(project_id);
     record.chats_hidden_by_project.remove(project_id);

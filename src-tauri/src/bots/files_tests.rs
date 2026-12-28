@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::files::{contained, create_if_missing, read, write};
+use super::files::{contained, create_if_missing, memory_topics, read, write};
 use super::{BotError, FileTarget, MAX_FILE_BYTES};
 
 #[test]
@@ -96,6 +96,37 @@ fn a_file_over_the_limit_is_refused_both_ways() {
     assert_eq!(
         read(dir.path(), &FileTarget::Soul).unwrap_err(),
         BotError::TooLarge
+    );
+}
+
+#[test]
+fn daily_memory_files_lead_in_descending_date_order_then_named_topics() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = dir.path().join("memory");
+    fs::create_dir_all(memory.join("journal")).unwrap();
+    for name in [
+        "2026-12-20.md",
+        "2026-12-22.md",
+        "2026-12-21.md",
+        "decisions.md",
+        "alpha.md",
+        "notes.txt",
+    ] {
+        fs::write(memory.join(name), "x").unwrap();
+    }
+    fs::write(memory.join("journal/2026-12.md"), "monthly").unwrap();
+
+    let topics = memory_topics(dir.path()).unwrap();
+    let names: Vec<&str> = topics.iter().map(|topic| topic.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "2026-12-22",
+            "2026-12-21",
+            "2026-12-20",
+            "alpha",
+            "decisions"
+        ]
     );
 }
 

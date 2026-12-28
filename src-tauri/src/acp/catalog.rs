@@ -79,7 +79,7 @@ pub enum SupportedAcpAgentStatus {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
-    description = r#"Which agent runtimes the host can run: the `npx`, `uvx`, `npm`, `node`, `bun` and `python3` commands and the Claude CLI."#
+    description = r#"Which agent runtimes the host can run: the `npx`, `uvx`, `npm`, `node`, `bun` and `python3` commands plus the locally installed Claude and Codex CLIs."#
 )]
 pub struct CatalogRuntimeAvailability {
     pub npx: bool,
@@ -93,6 +93,12 @@ pub struct CatalogRuntimeAvailability {
     pub node_major: Option<u64>,
     #[serde(default)]
     pub claude_cli: bool,
+    /// Whether a local Codex CLI (`codex`) is on the runtime PATH. `None` is
+    /// unknown (an older host payload omitted the field), `Some(false)` means
+    /// the host probed the local executables and did not find Codex. This is
+    /// independent of the `codex-acp` adapter state and reads no account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_cli: Option<bool>,
     /// Why the most-preferred runtime (currently Claude ACP) is blocked, in
     /// the renderer's own copy. `None` when no computed block applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,6 +212,9 @@ pub struct CatalogConfigFile {
 
 const CONFIG_FILENAME: &str = "acp-catalog-config.json";
 const SNAPSHOT_CACHE_FILENAME: &str = "acp-registry-snapshot-cache.json";
+/// Catalog id of the bundled Antigravity ACP agent (`agy acp` capable CLI can
+/// serve ACP without downloading the separate archive).
+const ANTIGRAVITY_ACP_AGENT_ID: &str = "antigravity-acp";
 
 // ---------------------------------------------------------------------------
 // Bundled catalog (trusted baseline, embedded at build time)
@@ -338,6 +347,22 @@ pub struct AcpCatalogService {
     /// catalog probe cache so a catalog list does not spawn `--version` on
     /// every call.
     opencode_probe: Mutex<Option<(Instant, Option<PathBuf>)>>,
+    /// Cached external Antigravity CLI probe (`agy` path + its real version).
+    /// Shares [`PROBE_TTL`] so catalog lists do not spawn `--version` repeatedly.
+    antigravity_probe: Mutex<
+        Option<(
+            Instant,
+            Option<crate::acp::antigravity_cli::ExternalAntigravityCli>,
+        )>,
+    >,
+    /// Cached local `codex-acp` adapter probe. A local `codex` CLI or `npx`
+    /// never satisfies this probe; only an executable named `codex-acp`.
+    codex_adapter_probe: Mutex<
+        Option<(
+            Instant,
+            Option<crate::acp::codex_adapter::ExternalCodexAcpAdapter>,
+        )>,
+    >,
     forced_snapshot_fetch: ForcedSnapshotFetch,
     overlay: TroupeOverlayService,
 }
@@ -385,6 +410,8 @@ impl AcpCatalogService {
             snapshot_fetch: snapshot_fetcher(production_snapshot_delegate),
             snapshot_fetch_gate: Mutex::new(None),
             opencode_probe: Mutex::new(None),
+            antigravity_probe: Mutex::new(None),
+            codex_adapter_probe: Mutex::new(None),
             forced_snapshot_fetch: ForcedSnapshotFetch::default(),
         }))
     }
@@ -468,6 +495,98 @@ impl AcpCatalogService {
         }
         let binary = self.cached_external_opencode().await;
         apply_external_opencode_binary(catalog, binary.as_deref());
+    }
+
+    /// When Antigravity has no Trellis-managed ACP install, detect an
+    /// Antigravity CLI (`agy`) on PATH whose real version has the built-in ACP
+    /// server (`agy acp`, CLI 1.5.0+). A managed install already in `installed`
+    /// wins and this probe does not run. The desktop app's `Antigravity.exe` is
+    /// not the CLI and is not accepted here.
+    pub async fn apply_external_antigravity_cli(&self, catalog: &mut AcpCatalog) {
+        let needs_probe = catalog
+            .agents
+            .iter()
+            .any(|agent| agent.id == ANTIGRAVITY_ACP_AGENT_ID && agent.installed.is_none());
+        if !needs_probe {
+            return;
+        }
+        let binary = self.cached_external_antigravity_cli().await;
+        apply_external_antigravity_cli_binary(catalog, binary.as_ref());
+    }
+
+    /// When Codex ACP has no Trellis-managed install, detect a local
+    /// `codex-acp` adapter on PATH. Neither `codex.exe` (the CLI) nor `npx`
+    /// counts. A managed install already in `installed` wins and this probe
+    /// does not run.
+    pub async fn apply_external_codex_adapter(&self, catalog: &mut AcpCatalog) {
+        let needs_probe = catalog
+            .agents
+            .iter()
+            .any(|agent| {
+                agent.id == crate::acp::codex_adapter::CODEX_ACP_AGENT_ID
+                    && agent.installed.is_none()
+            });
+        if !needs_probe {
+            return;
+        }
+        let adapter = self.cached_external_codex_adapter().await;
+        apply_external_codex_adapter_binary(catalog, adapter.as_ref());
+    }
+
+    async fn cached_external_codex_adapter(
+        &self,
+    ) -> Option<crate::acp::codex_adapter::ExternalCodexAcpAdapter> {
+        {
+            let guard = self.codex_adapter_probe.lock();
+            if let Some((probed_at, cached)) = guard.as_ref() {
+                if probed_at.elapsed() < PROBE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+        let probed = match tokio::task::spawn_blocking(
+            crate::acp::codex_adapter::probe_external_codex_adapter,
+        )
+        .await
+        {
+            Ok(found) => found,
+            Err(_) => {
+                log::warn!("[acp-catalog] codex adapter probe task failed");
+                tracing::warn!("[acp-catalog] codex adapter probe task failed");
+                None
+            }
+        };
+        let mut guard = self.codex_adapter_probe.lock();
+        *guard = Some((Instant::now(), probed.clone()));
+        probed
+    }
+
+    async fn cached_external_antigravity_cli(
+        &self,
+    ) -> Option<crate::acp::antigravity_cli::ExternalAntigravityCli> {
+        {
+            let guard = self.antigravity_probe.lock();
+            if let Some((probed_at, cached)) = guard.as_ref() {
+                if probed_at.elapsed() < PROBE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+        let probed = match tokio::task::spawn_blocking(
+            crate::acp::antigravity_cli::probe_external_antigravity_cli,
+        )
+        .await
+        {
+            Ok(found) => found,
+            Err(_) => {
+                log::warn!("[acp-catalog] antigravity cli probe task failed");
+                tracing::warn!("[acp-catalog] antigravity cli probe task failed");
+                None
+            }
+        };
+        let mut guard = self.antigravity_probe.lock();
+        *guard = Some((Instant::now(), probed.clone()));
+        probed
     }
 
     async fn cached_external_opencode(&self) -> Option<PathBuf> {
@@ -984,6 +1103,7 @@ fn probe_runtimes() -> CatalogRuntimeAvailability {
         npm: crate::acp::config::is_registry_launcher_on_path("npm"),
         node_major: crate::acp::claude_agent::probe_node_major(),
         claude_cli: crate::acp::config::is_registry_launcher_on_path("claude"),
+        codex_cli: Some(crate::acp::config::is_registry_launcher_on_path("codex")),
         unavailable_reason: None,
     };
     // Finding 8: the host knows why the Claude ACP runtime is blocked — emit
@@ -1043,6 +1163,19 @@ fn compute_catalog_agent(
             );
             let requirements = vec!["node".to_string(), "npm".to_string(), "claude".to_string()];
             (requirements, status)
+        } else if agent.id == crate::acp::codex_adapter::CODEX_ACP_AGENT_ID {
+            // The Codex ACP adapter is a fixed-version npm package, not the
+            // Codex CLI. `npx` being present never makes it installed: the
+            // host installs the pinned adapter once when Node/npm are usable,
+            // and a local `codex-acp` is overlaid separately as `ready`.
+            (
+                vec!["node".to_string(), "npm".to_string()],
+                if host.runtimes.npm && host.runtimes.node && host.runtimes.node_major.is_some_and(|major| major >= 22) {
+                    SupportedAcpAgentStatus::InstallRequired
+                } else {
+                    SupportedAcpAgentStatus::NeedsRuntime
+                },
+            )
         } else {
             (
                 vec!["npx".to_string()],
@@ -1194,6 +1327,77 @@ pub(crate) fn apply_external_opencode_binary(catalog: &mut AcpCatalog, binary: O
     agent.installed = Some(InstalledCatalogInfo {
         command: binary.to_string_lossy().into_owned(),
         args: vec!["acp".to_string()],
+        version,
+    });
+}
+
+/// Fill the Antigravity catalog row from an installed Antigravity CLI (`agy`)
+/// whose built-in ACP server is `agy acp`.
+///
+/// A row that already has `installed` (the Trellis install manifest) is left
+/// alone, so a managed archive install wins. Missing, unreadable, or pre-1.5
+/// CLI candidates leave the catalog row unchanged (still `install-required` for
+/// the bundled archive). The reported `version` is the CLI's real version, not
+/// the bundled archive's 1.1.1 pin. The desktop app binary
+/// (`Antigravity.exe`) is not accepted here; only the CLI resolved and version
+/// probed by the caller counts.
+pub(crate) fn apply_external_antigravity_cli_binary(
+    catalog: &mut AcpCatalog,
+    binary: Option<&crate::acp::antigravity_cli::ExternalAntigravityCli>,
+) {
+    let Some(binary) = binary else {
+        return;
+    };
+    if !crate::acp::antigravity_cli::version_supports_acp(&binary.version) {
+        log::warn!(
+            "[acp-catalog] external antigravity cli rejected old version={}",
+            binary.version
+        );
+        return;
+    }
+    let Some(agent) = catalog
+        .agents
+        .iter_mut()
+        .find(|agent| agent.id == ANTIGRAVITY_ACP_AGENT_ID)
+    else {
+        return;
+    };
+    if agent.installed.is_some() {
+        return;
+    }
+    agent.status = SupportedAcpAgentStatus::Ready;
+    agent.installed = Some(InstalledCatalogInfo {
+        command: binary.path.to_string_lossy().into_owned(),
+        args: vec!["acp".to_string()],
+        version: binary.version.clone(),
+    });
+}
+
+/// Fill the Codex ACP catalog row from a local compatible `codex-acp` adapter.
+/// A managed host install already present wins. The Codex CLI and `npx` never
+/// reach this function as an adapter.
+pub(crate) fn apply_external_codex_adapter_binary(
+    catalog: &mut AcpCatalog,
+    adapter: Option<&crate::acp::codex_adapter::ExternalCodexAcpAdapter>,
+) {
+    let Some(adapter) = adapter else {
+        return;
+    };
+    let Some(agent) = catalog
+        .agents
+        .iter_mut()
+        .find(|agent| agent.id == crate::acp::codex_adapter::CODEX_ACP_AGENT_ID)
+    else {
+        return;
+    };
+    if agent.installed.is_some() {
+        return;
+    }
+    let version = agent.version.clone();
+    agent.status = SupportedAcpAgentStatus::Ready;
+    agent.installed = Some(InstalledCatalogInfo {
+        command: adapter.path.to_string_lossy().into_owned(),
+        args: Vec::new(),
         version,
     });
 }

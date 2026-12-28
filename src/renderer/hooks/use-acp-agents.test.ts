@@ -60,15 +60,21 @@ vi.mock('@/lib/agents/supported-acp-agents', async () => {
   )
   return {
     ...actual,
+    // The host has installed Codex independently of the user's saved configs.
     // CAP-6 / Story 8: `useAcpAgents` resolves supported agents from the host
     // catalog via `resolveSupportedAcpAgents`. Component tests delegate to the
     // synchronous offline-first derivation so the prewarm selection assertions
     // match the previous `buildSupportedAcpAgents(...)` behavior exactly.
     resolveSupportedAcpAgents: async (configs: readonly StoredAgentConfig[]) =>
-      actual.buildSupportedAcpAgents(configs, 'windows-x86_64', undefined, {
-        npx: true,
-        uvx: true
-      })
+      actual.buildSupportedAcpAgents(
+        [config('acp-registry:codex-acp'), ...configs],
+        'windows-x86_64',
+        undefined,
+        {
+          npx: true,
+          uvx: true
+        }
+      )
   }
 })
 
@@ -101,7 +107,14 @@ function prewarmedCwds(): string[] {
 }
 
 function config(id: string): StoredAgentConfig {
-  return { id, name: id, command: 'npx', args: [], env: {}, templateId: id }
+  return {
+    id,
+    name: id,
+    command: 'npx',
+    args: [],
+    env: {},
+    templateId: id.replace('acp-registry:', '')
+  }
 }
 
 describe('useAcpAgents', () => {
@@ -152,7 +165,7 @@ describe('useAcpAgents', () => {
 
   it('prewarms the default supported agent when no selection is persisted', async () => {
     const defaultAgent = pickDefaultSupportedAgent(
-      buildSupportedAcpAgents([], 'windows-x86_64', undefined, {
+      buildSupportedAcpAgents([config('acp-registry:codex-acp')], 'windows-x86_64', undefined, {
         npx: true,
         uvx: true
       })
@@ -318,7 +331,7 @@ describe('useAcpAgents', () => {
 
     renderHook(() => useAcpAgents())
 
-    // Issue #907: a READY entry with a derivable config (codex via npx)
+    // Issue #907: a READY entry with a derivable config (host-installed Codex)
     // restores the SELECTION — a reload must keep the user's agent, not
     // silently swap to another configured one. Boot still persists nothing
     // and prewarms nothing on web (#840 invariant): selection-only.

@@ -5,6 +5,7 @@ import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
 import { DEFAULT_APP_SETTINGS } from '@/types/settings'
 import {
+  applyGroupMaxHopsSetting,
   useAppSettingsLoader,
   useResetAppSettings,
   useUpdateAppSetting,
@@ -22,6 +23,7 @@ const {
   mockSetSessionNewTimeout,
   mockSetSessionReopenTimeout,
   mockSetAgentIdleWindow,
+  mockSetGroupMaxHops,
   mockGetAgentIdleWindow
 } = vi.hoisted(() => ({
   mockPersistenceRead: vi.fn(),
@@ -32,6 +34,7 @@ const {
   mockSetSessionNewTimeout: vi.fn(),
   mockSetSessionReopenTimeout: vi.fn(),
   mockSetAgentIdleWindow: vi.fn(),
+  mockSetGroupMaxHops: vi.fn(),
   mockGetAgentIdleWindow: vi.fn()
 }))
 
@@ -42,6 +45,7 @@ vi.mock('@/lib/api', () => ({
     setSessionNewTimeout: mockSetSessionNewTimeout,
     setSessionReopenTimeout: mockSetSessionReopenTimeout,
     setAgentIdleWindow: mockSetAgentIdleWindow,
+    setGroupMaxHops: mockSetGroupMaxHops,
     getAgentIdleWindow: mockGetAgentIdleWindow
   },
   persistenceApi: {
@@ -50,6 +54,20 @@ vi.mock('@/lib/api', () => ({
     writeDebounced: mockPersistenceWriteDebounced
   }
 }))
+
+function deferred<T>(): {
+  promise: Promise<T>
+  resolve: (value: T | PromiseLike<T>) => void
+  reject: (reason?: unknown) => void
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
 
 describe('use-app-settings', () => {
   beforeEach(() => {
@@ -71,6 +89,7 @@ describe('use-app-settings', () => {
     mockSetSessionNewTimeout.mockResolvedValue(undefined)
     mockSetSessionReopenTimeout.mockResolvedValue(undefined)
     mockSetAgentIdleWindow.mockResolvedValue(undefined)
+    mockSetGroupMaxHops.mockResolvedValue(undefined)
     mockGetAgentIdleWindow.mockResolvedValue({ secs: 1800, source: 'default' })
   })
 
@@ -113,6 +132,7 @@ describe('use-app-settings', () => {
         acpSessionNewTimeoutSecs: 120,
         acpSessionReopenTimeoutSecs: 300,
         agentIdleWindowSecs: 7200,
+        groupMaxHops: 4,
         // Stale key from an old settings blob (story 8 removed the warmup
         // machinery): the merge keeps it inert — nothing reads or pushes it.
         acpFirstPromptWarmupSecs: 0
@@ -129,10 +149,397 @@ describe('use-app-settings', () => {
       expect(mockSetTurnIdleTimeout).toHaveBeenCalledWith(1800)
       expect(mockSetSessionNewTimeout).toHaveBeenCalledWith(120)
       expect(mockSetSessionReopenTimeout).toHaveBeenCalledWith(300)
+      expect(mockSetGroupMaxHops).toHaveBeenCalledWith(4)
       // The browser reads the server window. It does not POST the saved value.
       expect(mockSetAgentIdleWindow).not.toHaveBeenCalled()
       expect(useAppSettingsStore.getState().settings.agentIdleWindowSecs).toBe(3600)
     })
+  })
+
+  it('normalizes an invalid persisted group chat limit back to the default', async () => {
+    mockPersistenceRead.mockResolvedValueOnce({
+      success: true,
+      data: { ...DEFAULT_APP_SETTINGS, groupMaxHops: 0 }
+    })
+
+    renderHook(() => useAppSettingsLoader())
+
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().isLoaded).toBe(true)
+      expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(
+        DEFAULT_APP_SETTINGS.groupMaxHops
+      )
+      expect(mockSetGroupMaxHops).toHaveBeenCalledWith(DEFAULT_APP_SETTINGS.groupMaxHops)
+    })
+  })
+
+  it('shows the default instead of a saved group chat limit the host refuses on load', async () => {
+    mockPersistenceRead.mockResolvedValueOnce({
+      success: true,
+      data: { ...DEFAULT_APP_SETTINGS, groupMaxHops: 4 }
+    })
+    mockSetGroupMaxHops.mockRejectedValueOnce(new Error('host unavailable'))
+
+    renderHook(() => useAppSettingsLoader())
+
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().isLoaded).toBe(true)
+      expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(
+        DEFAULT_APP_SETTINGS.groupMaxHops
+      )
+    })
+    expect(mockSetGroupMaxHops).toHaveBeenCalledWith(4)
+  })
+
+  it('validates, applies, saves and only then shows a group chat limit change', async () => {
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+
+    const result = await applyGroupMaxHopsSetting(7)
+
+    expect(result).toEqual({ success: true, data: undefined })
+    expect(mockSetGroupMaxHops).toHaveBeenCalledWith(7)
+    expect(mockPersistenceWrite).toHaveBeenCalledWith(
+      PersistenceKeys.appSettings,
+      expect.objectContaining({ groupMaxHops: 7 })
+    )
+    expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(7)
+
+    const invalid = await applyGroupMaxHopsSetting(0)
+    expect(invalid.success).toBe(false)
+    expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(7)
+  })
+
+  it('leaves the previous group chat limit in place when the host refuses to apply it', async () => {
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+    mockSetGroupMaxHops.mockRejectedValueOnce(new Error('host refused'))
+
+    const result = await applyGroupMaxHopsSetting(7)
+
+    expect(result.success).toBe(false)
+    if (result.success) throw new Error('expected apply refusal')
+    expect(result.error).toContain('host refused')
+    expect(mockPersistenceWrite).not.toHaveBeenCalled()
+    expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(
+      DEFAULT_APP_SETTINGS.groupMaxHops
+    )
+  })
+
+  it('rolls the host back and keeps the old value when saving the group chat limit fails', async () => {
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+    mockPersistenceWrite.mockResolvedValueOnce({
+      success: false,
+      code: 'STORE_IO_FAILED',
+      error: 'disk full'
+    })
+
+    const result = await applyGroupMaxHopsSetting(7)
+
+    expect(result.success).toBe(false)
+    if (result.success) throw new Error('expected write refusal')
+    expect(result.error).toContain('disk full')
+    expect(mockSetGroupMaxHops.mock.calls).toEqual([[7], [DEFAULT_APP_SETTINGS.groupMaxHops]])
+    expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(
+      DEFAULT_APP_SETTINGS.groupMaxHops
+    )
+  })
+
+  it('serializes rapid group chat limit changes so an older completion cannot win', async () => {
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+    const firstHost = deferred<void>()
+    const secondHost = deferred<void>()
+    mockSetGroupMaxHops
+      .mockImplementationOnce(() => firstHost.promise)
+      .mockImplementationOnce(() => secondHost.promise)
+    const writes: Array<Record<string, unknown>> = []
+    mockPersistenceWrite.mockImplementation(async (_key: string, data: unknown) => {
+      writes.push(data as Record<string, unknown>)
+      return { success: true, data: undefined }
+    })
+
+    const first = applyGroupMaxHopsSetting(7)
+    const second = applyGroupMaxHopsSetting(8)
+    await waitFor(() => expect(mockSetGroupMaxHops).toHaveBeenCalledTimes(1))
+    expect(mockSetGroupMaxHops).toHaveBeenLastCalledWith(7)
+    firstHost.resolve()
+    await first
+    await waitFor(() => expect(mockSetGroupMaxHops).toHaveBeenCalledTimes(2))
+    expect(mockSetGroupMaxHops).toHaveBeenLastCalledWith(8)
+    secondHost.resolve()
+    await expect(second).resolves.toEqual({ success: true, data: undefined })
+
+    expect(mockSetGroupMaxHops.mock.calls).toEqual([[7], [8]])
+    expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(8)
+    expect(writes.at(-1)?.groupMaxHops).toBe(8)
+  })
+
+  it('carries a preference changed while the host apply is pending into the group limit write', async () => {
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+    const host = deferred<void>()
+    mockSetGroupMaxHops.mockReturnValueOnce(host.promise)
+    const writes: Array<Record<string, unknown>> = []
+    mockPersistenceWrite.mockImplementation(async (_key: string, data: unknown) => {
+      writes.push(data as Record<string, unknown>)
+      return { success: true, data: undefined }
+    })
+
+    const pending = applyGroupMaxHopsSetting(7)
+    await waitFor(() => expect(mockSetGroupMaxHops).toHaveBeenCalledWith(7))
+    useAppSettingsStore.getState().updateSetting('language', 'zh-CN')
+    host.resolve()
+    await expect(pending).resolves.toEqual({ success: true, data: undefined })
+
+    expect(useAppSettingsStore.getState().settings).toEqual(
+      expect.objectContaining({ groupMaxHops: 7, language: 'zh-CN' })
+    )
+    expect(writes.at(-1)).toEqual(expect.objectContaining({ groupMaxHops: 7, language: 'zh-CN' }))
+  })
+
+  it('re-writes latest preferences when one changes during a slow group limit write', async () => {
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+    mockSetGroupMaxHops.mockResolvedValue(undefined)
+    const firstWrite = deferred<{
+      success: true
+      data: undefined
+    }>()
+    let writeCalls = 0
+    mockPersistenceWrite.mockImplementation(() => {
+      writeCalls += 1
+      if (writeCalls === 1) return firstWrite.promise
+      return Promise.resolve({ success: true, data: undefined })
+    })
+
+    const pending = applyGroupMaxHopsSetting(7)
+    await waitFor(() => expect(writeCalls).toBe(1))
+    useAppSettingsStore.getState().updateSetting('language', 'zh-CN')
+    firstWrite.resolve({ success: true, data: undefined })
+    await expect(pending).resolves.toEqual({ success: true, data: undefined })
+
+    expect(writeCalls).toBe(2)
+    expect(mockPersistenceWrite).toHaveBeenLastCalledWith(
+      PersistenceKeys.appSettings,
+      expect.objectContaining({ groupMaxHops: 7, language: 'zh-CN' })
+    )
+    expect(useAppSettingsStore.getState().settings).toEqual(
+      expect.objectContaining({ groupMaxHops: 7, language: 'zh-CN' })
+    )
+  })
+
+  it('clearly reports a host rollback failure after a failed group limit write', async () => {
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+    mockSetGroupMaxHops
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('host rollback down'))
+    mockPersistenceWrite.mockResolvedValueOnce({
+      success: false,
+      code: 'STORE_IO_FAILED',
+      error: 'disk full'
+    })
+
+    const result = await applyGroupMaxHopsSetting(7)
+
+    expect(result.success).toBe(false)
+    if (result.success) throw new Error('expected rollback failure result')
+    expect(result.code).toBe('GROUP_HOP_LIMIT_ROLLBACK_FAILED')
+    expect(result.error).toContain('disk full')
+    expect(result.error).toContain('host could not be restored')
+    expect(result.error).toContain('host rollback down')
+    expect(mockSetGroupMaxHops.mock.calls).toEqual([[7], [DEFAULT_APP_SETTINGS.groupMaxHops]])
+    expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(
+      DEFAULT_APP_SETTINGS.groupMaxHops
+    )
+  })
+
+  it('restores the previous UI and saved settings when reset persistence fails', async () => {
+    const previous = {
+      ...DEFAULT_APP_SETTINGS,
+      groupMaxHops: 9,
+      language: 'zh-CN' as const
+    }
+    useAppSettingsStore.setState({ settings: previous, isLoaded: true })
+    mockPersistenceWrite.mockResolvedValueOnce({
+      success: false,
+      code: 'STORE_IO_FAILED',
+      error: 'disk full'
+    })
+
+    const { result } = renderHook(() => useResetAppSettings())
+
+    await expect(result.current()).rejects.toThrow(/disk full/)
+    expect(useAppSettingsStore.getState().settings).toEqual(previous)
+    expect(mockSetGroupMaxHops).not.toHaveBeenCalled()
+    expect(mockPersistenceWrite).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores UI and saved settings when the reset group limit apply fails', async () => {
+    const previous = {
+      ...DEFAULT_APP_SETTINGS,
+      groupMaxHops: 9,
+      language: 'zh-CN' as const
+    }
+    useAppSettingsStore.setState({ settings: previous, isLoaded: true })
+    mockSetGroupMaxHops
+      .mockRejectedValueOnce(new Error('host reset refused'))
+      .mockResolvedValueOnce(undefined)
+    mockPersistenceWrite.mockResolvedValue({ success: true, data: undefined })
+
+    const { result } = renderHook(() => useResetAppSettings())
+
+    await expect(result.current()).rejects.toThrow(/host reset refused/)
+    expect(useAppSettingsStore.getState().settings).toEqual(previous)
+    expect(mockSetGroupMaxHops.mock.calls).toEqual([[DEFAULT_APP_SETTINGS.groupMaxHops], [9]])
+    expect(mockPersistenceWrite).toHaveBeenNthCalledWith(
+      1,
+      PersistenceKeys.appSettings,
+      DEFAULT_APP_SETTINGS
+    )
+    expect(mockPersistenceWrite).toHaveBeenNthCalledWith(2, PersistenceKeys.appSettings, previous)
+  })
+
+  it('clearly reports when reset cannot restore the host group limit', async () => {
+    const previous = { ...DEFAULT_APP_SETTINGS, groupMaxHops: 9 }
+    useAppSettingsStore.setState({ settings: previous, isLoaded: true })
+    mockSetGroupMaxHops
+      .mockRejectedValueOnce(new Error('host reset refused'))
+      .mockRejectedValueOnce(new Error('host rollback refused'))
+    mockPersistenceWrite.mockResolvedValue({ success: true, data: undefined })
+
+    const { result } = renderHook(() => useResetAppSettings())
+
+    await expect(result.current()).rejects.toThrow(
+      /host reset refused.*could not be restored to 9.*Reload Trellis/
+    )
+    expect(useAppSettingsStore.getState().settings).toEqual(previous)
+  })
+
+  it('keeps a preference edited during a failed reset write and supersedes its late debounce with the merged restore', async () => {
+    const previous = {
+      ...DEFAULT_APP_SETTINGS,
+      groupMaxHops: 9,
+      language: 'zh-CN' as const,
+      terminalFontSize: 15
+    }
+    useAppSettingsStore.setState({ settings: previous, isLoaded: true })
+    const resetWrite = deferred<{ success: false; code: string; error: string }>()
+    const writes: Array<Record<string, unknown>> = []
+    mockPersistenceWrite.mockImplementation((_key: string, data: unknown) => {
+      writes.push(data as Record<string, unknown>)
+      if (writes.length === 1) return resetWrite.promise
+      return Promise.resolve({ success: true, data: undefined })
+    })
+    const lateDebounce = deferred<{ success: true; data: undefined }>()
+    mockPersistenceWriteDebounced.mockReturnValueOnce(lateDebounce.promise)
+    const { result: resetResult } = renderHook(() => useResetAppSettings())
+    const { result: updateResult } = renderHook(() => useUpdateAppSetting())
+
+    const pendingReset = resetResult.current()
+    await waitFor(() => expect(writes).toHaveLength(1))
+    const pendingPreference = updateResult.current('terminalFontSize', 18)
+    expect(useAppSettingsStore.getState().settings).toEqual(
+      expect.objectContaining({ terminalFontSize: 18 })
+    )
+    expect(mockPersistenceWriteDebounced).toHaveBeenCalledWith(
+      PersistenceKeys.appSettings,
+      expect.objectContaining({
+        terminalFontSize: 18,
+        groupMaxHops: DEFAULT_APP_SETTINGS.groupMaxHops
+      })
+    )
+
+    resetWrite.resolve({ success: false, code: 'STORE_IO_FAILED', error: 'disk full' })
+    await expect(pendingReset).rejects.toThrow(/disk full/)
+    // The immediate restore write supersedes the pending debounce and carries
+    // the concurrent preference alongside the restored previous settings.
+    lateDebounce.resolve({ success: true, data: undefined })
+    await pendingPreference
+    const restored = { ...previous, terminalFontSize: 18 }
+    expect(useAppSettingsStore.getState().settings).toEqual(restored)
+    expect(writes).toHaveLength(2)
+    expect(writes.at(-1)).toEqual(restored)
+    expect(mockSetGroupMaxHops).not.toHaveBeenCalled()
+  })
+
+  it('keeps a preference edited while reset host apply fails and restores host, UI, and persistence together', async () => {
+    const previous = {
+      ...DEFAULT_APP_SETTINGS,
+      groupMaxHops: 9,
+      language: 'zh-CN' as const,
+      terminalFontSize: 15
+    }
+    useAppSettingsStore.setState({ settings: previous, isLoaded: true })
+    const hostReset = deferred<void>()
+    mockSetGroupMaxHops
+      .mockImplementationOnce(() => hostReset.promise)
+      .mockResolvedValueOnce(undefined)
+    const writes: Array<Record<string, unknown>> = []
+    mockPersistenceWrite.mockImplementation(async (_key: string, data: unknown) => {
+      writes.push(data as Record<string, unknown>)
+      return { success: true, data: undefined }
+    })
+    const lateDebounce = deferred<{ success: true; data: undefined }>()
+    mockPersistenceWriteDebounced.mockReturnValueOnce(lateDebounce.promise)
+    const { result: resetResult } = renderHook(() => useResetAppSettings())
+    const { result: updateResult } = renderHook(() => useUpdateAppSetting())
+
+    const pendingReset = resetResult.current()
+    await waitFor(() =>
+      expect(mockSetGroupMaxHops).toHaveBeenCalledWith(DEFAULT_APP_SETTINGS.groupMaxHops)
+    )
+    const pendingPreference = updateResult.current('terminalFontSize', 18)
+    expect(useAppSettingsStore.getState().settings).toEqual(
+      expect.objectContaining({
+        terminalFontSize: 18,
+        groupMaxHops: DEFAULT_APP_SETTINGS.groupMaxHops
+      })
+    )
+
+    hostReset.reject(new Error('host reset refused'))
+    await expect(pendingReset).rejects.toThrow(/host reset refused/)
+    lateDebounce.resolve({ success: true, data: undefined })
+    await pendingPreference
+
+    const restored = { ...previous, terminalFontSize: 18 }
+    expect(useAppSettingsStore.getState().settings).toEqual(restored)
+    expect(mockSetGroupMaxHops.mock.calls).toEqual([[DEFAULT_APP_SETTINGS.groupMaxHops], [9]])
+    expect(writes).toHaveLength(2)
+    expect(writes[0]).toEqual(DEFAULT_APP_SETTINGS)
+    expect(writes.at(-1)).toEqual(restored)
+  })
+
+  it('reports a failed restore write explicitly after a concurrent preference edit without dropping it from the restored UI', async () => {
+    const previous = {
+      ...DEFAULT_APP_SETTINGS,
+      groupMaxHops: 9,
+      language: 'zh-CN' as const,
+      terminalFontSize: 15
+    }
+    useAppSettingsStore.setState({ settings: previous, isLoaded: true })
+    const resetWrite = deferred<{ success: false; code: string; error: string }>()
+    const writes: Array<Record<string, unknown>> = []
+    mockPersistenceWrite.mockImplementation((_key: string, data: unknown) => {
+      writes.push(data as Record<string, unknown>)
+      if (writes.length === 1) return resetWrite.promise
+      return Promise.resolve({
+        success: false,
+        code: 'STORE_IO_FAILED',
+        error: 'restore disk full'
+      })
+    })
+    mockPersistenceWriteDebounced.mockResolvedValue({ success: true, data: undefined })
+    const { result: resetResult } = renderHook(() => useResetAppSettings())
+    const { result: updateResult } = renderHook(() => useUpdateAppSetting())
+
+    const pendingReset = resetResult.current()
+    await waitFor(() => expect(writes).toHaveLength(1))
+    await updateResult.current('terminalFontSize', 18)
+    resetWrite.resolve({ success: false, code: 'STORE_IO_FAILED', error: 'disk full' })
+
+    await expect(pendingReset).rejects.toThrow(
+      /disk full.*Saved settings could not be restored: restore disk full/
+    )
+    const restored = { ...previous, terminalFontSize: 18 }
+    expect(useAppSettingsStore.getState().settings).toEqual(restored)
+    expect(writes).toHaveLength(2)
+    expect(writes.at(-1)).toEqual(restored)
   })
 
   it('defaults agent chat notification switches when persisted settings omit them', async () => {
@@ -560,7 +967,8 @@ describe('use-app-settings', () => {
         acpTurnIdleTimeoutSecs: 1800,
         acpSessionNewTimeoutSecs: 120,
         acpSessionReopenTimeoutSecs: 300,
-        agentIdleWindowSecs: 7200
+        agentIdleWindowSecs: 7200,
+        groupMaxHops: 9
       },
       isLoaded: true
     })
@@ -574,5 +982,6 @@ describe('use-app-settings', () => {
     expect(mockSetSessionNewTimeout).toHaveBeenCalledWith(null)
     expect(mockSetSessionReopenTimeout).toHaveBeenCalledWith(null)
     expect(mockSetAgentIdleWindow).toHaveBeenCalledWith(null)
+    expect(mockSetGroupMaxHops).toHaveBeenCalledWith(DEFAULT_APP_SETTINGS.groupMaxHops)
   })
 })

@@ -67,12 +67,13 @@ mod command_loop;
 mod driver;
 mod gates;
 
-use bot_agent::BotOverlays;
+use bot_agent::{BotOverlays, ProviderAgents};
 
 mod activity;
 pub(crate) use activity::{ParentActivity, ParentActivitySource};
 mod close;
 mod exit;
+mod focus;
 pub(crate) use gates::{
     expand_mcp_secret_vars, usable_mcp_servers, ApiKey, AuthCredential, ConfigOptionValue,
     GatewayAuthInput,
@@ -435,6 +436,13 @@ enum AcpCommand {
         mode_id: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Enable/disable the host-level full-access auto-approval switch for a
+    /// session (works for engines without a native bypass mode).
+    SetSessionFullAccess {
+        session_id: SessionId,
+        enabled: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     SetModel {
         session_id: SessionId,
         model_id: String,
@@ -616,6 +624,9 @@ pub struct AcpManager {
     /// process's, so the generated config and the key it holds are removed when
     /// the agent is detached.
     bot_overlays: BotOverlays,
+    /// One live provider-bound non-OpenCode bot process per provider+body+bot:
+    /// reused only for the same key and kept apart from default OAuth agents.
+    provider_agents: ProviderAgents,
     /// Set by `kill_all_checked` under the `agents` lock before the map is
     /// drained; checked by `spawn_with_sinks` under the same lock at the
     /// insertion point so a spawn that finished initializing after the drain
@@ -645,6 +656,10 @@ pub struct AcpManager {
     /// `acp-registry:antigravity-acp` receives a `GEMINI_HOME`. Test managers
     /// leave this inactive.
     antigravity_agent: Arc<crate::acp::antigravity_agent::AntigravityAgentService>,
+    /// Host-owned ACP install service. Used to prepare the pinned Codex ACP
+    /// adapter before an agent spawn (never inside `initialize`) and to scope
+    /// npx cache recovery to Trellis's own cache directory.
+    acp_install: Option<Arc<crate::acp::install::AcpInstallService>>,
     launches: Mutex<HashMap<AgentId, AgentLaunch>>,
     recipes: Mutex<HashMap<SessionId, LaunchRecipe>>,
     /// Chats whose launch recipe must survive an idle reap. Both the Claude
@@ -658,6 +673,21 @@ pub struct AcpManager {
     /// The orchestrator's view of the runs each agent parents (issue #2222).
     /// Weak: the engine owns an `Arc` of this manager.
     parent_activity: Mutex<Option<std::sync::Weak<dyn ParentActivitySource>>>,
+    /// Main-canvas focus state for the idle reaper: the focused session's
+    /// ACP agent is never reaped, and the previous focused agent keeps a
+    /// 2-hour idle window (see `web::agent_reaper`).
+    focus: Mutex<focus::FocusState>,
+    /// Newly created bots get a 2-hour keep-alive window keyed by bot slug,
+    /// even before they become the most recently active primary bot. Each
+    /// value is the expiry instant (`now + 2h`); expired entries are pruned by
+    /// the reaper on its next sweep.
+    created_bot_keep_alive_until: Mutex<HashMap<String, std::time::Instant>>,
+    /// Which live agent each known session belongs to (launch recipes and
+    /// test fixtures), so a focus switch resolves the old agent synchronously.
+    session_agents: Mutex<HashMap<SessionId, AgentId>>,
+    /// Lock-protected snapshot of session full-access state shared with the
+    /// Comu host for synchronous permission inheritance checks.
+    session_access: Arc<crate::acp::session::SessionAccessRegistry>,
 }
 
 impl AcpManager {
@@ -695,8 +725,9 @@ impl AcpManager {
             crate::acp::host_mcp::parent::HostPlanServer::start(sinks.clone(), None);
         Self {
             sinks,
-                    agents: Arc::new(Mutex::new(HashMap::new())),
+            agents: Arc::new(Mutex::new(HashMap::new())),
             bot_overlays: BotOverlays::default(),
+            provider_agents: ProviderAgents::default(),
             process_shutdown: AtomicBool::new(false),
             persistence: None,
             host_plan_server,
@@ -705,6 +736,7 @@ impl AcpManager {
             antigravity_agent: Arc::new(
                 crate::acp::antigravity_agent::AntigravityAgentService::without_host_state(),
             ),
+            acp_install: None,
             launches: Mutex::new(HashMap::new()),
             recipes: Mutex::new(HashMap::new()),
             kept_recipes: Mutex::new(std::collections::HashSet::new()),
@@ -713,6 +745,10 @@ impl AcpManager {
             antigravity_limit: std::sync::OnceLock::new(),
             reopen_gates: Arc::default(),
             parent_activity: Mutex::new(None),
+            focus: Mutex::new(focus::FocusState::default()),
+            created_bot_keep_alive_until: Mutex::new(HashMap::new()),
+            session_agents: Mutex::new(HashMap::new()),
+            session_access: Arc::new(crate::acp::session::SessionAccessRegistry::default()),
         }
     }
 
@@ -761,8 +797,9 @@ impl AcpManager {
         );
         Self {
             sinks,
-                    agents: Arc::new(Mutex::new(HashMap::new())),
+            agents: Arc::new(Mutex::new(HashMap::new())),
             bot_overlays: BotOverlays::default(),
+            provider_agents: ProviderAgents::default(),
             process_shutdown: AtomicBool::new(false),
             persistence: Some(persistence),
             host_plan_server,
@@ -771,6 +808,7 @@ impl AcpManager {
             antigravity_agent: Arc::new(
                 crate::acp::antigravity_agent::AntigravityAgentService::without_host_state(),
             ),
+            acp_install: None,
             launches: Mutex::new(HashMap::new()),
             recipes: Mutex::new(HashMap::new()),
             kept_recipes: Mutex::new(std::collections::HashSet::new()),
@@ -779,6 +817,10 @@ impl AcpManager {
             antigravity_limit: std::sync::OnceLock::new(),
             reopen_gates: Arc::default(),
             parent_activity: Mutex::new(None),
+            focus: Mutex::new(focus::FocusState::default()),
+            created_bot_keep_alive_until: Mutex::new(HashMap::new()),
+            session_agents: Mutex::new(HashMap::new()),
+            session_access: Arc::new(crate::acp::session::SessionAccessRegistry::default()),
         }
     }
 
@@ -805,6 +847,28 @@ impl AcpManager {
         antigravity_agent: Arc<crate::acp::antigravity_agent::AntigravityAgentService>,
     ) -> Self {
         self.antigravity_agent = antigravity_agent;
+        self
+    }
+
+    /// Use the host-owned ACP install service for fixed-version adapter
+    /// preparation and app-owned npx cache recovery.
+    #[must_use]
+    pub fn with_acp_install(
+        mut self,
+        acp_install: Arc<crate::acp::install::AcpInstallService>,
+    ) -> Self {
+        self.acp_install = Some(acp_install);
+        self
+    }
+
+    /// Set or clear the host-owned ACP install service (for constructor chains
+    /// where the service is optional, such as degraded startup).
+    #[must_use]
+    pub fn with_optional_acp_install(
+        mut self,
+        acp_install: Option<Arc<crate::acp::install::AcpInstallService>>,
+    ) -> Self {
+        self.acp_install = acp_install;
         self
     }
 
@@ -907,7 +971,8 @@ impl AcpManager {
         self.antigravity_agent
             .prepare_sign_in_config(&mut config, account_id)
             .await?;
-        self.spawn_with_sinks(config, false, self.sinks.clone(), command_id)
+        let lease = self.antigravity_agent.acquire_sign_in_lease(account_id)?;
+        self.spawn_with_sinks(config, false, self.sinks.clone(), command_id, vec![lease])
             .await
     }
 
@@ -932,7 +997,10 @@ impl AcpManager {
         self.codex_agent
             .prepare_sign_in_config(&mut config, account_id)
             .await?;
-        self.spawn_with_sinks(config, false, self.sinks.clone(), command_id)
+        self.prepare_codex_adapter(&mut config).await?;
+        self.configure_app_npx_cache(&mut config);
+        let lease = self.codex_agent.acquire_sign_in_lease(account_id)?;
+        self.spawn_with_sinks(config, false, self.sinks.clone(), command_id, vec![lease])
             .await
     }
 
@@ -968,9 +1036,33 @@ impl AcpManager {
         // through an isolated overlay, merged over their own config file. A bot
         // process already carries its overlay, so this leaves it alone.
         let provider_overlay = self.provider_overlay(&mut config);
-        let outcome = self
-            .spawn_with_sinks(config, host_auth_ready, self.sinks.clone(), command_id)
-            .await?;
+        // A damaged app-owned npx cache entry may be repaired and the spawn
+        // retried once. Never retry more than once or touch a user cache.
+        let mut npx_retried = false;
+        let outcome = loop {
+            let leases = self.acquire_launch_leases(&claude, &codex, &antigravity)?;
+            let attempt = self
+                .spawn_with_sinks(
+                    config.clone(),
+                    host_auth_ready,
+                    self.sinks.clone(),
+                    command_id.clone(),
+                    leases,
+                )
+                .await;
+            match attempt {
+                Ok(outcome) => break outcome,
+                Err(error)
+                    if !npx_retried
+                        && self
+                            .repair_app_npx_cache_after_failure(&config, &error)
+                            .await =>
+                {
+                    npx_retried = true;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         if let Some(overlay) = provider_overlay {
             self.bot_overlays.lock().insert(
                 outcome.agent_id.clone(),
@@ -1079,11 +1171,55 @@ impl AcpManager {
         chat: &crate::acp::claude_agent::LaunchChat,
         sinks: Vec<Arc<dyn EventSink>>,
     ) -> Result<SpawnOutcome, String> {
-        let (host_auth_ready, _, _, _) = self
+        let (host_auth_ready, claude, codex, antigravity) = self
             .prepare_spawn_config(&mut config, project_id, chat)
             .await?;
-        self.spawn_with_sinks(config, host_auth_ready, sinks, None)
-            .await
+        let mut npx_retried = false;
+        loop {
+            let leases = self.acquire_launch_leases(&claude, &codex, &antigravity)?;
+            let attempt = self
+                .spawn_with_sinks(
+                    config.clone(),
+                    host_auth_ready,
+                    sinks.clone(),
+                    None,
+                    leases,
+                )
+                .await;
+            match attempt {
+                Ok(outcome) => return Ok(outcome),
+                Err(error)
+                    if !npx_retried
+                        && self
+                            .repair_app_npx_cache_after_failure(&config, &error)
+                            .await =>
+                {
+                    npx_retried = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Materialize CLI credential files only for the Account this managed
+    /// launch runs on; the leases live until the agent driver exits.
+    fn acquire_launch_leases(
+        &self,
+        claude: &crate::acp::claude_agent::ClaudeLaunchAuth,
+        codex: &crate::acp::codex_agent::CodexLaunchAuth,
+        antigravity: &crate::acp::antigravity_agent::AntigravityLaunchAuth,
+    ) -> Result<Vec<crate::acp::cli_credential_lifecycle::CredentialLease>, String> {
+        let mut leases = Vec::new();
+        if let Some(lease) = self.claude_agent.acquire_launch_lease(claude)? {
+            leases.push(lease);
+        }
+        if let Some(lease) = self.codex_agent.acquire_launch_lease(codex)? {
+            leases.push(lease);
+        }
+        if let Some(lease) = self.antigravity_agent.acquire_launch_lease(antigravity)? {
+            leases.push(lease);
+        }
+        Ok(leases)
     }
 
     /// Launch-arg normalization, the persisted Factory key, and the managed
@@ -1120,12 +1256,150 @@ impl AcpManager {
         // Command Code has no home variable; the selected Account's key goes in
         // `COMMAND_CODE_API_KEY`, which the CLI reads before its auth file.
         crate::acp::commandcode_accounts::prepare_config(config)?;
+        self.prepare_codex_adapter(config).await?;
+        self.configure_app_npx_cache(config);
         Ok((
             claude.host_auth_ready() || codex.applied() || antigravity.applied(),
             claude,
             codex,
             antigravity,
         ))
+    }
+
+    /// Resolve the Codex ACP adapter before any process reaches `initialize`.
+    /// Prefer a local compatible `codex-acp` executable; otherwise prepare the
+    /// pinned host-managed package (outside the initialize timeout). A Codex
+    /// CLI named `codex` and `npx` by themselves are never accepted as an
+    /// installed adapter.
+    async fn prepare_codex_adapter(&self, config: &mut AgentConfig) -> Result<(), String> {
+        let is_codex_config =
+            config.config_id.as_deref() == Some(crate::acp::codex_agent::CODEX_ACP_CONFIG_ID);
+        let uses_npx = crate::acp::codex_adapter::uses_codex_acp_npx_launcher(config);
+        let command_leaf = config
+            .command
+            .trim()
+            .replace('\\', "/")
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(".cmd")
+            .trim_end_matches(".bat")
+            .trim_end_matches(".exe")
+            .to_ascii_lowercase();
+        let bare_adapter_command = command_leaf == crate::acp::codex_adapter::CODEX_ACP_AGENT_ID
+            && !config.command.contains('/')
+            && !config.command.contains('\\');
+        let resolves_to_adapter = uses_npx
+            || (is_codex_config
+                && (command_leaf == "npx" || command_leaf == "codex" || bare_adapter_command));
+        if !resolves_to_adapter {
+            return Ok(());
+        }
+        let local = tokio::task::spawn_blocking(
+            crate::acp::codex_adapter::probe_external_codex_adapter,
+        )
+        .await
+        .unwrap_or_else(|_| {
+            log::warn!("[acp-codex] local adapter probe task failed");
+            None
+        });
+        if let Some(adapter) = local {
+            config.command = adapter.path.to_string_lossy().into_owned();
+            config.args.clear();
+            log::info!("[acp-codex] reusing the local compatible codex-acp adapter");
+            return Ok(());
+        }
+        let Some(install) = self.acp_install.as_ref() else {
+            return Ok(());
+        };
+        let outcome = install.ensure_codex_adapter().await.map_err(|error| {
+            log::warn!(
+                "[acp-codex] could not prepare the pinned Codex ACP adapter code={} reason={}",
+                error.code(),
+                error.message
+            );
+            format!(
+                "Could not prepare the Codex ACP adapter in the host cache: {}",
+                error.message
+            )
+        })?;
+        config.command = outcome.command;
+        config.args = outcome.args;
+        log::info!("[acp-codex] prepared the pinned Codex ACP adapter before initialize");
+        Ok(())
+    }
+
+    /// Redirect npx launches to Trellis's own cache under the ACP install root
+    /// so cache recovery can identify and repair only app-owned `_npx`
+    /// entries, never the user's npm cache.
+    fn configure_app_npx_cache(&self, config: &mut AgentConfig) {
+        let Some(install) = self.acp_install.as_ref() else {
+            return;
+        };
+        if !crate::acp::npx_cache::is_npx_command(&config.command) {
+            return;
+        }
+        let cache_root = install.root().join(".npm-cache");
+        config
+            .env
+            .retain(|key, _| !key.eq_ignore_ascii_case("npm_config_cache"));
+        config.env.insert(
+            "npm_config_cache".to_string(),
+            cache_root.to_string_lossy().into_owned(),
+        );
+    }
+
+    fn app_npx_cache_root(&self, config: &AgentConfig) -> Option<PathBuf> {
+        let install = self.acp_install.as_ref()?;
+        if !crate::acp::npx_cache::is_npx_command(&config.command) {
+            return None;
+        }
+        let expected = install.root().join(".npm-cache");
+        let configured = config
+            .env
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("npm_config_cache"))
+            .map(|(_, value)| PathBuf::from(value))?;
+        if configured != expected {
+            return None;
+        }
+        Some(expected)
+    }
+
+    /// After an initialize failure shaped like damaged npx cache, remove only
+    /// matching entries under Trellis's app-owned cache. Returns true when a
+    /// caller may retry the spawn exactly once.
+    async fn repair_app_npx_cache_after_failure(
+        &self,
+        config: &AgentConfig,
+        error: &str,
+    ) -> bool {
+        if !crate::acp::npx_cache::is_damaged_npx_cache_error(error) {
+            return false;
+        }
+        let Some(spec) = crate::acp::npx_cache::npx_package_spec(config) else {
+            return false;
+        };
+        let Some(cache_root) = self.app_npx_cache_root(config) else {
+            return false;
+        };
+        let removed = crate::acp::npx_cache::repair_app_owned_npx_cache(
+            &cache_root,
+            &spec,
+            error,
+        )
+        .await;
+        if removed.is_empty() {
+            log::info!("[acp-npx-cache] damaged cache error matched no app-owned entry; no retry");
+            false
+        } else {
+            log::info!(
+                "[acp-npx-cache] removed {} app-owned damaged entr{}; retrying spawn once",
+                removed.len(),
+                if removed.len() == 1 { "y" } else { "ies" }
+            );
+            true
+        }
     }
 
     /// The [`SpawnOutcome`] of the live agent spawned under `command_id`, or
@@ -1149,7 +1423,8 @@ impl AcpManager {
         mut config: AgentConfig,
     ) -> Result<SpawnOutcome, String> {
         crate::acp::factory_key::normalize_launch_args(&mut config);
-        self.spawn_with_sinks(config, false, vec![], None).await
+        self.spawn_with_sinks(config, false, vec![], None, Vec::new())
+            .await
     }
 
     /// Same as [`spawn`](Self::spawn) but lets the caller supply the sink list
@@ -1161,6 +1436,7 @@ impl AcpManager {
         host_auth_ready: bool,
         sinks: Vec<Arc<dyn EventSink>>,
         command_id: Option<String>,
+        leases: Vec<crate::acp::cli_credential_lifecycle::CredentialLease>,
     ) -> Result<SpawnOutcome, String> {
         // Fail fast once process shutdown began: the agent would register
         // (or worse, miss registration ordering) after `kill_all_checked`
@@ -1207,10 +1483,15 @@ impl AcpManager {
         let thread_stderr_ring = stderr_ring.clone();
         let thread_persistence = self.persistence.clone();
         let thread_host_plan_server = self.host_plan_server.clone();
+        let thread_session_access = self.session_access.clone();
         let stable_namespace = stable_agent_namespace(&config);
         let join_handle = std::thread::Builder::new()
             .name(format!("acp-agent-{agent_id}"))
             .spawn(move || {
+                // Held until this driver thread exits (normal teardown, kill,
+                // early crash, initialize failure); then the last release
+                // captures refreshed credentials encrypted and removes files.
+                let _credential_leases = leases;
                 run_agent(
                     thread_config,
                     sinks,
@@ -1224,6 +1505,7 @@ impl AcpManager {
                     thread_start_error,
                     thread_stderr_ring,
                     thread_persistence,
+                    thread_session_access,
                 );
             })
             .map_err(|e| format!("failed to spawn agent thread: {e}"))?;
@@ -1531,8 +1813,9 @@ impl AcpManager {
         let instructions_in_config;
         let agent_id = match &context.bot {
             Some(bot) if bot.engine_binding.kind == crate::bots::EngineKind::OpenCodeApi => {
-                bot_agent = self.ensure_bot_agent(bot, context.ephemeral).await?;
-                instructions_in_config = true;
+                let launch = self.ensure_bot_agent(bot, context.ephemeral).await?;
+                bot_agent = launch.agent_id;
+                instructions_in_config = launch.instructions_in_config;
                 &bot_agent
             }
             _ => {
@@ -1560,11 +1843,8 @@ impl AcpManager {
             })
             .and_then(|value| value.get("data").and_then(Value::as_array).cloned())
             .unwrap_or_default();
-        let mcp_servers = gates::filter_bot_mcp_servers(
-            context.bot.as_ref(),
-            mcp_servers,
-            &stored_mcp_entries,
-        );
+        let mcp_servers =
+            gates::bot_mcp_servers(context.bot.as_ref(), mcp_servers, &stored_mcp_entries);
 
         // Host-injected `plan` MCP tool: prepend a self-spawned stdio
         // child to every non-ephemeral session's mcp_servers so the agent
@@ -1595,18 +1875,20 @@ impl AcpManager {
                     self.host_plan_server
                         .route_cards_to_chat(&token, &origin.root_session_id);
                 }
-                let internal =
-                    build_internal_plan_stdio(
-                        &agent_id.0,
-                        port,
-                        &token,
-                        &provisional_sid,
-                        context
-                            .bot
-                            .as_ref()
-                            .is_some_and(crate::acp::host_mcp::bot_tools::memory_enabled),
-                        context.bot.is_some(),
-                    );
+                let internal = build_internal_plan_stdio(
+                    &agent_id.0,
+                    port,
+                    &token,
+                    &provisional_sid,
+                    context
+                        .bot
+                        .as_ref()
+                        .is_some_and(crate::acp::host_mcp::bot_tools::memory_enabled),
+                    context.bot.is_some(),
+                    context.bot.as_ref().is_some_and(|bot| {
+                        crate::bots::connectors::composio_tools_enabled(&bot.bot_dir)
+                    }),
+                );
                 // Prepend so the internal server is first in the agent's tool list.
                 let mut combined = internal;
                 combined.extend(mcp_servers);
@@ -1829,7 +2111,8 @@ impl AcpManager {
             .route_cards_to_chat(&token, &origin.root_session_id);
         self.host_plan_server
             .bind_reopen_session(&token, &session_id.0);
-        let combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid, false, false);
+        let combined =
+            build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid, false, false, false);
         if let Err(error) = gate_mcp_servers(&caps, &combined) {
             self.settle_reopen_plan_token(&session_id.0, Some(&token), false);
             return Err(error);
@@ -2002,7 +2285,7 @@ impl AcpManager {
         // fail. `settle_reopen_plan_token` drops it once the reopen succeeds.
         let (port, token, provisional_sid, new_token) = match self
             .host_plan_server
-            .bound_credentials(&agent_id.0, session_id)
+            .reuse_session_credentials(&agent_id.0, session_id)
         {
             Some((port, token, provisional_sid)) => (port, token, provisional_sid, None),
             None => {
@@ -2014,9 +2297,10 @@ impl AcpManager {
                 (port, token.clone(), provisional_sid, Some(token))
             }
         };
-        let bot_memory =
-            bot.is_some_and(crate::acp::host_mcp::bot_tools::memory_enabled);
+        let bot_memory = bot.is_some_and(crate::acp::host_mcp::bot_tools::memory_enabled);
         let bot_items = bot.is_some();
+        let bot_composio = bot
+            .is_some_and(|bot| crate::bots::connectors::composio_tools_enabled(&bot.bot_dir));
         let mut combined = build_internal_plan_stdio(
             &agent_id.0,
             port,
@@ -2024,6 +2308,7 @@ impl AcpManager {
             &provisional_sid,
             bot_memory,
             bot_items,
+            bot_composio,
         );
         combined.extend(mcp_servers);
         // Count before OAuth injection. `inject_oauth_tokens` returns servers
@@ -2102,7 +2387,8 @@ impl AcpManager {
         gate_close_session(&caps)?;
         let tx = self.command_tx(agent_id)?;
         let closed_session = session_id.0.clone();
-        let closed = send_command(&tx, |reply| AcpCommand::CloseSession { session_id, reply }).await;
+        let closed =
+            send_command(&tx, |reply| AcpCommand::CloseSession { session_id, reply }).await;
         // A closed chat stops its orchestrated subagents, whatever the agent
         // answered: their own agents are private and would otherwise keep
         // running unnoticed.
@@ -2281,6 +2567,9 @@ impl AcpManager {
     ) -> Result<(), String> {
         let tx = self.command_tx(agent_id)?;
         let cancelled_session = session_id.0.clone();
+        // A user cancel ends the turn immediately for recovery purposes; the
+        // in-flight marker must not survive a restart as a fake interruption.
+        crate::acp::session_recovery::clear_turn_global(&cancelled_session);
         let result =
             send_command(&tx, |reply| AcpCommand::CancelPrompt { session_id, reply }).await;
         // The driver resolved every parked approval and question of the session
@@ -2304,7 +2593,9 @@ impl AcpManager {
         use crate::acp::subagents::StopSubagentError;
         if let Some(engine) = crate::acp::orchestrator::installed() {
             if let Some(result) = engine.stop_from_ui(&root_session_id, &subagent_id).await {
-                return result.map(stop_outcome_to_wire).map_err(stop_error_from_engine);
+                return result
+                    .map(stop_outcome_to_wire)
+                    .map_err(stop_error_from_engine);
             }
         }
         let subagent = crate::logging::redact_session_id(&subagent_id);
@@ -2490,6 +2781,55 @@ impl AcpManager {
             reply,
         })
         .await
+    }
+
+    /// Enable or disable the host-level full-access auto-approval switch for a
+    /// session: while enabled every `session/request_permission` of the
+    /// session is answered with an allow option by the host instead of
+    /// surfacing an approval card. Works for every ACP engine, including ones
+    /// that advertise no native bypass mode (e.g. Antigravity).
+    pub async fn set_session_full_access(
+        &self,
+        agent_id: &AgentId,
+        session_id: SessionId,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let tx = self.command_tx(agent_id)?;
+        send_command(&tx, |reply| AcpCommand::SetSessionFullAccess {
+            session_id,
+            enabled,
+            reply,
+        })
+        .await
+    }
+
+    /// True when `session_id` is in host-level full access or its engine-native
+    /// mode is a bypass/unrestricted mode. Synchronous so the Comu host can
+    /// inherit the chat's permission setting without blocking on the driver.
+    #[must_use]
+    pub fn session_has_full_access(&self, session_id: &str) -> bool {
+        self.session_access.has_full_access(session_id)
+    }
+
+    /// Enable or disable full access on the live agent that currently owns
+    /// `session_id`, for callers that only hold the session id (the desktop
+    /// Tauri command). Errors when no live agent owns the session.
+    pub async fn set_session_full_access_for_session(
+        &self,
+        session_id: SessionId,
+        enabled: bool,
+    ) -> Result<(), String> {
+        for agent_id in self.list_agents() {
+            if let Ok(true) = self.owns_session(&agent_id, session_id.clone()).await {
+                return self
+                    .set_session_full_access(&agent_id, session_id, enabled)
+                    .await;
+            }
+        }
+        Err(format!(
+            "no live agent owns session {}",
+            crate::logging::redact_session_id(&session_id.0)
+        ))
     }
 
     /// Set the session's active model.
@@ -2755,6 +3095,7 @@ impl AcpManager {
         };
         // The bot's overlay lives exactly as long as its process.
         self.forget_bot_overlay(agent_id);
+        self.forget_provider_agent(agent_id);
         // Orchestrated runs whose parent agent is this one stop with it in
         // the driver teardown (`settle_orphaned_runs`), which every exit runs.
         //
@@ -2913,6 +3254,7 @@ impl AcpManager {
         sessions: std::collections::HashSet<String>,
         driver: FakeDriver,
     ) {
+        self.remember_test_sessions(&agent_id, &sessions);
         let (command_tx, mut command_rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Some(command) = command_rx.recv().await {
@@ -3012,6 +3354,7 @@ impl AcpManager {
             turn_begins_at_probe: Mutex::new(None),
         });
         let record_for_task = record.clone();
+        self.remember_test_sessions(&agent_id, &sessions);
         let (command_tx, mut command_rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Some(command) = command_rx.recv().await {
@@ -3086,6 +3429,27 @@ impl AcpManager {
         agent_id: AgentId,
         sessions: std::collections::HashSet<String>,
     ) -> mpsc::UnboundedReceiver<Option<Vec<McpServer>>> {
+        self.install_test_agent_with_resume_inner(agent_id, sessions, false, Vec::new())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_test_agent_with_ephemeral_resume(
+        &self,
+        agent_id: AgentId,
+        sessions: std::collections::HashSet<String>,
+        roots: Vec<(String, std::path::PathBuf)>,
+    ) -> mpsc::UnboundedReceiver<Option<Vec<McpServer>>> {
+        self.install_test_agent_with_resume_inner(agent_id, sessions, true, roots)
+    }
+
+    #[cfg(test)]
+    fn install_test_agent_with_resume_inner(
+        &self,
+        agent_id: AgentId,
+        sessions: std::collections::HashSet<String>,
+        ephemeral_sessions: bool,
+        roots: Vec<(String, std::path::PathBuf)>,
+    ) -> mpsc::UnboundedReceiver<Option<Vec<McpServer>>> {
         let (sent_tx, sent_rx) = mpsc::unbounded_channel();
         let (command_tx, mut command_rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -3110,13 +3474,28 @@ impl AcpManager {
                     AcpCommand::SessionIds { reply } => {
                         let _ = reply.send(Ok(sessions.iter().cloned().collect::<Vec<_>>()));
                     }
+                    AcpCommand::SessionRoots { reply } => {
+                        let _ = reply.send(Ok(roots.clone()));
+                    }
                     AcpCommand::IsTurnActive { reply, .. } => {
                         let _ = reply.send(Ok(false));
                     }
-                    AcpCommand::IsEphemeralSession { reply, .. } => {
-                        let _ = reply.send(Ok(false));
+                    AcpCommand::IsEphemeralSession { session_id, reply } => {
+                        let _ =
+                            reply.send(Ok(ephemeral_sessions && sessions.contains(&session_id.0)));
                     }
                     AcpCommand::ResumeSession {
+                        mcp_servers, reply, ..
+                    } => {
+                        let _ = sent_tx.send(mcp_servers);
+                        let _ = reply.send(Ok(SessionReopenOutcome {
+                            modes: None,
+                            models: None,
+                            config_options: None,
+                            answered_by_host: false,
+                        }));
+                    }
+                    AcpCommand::LoadSession {
                         mcp_servers, reply, ..
                     } => {
                         let _ = sent_tx.send(mcp_servers);
@@ -3134,6 +3513,7 @@ impl AcpManager {
         let mut capabilities = AgentCapabilities::default();
         capabilities.session_capabilities.resume =
             Some(agent_client_protocol::schema::v1::SessionResumeCapabilities::default());
+        capabilities.load_session = true;
         self.agents.lock().insert(
             agent_id,
             AgentEntry {

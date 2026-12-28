@@ -149,6 +149,20 @@ const AGENT_POLICIES: Record<string, AgentPolicy> = {
     },
     auth: { mode: 'host-managed' }
   },
+  'codex-acp': {
+    install: {
+      kind: 'managed-npm',
+      minNodeMajor: 22,
+      legacyPackageNames: ['@agentclientprotocol/codex-acp', '@zed-industries/codex-acp'],
+      needsRuntimeOldNodeReason:
+        'Codex ACP requires Node.js 22 or newer. Install or upgrade Node.js, then restart Trellis.',
+      needsRuntimeNoNpmReason:
+        'Codex ACP requires npm. Install npm alongside Node.js 22 or newer, then restart Trellis.',
+      manualInstallReason:
+        'Install the Codex CLI and a compatible codex-acp adapter, or prepare the pinned adapter from the catalog.'
+    },
+    auth: { mode: 'acp' }
+  },
   'factory-droid': {
     install: { kind: 'package-manager' },
     auth: {

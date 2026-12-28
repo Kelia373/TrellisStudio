@@ -1198,6 +1198,86 @@ describe('acp-store', () => {
     expect(useAcpStore.getState().sessionIndex).toHaveLength(0)
   })
 
+  it('deleteHistorySession skips session/delete when the persisted agent is not live', async () => {
+    const transport = { deleteAgentSession: vi.fn(async () => {}), dispose: vi.fn() }
+    _setAcpTransportForTests(transport as unknown as AcpTransport)
+    useAcpStore.setState({
+      agents: {
+        'agent-exited': {
+          id: 'agent-exited',
+          capabilities: { sessionCapabilities: { delete: {} } }
+        }
+      },
+      agentStatus: { 'agent-exited': 'error' },
+      sessionIndex: [
+        {
+          id: 's-gone',
+          agentId: 'agent-gone',
+          title: 'Gone',
+          cwd: '',
+          projectId: 'p1',
+          createdAt: 0,
+          lastActivityAt: 0,
+          messageCount: 0,
+          status: 'closed'
+        }
+      ]
+    })
+    await useAcpStore.getState().deleteHistorySession('s-gone')
+    expect(transport.deleteAgentSession).not.toHaveBeenCalled()
+
+    useAcpStore.setState({
+      sessionIndex: [
+        {
+          id: 's-exited',
+          agentId: 'agent-exited',
+          title: 'Exited',
+          cwd: '',
+          projectId: 'p1',
+          createdAt: 0,
+          lastActivityAt: 0,
+          messageCount: 0,
+          status: 'closed'
+        }
+      ]
+    })
+    await useAcpStore.getState().deleteHistorySession('s-exited')
+    expect(transport.deleteAgentSession).not.toHaveBeenCalled()
+    expect(logFrontendError).not.toHaveBeenCalledWith(
+      expect.objectContaining({ source: 'acp.deleteHistorySession' })
+    )
+  })
+
+  it('deleteHistorySession deletes the agent-side session only while the agent is live', async () => {
+    const transport = { deleteAgentSession: vi.fn(async () => {}), dispose: vi.fn() }
+    _setAcpTransportForTests(transport as unknown as AcpTransport)
+    useAcpStore.setState({
+      agents: {
+        'agent-live': { id: 'agent-live', capabilities: { sessionCapabilities: { delete: {} } } }
+      },
+      agentStatus: { 'agent-live': 'connected' },
+      sessionIndex: [
+        {
+          id: 's-live',
+          agentId: 'agent-live',
+          title: 'Live',
+          cwd: '',
+          projectId: 'p1',
+          createdAt: 0,
+          lastActivityAt: 0,
+          messageCount: 0,
+          status: 'closed'
+        }
+      ]
+    })
+    await useAcpStore.getState().deleteHistorySession('s-live')
+    expect(transport.deleteAgentSession).toHaveBeenCalledWith(
+      'agent-live',
+      's-live',
+      expect.anything()
+    )
+  })
+
   it('preserves a concurrent index update while durable history deletion is pending', async () => {
     const deleteGate = deferred<void>()
     const { queueSessionPayloadDelete } = await import('@/lib/acp-history-persistence')

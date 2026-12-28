@@ -3,15 +3,19 @@ import type {
   CommandCodeAccountUsage,
   CommandCodeAccountView
 } from '@shared/types/commandcode-accounts.types'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import type { AccountListChange } from '@/lib/account-list-change'
+import { subscribeCommandCodeAccountList } from '@/lib/commandcode-account-list'
+import {
+  getCommandCodeSignInSnapshot,
+  startCommandCodeSignIn,
+  subscribeCommandCodeSignIn
+} from '@/lib/commandcode-account-sign-in'
 import { commandCodeAccountsApi } from '@/lib/commandcode-accounts-api'
+import { useQuotaStore } from '@/stores/quota-store'
 
-/** How often the group re-reads the accounts while `cmdc login` runs. */
-const SIGN_IN_POLL_MS = 2000
-/** Give up waiting for the browser after five minutes. */
-const SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000
 /** The host caches usage; the CLI API is alpha, so poll no faster. */
-const USAGE_POLL_MS = 5 * 60 * 1000
+export const COMMANDCODE_USAGE_POLL_MS = 5 * 60 * 1000
 
 export interface CommandCodeAccountsState {
   snapshot: CommandCodeAccountsSnapshot | null
@@ -25,8 +29,8 @@ export interface CommandCodeAccountsState {
   refreshingUsage: boolean
   reload: () => Promise<void>
   refreshUsage: (force?: boolean) => Promise<void>
-  /** Open the CLI login console for `accountId`, then poll it. */
-  startLogin: (accountId: string) => Promise<void>
+  /** Open the CLI login console for `accountId` (OAuth), or sign in with an explicit API key. */
+  startLogin: (accountId: string, apiKey?: string) => Promise<void>
   /** Add a signed-out Account; call `startLogin` next. */
   add: (name: string) => Promise<CommandCodeAccountView>
   /** Trellis's display name for one Account. */
@@ -38,54 +42,44 @@ export interface CommandCodeAccountsState {
   logout: (accountId: string) => Promise<void>
 }
 
-const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
-
 /**
- * The Command Code Accounts, read on mount. `enabled: false` reads nothing (a
- * group that stays mounted but hidden).
+ * The Command Code Accounts and usage from the shared quota store. Every
+ * surface reads the same cache; the unified startup scheduler owns periodic
+ * probing.
  */
 export function useCommandCodeAccounts(
   options: { enabled?: boolean; usage?: boolean } = {}
 ): CommandCodeAccountsState {
   const enabled = options.enabled ?? true
   const withUsage = options.usage ?? false
-  const [snapshot, setSnapshot] = useState<CommandCodeAccountsSnapshot | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [signingInId, setSigningInId] = useState<string | null>(null)
-  const [usage, setUsage] = useState<Record<string, CommandCodeAccountUsage>>({})
-  const [refreshingUsage, setRefreshingUsage] = useState(false)
-  const mounted = useRef(true)
+  const slice = useQuotaStore((s) => s.commandcode)
+  const reload = useQuotaStore((s) => s.reloadCommandCode)
+  const refreshUsage = useQuotaStore((s) => s.refreshCommandCodeUsage)
+  const activeSignIn = useSyncExternalStore(
+    subscribeCommandCodeSignIn,
+    getCommandCodeSignInSnapshot,
+    getCommandCodeSignInSnapshot
+  )
+  const signingInId = activeSignIn?.kind === 'oauth' ? activeSignIn.accountId : null
 
-  const reload = useCallback(async () => {
-    try {
-      const next = await commandCodeAccountsApi.list()
-      if (!mounted.current) return
-      setSnapshot(next)
-      setError(null)
-    } catch (err) {
-      if (mounted.current) setError(message(err))
-    } finally {
-      if (mounted.current) setLoading(false)
+  useEffect(() => {
+    if (!enabled) return
+    let active = true
+    void reload()
+    const unsubscribe = subscribeCommandCodeAccountList((_change?: AccountListChange) => {
+      void reload().then(() => {
+        if (active && withUsage) return refreshUsage(true)
+      })
+    })
+    if (withUsage) void refreshUsage(false)
+    return () => {
+      active = false
+      unsubscribe()
     }
-  }, [])
+  }, [enabled, withUsage, reload, refreshUsage])
 
-  const refreshUsage = useCallback(async (force = false) => {
-    setRefreshingUsage(true)
-    try {
-      const reads = await commandCodeAccountsApi.usage(force)
-      if (!mounted.current) return
-      setUsage(Object.fromEntries(reads.map((read) => [read.accountId, read])))
-    } catch {
-      // The facade logs the failure. The row keeps the last good read.
-    } finally {
-      if (mounted.current) setRefreshingUsage(false)
-    }
-  }, [])
-
-  const startLogin = useCallback(async (accountId: string) => {
-    await commandCodeAccountsApi.startLogin(accountId)
-    if (mounted.current) setSigningInId(accountId)
+  const startLogin = useCallback(async (accountId: string, apiKey?: string) => {
+    await startCommandCodeSignIn(accountId, apiKey)
   }, [])
 
   const add = useCallback(
@@ -129,53 +123,13 @@ export function useCommandCodeAccounts(
     [reload]
   )
 
-  useEffect(() => {
-    mounted.current = true
-    if (!enabled) {
-      return () => {
-        mounted.current = false
-      }
-    }
-    void reload()
-    let timer: ReturnType<typeof setInterval> | undefined
-    if (withUsage) {
-      void refreshUsage(false)
-      timer = setInterval(() => void refreshUsage(false), USAGE_POLL_MS)
-    }
-    return () => {
-      mounted.current = false
-      if (timer) clearInterval(timer)
-    }
-  }, [reload, refreshUsage, withUsage, enabled])
-
-  // While the CLI login runs, read the accounts until that one is signed in or
-  // the wait times out.
-  useEffect(() => {
-    if (!signingInId) return
-    const timer = setInterval(() => void reload(), SIGN_IN_POLL_MS)
-    const deadline = setTimeout(() => setSigningInId(null), SIGN_IN_TIMEOUT_MS)
-    return () => {
-      clearInterval(timer)
-      clearTimeout(deadline)
-    }
-  }, [signingInId, reload])
-
-  useEffect(() => {
-    if (
-      signingInId &&
-      snapshot?.accounts.some((account) => account.id === signingInId && account.signedIn === true)
-    ) {
-      setSigningInId(null)
-    }
-  }, [signingInId, snapshot])
-
   return {
-    snapshot,
-    loading,
-    error,
+    snapshot: slice.snapshot,
+    loading: slice.loading,
+    error: slice.error,
     signingInId,
-    usage,
-    refreshingUsage,
+    usage: slice.usage,
+    refreshingUsage: slice.refreshing,
     reload,
     refreshUsage,
     startLogin,

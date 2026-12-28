@@ -20,14 +20,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const {
   mockOpenPath,
   mockOpenUrl,
-  mockRevealItemInDir,
+  mockInvokeIpcWrapped,
   mockIsTauriContext,
   mockWindowOpen,
   mockPlatform
 } = vi.hoisted(() => ({
   mockOpenPath: vi.fn(),
   mockOpenUrl: vi.fn(),
-  mockRevealItemInDir: vi.fn(),
+  mockInvokeIpcWrapped: vi.fn(),
   mockIsTauriContext: vi.fn(),
   mockWindowOpen: vi.fn(),
   mockPlatform: vi.fn(() => 'windows')
@@ -35,8 +35,11 @@ const {
 
 vi.mock('@tauri-apps/plugin-opener', () => ({
   openPath: mockOpenPath,
-  openUrl: mockOpenUrl,
-  revealItemInDir: mockRevealItemInDir
+  openUrl: mockOpenUrl
+}))
+
+vi.mock('../ipc/tauri', () => ({
+  invokeIpcWrapped: (...args: unknown[]) => mockInvokeIpcWrapped(...args)
 }))
 
 vi.mock('../tauri-runtime', () => ({
@@ -203,59 +206,80 @@ describe('revealInFileManager (web branch: WEB_UNSUPPORTED)', () => {
     if (!result.success) {
       expect(result.code).toBe('WEB_UNSUPPORTED')
     }
-    expect(mockRevealItemInDir).not.toHaveBeenCalled()
+    expect(mockInvokeIpcWrapped).not.toHaveBeenCalled()
     expect(mockWindowOpen).not.toHaveBeenCalled()
   })
 
-  it('desktop: calls revealItemInDir(path)', async () => {
+  it('desktop: invokes the native reveal_in_file_manager command', async () => {
     mockIsTauriContext.mockReturnValue(true)
-    mockRevealItemInDir.mockResolvedValue(undefined)
+    mockInvokeIpcWrapped.mockResolvedValue({ success: true, data: undefined })
 
     const result = await openerApi.revealInFileManager(PATH)
 
     expect(result).toEqual({ success: true, data: undefined })
-    expect(mockRevealItemInDir).toHaveBeenCalledWith(PATH)
+    expect(mockInvokeIpcWrapped).toHaveBeenCalledWith('reveal_in_file_manager', { path: PATH })
+  })
+
+  it('desktop: maps a native reveal failure to REVEAL_ERROR', async () => {
+    mockIsTauriContext.mockReturnValue(true)
+    mockInvokeIpcWrapped.mockResolvedValue({
+      success: false,
+      error: 'F:/workspace is not an accessible local path',
+      code: 'UNKNOWN_ERROR'
+    })
+
+    const result = await openerApi.revealInFileManager('F:/workspace')
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.code).toBe('REVEAL_ERROR')
+      expect(result.error).toBe('F:/workspace is not an accessible local path')
+    }
   })
 
   it('desktop: drops the verbatim prefix the Windows explorer paths carry', async () => {
     mockIsTauriContext.mockReturnValue(true)
-    mockRevealItemInDir.mockResolvedValue(undefined)
+    mockInvokeIpcWrapped.mockResolvedValue({ success: true, data: undefined })
 
     await openerApi.revealInFileManager('//?/E:/pawbytes/agents/pawbytes-skill-suites/skills')
     await openerApi.revealInFileManager(String.raw`\\?\UNC\srv\share\docs`)
 
-    expect(mockRevealItemInDir.mock.calls).toEqual([
-      ['E:/pawbytes/agents/pawbytes-skill-suites/skills'],
-      [String.raw`\\srv\share\docs`]
+    expect(mockInvokeIpcWrapped.mock.calls).toEqual([
+      ['reveal_in_file_manager', { path: 'E:/pawbytes/agents/pawbytes-skill-suites/skills' }],
+      ['reveal_in_file_manager', { path: String.raw`\\srv\share\docs` }]
     ])
   })
 
   it('desktop: keeps a Windows verbatim path that has no plain spelling', async () => {
     mockIsTauriContext.mockReturnValue(true)
-    mockRevealItemInDir.mockResolvedValue(undefined)
+    mockInvokeIpcWrapped.mockResolvedValue({ success: true, data: undefined })
     const volume = String.raw`\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\proj`
 
     await openerApi.revealInFileManager(volume)
 
-    expect(mockRevealItemInDir).toHaveBeenCalledWith(volume)
+    expect(mockInvokeIpcWrapped).toHaveBeenCalledWith('reveal_in_file_manager', {
+      path: volume
+    })
   })
 
   it('desktop: leaves a //?/ path alone outside Windows', async () => {
     mockIsTauriContext.mockReturnValue(true)
     mockPlatform.mockReturnValue('linux')
-    mockRevealItemInDir.mockResolvedValue(undefined)
+    mockInvokeIpcWrapped.mockResolvedValue({ success: true, data: undefined })
     mockOpenPath.mockResolvedValue(undefined)
 
     await openerApi.revealInFileManager('//?/C:/project/readme.md')
     await openerApi.openWithExternalApp('//?/notes.txt')
 
-    expect(mockRevealItemInDir).toHaveBeenCalledWith('//?/C:/project/readme.md')
+    expect(mockInvokeIpcWrapped).toHaveBeenCalledWith('reveal_in_file_manager', {
+      path: '//?/C:/project/readme.md'
+    })
     expect(mockOpenPath).toHaveBeenCalledWith('//?/notes.txt')
   })
 
   it('desktop: keeps the prefix on a name only the verbatim form can reach', async () => {
     mockIsTauriContext.mockReturnValue(true)
-    mockRevealItemInDir.mockResolvedValue(undefined)
+    mockInvokeIpcWrapped.mockResolvedValue({ success: true, data: undefined })
     mockOpenPath.mockResolvedValue(undefined)
     const names = [
       '//?/E:/pawbytes/notes.',
@@ -268,7 +292,9 @@ describe('revealInFileManager (web branch: WEB_UNSUPPORTED)', () => {
     await openerApi.revealInFileManager(names[2])
 
     expect(mockOpenPath.mock.calls).toEqual(names.map((name) => [name]))
-    expect(mockRevealItemInDir).toHaveBeenCalledWith(names[2])
+    expect(mockInvokeIpcWrapped).toHaveBeenCalledWith('reveal_in_file_manager', {
+      path: names[2]
+    })
   })
 
   it('desktop: strips the prefix when the names only look reserved', async () => {

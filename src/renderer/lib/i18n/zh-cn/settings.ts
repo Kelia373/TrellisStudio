@@ -52,10 +52,15 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'Sub-agents': '子智能体',
   Skills: '技能',
   'MCP servers': 'MCP 服务器',
+  'MCP tools': 'MCP 工具',
   Browser: '浏览器',
   'Computer Use': '计算机操控',
+  'Controls & permissions': '操控与权限',
+  Usage: '用量监控',
+  'Usage analytics': '用量监控',
   App: '应用',
   'Trellis MCP': 'Trellis MCP',
+  'External MCP access': '对外 MCP 接入',
   'Keyboard shortcuts': '快捷键',
   Experimental: '实验性功能',
   About: '关于',
@@ -71,6 +76,8 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
     '设置 Trellis 的外观、语言、通知时机、链接打开方式以及文件保存方式。',
   'How terminals draw text, and what new terminals start with.':
     '配置终端渲染文本的方式以及新建终端时的默认设置。',
+  'How terminals draw text, default shell, saved profiles, and advanced options.':
+    '配置终端字号与预览、默认 Shell、已保存配置文件及高级选项。',
   'Saved terminals with their own shell, arguments, folder and variables. Open one from the command palette.':
     '保存带有自定义 Shell、参数、起始目录和环境变量的终端配置，可从命令面板快速打开。',
   'The accounts that agent chats use, and how much of each limit is used.':
@@ -83,12 +90,22 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
     '查看主目录和当前打开项目中的技能列表，斜杠命令菜单将使用此列表。',
   'Servers that new agent chats can use. Each enabled server is offered when a chat starts.':
     '管理可供新智能体对话使用的 MCP 服务器。已启用的服务器会在对话开始时提供。',
+  'External MCP servers and tools that new agent chats can call.':
+    '管理可供智能体对话调用的外部 MCP 工具与服务器，启用后将在新对话中自动挂载。',
   'Which sites agents may browse without asking, and whether they keep logins between chats.':
     '设置智能体无需询问即可访问的网站，以及是否在对话间保留登录状态。',
   'Which desktop apps agents may operate on this machine, virtual cursor settings, and OS permissions.':
     '管理智能体可在本机操控的桌面应用、虚拟光标设置及系统权限。',
+  'Browser and desktop control rules, allowed sites and apps, and approval prompts.':
+    '统一管理智能体操控浏览器与桌面应用的白名单、登录态及审批规则。',
+  'Historical token consumption, cache efficiency, and estimated cost across accounts.':
+    '跨账号与供应商的历史 Token 消耗、缓存效率与成本估算分析。',
+  'Historical token consumption, cache hit rate, daily intensity, and estimated cost across accounts.':
+    '查看跨账号与供应商的历史 Token 消耗、缓存命中率、每日强度与成本估算。',
   'Let other AI apps, such as Claude Code, Cursor or ChatGPT, start and watch chats in Trellis. See which AI is connected and what it did.':
     '允许其他 AI 应用（如 Claude Code、Cursor 或 ChatGPT）在 Trellis 中发起并查看对话，并追踪已连接的 AI 及其操作。',
+  'Expose Trellis as an MCP server so external AI apps like Claude Code, Cursor, or ChatGPT can connect and drive chats.':
+    '将 Trellis 对外暴露为 MCP 服务，让 Claude Code、Cursor 或 ChatGPT 等外部 AI 客户端连入并操控对话。',
   'Select a shortcut, then press the new keys. Esc cancels.':
     '选择一个快捷键，然后按下新的组合键。按 Esc 取消。',
   'Early clients and features to try on this device.': '可在此设备上抢先体验的早期客户端与功能。',
@@ -107,6 +124,9 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'Choose the display language for the Trellis interface.': '选择 Trellis 界面的显示语言。',
   Theme: '主题',
   'Change theme': '更改主题',
+  Done: '完成',
+  All: '全部',
+  'Theme appearance': '主题明暗模式',
   'Pick the colors for the whole app.': '为整个应用选择配色主题。',
   'Interface zoom': '界面缩放',
   'Make everything larger or smaller (50–300%).': '放大或缩小整个界面（50%–300%）。',
@@ -197,6 +217,7 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   Preview: '预览',
   'New terminals': '新建终端',
   'Default shell': '默认 Shell',
+  'System default': '系统默认',
   'Set the default shell for new terminals.': '设置新建终端使用的默认 Shell。',
   'Default shell and accessibility behavior.': '默认 Shell 与辅助功能设置。',
   'A project can choose its own shell in Project settings.':
@@ -269,6 +290,10 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'No agents match.': '没有匹配的智能体。',
   'No agents yet. Start one once in a chat and it shows here.':
     '暂无智能体。在对话中启动一次后就会显示在这里。',
+  'No agents installed yet. Install one below or add a custom agent.':
+    '本机暂未安装智能体。可在下方直接安装，或添加自定义智能体。',
+  'Not installed locally. Runs via npx once configured.': '尚未在本机安装。配置后可通过 npx 运行。',
+  'Not installed locally. Runs via uvx once configured.': '尚未在本机安装。配置后可通过 uvx 运行。',
   'Search ACP agents': '搜索 ACP 智能体',
   'Search agents…': '搜索智能体…',
   'Close idle chats after': '闲置对话自动关闭时间',
@@ -295,6 +320,8 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   Available: '可用',
   Installed: '已安装',
   'Not installed': '未安装',
+  'CLI not installed': '未找到 CLI',
+  'ACP not ready': 'ACP 未就绪',
   'Needs install': '需要安装',
   'Needs sign-in': '需要登录',
   'Install required': '需要安装',
@@ -316,6 +343,42 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'Clear saved path': '清除已保存的路径',
   'Save path': '保存路径',
   'Custom path': '自定义路径',
+  Path: '路径',
+  Browse: '浏览',
+  Latest: '最新',
+  'Install uv': '安装 uv',
+  'Needs Node.js': '需要 Node.js',
+  'Needs uv': '需要 uv',
+  'Edit agent': '编辑智能体',
+  'Clear filter': '清除筛选',
+  'executable path': '可执行文件路径',
+  'Group chat bot reply limit': '群聊 Bot 连续回复上限',
+  'Pause a group and ask you after this many consecutive bot replies. Applies to group chats only; peer mail keeps its own thread limit.':
+    '群聊中 Bot 连续回复达到此条数后暂停并询问你。仅适用于群聊；私信保持独立上限。',
+  'Decrease group chat limit': '减少群聊回复上限',
+  'Increase group chat limit': '增加群聊回复上限',
+  'Open Agent Chat and save the path to your installed binary.':
+    '打开智能体对话并保存已安装二进制的路径。',
+  'Run this command in a terminal, then come back to this page.':
+    '请在终端运行以下命令，然后返回此页面。',
+  'Install it from the vendor, then come back to this page.': '请从官方渠道安装，然后返回此页面。',
+  'Copy command': '复制命令',
+  'Command copied': '已复制命令',
+  "Couldn't copy command": '无法复制命令',
+  'Install Node.js so npx is available on your PATH.': '请安装 Node.js，以便在 PATH 中使用 npx。',
+  'Install uv so uvx is available on your PATH.': '请安装 uv，以便在 PATH 中使用 uvx。',
+  'Claude Agent ACP requires Node.js 22 or newer. Install or upgrade Node.js, then restart Trellis.':
+    'Claude 智能体 ACP 需要 Node.js 22 或更高版本。请安装或升级 Node.js，然后重启 Trellis。',
+  'Claude Agent ACP requires npm. Install npm alongside Node.js 22 or newer, then restart Trellis.':
+    'Claude 智能体 ACP 需要 npm。请安装 Node.js 22 或更高版本及其自带的 npm，然后重启 Trellis。',
+  'Install Claude Code CLI from Anthropic, then run `claude auth login` in a terminal.':
+    '请从 Anthropic 安装 Claude Code CLI，然后在终端运行 `claude auth login`。',
+  'Codex ACP requires Node.js 22 or newer. Install or upgrade Node.js, then restart Trellis.':
+    'Codex ACP 需要 Node.js 22 或更高版本。请安装或升级 Node.js，然后重启 Trellis。',
+  'Codex ACP requires npm. Install npm alongside Node.js 22 or newer, then restart Trellis.':
+    'Codex ACP 需要 npm。请安装 Node.js 22 或更高版本及其自带的 npm，然后重启 Trellis。',
+  'Install the Codex CLI and a compatible codex-acp adapter, or prepare the pinned adapter from the catalog.':
+    '请安装 Codex CLI 和兼容的 codex-acp 适配器，或从目录中准备固定版本的适配器。',
   Executable: '可执行文件',
   'Agent config JSON': '智能体配置 JSON',
   'Agent config must be a JSON object.': '智能体配置必须是一个 JSON 对象。',
@@ -329,6 +392,8 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'Usage and limits': '用量与限额',
   'See how much of each limit every account has used.': '查看每个账号各项限额的使用进度。',
   'Add account': '添加账号',
+  'For Claude, Codex and Antigravity: if you customized an install directory in an older version and your original account is not listed here, click "Add account" to rebind it. Old data is not read or migrated automatically.':
+    '对于 Claude、Codex 和 Antigravity：如果你在旧版自定义过安装目录，且这里看不到原账号，请点击“添加账号”重新绑定。旧资料不会自动读取或迁移。',
   'Add a second account to keep work and personal apart.': '添加第二个账号以区分工作与个人用途。',
   'Make default': '设为默认',
   'Rename account': '重命名账号',
@@ -452,6 +517,9 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
     'Antigravity 账号使用 Google 登录。可使用个人 Google 账号或 Gemini Enterprise 工作账号登录。',
   'Codex accounts use a ChatGPT login. Sign in with the browser, or use a device code on another device.':
     'Codex 账号使用 ChatGPT 登录。可通过浏览器登录，或在其他设备上使用设备码登录。',
+  'Installing the Codex ACP adapter…': '正在安装 Codex ACP 适配器…',
+  'Codex CLI is ready. Installing the Codex ACP adapter, then the ChatGPT sign-in opens.':
+    '已检测到 Codex CLI，正在安装 Codex ACP 适配器，随后将打开 ChatGPT 登录。',
   'Antigravity is starting. Your browser opens the Google sign-in page as soon as it is ready.':
     'Antigravity 正在启动，就绪后浏览器将自动打开 Google 登录页。',
   'Starting Antigravity… this can take up to a minute on Windows.':
@@ -478,5 +546,39 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'Sidebar text size': '侧边栏文字大小',
   'Projects and chats in the sidebar.': '侧边栏中的项目和对话。',
   'Decrease text size': '减小文字',
-  'Increase text size': '增大文字'
+  'Increase text size': '增大文字',
+  'signed out': '已退出登录',
+  'waiting for browser': '正在等待浏览器确认',
+  'Chats keep using the account they started with.': '对话会继续使用开始时使用的账号。',
+  'Add it to your agents, then pick a model.': '将其添加到你的智能体，然后选择模型。',
+  "Add it to this server's agents, then pick a model.":
+    '将其添加到此服务器的智能体，然后选择模型。',
+  'Reading its models.': '正在读取模型。',
+  'Back to agents': '返回智能体',
+  Credits: '额度',
+  'Sign in with API key': '使用 API Key 登录',
+  'Add Command Code account': '添加 Command Code 账号',
+  'Give it a short name. Sign in opens the CLI login window.':
+    '起一个简短的名称。登录会打开 CLI 登录窗口。',
+  'Loading Command Code accounts…': '正在加载 Command Code 账号…',
+  'Command Code accounts are not available right now': 'Command Code 账号当前不可用',
+  "Sign in opens the Command Code CLI's login window and your browser. The selected account is the one the Command Code CLI runs on.":
+    '登录会打开 Command Code CLI 的登录窗口和浏览器。选中的账号就是 Command Code CLI 运行所使用的账号。',
+
+  // Wave 2-B: settings search/disclosures, preferences, sub-agents, skills, policy
+  'Show options': '显示选项',
+  'Hide options': '隐藏选项',
+  'Could not save group chat limit': '无法保存群聊回复上限',
+  'Could not save the group chat limit.': '无法保存群聊回复上限。',
+  'Could not reset settings': '无法重置设置',
+  'Every profile is off, so the calling agent sees none.':
+    '所有配置文件均已关闭，因此主智能体看不到任何配置文件。',
+  "Computer Use rules aren't available on this host.": '此主机不支持计算机操控规则。',
+  'Too many apps are already in this allow-list.': '此允许列表中的应用数量已达上限。',
+  'These rules were saved by a newer version of Trellis and cannot be edited here.':
+    '这些规则由较新版本的 Trellis 保存，无法在此编辑。',
+  'Could not update Computer Use rules.': '无法更新计算机操控规则。',
+  'These rules were saved by a newer version of Trellis, or their file is damaged. You can read them but not change them.':
+    '这些规则由较新版本的 Trellis 保存，或其文件已损坏。你可以查看但无法修改。',
+  'com.apple.Simulator or Calculator': '例如 com.apple.Simulator 或 Calculator'
 }

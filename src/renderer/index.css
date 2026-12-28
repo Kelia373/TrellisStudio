@@ -390,6 +390,13 @@
     --scrollbar-thumb-active-alpha: 0.8;
     --terminal-scrollbar-alpha: 0.15;
     --terminal-scrollbar-hover-alpha: 0.25;
+    /* Sidebar scrollbars stay quieter than document scrollbars so stacked
+       rail/side-panel scrollers keep a calm visual rhythm while reserving a
+       stable 8px gutter (4px visual pill). */
+    --sidebar-scrollbar-thumb: oklch(var(--foreground) / 0.16);
+    --sidebar-scrollbar-thumb-hover-zone: oklch(var(--foreground) / 0.3);
+    --sidebar-scrollbar-thumb-hover: oklch(var(--foreground) / 0.48);
+    --sidebar-scrollbar-thumb-active: oklch(var(--foreground) / 0.68);
 
     /* Terminal find-in-page. applyColorTheme overwrites from muted + warning. */
     --search-match: 0.344 0.002 247.9;
@@ -467,10 +474,31 @@
   }
 }
 
-/* Light themes: the Rail keycap steps 6% toward the ink (see --rail-keycap). */
+/* Light themes: translucent airy elevation, crisp subtle edges, and Rail keycap lift. */
 @layer base {
   :root:not(.dark) {
     --rail-keycap: color-mix(in oklab, oklch(var(--muted)), oklch(var(--foreground)) 6%);
+    --popover-edge: color-mix(in oklab, oklch(var(--popover)), oklch(var(--foreground)) 10%);
+    --rail-edge: color-mix(in oklab, oklch(var(--muted)), oklch(var(--foreground)) 10%);
+    --elevation-2xs: 0 1px rgb(0 0 0 / 0.04);
+    --elevation-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+    --elevation-sm: 0 1px 2px 0 rgb(0 0 0 / 0.06), 0 1px 1px -1px rgb(0 0 0 / 0.04);
+    --elevation-md: 0 3px 8px -2px rgb(0 0 0 / 0.08), 0 1px 3px -1px rgb(0 0 0 / 0.05);
+    --elevation-lg: 0 8px 20px -4px rgb(0 0 0 / 0.09), 0 3px 8px -3px rgb(0 0 0 / 0.05);
+    --elevation-xl: 0 14px 32px -6px rgb(0 0 0 / 0.1), 0 4px 12px -4px rgb(0 0 0 / 0.06);
+    --elevation-2xl: 0 18px 42px -10px rgb(0 0 0 / 0.14), 0 6px 16px -6px rgb(0 0 0 / 0.06);
+    --elevation-pill: 0 2px 10px -2px oklch(0 0 0 / 0.1), 0 1px 3px oklch(0 0 0 / 0.06);
+    --elevation-panel: 0 8px 28px -6px oklch(0 0 0 / 0.12), 0 2px 8px -2px oklch(0 0 0 / 0.06);
+    --elevation-menu: 0 8px 28px -6px oklch(0 0 0 / 0.14), 0 2px 8px -2px oklch(0 0 0 / 0.06);
+    --shadow-control: 0 0 0 0.5px var(--popover-edge), 0 1px 2px rgb(0 0 0 / 0.06);
+    --shadow-rail: 0 0 0 0.5px var(--rail-edge), 0 1px 2px rgb(0 0 0 / 0.06);
+    --keycap-shadow: 0 0 0 0.5px oklch(var(--foreground) / 0.08), 0 1px 2px rgb(0 0 0 / 0.06);
+    --rail-keycap-shadow: var(--keycap-shadow);
+    --rail-hover-panel-shadow: 0 2px 6px -1px rgb(0 0 0 / 0.08), 0 8px 20px -6px rgb(0 0 0 / 0.1);
+    --sidebar-scrollbar-thumb: oklch(var(--foreground) / 0.18);
+    --sidebar-scrollbar-thumb-hover-zone: oklch(var(--foreground) / 0.34);
+    --sidebar-scrollbar-thumb-hover: oklch(var(--foreground) / 0.52);
+    --sidebar-scrollbar-thumb-active: oklch(var(--foreground) / 0.72);
   }
 }
 
@@ -624,6 +652,43 @@
     ::-webkit-scrollbar-corner {
       background: transparent;
     }
+
+    /* Stable, slim scrollbar for left and right sidebars: reserves an 8px
+       gutter (4px visual pill) at all times so expanding/collapsing sections
+       or trees never shifts trailing timestamps or action buttons sideways. */
+    .sidebar-scroll::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    .sidebar-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .sidebar-scroll::-webkit-scrollbar-thumb {
+      background-color: var(--sidebar-scrollbar-thumb);
+      background-clip: padding-box;
+      border: 2px solid transparent;
+      border-radius: 9999px;
+    }
+
+    .sidebar-scroll:hover::-webkit-scrollbar-thumb,
+    .sidebar-scroll:focus-within::-webkit-scrollbar-thumb {
+      background-color: var(--sidebar-scrollbar-thumb-hover-zone);
+    }
+
+    .sidebar-scroll::-webkit-scrollbar-thumb:hover {
+      background-color: var(--sidebar-scrollbar-thumb-hover);
+    }
+
+    .sidebar-scroll::-webkit-scrollbar-thumb:active {
+      background-color: var(--sidebar-scrollbar-thumb-active);
+    }
+  }
+
+  .sidebar-scroll {
+    scrollbar-gutter: stable;
+    overscroll-behavior-y: contain;
   }
 
   /* Firefox (browser client): no ::-webkit- support; style via the
@@ -634,6 +699,14 @@
     * {
       scrollbar-width: thin;
       scrollbar-color: oklch(var(--foreground) / var(--scrollbar-thumb-alpha)) transparent;
+    }
+    .sidebar-scroll {
+      scrollbar-width: thin;
+      scrollbar-color: var(--sidebar-scrollbar-thumb) transparent;
+    }
+    .sidebar-scroll:hover,
+    .sidebar-scroll:focus-within {
+      scrollbar-color: var(--sidebar-scrollbar-thumb-hover-zone) transparent;
     }
     .scrollbar-hide {
       scrollbar-width: none;

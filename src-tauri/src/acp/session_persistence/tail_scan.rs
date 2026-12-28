@@ -406,6 +406,7 @@ impl LiteRecord {
                     .content_is_array
                     .then_some(SummaryContent::Line { offset, len, key }),
                 meta: tool.meta.as_ref(),
+                bot_tool: tool.bot_tool.as_ref(),
             },
             self.seq,
             self.recorded_at,
@@ -440,6 +441,7 @@ struct LiteTool {
     /// The last `content` key holds an array.
     content_is_array: bool,
     meta: Option<Value>,
+    bot_tool: Option<Value>,
 }
 
 /// Visitor arms for every non-object JSON value: consume it, yield `$value`.
@@ -544,6 +546,7 @@ impl<'de> de::Deserialize<'de> for MaybeTool {
                         "diffStat" => tool.diff_stat = Some(map.next_value()?),
                         "title" => tool.title = Some(map.next_value()?),
                         "_meta" => tool.meta = Some(map.next_value()?),
+                        "botTool" => tool.bot_tool = Some(map.next_value()?),
                         "content" => tool.content_is_array = map.next_value::<IsArray>()?.0,
                         _ => {
                             map.next_value::<IgnoredAny>()?;
@@ -700,6 +703,7 @@ impl SessionPersistence {
         let mut max_lines = limit.saturating_mul(4).max(limit + 4);
         loop {
             let tail = load_jsonl_tail(&messages_path, session_id, max_lines)?;
+            let reached_head = tail.reached_head;
             let mut window = tail.records;
             // `validate_and_sort` over the window plus the whole tool log.
             if window.iter().any(|record| tools.contains_seq(record.seq)) {
@@ -735,7 +739,7 @@ impl SessionPersistence {
                 (None, _) => None,
             };
             let crosses_edge = match first {
-                Some(first) if first.type_ == "message_chunk" && !tail.reached_head => {
+                Some(first) if first.type_ == "message_chunk" && !reached_head => {
                     // The newest fold-relevant record before it, in the
                     // window or the tool log; a tool log one is a `tool_call`,
                     // which ends any run.
@@ -759,6 +763,17 @@ impl SessionPersistence {
                 let mut records: Vec<_> = window.into_iter().filter(|record| kept(record)).collect();
                 records.extend(tool_stubs(&tools, oldest_tail_seq));
                 records.sort_by_key(|record| record.seq);
+                // A too-short tail window that starts inside a long final turn
+                // must deepen (or fall back to the full-equivalent tail) until
+                // it contains the last user_prompt; otherwise the first paint
+                // shows assistant/tool rows with no prompt to anchor them.
+                if !reached_head && !records.iter().any(|record| record.type_ == "user_prompt") {
+                    if max_lines >= TAIL_DEEPEN_MAX_LINES {
+                        return self.full_tail(session_id, limit, &metadata, &dir, false);
+                    }
+                    max_lines = (max_lines.saturating_mul(2)).min(TAIL_DEEPEN_MAX_LINES);
+                    continue;
+                }
                 log::info!(
                     "[acp-history] bounded_tail session_id={} limit={} tail_records={} \
                      oldest_seq={} tool_lines_scanned={}",
@@ -785,7 +800,10 @@ impl SessionPersistence {
                 }
                 payload.tool_calls = tools.summaries;
                 if payload.messages.len() > limit {
-                    payload.messages = payload.messages.split_off(payload.messages.len() - limit);
+                    crate::acp::session_payload::keep_tail_with_last_user_prompt(
+                        &mut payload.messages,
+                        limit,
+                    );
                     payload.metadata.message_count = payload.messages.len() as u64;
                     let oldest_kept_seq = payload.messages.first().map_or(0, |message| message.seq);
                     payload
@@ -935,7 +953,11 @@ impl SessionPersistence {
                 .iter()
                 .filter(|message| message.seq >= start_seq)
                 .count();
-            if head || folded > limit {
+            let has_user_prompt = payload
+                .messages
+                .iter()
+                .any(|message| message.role == "user");
+            if (head || folded > limit) && (head || has_user_prompt) {
                 log::info!(
                     "[acp-history] full_tail session_id={} limit={} records={} start_seq={} \
                      message_lines_scanned={}",
@@ -953,7 +975,10 @@ impl SessionPersistence {
         payload.tool_calls = tools.summaries;
         let total = payload.messages.len();
         if total > limit {
-            payload.messages = payload.messages.split_off(total - limit);
+            crate::acp::session_payload::keep_tail_with_last_user_prompt(
+                &mut payload.messages,
+                limit,
+            );
             payload.metadata.message_count = payload.messages.len() as u64;
             let oldest_kept_seq = payload.messages.first().map_or(0, |message| message.seq);
             payload

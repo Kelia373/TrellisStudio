@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{ClaudeAgentService, ClaudeAuthMode, ANTHROPIC_API_KEY_ENV, CLAUDE_CONFIG_DIR_ENV};
+use super::{
+    ClaudeAgentService, ClaudeAuthMode, CLAUDE_CONFIG_DIR_ENV, STRIPPED_CLAUDE_CREDENTIALS,
+    STRIP_CLAUDE_CREDENTIALS,
+};
 use crate::acp::claude_accounts::usage::{
     parse_probe_output, ClaudeAccountUsage, ClaudeUsageStatus,
 };
@@ -79,6 +82,37 @@ impl ClaudeUsageProbe for SystemClaudeUsageProbe {
         let path = crate::acp::config::runtime_resolution_path();
         let node = resolve_runtime_executable("node", &path)
             .ok_or_else(|| "Node.js is not installed".to_string())?;
+        let _lease = match config_dir.and_then(|dir| {
+            crate::acp::cli_credential_lifecycle::account_id_from_dir(
+                crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+                dir,
+            )
+            .map(|id| (id, dir.to_path_buf()))
+        }) {
+            Some((id, dir)) => {
+                if let Err(error) = crate::acp::cli_credential_lifecycle::refresh_active(
+                    crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+                    &id,
+                    &dir,
+                ) {
+                    log::warn!("[claude-accounts] could not capture an active refresh: {error}");
+                }
+                Some(
+                    crate::acp::cli_credential_lifecycle::acquire(
+                        crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+                        &id,
+                        &dir,
+                    )
+                    .map_err(|error| {
+                        log::warn!(
+                            "[claude-accounts] usage credential folder unavailable: {error}"
+                        );
+                        "Could not prepare the Claude credential folder".to_string()
+                    })?,
+                )
+            }
+            None => None,
+        };
         let mut command = tokio::process::Command::new(node);
         crate::process_util::background_command_hygiene(&mut command);
         command
@@ -86,11 +120,14 @@ impl ClaudeUsageProbe for SystemClaudeUsageProbe {
             .current_dir(std::env::temp_dir())
             .env("PATH", path)
             .env("TERMUL_CLAUDE_SDK", sdk)
-            .env_remove(ANTHROPIC_API_KEY_ENV)
             .kill_on_drop(true)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
+        for name in STRIPPED_CLAUDE_CREDENTIALS {
+            command.env_remove(*name);
+        }
+        command.env_remove(STRIP_CLAUDE_CREDENTIALS);
         if let Some(dir) = config_dir {
             command.env(CLAUDE_CONFIG_DIR_ENV, dir);
         }

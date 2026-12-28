@@ -251,6 +251,49 @@ describe('chat inline termul tags with real Streamdown', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['![shot](F:/workspace/docs/shot.png)', 'F:/workspace/docs/shot.png'],
+    ['![shot](file:///F:/workspace/docs/shot.png)', 'F:/workspace/docs/shot.png'],
+    ['![shot](file://localhost/F:/workspace/docs/shot.png)', 'F:/workspace/docs/shot.png'],
+    [String.raw`![shot](C:\Users\Administrator\shot.png)`, 'C:/Users/Administrator/shot.png'],
+    ['![shot](C:/Users/Administrator/shot.png)', 'C:/Users/Administrator/shot.png'],
+    [String.raw`![shot](file:///F:\workspace\docs\shot.png)`, 'F:/workspace/docs/shot.png']
+  ])('renders local Windows absolute / file:// image %s as an <img> on Tauri', async (markdown, expectedPath) => {
+    isTauriContextMock.mockReturnValue(true)
+    invokeMock.mockResolvedValueOnce(ABC.buffer)
+    renderChat(
+      markdown,
+      'C:/Users/Administrator/AppData/Roaming/com.trellis-studio.app.dev/bots/minimaxbot-2'
+    )
+
+    const img = await waitFor(() => screen.getByAltText('shot'))
+    expect(img).toHaveAttribute('src', 'blob:termul/1')
+    expect(invokeMock).toHaveBeenCalledWith('read_media_bytes', { path: expectedPath })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('renders a file:// Windows image from the web /fs/raw route', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(ABC, { headers: { 'content-type': 'image/png' } }))
+    renderChat('![shot](file:///F:/workspace/docs/shot.png)')
+
+    const img = await waitFor(() => screen.getByAltText('shot'))
+    expect(img).toHaveAttribute('src', 'blob:termul/1')
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      `${window.location.origin}/fs/raw?path=F%3A%2Fworkspace%2Fdocs%2Fshot.png`
+    )
+  })
+
+  it('degrades a missing absolute image to the alt chip without crashing', async () => {
+    isTauriContextMock.mockReturnValue(true)
+    desktopReadFails('NOT_FOUND')
+    const { container } = renderChat('![gone](F:/workspace/missing.png)')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-media-alt')).toHaveTextContent('gone')
+    })
+    expect(container.querySelector('img')).toBeNull()
+  })
+
   it('does not read a markdown image that points at a text file', async () => {
     const { container } = renderChat('![notes](out/notes.txt)', '/proj')
 

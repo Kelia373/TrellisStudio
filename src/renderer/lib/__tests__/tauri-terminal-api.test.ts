@@ -1,7 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetCommandEngineForTesting, AWAITED_RESEND_DELAYS_MS } from '@/lib/command-engine'
 import { __clearCommandJournalForTesting } from '@/lib/command-journal'
-import { mockPreservedPty, mockSpawnedTerminal } from '@/lib/test-utils/terminal'
+import {
+  _resetTerminalAttachCursorsForTesting,
+  getTerminalAttachCursor
+} from '@/lib/terminal-attach-cursor'
+import {
+  mockAttachResult,
+  mockPreservedPty,
+  mockSpawnedTerminal,
+  mockTerminalStateSnapshot
+} from '@/lib/test-utils/terminal'
 
 const { mockInvoke, mockListen } = vi.hoisted(() => ({ mockInvoke: vi.fn(), mockListen: vi.fn() }))
 
@@ -21,6 +30,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 describe('tauri-terminal-api', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    _resetTerminalAttachCursorsForTesting()
     __clearCommandJournalForTesting()
     __resetCommandEngineForTesting()
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
@@ -266,6 +276,651 @@ describe('tauri-terminal-api', () => {
 
       expect(received).toEqual([[97]])
       off()
+    })
+
+    it('attach writes a visible gap notice after the replay when history was evicted', async () => {
+      const { api } = await loadApi()
+      mockInvoke.mockImplementation(async (_command: string, args: { onData: ChannelLike }) => {
+        args.onData.onmessage?.(new Uint8Array([97]).buffer)
+        return {
+          success: true,
+          data: mockAttachResult({ id: 'terminal-1752-1', gap: true, latestSeq: 87 })
+        }
+      })
+      const received: number[][] = []
+      const off = api.onData((_id, bytes) => received.push(Array.from(bytes)))
+
+      await api.attach('terminal-1752-1', 'lease-claim-64-hex', 12, 'epoch-1')
+
+      const rendered = received.map((bytes) => new TextDecoder().decode(new Uint8Array(bytes)))
+      expect(rendered[0]).toBe('a')
+      expect(rendered.join('')).toContain('[output gap — some history was evicted]')
+      expect(received).toHaveLength(2)
+      off()
+    })
+
+    it('tracks the attach cursor through live chunks and invalidates it on a lag notice', async () => {
+      const { api } = await loadApi()
+      mockInvoke.mockResolvedValueOnce({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-cursor-1',
+          latestSeq: 10,
+          logEpoch: 'epoch-7',
+          reset: false,
+          gap: false
+        })
+      })
+      const received: number[][] = []
+      const off = api.onData((_id, bytes) => received.push(Array.from(bytes)))
+
+      await api.attach('terminal-cursor-1', 'lease-claim-64-hex', 0)
+      expect(getTerminalAttachCursor('terminal-cursor-1')).toEqual({
+        lastSeq: 10,
+        logEpoch: 'epoch-7'
+      })
+
+      const channel = mockInvoke.mock.calls[0][1].onData as unknown as ChannelLike
+      channel.onmessage?.(new Uint8Array([1]).buffer)
+      channel.onmessage?.(new Uint8Array([2]).buffer)
+      expect(getTerminalAttachCursor('terminal-cursor-1')).toEqual({
+        lastSeq: 12,
+        logEpoch: 'epoch-7'
+      })
+
+      const lagNotice = new TextEncoder().encode(
+        '\x1b[33m\r\n[output lag \u2014 some bytes were dropped]\r\n\x1b[0m'
+      )
+      channel.onmessage?.(lagNotice.buffer as ArrayBuffer)
+      expect(getTerminalAttachCursor('terminal-cursor-1')).toBeUndefined()
+      expect(received).toEqual([[1], [2], Array.from(lagNotice)])
+      off()
+    })
+
+    it('supersedes the old attach channel and resumes after delivered live chunks without replay', async () => {
+      const { api } = await loadApi()
+      mockInvoke.mockResolvedValueOnce({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-cursor-2',
+          latestSeq: 4,
+          logEpoch: 'epoch-1',
+          reset: false,
+          gap: false
+        })
+      })
+      const received: number[][] = []
+      const off = api.onData((_id, bytes) => received.push(Array.from(bytes)))
+
+      await api.attach('terminal-cursor-2', 'claim-1', 1)
+      const firstChannel = mockInvoke.mock.calls[0][1].onData as unknown as ChannelLike
+      firstChannel.onmessage?.(new Uint8Array([65]).buffer)
+      expect(getTerminalAttachCursor('terminal-cursor-2')).toEqual({
+        lastSeq: 5,
+        logEpoch: 'epoch-1'
+      })
+
+      let releaseSecond: (() => void) | null = null
+      mockInvoke.mockImplementationOnce(async (_command: string, args: { onData: ChannelLike }) => {
+        await new Promise<void>((resolve) => {
+          releaseSecond = resolve
+        })
+        // A chunk after the resume cursor is the only replay delivered.
+        args.onData.onmessage?.(new Uint8Array([66]).buffer)
+        return {
+          success: true,
+          data: mockAttachResult({
+            id: 'terminal-cursor-2',
+            latestSeq: 6,
+            logEpoch: 'epoch-1',
+            reset: false,
+            gap: false
+          })
+        }
+      })
+      const second = api.attach('terminal-cursor-2', 'claim-2', 5, 'epoch-1')
+      // In-flight bytes from the superseded forwarder are dropped; the new
+      // attach replays only seq > cursor ([66]) exactly once.
+      firstChannel.onmessage?.(new Uint8Array([99]).buffer)
+      releaseSecond?.()
+      await second
+      firstChannel.onmessage?.(new Uint8Array([98]).buffer)
+
+      expect(received).toEqual([[65], [66]])
+      expect(getTerminalAttachCursor('terminal-cursor-2')).toEqual({
+        lastSeq: 6,
+        logEpoch: 'epoch-1'
+      })
+      const secondChannel = mockInvoke.mock.calls[1][1].onData as unknown as ChannelLike
+      secondChannel.onmessage?.(new Uint8Array([67]).buffer)
+      expect(received).toEqual([[65], [66], [67]])
+      expect(getTerminalAttachCursor('terminal-cursor-2')).toEqual({
+        lastSeq: 7,
+        logEpoch: 'epoch-1'
+      })
+      off()
+    })
+
+    it('restores the previous attach channel when a newer attach is rejected', async () => {
+      const { api } = await loadApi()
+      mockInvoke.mockResolvedValueOnce({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-cursor-3',
+          latestSeq: 2,
+          logEpoch: 'epoch-1',
+          reset: false,
+          gap: false
+        })
+      })
+      const received: number[][] = []
+      const off = api.onData((_id, bytes) => received.push(Array.from(bytes)))
+
+      await api.attach('terminal-cursor-3', 'claim-1', 1)
+      const firstChannel = mockInvoke.mock.calls[0][1].onData as unknown as ChannelLike
+      mockInvoke.mockResolvedValueOnce({
+        success: false,
+        error: 'Unauthorized',
+        code: 'UNAUTHORIZED'
+      })
+      const rejected = await api.attach('terminal-cursor-3', 'bad-claim', 2, 'epoch-1')
+      expect(rejected.success).toBe(false)
+
+      firstChannel.onmessage?.(new Uint8Array([70]).buffer)
+      expect(received).toEqual([[70]])
+      expect(getTerminalAttachCursor('terminal-cursor-3')).toEqual({
+        lastSeq: 3,
+        logEpoch: 'epoch-1'
+      })
+      off()
+    })
+
+    it('flushes old-channel output in order exactly once when a concurrent reattach is rejected', async () => {
+      const { api } = await loadApi()
+      mockInvoke.mockResolvedValueOnce({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-cursor-4',
+          latestSeq: 4,
+          logEpoch: 'epoch-1',
+          reset: false,
+          gap: false
+        })
+      })
+      const received: number[][] = []
+      const off = api.onData((_id, bytes) => received.push(Array.from(bytes)))
+
+      await api.attach('terminal-cursor-4', 'claim-1', 1)
+      const oldChannel = mockInvoke.mock.calls[0][1].onData as unknown as ChannelLike
+
+      let releaseRejected: ((value: unknown) => void) | null = null
+      let newChannel: ChannelLike | null = null
+      mockInvoke.mockImplementationOnce(async (_command: string, args: { onData: ChannelLike }) => {
+        newChannel = args.onData
+        return await new Promise((resolve) => {
+          releaseRejected = resolve
+        })
+      })
+      const pending = api.attach('terminal-cursor-4', 'claim-2', 4, 'epoch-1')
+      oldChannel.onmessage?.(new Uint8Array([65]).buffer)
+      oldChannel.onmessage?.(new Uint8Array([66]).buffer)
+      oldChannel.onmessage?.(new Uint8Array([67]).buffer)
+      expect(received).toEqual([])
+      releaseRejected?.({
+        success: false,
+        error: 'Unauthorized',
+        code: 'UNAUTHORIZED'
+      })
+      const rejected = await pending
+      expect(rejected.success).toBe(false)
+
+      // The host kept the old forwarder: bytes buffered while the rejected
+      // attach was pending are delivered once in arrival order and advance
+      // the cursor from 4 -> 7.
+      expect(received).toEqual([[65], [66], [67]])
+      expect(getTerminalAttachCursor('terminal-cursor-4')).toEqual({
+        lastSeq: 7,
+        logEpoch: 'epoch-1'
+      })
+      oldChannel.onmessage?.(new Uint8Array([68]).buffer)
+      expect(received).toEqual([[65], [66], [67], [68]])
+      expect(getTerminalAttachCursor('terminal-cursor-4')).toEqual({
+        lastSeq: 8,
+        logEpoch: 'epoch-1'
+      })
+
+      // A retry resumes from the advanced cursor; its replay is delivered
+      // exactly once with no duplicate of [65..68].
+      let retryChannel: ChannelLike | null = null
+      mockInvoke.mockImplementationOnce(async (_command: string, args: { onData: ChannelLike }) => {
+        retryChannel = args.onData
+        args.onData.onmessage?.(new Uint8Array([69]).buffer)
+        return {
+          success: true,
+          data: mockAttachResult({
+            id: 'terminal-cursor-4',
+            latestSeq: 9,
+            logEpoch: 'epoch-1',
+            reset: false,
+            gap: false
+          })
+        }
+      })
+      await api.attach('terminal-cursor-4', 'claim-3', 8, 'epoch-1')
+      expect(received).toEqual([[65], [66], [67], [68], [69]])
+      expect(getTerminalAttachCursor('terminal-cursor-4')).toEqual({
+        lastSeq: 9,
+        logEpoch: 'epoch-1'
+      })
+      retryChannel?.onmessage?.(new Uint8Array([70]).buffer)
+      expect(received).toEqual([[65], [66], [67], [68], [69], [70]])
+      expect(newChannel).not.toBeNull()
+      off()
+    })
+
+    it('serializes same-PTY attach and keeps A alive when B is rejected, with A output continuing', async () => {
+      const { api } = await loadApi()
+      mockInvoke.mockResolvedValueOnce({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-serial-1',
+          latestSeq: 2,
+          logEpoch: 'epoch-1',
+          reset: false,
+          gap: false
+        })
+      })
+      const received: number[][] = []
+      const off = api.onData((_id, bytes) => received.push(Array.from(bytes)))
+      await api.attach('terminal-serial-1', 'claim-old', 1)
+      const oldChannel = mockInvoke.mock.calls[0][1].onData as unknown as ChannelLike
+
+      let releaseA: ((value: unknown) => void) | null = null
+      let channelA: ChannelLike | null = null
+      mockInvoke.mockImplementationOnce(async (_command: string, args: { onData: ChannelLike }) => {
+        channelA = args.onData
+        return await new Promise((resolve) => {
+          releaseA = resolve
+        })
+      })
+      const attachA = api.attach('terminal-serial-1', 'claim-A', 2, 'epoch-1')
+
+      let releaseB: ((value: unknown) => void) | null = null
+      let channelB: ChannelLike | null = null
+      mockInvoke.mockImplementationOnce(async (_command: string, args: { onData: ChannelLike }) => {
+        channelB = args.onData
+        return await new Promise((resolve) => {
+          releaseB = resolve
+        })
+      })
+      const attachB = api.attach('terminal-serial-1', 'claim-B', 2, 'epoch-1')
+      // B must not reach the host while A is still in flight.
+      expect(mockInvoke).toHaveBeenCalledTimes(2)
+      expect(
+        mockInvoke.mock.calls.some(
+          ([, args]) => (args as { claim?: string } | undefined)?.claim === 'claim-B'
+        )
+      ).toBe(false)
+
+      oldChannel.onmessage?.(new Uint8Array([79]).buffer)
+      channelA?.onmessage?.(new Uint8Array([65]).buffer)
+      expect(received).toEqual([])
+      releaseA?.({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-serial-1',
+          latestSeq: 3,
+          logEpoch: 'epoch-1',
+          reset: false,
+          gap: false
+        })
+      })
+      const resultA = await attachA
+      expect(resultA.success).toBe(true)
+      // A installed its stream; old buffered [79] is covered by A's replay
+      // cursor [65] and discarded without duplication.
+      expect(received).toEqual([[65]])
+      expect(getTerminalAttachCursor('terminal-serial-1')).toEqual({
+        lastSeq: 3,
+        logEpoch: 'epoch-1'
+      })
+
+      // B now runs against the host after A completed: its queued resume
+      // cursor is re-based 2 -> 3 so it cannot replay [65] again.
+      await vi.waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledTimes(3)
+      })
+      expect(mockInvoke.mock.calls[2][1]).toMatchObject({
+        terminalId: 'terminal-serial-1',
+        claim: 'claim-B',
+        lastSeq: 3,
+        logEpoch: 'epoch-1'
+      })
+      expect(channelB).not.toBeNull()
+      // A's live output while B is pending is buffered, not lost.
+      channelA?.onmessage?.(new Uint8Array([66]).buffer)
+      expect(received).toEqual([[65]])
+      releaseB?.({
+        success: false,
+        error: 'Unauthorized',
+        code: 'UNAUTHORIZED'
+      })
+      const resultB = await attachB
+      expect(resultB.success).toBe(false)
+      // B was rejected before replacing A: A stream restored, buffered [66]
+      // delivered once in order, and A continues receiving [67].
+      expect(received).toEqual([[65], [66]])
+      expect(getTerminalAttachCursor('terminal-serial-1')).toEqual({
+        lastSeq: 4,
+        logEpoch: 'epoch-1'
+      })
+      channelA?.onmessage?.(new Uint8Array([67]).buffer)
+      expect(received).toEqual([[65], [66], [67]])
+      expect(getTerminalAttachCursor('terminal-serial-1')).toEqual({
+        lastSeq: 5,
+        logEpoch: 'epoch-1'
+      })
+      off()
+    })
+
+    it('serializes double-success attaches without duplicate replay and advances the queued cursor', async () => {
+      const { api } = await loadApi()
+      mockInvoke.mockResolvedValueOnce({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-serial-2',
+          latestSeq: 4,
+          logEpoch: 'epoch-1',
+          reset: false,
+          gap: false
+        })
+      })
+      const received: number[][] = []
+      const off = api.onData((_id, bytes) => received.push(Array.from(bytes)))
+      await api.attach('terminal-serial-2', 'claim-old', 1)
+      const oldChannel = mockInvoke.mock.calls[0][1].onData as unknown as ChannelLike
+
+      let releaseA: ((value: unknown) => void) | null = null
+      let channelA: ChannelLike | null = null
+      mockInvoke.mockImplementationOnce(async (_command: string, args: { onData: ChannelLike }) => {
+        channelA = args.onData
+        return await new Promise((resolve) => {
+          releaseA = resolve
+        })
+      })
+      const attachA = api.attach('terminal-serial-2', 'claim-A', 4, 'epoch-1')
+
+      let releaseB: ((value: unknown) => void) | null = null
+      let channelB: ChannelLike | null = null
+      mockInvoke.mockImplementationOnce(async (_command: string, args: { onData: ChannelLike }) => {
+        channelB = args.onData
+        return await new Promise((resolve) => {
+          releaseB = resolve
+        })
+      })
+      const attachB = api.attach('terminal-serial-2', 'claim-B', 4, 'epoch-1')
+
+      oldChannel.onmessage?.(new Uint8Array([79]).buffer)
+      channelA?.onmessage?.(new Uint8Array([65]).buffer)
+      releaseA?.({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-serial-2',
+          latestSeq: 5,
+          logEpoch: 'epoch-1',
+          reset: false,
+          gap: false
+        })
+      })
+      await attachA
+      expect(received).toEqual([[65]])
+      expect(getTerminalAttachCursor('terminal-serial-2')).toEqual({
+        lastSeq: 5,
+        logEpoch: 'epoch-1'
+      })
+
+      await vi.waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledTimes(3)
+      })
+      expect(mockInvoke.mock.calls[2][1]).toMatchObject({
+        claim: 'claim-B',
+        lastSeq: 5,
+        logEpoch: 'epoch-1'
+      })
+      // A live chunk during B's pending period is buffered; B's replay [66]
+      // covers it, so retiring A discards buffered bytes (no duplicate).
+      channelA?.onmessage?.(new Uint8Array([66]).buffer)
+      channelB?.onmessage?.(new Uint8Array([66]).buffer)
+      releaseB?.({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-serial-2',
+          latestSeq: 6,
+          logEpoch: 'epoch-1',
+          reset: false,
+          gap: false
+        })
+      })
+      await attachB
+      expect(received).toEqual([[65], [66]])
+      expect(getTerminalAttachCursor('terminal-serial-2')).toEqual({
+        lastSeq: 6,
+        logEpoch: 'epoch-1'
+      })
+      oldChannel.onmessage?.(new Uint8Array([80]).buffer)
+      channelA?.onmessage?.(new Uint8Array([81]).buffer)
+      channelB?.onmessage?.(new Uint8Array([68]).buffer)
+      expect(received).toEqual([[65], [66], [68]])
+      expect(getTerminalAttachCursor('terminal-serial-2')).toEqual({
+        lastSeq: 7,
+        logEpoch: 'epoch-1'
+      })
+      off()
+    })
+
+    it('kill cancels queued attach and prevents in-flight/queued attaches from resurrecting output', async () => {
+      const { api } = await loadApi()
+      mockInvoke.mockResolvedValueOnce({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-serial-3',
+          latestSeq: 2,
+          logEpoch: 'epoch-1',
+          reset: false,
+          gap: false
+        })
+      })
+      const received: number[][] = []
+      const off = api.onData((_id, bytes) => received.push(Array.from(bytes)))
+      await api.attach('terminal-serial-3', 'claim-old', 1)
+      const oldChannel = mockInvoke.mock.calls[0][1].onData as unknown as ChannelLike
+
+      let releaseA: ((value: unknown) => void) | null = null
+      let channelA: ChannelLike | null = null
+      mockInvoke.mockImplementationOnce(async (_command: string, args: { onData: ChannelLike }) => {
+        channelA = args.onData
+        return await new Promise((resolve) => {
+          releaseA = resolve
+        })
+      })
+      const attachA = api.attach('terminal-serial-3', 'claim-A', 2, 'epoch-1')
+      const attachB = api.attach('terminal-serial-3', 'claim-B', 2, 'epoch-1')
+      expect(mockInvoke).toHaveBeenCalledTimes(2)
+
+      channelA?.onmessage?.(new Uint8Array([65]).buffer)
+      mockInvoke.mockResolvedValueOnce({ success: true, data: undefined })
+      const killed = await api.kill('terminal-serial-3')
+      expect(killed.success).toBe(true)
+      // Queued B is cancelled immediately without reaching the host.
+      const resultB = await attachB
+      expect(resultB.success).toBe(false)
+      expect(
+        mockInvoke.mock.calls.some(
+          ([, args]) => (args as { claim?: string } | undefined)?.claim === 'claim-B'
+        )
+      ).toBe(false)
+      expect(getTerminalAttachCursor('terminal-serial-3')).toBeUndefined()
+
+      // The already-in-flight A result must not install a stream after kill.
+      releaseA?.({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-serial-3',
+          latestSeq: 5,
+          logEpoch: 'epoch-1',
+          reset: false,
+          gap: false
+        })
+      })
+      const resultA = await attachA
+      expect(resultA).toMatchObject({ success: false, code: 'TERMINAL_NOT_FOUND' })
+      oldChannel.onmessage?.(new Uint8Array([70]).buffer)
+      channelA?.onmessage?.(new Uint8Array([71]).buffer)
+      expect(received).toEqual([])
+      expect(getTerminalAttachCursor('terminal-serial-3')).toBeUndefined()
+      off()
+    })
+
+    it('does not block attaches for different PTYs', async () => {
+      const { api } = await loadApi()
+      let releaseX: ((value: unknown) => void) | null = null
+      let channelX: ChannelLike | null = null
+      mockInvoke.mockImplementationOnce(async (_command: string, args: { onData: ChannelLike }) => {
+        channelX = args.onData
+        return await new Promise((resolve) => {
+          releaseX = resolve
+        })
+      })
+      const attachX = api.attach('terminal-parallel-x', 'claim-x', 1)
+
+      mockInvoke.mockResolvedValueOnce({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-parallel-y',
+          latestSeq: 1,
+          logEpoch: 'epoch-y',
+          reset: false,
+          gap: false
+        })
+      })
+      const resultY = await api.attach('terminal-parallel-y', 'claim-y', 1)
+      expect(resultY.success).toBe(true)
+      expect(getTerminalAttachCursor('terminal-parallel-y')).toEqual({
+        lastSeq: 1,
+        logEpoch: 'epoch-y'
+      })
+      expect(mockInvoke).toHaveBeenCalledTimes(2)
+
+      releaseX?.({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-parallel-x',
+          latestSeq: 3,
+          logEpoch: 'epoch-x',
+          reset: false,
+          gap: false
+        })
+      })
+      const resultX = await attachX
+      expect(resultX.success).toBe(true)
+      expect(getTerminalAttachCursor('terminal-parallel-x')).toEqual({
+        lastSeq: 3,
+        logEpoch: 'epoch-x'
+      })
+      channelX?.onmessage?.(new Uint8Array([88]).buffer)
+      expect(getTerminalAttachCursor('terminal-parallel-x')).toEqual({
+        lastSeq: 4,
+        logEpoch: 'epoch-x'
+      })
+    })
+
+    it('attach dispatches the state snapshot to cwd, git, exit-code and exit subscribers', async () => {
+      ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+      mockListen.mockImplementation(async () => vi.fn())
+      const { api } = await loadApi()
+      const gitStatus = {
+        modified: 2,
+        staged: 1,
+        untracked: 3,
+        ahead: 1,
+        behind: 0,
+        hasChanges: true
+      }
+      mockInvoke.mockResolvedValue({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-1752-1',
+          snapshot: mockTerminalStateSnapshot({
+            cwd: '/next',
+            gitBranch: 'feature/x',
+            gitStatus,
+            exitCode: 7,
+            exited: true
+          })
+        })
+      })
+      const cwd = vi.fn()
+      const branch = vi.fn()
+      const status = vi.fn()
+      const exitCode = vi.fn()
+      const exit = vi.fn()
+      const offs = [
+        api.onCwdChanged(cwd),
+        api.onGitBranchChanged(branch),
+        api.onGitStatusChanged(status),
+        api.onExitCodeChanged(exitCode),
+        api.onExit(exit)
+      ]
+
+      const result = await api.attach('terminal-1752-1', 'lease-claim-64-hex', 0)
+
+      expect(result.success).toBe(true)
+      expect(cwd).toHaveBeenCalledWith('terminal-1752-1', '/next')
+      expect(branch).toHaveBeenCalledWith('terminal-1752-1', 'feature/x')
+      expect(status).toHaveBeenCalledWith('terminal-1752-1', gitStatus)
+      expect(exitCode).toHaveBeenCalledWith('terminal-1752-1', 7)
+      expect(exit).toHaveBeenCalledWith('terminal-1752-1', 7, undefined)
+      for (const off of offs) off()
+    })
+
+    it('attach snapshot preserves null branch/status and skips absent cwd/exit values', async () => {
+      ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+      mockListen.mockImplementation(async () => vi.fn())
+      const { api } = await loadApi()
+      mockInvoke.mockResolvedValue({
+        success: true,
+        data: mockAttachResult({
+          id: 'terminal-1752-1',
+          snapshot: mockTerminalStateSnapshot({
+            cwd: null,
+            gitBranch: null,
+            gitStatus: null,
+            exitCode: null,
+            exited: false
+          })
+        })
+      })
+      const cwd = vi.fn()
+      const branch = vi.fn()
+      const status = vi.fn()
+      const exitCode = vi.fn()
+      const exit = vi.fn()
+      const offs = [
+        api.onCwdChanged(cwd),
+        api.onGitBranchChanged(branch),
+        api.onGitStatusChanged(status),
+        api.onExitCodeChanged(exitCode),
+        api.onExit(exit)
+      ]
+
+      await api.attach('terminal-1752-1', 'lease-claim-64-hex', 0)
+
+      expect(cwd).not.toHaveBeenCalled()
+      expect(branch).toHaveBeenCalledWith('terminal-1752-1', null)
+      expect(status).toHaveBeenCalledWith('terminal-1752-1', null)
+      expect(exitCode).not.toHaveBeenCalled()
+      expect(exit).not.toHaveBeenCalled()
+      for (const off of offs) off()
     })
 
     it('never presents an id-only attach: empty claim fails without an invoke', async () => {
@@ -559,6 +1214,41 @@ describe('tauri-terminal-api', () => {
         terminalId: 'terminal-1752-1',
         data: 'ls\r'
       })
+    })
+
+    it('a failed desktop kill keeps the project mapping so claim recovery still finds the live terminal', async () => {
+      const { api } = await loadApi()
+      const LOST_ROTATE = {
+        success: false,
+        error: 'this `terminal_rotate_claim` already ran but its reply is not retained',
+        code: 'OUTCOME_UNKNOWN'
+      }
+      const preserved = mockPreservedPty({
+        id: SPAWNED.id,
+        shell: 'pwsh',
+        cwd: 'C:/dev/project',
+        claim: 'recovered-claim'
+      })
+      mockInvoke.mockImplementation(async (command: string) => {
+        if (command === 'terminal_spawn') return { success: true, data: SPAWNED }
+        if (command === 'terminal_kill') {
+          return { success: false, error: 'still alive', code: 'KILL_FAILED' }
+        }
+        if (command === 'terminal_rotate_claim') return LOST_ROTATE
+        if (command === 'terminal_list_preserved') return { success: true, data: [preserved] }
+        throw new Error(`unexpected command ${command}`)
+      })
+
+      await api.spawn({ projectId: 'p1' })
+      const killed = await api.kill(SPAWNED.id)
+
+      expect(killed).toEqual({ success: false, error: 'still alive', code: 'KILL_FAILED' })
+      const rotated = await api.rotateClaim(SPAWNED.id, SPAWNED.claim)
+      expect(rotated).toEqual({ success: true, data: { claim: 'recovered-claim' } })
+      const listCall = mockInvoke.mock.calls.find(
+        ([command]) => command === 'terminal_list_preserved'
+      )
+      expect(listCall?.[1]).toEqual({ projectId: 'p1', terminalId: SPAWNED.id })
     })
 
     it('a spawn the host refused mints a NEW id on the next try', async () => {

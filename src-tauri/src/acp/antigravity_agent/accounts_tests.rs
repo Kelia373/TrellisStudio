@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use super::{AntigravityAgentService, AntigravitySignInCheck, FixedLogins};
 use crate::acp::antigravity_accounts::{strip_signed_out_tag, AntigravityAccountStore};
-use crate::acp::antigravity_agent::{ANTIGRAVITY_ACP_CONFIG_ID, GEMINI_HOME_ENV};
+use crate::acp::antigravity_agent::{
+    ANTIGRAVITY_ACP_CONFIG_ID, ANTIGRAVITY_GEMINI_DIR_ENV, GEMINI_HOME_ENV,
+};
 use crate::acp::config::AgentConfig;
 
 fn host(signed_out: &[&str]) -> (tempfile::TempDir, AntigravityAgentService, Arc<FixedLogins>) {
@@ -147,16 +149,25 @@ async fn remove_signs_out_that_home_then_moves_projects() {
         )
     );
     assert!(!service.has_account(&work.id).unwrap());
-    // The built-in Account is reset in place, never removed.
+    // The built-in Account is reset in place, never removed; its sign-out
+    // targets its own Trellis-owned default directory, never a host home.
     assert!(service.remove_account("default").await.is_ok());
     assert!(service.has_account("default").unwrap());
     assert_eq!(probe.logouts.lock().unwrap().len(), 2);
-    assert_eq!(probe.logouts.lock().unwrap()[1], None);
+    assert_eq!(
+        probe.logouts.lock().unwrap()[1].as_deref(),
+        Some(
+            root.path()
+                .join("antigravity-accounts")
+                .join("default")
+                .as_path()
+        )
+    );
 }
 
 #[tokio::test]
 async fn removing_the_builtin_resets_its_name_and_keeps_the_chosen_default() {
-    let (_root, service, probe) = host(&[]);
+    let (root, service, probe) = host(&[]);
     let work = service.insert_profile("Work").unwrap();
     service.rename_account("default", "KeliCrush").unwrap();
     service
@@ -174,7 +185,12 @@ async fn removing_the_builtin_resets_its_name_and_keeps_the_chosen_default() {
         .find(|row| row.id == "default")
         .unwrap();
     assert_eq!(builtin.name, "Default");
-    assert!(probe.logouts.lock().unwrap().contains(&None));
+    assert_eq!(
+        probe.logouts.lock().unwrap().as_slice(),
+        &[Some(
+            root.path().join("antigravity-accounts").join("default")
+        )] as &[Option<std::path::PathBuf>]
+    );
 }
 
 #[tokio::test]
@@ -192,14 +208,12 @@ async fn removing_the_default_account_clears_it_instead() {
     let snapshot = service.profile_list().await.unwrap();
     assert_eq!(snapshot.default_account_id, work.id);
     assert!(snapshot.profiles.iter().any(|row| row.id == work.id));
-    assert!(
-        probe
-            .logouts
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|home| home.is_some())
-    );
+    assert!(probe
+        .logouts
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|home| home.is_some()));
 }
 
 #[tokio::test]
@@ -240,8 +254,8 @@ async fn sign_in_spawn_sets_the_account_home_without_a_login_check() {
 }
 
 #[tokio::test]
-async fn the_built_in_sign_in_spawn_does_not_set_antigravity_home() {
-    let (_root, service, _) = host(&["default"]);
+async fn the_built_in_sign_in_spawn_sets_its_trellis_home_and_file_storage_flags() {
+    let (root, service, _) = host(&["default"]);
     let mut config = antigravity_config();
     config
         .env
@@ -250,12 +264,72 @@ async fn the_built_in_sign_in_spawn_does_not_set_antigravity_home() {
         .prepare_sign_in_config(&mut config, "default")
         .await
         .unwrap();
-    assert!(!config.env.contains_key(GEMINI_HOME_ENV));
+    let expected = root.path().join("antigravity-accounts").join("default");
+    assert_eq!(
+        config.env.get(GEMINI_HOME_ENV).map(String::as_str),
+        expected.to_str()
+    );
+    assert!(expected.is_dir());
     assert!(!config.env.contains_key("GEMINI_API_KEY"));
-    // The built-in Account keeps the host login store (the macOS keychain).
-    assert!(!config
-        .env
-        .contains_key(crate::acp::antigravity_agent::FORCE_FILE_STORAGE_ENV));
+    assert_eq!(
+        config
+            .env
+            .get(crate::acp::antigravity_agent::FORCE_FILE_STORAGE_ENV)
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        config
+            .env
+            .get(crate::acp::antigravity_agent::FORCE_CLI_FILE_TOKEN_STORAGE_ENV)
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        config
+            .env
+            .get(crate::acp::antigravity_agent::STRIP_ANTIGRAVITY_API_CREDENTIALS)
+            .map(String::as_str),
+        Some("1")
+    );
+}
+
+#[tokio::test]
+async fn external_agy_sign_in_spawn_points_the_cli_flags_at_the_account_home() {
+    let (root, service, _) = host(&["default"]);
+    let mut config = antigravity_config();
+    config.command = r"C:\Users\me\AppData\Local\agy\bin\agy.exe".to_string();
+    config.args = vec!["acp".to_string()];
+    service
+        .prepare_sign_in_config(&mut config, "default")
+        .await
+        .unwrap();
+    let expected = root.path().join("antigravity-accounts").join("default");
+    assert_eq!(
+        config.env.get(GEMINI_HOME_ENV).map(String::as_str),
+        expected.to_str()
+    );
+    assert_eq!(
+        config.env.get(ANTIGRAVITY_GEMINI_DIR_ENV).map(String::as_str),
+        expected.to_str()
+    );
+    assert_eq!(
+        config.args,
+        vec![
+            "acp".to_string(),
+            "--gemini-dir".to_string(),
+            expected.to_str().unwrap().to_string(),
+            "--app-data-dir".to_string(),
+            "antigravity-acp".to_string(),
+        ]
+    );
+    assert_eq!(
+        config
+            .env
+            .get(crate::acp::antigravity_agent::FORCE_CLI_FILE_TOKEN_STORAGE_ENV)
+            .map(String::as_str),
+        Some("1")
+    );
 }
 
 #[test]
@@ -326,4 +400,76 @@ fn a_terminal_login_points_to_the_troupe_ui() {
         error.contains("Settings → Provider → Antigravity"),
         "{error}"
     );
+}
+
+#[test]
+fn system_uses_the_explicit_host_state_directory_for_antigravity_accounts() {
+    let root = tempfile::tempdir().unwrap();
+    let state_dir = root.path().join("app-data");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let service = AntigravityAgentService::system(state_dir.clone());
+    assert_eq!(service.state_dir(), Some(state_dir.as_path()));
+    assert!(
+        !state_dir.join("acp-registry-binaries").exists(),
+        "the account store state dir is the explicit app-data dir, not an ACP install root"
+    );
+}
+
+struct IdentityLogins;
+
+#[async_trait::async_trait]
+impl crate::acp::antigravity_agent::AntigravityLoginStatus for IdentityLogins {
+    async fn login_status(
+        &self,
+        _antigravity_home: Option<&std::path::Path>,
+    ) -> Result<Option<bool>, String> {
+        Ok(Some(true))
+    }
+
+    async fn account_identity(&self, _home: Option<&std::path::Path>) -> Option<String> {
+        Some("person@example.com".to_string())
+    }
+}
+
+#[tokio::test]
+async fn a_logged_in_default_account_backfills_its_email_and_respects_rename_and_reset() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(AntigravityAccountStore::new(
+        root.path(),
+        root.path().join("shared"),
+    ));
+    let service = AntigravityAgentService::with_probe(Arc::clone(&store), Arc::new(IdentityLogins));
+
+    let snapshot = service.profile_list().await.unwrap();
+    let builtin = snapshot
+        .profiles
+        .iter()
+        .find(|row| row.id == "default")
+        .unwrap();
+    assert_eq!(builtin.name, "person@example.com");
+    assert!(builtin.builtin);
+    assert_eq!(builtin.signed_in, Some(true));
+
+    // A user rename wins over the login identity.
+    service.rename_account("default", "My Google").unwrap();
+    let snapshot = service.profile_list().await.unwrap();
+    assert_eq!(
+        snapshot
+            .profiles
+            .iter()
+            .find(|row| row.id == "default")
+            .unwrap()
+            .name,
+        "My Google"
+    );
+
+    // Resetting the built-in Account restores the placeholder name.
+    service.remove_account("default").await.unwrap();
+    let snapshot = store.snapshot().unwrap();
+    let builtin = snapshot
+        .profiles
+        .iter()
+        .find(|row| row.id == "default")
+        .unwrap();
+    assert_eq!(builtin.name, "Default");
 }

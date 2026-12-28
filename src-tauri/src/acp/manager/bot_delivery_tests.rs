@@ -20,6 +20,8 @@ fn package(instructions: &str) -> SessionPackage {
         permission_bias: Default::default(),
         extra_args: Vec::new(),
         default_working_dir: None,
+        fingerprint: String::new(),
+        skills: Vec::new(),
     }
 }
 

@@ -2,7 +2,6 @@ import { useEffect } from 'react'
 import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { startChatPanelDetach } from '@/lib/chat-panel-detach'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
-import { useProjectSwitchStatus } from '@/lib/project-switch/status-store'
 import { createProjectSwitchDeps, dropTreesOfDeletedProjects } from '@/lib/project-switch/wiring'
 import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
@@ -10,10 +9,15 @@ import { useEditorStore } from '@/stores/editor-store'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
-import { persistState } from './editor-persistence/persist'
+import { cancelEditorPersist, scheduleEditorPersist } from './editor-persistence/flush-scheduler'
 
+export { flushEditorPersistence } from './editor-persistence/flush-scheduler'
 export { deserializePaneTree, reconcileTerminalTabs } from './editor-persistence/pane-tree'
-export { persistState } from './editor-persistence/persist'
+export {
+  type PersistEditorOptions,
+  persistState,
+  persistStateNow
+} from './editor-persistence/persist'
 
 /**
  * Editor/pane persistence for the active project. Switching is NOT done here:
@@ -36,6 +40,10 @@ export function useEditorPersistence(projectId: string): void {
   useEffect(() => {
     if (!projectId) return
     if (parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId).kind !== 'project') {
+      // A cancelled switch restored the project-store intent behind an active
+      // Bot/group workspace. That is not a user pick: keep the chosen virtual
+      // workspace instead of leaving it.
+      if (projectSwitch.consumeRestoredSelection(projectId)) return
       // A project pick while a bot/group workspace is on screen restores the
       // project tree it was entered from first; a pick of another project then
       // runs through the coordinator as usual.
@@ -62,23 +70,12 @@ export function useEditorPersistence(projectId: string): void {
 
   // Save state on changes (debounced) - coalesced across all store subscriptions.
   // Only the committed project is saved, and never while a switch toward it is
-  // still loading (its stores are mid-swap).
+  // still loading (its stores are mid-swap). The scheduler lives outside the
+  // effect so close/discard paths can flush or supersede the pending timer.
   useEffect(() => {
     if (!projectId) return
 
-    let persistTimeoutId: ReturnType<typeof setTimeout> | null = null
-
-    const canPersist = (): boolean =>
-      useWorkspaceStore.getState().activeProjectId === projectId &&
-      useProjectSwitchStatus.getState().pending?.projectId !== projectId
-
-    const schedulePersist = (): void => {
-      if (!canPersist()) return
-      if (persistTimeoutId) clearTimeout(persistTimeoutId)
-      persistTimeoutId = setTimeout(() => {
-        if (canPersist()) persistState(projectId)
-      }, 500)
-    }
+    const schedulePersist = (): void => scheduleEditorPersist(projectId)
 
     const unsubEditor = useEditorStore.subscribe(schedulePersist)
     const unsubExplorer = useFileExplorerStore.subscribe((state, prevState) => {
@@ -98,7 +95,7 @@ export function useEditorPersistence(projectId: string): void {
       unsubExplorer()
       unsubWorkspace()
       unsubBrowserSessions()
-      if (persistTimeoutId) clearTimeout(persistTimeoutId)
+      cancelEditorPersist(projectId)
     }
   }, [projectId])
 }

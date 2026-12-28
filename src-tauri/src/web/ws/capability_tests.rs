@@ -8,6 +8,7 @@ use super::tests::{
     ws_read_frame, ws_test_app_state, ws_write_frame,
 };
 use super::*;
+use crate::web::capabilities::ws_request_permitted;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -26,6 +27,7 @@ const MUTATIONS: &[&str] = &[
     "send_prompt",
     "cancel_prompt",
     "set_mode",
+    "set_session_full_access",
     "set_model",
     "set_config_option",
     "respond_permission",
@@ -147,6 +149,134 @@ fn write_capable_connection_is_not_refused() {
         );
         assert_ne!(code(&reply), "forbidden", "{type_} on a loopback standalone peer");
     }
+}
+
+#[test]
+fn local_writable_ws_is_refused_without_side_effects_and_desktop_ipc_passes() {
+    // A fresh empty state root makes any handler side effect observable.
+    let state = tempfile::tempdir().unwrap();
+    let _state = crate::acp::commandcode_accounts::set_state_dir_for_test(state.path());
+    let marker = "CMDCODE_LOCAL_WS_REFUSED_MARKER_9a4f";
+
+    // A local loopback /ws connection that is fully writable (standalone
+    // desktop host flags) is still refused before the handler.
+    let mut local_ws = ConnectionAccess::granted(test_policy([127, 0, 0, 1], false, false));
+    assert!(local_ws.capabilities().write);
+    let logs_before = crate::web::log_capture::logged_lines();
+    let mut authed = true;
+    let reply = handle_sync_with_access(
+        &frame(
+            "local-ws",
+            "start_commandcode_login",
+            json!({ "accountId": "default", "apiKey": marker }),
+        ),
+        &mut authed,
+        &mut None,
+        &mut local_ws,
+        None,
+    );
+    assert_eq!(code(&reply), "forbidden", "{reply:?}");
+    assert!(!format!("{reply:?}").contains(marker));
+    assert!(
+        !crate::web::log_capture::logged_lines()[logs_before.len()..]
+            .join("\n")
+            .contains(marker)
+    );
+    assert!(
+        std::fs::read_dir(state.path()).unwrap().next().is_none(),
+        "a refused /ws API-key request must not write account state"
+    );
+
+    // A host-local, writable /ws connection is still refused.
+    let mut host_policy = test_policy([127, 0, 0, 1], false, false);
+    host_policy.token_gated = true;
+    let mut host_ws = ConnectionAccess::granted_with_policy(
+        host_policy,
+        true,
+        crate::web::host_policy::RemotePolicy::Unrestricted,
+    );
+    assert!(host_ws.capabilities().write && host_ws.capabilities().host_local);
+    let mut authed = true;
+    let reply = handle_sync_with_access(
+        &frame(
+            "host-ws",
+            "start_commandcode_login",
+            json!({ "accountId": "default", "apiKey": marker }),
+        ),
+        &mut authed,
+        &mut None,
+        &mut host_ws,
+        None,
+    );
+    assert_eq!(code(&reply), "forbidden", "{reply:?}");
+    assert!(
+        std::fs::read_dir(state.path()).unwrap().next().is_none(),
+        "a refused host-local /ws API-key request must not write account state"
+    );
+
+    // The desktop IPC carrier passes the capability gate (handler then rejects
+    // the empty key locally, without opening a console or touching state).
+    let mut ipc_policy = test_policy([127, 0, 0, 1], false, false);
+    ipc_policy.carrier = Carrier::Ipc;
+    let mut ipc = ConnectionAccess::granted(ipc_policy);
+    assert_eq!(
+        ws_request_permitted(
+            "start_commandcode_login",
+            &json!({ "accountId": "default", "apiKey": "" }),
+            ipc.capabilities(),
+            None
+        ),
+        cfg!(target_os = "windows")
+    );
+    let mut authed = true;
+    let reply = handle_sync_with_access(
+        &frame(
+            "ipc",
+            "start_commandcode_login",
+            json!({ "accountId": "default", "apiKey": "" }),
+        ),
+        &mut authed,
+        &mut None,
+        &mut ipc,
+        None,
+    );
+    assert!(!reply.ok, "{reply:?}");
+    assert_ne!(code(&reply), "forbidden", "{reply:?}");
+    let error = reply.err.expect("empty-key error");
+    assert!(error.message.contains("Enter a Command Code API key."));
+    assert!(
+        std::fs::read_dir(state.path()).unwrap().next().is_none(),
+        "the empty-key IPC branch must not write account state or open a console"
+    );
+}
+
+#[test]
+fn remote_writer_cannot_send_commandcode_api_key_and_key_is_never_logged() {
+    let marker = "CMDCODE_REMOTE_REFUSED_MARKER_5e2d";
+    let mut access = ConnectionAccess::granted(test_policy([192, 168, 1, 50], true, false));
+    let logs_before = crate::web::log_capture::logged_lines();
+    let mut authed = true;
+    let reply = handle_sync_with_access(
+        &frame(
+            "k",
+            "start_commandcode_login",
+            json!({ "accountId": "default", "apiKey": marker }),
+        ),
+        &mut authed,
+        &mut None,
+        &mut access,
+        None,
+    );
+    assert_eq!(code(&reply), "forbidden", "{reply:?}");
+    let new_logs = crate::web::log_capture::logged_lines()[logs_before.len()..].join("\n");
+    assert!(
+        !new_logs.contains(marker),
+        "refused API key leaked into logs: {new_logs}"
+    );
+    assert!(
+        !format!("{reply:?}").contains(marker),
+        "refused API key echoed in reply: {reply:?}"
+    );
 }
 
 #[test]

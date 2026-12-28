@@ -90,7 +90,9 @@ impl State {
             .is_some_and(js::truthy);
         let unknown = live.is_none() && !capabilities.is_some_and(js::truthy);
         match agent_id {
-            Some(agent_id) if advertised || unknown => fx.push(Effect::DeleteAgentSession {
+            Some(agent_id) if self.agents.contains_key(&agent_id)
+                && self.agent_status.get(&agent_id).and_then(Value::as_str) != Some("error")
+                && (advertised || unknown) => fx.push(Effect::DeleteAgentSession {
                 agent_id,
                 session_id,
             }),

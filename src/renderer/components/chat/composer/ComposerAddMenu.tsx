@@ -31,8 +31,9 @@ interface ComposerAddMenuProps {
 
 /**
  * The desktop composer's `+`: attach, mention, slash commands and Trellis's
- * own tools. The connectors (MCP servers) have their own button in the
- * Composer V2 foot row (`ComposerConnectorsButton`). The phone shell uses
+ * own tools. The external-platform connectors (GitHub, Google / Gmail, …)
+ * have their own button in the Composer V2 foot row
+ * (`ComposerConnectorsButton`), never MCP servers. The phone shell uses
  * `ComposerAddSheet`, which keeps its Connectors row.
  */
 export function ComposerAddMenu({

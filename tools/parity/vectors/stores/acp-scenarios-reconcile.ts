@@ -12,7 +12,7 @@ const unknown = { uncertain: 'outcome_unknown' }
 const send = ev('sendPrompt', S, 'hello')
 const recheck = ev('recheckPromptCommand', S)
 const echo = (turnId = 'id-1') =>
-  ev('_onUserPrompt', { sessionId: S, turnId, content: [text('hello')] }, 3)
+  ev('_onUserPrompt', { agentId: AGENT, sessionId: S, turnId, content: [text('hello')] }, 3)
 const complete = (stopReason: string, turnId = 'id-1') =>
   ev('_onPromptComplete', { agentId: AGENT, sessionId: S, stopReason, turnId })
 

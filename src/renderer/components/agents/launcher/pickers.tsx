@@ -25,6 +25,7 @@ import {
   useAgentIconCatalog,
   withBrandGradient
 } from '@/lib/agents/agent-icon-catalog'
+import { agentInstallProbe } from '@/lib/agents/agent-probe'
 import { sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
 import {
   filterSupportedAcpAgents,
@@ -124,11 +125,7 @@ export function AcpAgentPicker({
                   Update
                 </span>
               )}
-              <EntryStatusTag
-                status={entry.status}
-                runtimeLauncher={entry.runtimeLauncher}
-                installing={installingConfigId === entry.configId}
-              />
+              <EntryStatusTag entry={entry} installing={installingConfigId === entry.configId} />
               <SelectedCheck selected={selected} />
             </button>
           )
@@ -380,32 +377,19 @@ export function AcpModelPicker({
  * manual install, unavailable). Ready rows render nothing.
  */
 export function EntryStatusTag({
-  status,
-  runtimeLauncher,
+  entry,
   installing
-}: Pick<SupportedAcpAgentEntry, 'status' | 'runtimeLauncher'> & {
+}: {
+  entry: SupportedAcpAgentEntry
   installing: boolean
 }): React.JSX.Element | null {
-  switch (status) {
-    case 'install-required':
-      return (
-        <span className="rounded bg-foreground/[0.08] px-1.5 py-0.5 text-3xs text-muted-foreground">
-          {installing ? 'Installing…' : 'Install'}
-        </span>
-      )
-    case 'needs-runtime':
-      return (
-        <span className="text-3xs text-muted-foreground">
-          {runtimeLauncher === 'uvx' ? 'Needs uv' : 'Needs Node'}
-        </span>
-      )
-    case 'manual-install':
-      return <span className="text-3xs text-muted-foreground">Manual install</span>
-    case 'unavailable':
-      return <span className="text-3xs text-muted-foreground">Unavailable</span>
-    default:
-      return null
-  }
+  const probe = agentInstallProbe(entry)
+  if (probe.tag === null) return null
+  return (
+    <span className="text-3xs text-muted-foreground">
+      {entry.status === 'install-required' && installing ? 'Installing…' : probe.tag}
+    </span>
+  )
 }
 
 export const EntryGlyph = memo(function EntryGlyph({

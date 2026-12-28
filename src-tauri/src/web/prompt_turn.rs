@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1::{ContentBlock, StopReason};
+use agent_client_protocol::schema::v1::{ContentBlock, StopReason, TextContent};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -292,9 +292,17 @@ async fn start_claimed_prompt(
         .await
         .map_err(PromptTurnError::Failed)?;
 
+    // Ordinary bot turns carry the host's live item summary at the head of
+    // THIS user prompt. It is deliberately not part of the standing
+    // instructions / system prefix, so the cache prefix stays stable.
+    let content = with_bot_live_preamble(acp, &session_id, content);
+
     // Durable `user_prompt`: sequenced + fanned out on the driver thread the
     // moment the driver accepts (never before, never after a chunk of its
     // turn). Ephemeral sessions have no durable history, so no record.
+    let recovery_preview = crate::acp::session_recovery::prompt_preview_from_blocks(&record_content);
+    let recovery_turn_id =
+        crate::acp::session_recovery::derive_turn_id(&session_id.0, turn_id.as_deref());
     let on_accept: Option<PromptAcceptHook> = (!ephemeral).then(|| {
         let payload = json!({
             "agentId": agent_id.clone(),
@@ -323,6 +331,40 @@ async fn start_claimed_prompt(
         .await
         .map_err(PromptTurnError::Failed)?;
 
+    // The driver accepted the turn: persist it as in flight so a power loss,
+    // restart or crash leaves a recoverable record. Foreground/main-chat turns
+    // are never resumed automatically at boot; they wait for the user banner.
+    let metadata = acp
+        .persistence()
+        .and_then(|persistence| persistence.metadata(&session_id.0).ok());
+    crate::acp::session_recovery::record_turn_started_global(
+        crate::acp::session_recovery::InFlightTurnRecord {
+            session_id: session_id.0.clone(),
+            turn_id: recovery_turn_id,
+            started_at_ms: crate::acp::session_recovery::now_ms(),
+            prompt_preview: recovery_preview,
+            bot_slug: metadata
+                .as_ref()
+                .and_then(|value| value.bot_slug.clone()),
+            is_bot_task: false,
+            item_id: metadata
+                .as_ref()
+                .and_then(|value| value.ref_id.as_deref())
+                .and_then(crate::acp::session_recovery::item_id_from_ref),
+            cwd: metadata
+                .as_ref()
+                .map(|value| value.cwd.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            agent_config_id: metadata
+                .as_ref()
+                .and_then(|value| {
+                    crate::acp::session_recovery::agent_config_id_from_namespace(
+                        value.stable_agent_namespace.as_deref(),
+                    )
+                }),
+        },
+    );
+
     // The record was sequenced and enqueued, so a flush failure must not
     // unwind the accepted turn. The error text may embed the raw session
     // id/path, so only the redacted id is logged.
@@ -341,6 +383,34 @@ async fn start_claimed_prompt(
     Ok(RunningPrompt { started, claim })
 }
 
+/// Prepend the read-only live work block for an ordinary bot chat. Task and
+/// group dispatch sessions already get their purpose-built prompt and skip.
+fn bot_live_preamble(acp: &Arc<AcpManager>, session_id: &SessionId) -> Option<String> {
+    let persistence = acp.persistence()?;
+    let metadata = persistence.metadata(&session_id.0).ok()?;
+    if metadata.bot_session_kind.is_some() {
+        return None;
+    }
+    let slug = metadata.bot_slug?;
+    let store = crate::web::store::global()?;
+    let app_data = store.path().parent()?.to_path_buf();
+    crate::bots::items::live_preamble(&app_data, &slug)
+}
+
+fn with_bot_live_preamble(
+    acp: &Arc<AcpManager>,
+    session_id: &SessionId,
+    content: Vec<ContentBlock>,
+) -> Vec<ContentBlock> {
+    let Some(preamble) = bot_live_preamble(acp, session_id) else {
+        return content;
+    };
+    let mut blocks = Vec::with_capacity(content.len() + 1);
+    blocks.push(ContentBlock::Text(TextContent::new(preamble)));
+    blocks.extend(content);
+    blocks
+}
+
 /// Wait for the accepted turn and release its claim on ANY terminal outcome
 /// (stop reason, RPC error, timeout, crash).
 pub async fn complete_prompt_turn(
@@ -350,6 +420,9 @@ pub async fn complete_prompt_turn(
     let RunningPrompt { started, claim } = running;
     let release_session = claim.turn_id.is_none().then(|| claim.session_id.clone());
     let result = acp.wait_prompt(started).await;
+    // Any terminal outcome (stop reason, RPC error, timeout, crash) ends the
+    // turn, so the in-flight recovery marker is cleared immediately.
+    crate::acp::session_recovery::clear_turn_global(&claim.session_id);
     claim.complete();
     if let Some(sid) = release_session {
         for sink in acp.sinks() {

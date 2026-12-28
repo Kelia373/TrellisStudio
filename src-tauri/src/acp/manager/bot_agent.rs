@@ -15,14 +15,25 @@
 //! the temporary directory. A bot edited while a process is running keeps that
 //! process on the old files; the next process reads the new ones.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use super::{AcpManager, AgentId};
-use crate::acp::api_providers::ApiProviders;
+use crate::acp::api_providers::{
+    ApiProviders, DEFAULT_AGENT_ID, apply_provider_runtime_env,
+};
 use crate::acp::config::AgentConfig;
 use crate::acp::opencode_overlay::{self, ChannelOptions, OpenCodeOverlay};
 use crate::bots::{EngineKind, SessionPackage};
 use crate::secrets::SecretService;
+
+/// Result of resolving a bot's provider-bound live agent: the agent id and
+/// whether bot instructions already live in its config (OpenCode overlay) or
+/// must still be sent ahead of the first turn (ACP bodies).
+pub(crate) struct BotAgentLaunch {
+    pub(crate) agent_id: AgentId,
+    pub(crate) instructions_in_config: bool,
+}
 
 /// The argv a bot's OpenCode process starts with: the ACP subcommand, then
 /// the bot's own flags — one entry is one argument, never re-split.
@@ -33,7 +44,10 @@ pub(super) fn bot_agent_args(bot: &SessionPackage) -> Vec<String> {
     args
 }
 
-/// The process identity of a bot's OpenCode channel.
+/// The process identity of a bot's OpenCode channel. The compiled
+/// instructions/skills digest is part of the key, so editing the bot's files
+/// makes the next chat start a fresh process instead of reusing a live one
+/// that still carries the old instructions.
 #[must_use]
 pub(super) fn bot_agent_key(bot: &SessionPackage, disable_mcp: bool) -> String {
     let provider = bot
@@ -42,24 +56,60 @@ pub(super) fn bot_agent_key(bot: &SessionPackage, disable_mcp: bool) -> String {
         .as_deref()
         .unwrap_or("none");
     format!(
-        "bot:{provider}:{}:{}",
+        "bot:{provider}:{}:{}:{}",
+        bot.fingerprint,
         bot.slug,
         if disable_mcp { "mcp-off" } else { "mcp-on" }
     )
 }
 
+/// The process identity of a provider-bound non-OpenCode body (Codex / Claude
+/// Code / Pi). Provider id + body id in the key keeps a provider's live agent
+/// isolated from another key and from the user's default OAuth process; the
+/// compiled instructions/skills digest keeps an edited bot from reusing a
+/// process started with its old text.
+#[must_use]
+pub(super) fn provider_agent_key(
+    provider_id: &str,
+    agent_id: &str,
+    bot: &SessionPackage,
+    disable_mcp: bool,
+) -> String {
+    format!(
+        "provider:{provider_id}:{agent_id}:{}:{}:{}",
+        bot.slug,
+        if disable_mcp { "mcp-off" } else { "mcp-on" },
+        bot.fingerprint
+    )
+}
+
+/// One live provider-bound ACP agent: whose bot it serves and its reuse key.
+/// Held without the key itself.
+pub(super) struct ProviderAgentEntry {
+    pub(super) slug: String,
+    pub(super) key: String,
+}
+
+/// One entry per live provider-bound non-OpenCode bot process, keyed by the
+/// agent id the spawn allocated.
+pub(super) type ProviderAgents = parking_lot::Mutex<HashMap<AgentId, ProviderAgentEntry>>;
+
 impl AcpManager {
     /// The live agent for this bot, spawning it when there is none.
     ///
+    /// The provider's bound body decides the process: `opencode` keeps the
+    /// host-managed OpenCode 2.x overlay path; `codex-acp` / `claude-acp` /
+    /// `pi-acp` start that ACP body with the provider's protocol env injected.
+    ///
     /// Refusals are definite and named: an ACP-bound bot, a bot without a
-    /// provider, a host without a store, a provider without a key, or a host
-    /// without OpenCode 2.x all say why instead of starting a channel that
-    /// cannot work.
-    pub(super) async fn ensure_bot_agent(
+    /// provider, a host without a store, a provider without a key, a missing
+    /// agent launch config, or a host without OpenCode 2.x all say why instead
+    /// of starting a channel that cannot work.
+    pub(crate) async fn ensure_bot_agent(
         &self,
         bot: &SessionPackage,
         background: bool,
-    ) -> Result<AgentId, String> {
+    ) -> Result<BotAgentLaunch, String> {
         if bot.engine_binding.kind != EngineKind::OpenCodeApi {
             return Err("BOT_ENGINE_NOT_OPENCODE: this bot runs on an ACP agent".to_string());
         }
@@ -70,6 +120,25 @@ impl AcpManager {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| "BOT_PROVIDER_MISSING: this bot has no API provider".to_string())?
             .to_string();
+        let store = crate::web::store::global()
+            .ok_or_else(|| "BOT_STORE_UNAVAILABLE: this host has no data directory".to_string())?;
+        let providers = ApiProviders::new(store.as_ref(), SecretService::global());
+        let config = providers
+            .config_of(&provider_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("API_PROVIDER_NOT_FOUND: {provider_id}"))?;
+        let api_key = providers
+            .api_key_of(&provider_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("API_PROVIDER_KEY_MISSING: {provider_id}"))?;
+        let effective_agent = config.effective_agent_id().to_string();
+
+        if effective_agent != DEFAULT_AGENT_ID {
+            return self
+                .ensure_provider_body_agent(bot, background, &provider_id, &effective_agent, &config, &api_key)
+                .await;
+        }
+
         let key = bot_agent_key(bot, background);
         // A spawn gets its own random agent id, so the reuse key cannot be the
         // id: find the live process that was started for this key instead.
@@ -86,31 +155,40 @@ impl AcpManager {
             &key,
             |agent| self.agents.lock().contains_key(agent),
         ) {
-            return Ok(agent);
+            return Ok(BotAgentLaunch {
+                agent_id: agent,
+                instructions_in_config: true,
+            });
         }
 
-        let store = crate::web::store::global()
-            .ok_or_else(|| "BOT_STORE_UNAVAILABLE: this host has no data directory".to_string())?;
-        let providers = ApiProviders::new(store.as_ref(), SecretService::global());
-        let config = providers
-            .config_of(&provider_id)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("API_PROVIDER_NOT_FOUND: {provider_id}"))?;
-        let api_key = providers
-            .api_key_of(&provider_id)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("API_PROVIDER_KEY_MISSING: {provider_id}"))?;
         let binary = crate::acp::opencode_version::probe_external_opencode_v2().ok_or_else(|| {
             "OPENCODE_2_REQUIRED: install OpenCode 2.0 or newer to run this bot".to_string()
         })?;
 
         // A background task runs with no MCP server of its own; a chat on an
         // isolated list gets exactly the bot's selection (an empty selection
-        // writes an explicit empty mcp map: zero external servers).
+        // writes an explicit empty mcp map: zero external servers). The bot's
+        // private `.trellis/bot-tools.json` entries are merged over the
+        // selected globals, private winning same-name clashes; with an
+        // inherited posture and no private servers the mcp key stays absent so
+        // OpenCode keeps its own list.
         let mcp = if background {
             None
         } else {
-            selected_servers(store.as_ref(), bot.mcp_mode, &bot.mcp_server_ids).map(|servers| {
+            let private = crate::bots::private_mcp::load_for_session(&bot.bot_dir);
+            let selected =
+                selected_servers(store.as_ref(), bot.mcp_mode, &bot.mcp_server_ids);
+            let servers = match selected {
+                Some(global) => Some(
+                    crate::bots::private_mcp::merge_registry_values(global, &private),
+                ),
+                None if private.is_empty() => None,
+                None => Some(crate::bots::private_mcp::merge_registry_values(
+                    Vec::new(),
+                    &private,
+                )),
+            };
+            servers.map(|servers| {
                 opencode_overlay::mcp_config(&servers, &|owner, name| {
                     // The same resolution the probe uses: the vault under the
                     // server id (or its name), then `mcp:global`, then the host
@@ -155,7 +233,77 @@ impl AcpManager {
                 _overlay: overlay,
             },
         );
-        Ok(outcome.agent_id)
+        Ok(BotAgentLaunch {
+            agent_id: outcome.agent_id,
+            instructions_in_config: true,
+        })
+    }
+
+    /// Start or reuse a provider-bound Codex / Claude Code / Pi process.
+    /// `provider_runtime_env` (via `apply_provider_runtime_env`) injects the
+    /// protocol env into the child launch and scopes its config id; the reuse
+    /// key includes the provider id so it never shares a live agent with a
+    /// different provider or the user's default OAuth process.
+    async fn ensure_provider_body_agent(
+        &self,
+        bot: &SessionPackage,
+        background: bool,
+        provider_id: &str,
+        effective_agent: &str,
+        config: &crate::acp::api_providers::ApiProviderConfig,
+        api_key: &str,
+    ) -> Result<BotAgentLaunch, String> {
+        let key = provider_agent_key(provider_id, effective_agent, bot, background);
+        let candidates: Vec<(AgentId, String)> = self
+            .provider_agents
+            .lock()
+            .iter()
+            .map(|(agent, entry)| (agent.clone(), entry.key.clone()))
+            .collect();
+        if let Some(agent) = reusable_agent(
+            candidates
+                .iter()
+                .map(|(agent, key)| (agent, key.as_str())),
+            &key,
+            |agent| self.agents.lock().contains_key(agent),
+        ) {
+            return Ok(BotAgentLaunch {
+                agent_id: agent,
+                instructions_in_config: false,
+            });
+        }
+
+        let engine = crate::acp::orchestrator::installed().ok_or_else(|| {
+            "AGENT_REGISTRY_UNAVAILABLE: the host agent registry is not ready".to_string()
+        })?;
+        let catalog_id = format!("acp-registry:{effective_agent}");
+        let mut launch = engine
+            .launch_config(&catalog_id)
+            .or_else(|| engine.launch_config(effective_agent))
+            .ok_or_else(|| {
+                format!(
+                    "AGENT_NOT_CONFIGURED: {effective_agent} is not installed or configured on this host"
+                )
+            })?;
+        apply_provider_runtime_env(config, api_key, &mut launch)
+            .map_err(|error| format!("API_PROVIDER_RUNTIME_INVALID: {error}"))?;
+        launch.args.extend(bot.extra_args.iter().cloned());
+        let outcome = self.spawn(launch).await?;
+        log::info!(
+            "[bots] started {effective_agent} for bot {} on provider {provider_id}",
+            bot.slug
+        );
+        self.provider_agents.lock().insert(
+            outcome.agent_id.clone(),
+            ProviderAgentEntry {
+                slug: bot.slug.clone(),
+                key,
+            },
+        );
+        Ok(BotAgentLaunch {
+            agent_id: outcome.agent_id,
+            instructions_in_config: false,
+        })
     }
 
     /// Drop the overlay of an agent that is going away: the guard removes its
@@ -164,17 +312,28 @@ impl AcpManager {
         self.bot_overlays.lock().remove(agent_id);
     }
 
-    /// Stop every live OpenCode runtime owned by `slug` and drop its overlay
-    /// guard, so the next chat starts from the updated manifest. Also prunes
-    /// overlay entries whose process already died, so a cached overlay can
-    /// never survive a bot edit or delete. Idempotent.
+    /// Drop the provider-bound bookkeeping of an agent that is going away.
+    pub(super) fn forget_provider_agent(&self, agent_id: &AgentId) {
+        self.provider_agents.lock().remove(agent_id);
+    }
+
+    /// Stop every live runtime owned by `slug` (OpenCode overlays and
+    /// provider-bound ACP bodies), so the next chat starts from the updated
+    /// manifest. Idempotent.
     pub async fn stop_bot_runtime(&self, slug: &str) {
         let agents: Vec<AgentId> = {
             let overlays = self.bot_overlays.lock();
+            let provider_agents = self.provider_agents.lock();
             overlays
                 .iter()
                 .filter(|(_, entry)| entry.slug == slug)
                 .map(|(agent, _)| agent.clone())
+                .chain(
+                    provider_agents
+                        .iter()
+                        .filter(|(_, entry)| entry.slug == slug)
+                        .map(|(agent, _)| agent.clone()),
+                )
                 .collect()
         };
         let count = agents.len();
@@ -187,10 +346,144 @@ impl AcpManager {
             }
         }
         self.bot_overlays.lock().retain(|_, entry| entry.slug != slug);
+        self.provider_agents.lock().retain(|_, entry| entry.slug != slug);
         if count > 0 {
-            log::info!("[bots] stopped {count} old OpenCode runtime(s) for {slug}");
+            log::info!("[bots] stopped {count} old runtime(s) for {slug}");
         }
     }
+
+    /// Stop every live agent owned by the bot being deleted: its OpenCode
+    /// overlays, plus every other live ACP agent (Codex, Claude Code,
+    /// Antigravity, ...) whose launch recipe/session cwd lies inside `bot_dir`
+    /// or whose owned session is bound to `slug`. On Windows an agent holding
+    /// the bot folder as its cwd keeps a directory handle open, which makes
+    /// `remove_dir_all` fail with `os error 32`; killing the process tree
+    /// before deleting releases it. Idempotent.
+    pub async fn stop_all_bot_agents(&self, slug: &str, bot_dir: &Path) {
+        let slug = slug.trim();
+        let mut targets: HashSet<AgentId> = HashSet::new();
+        {
+            let overlays = self.bot_overlays.lock();
+            for (agent, entry) in overlays.iter() {
+                if entry.slug == slug {
+                    targets.insert(agent.clone());
+                }
+            }
+            let provider_agents = self.provider_agents.lock();
+            for (agent, entry) in provider_agents.iter() {
+                if entry.slug == slug {
+                    targets.insert(agent.clone());
+                }
+            }
+        }
+        {
+            let recipes = self.recipes.lock();
+            for recipe in recipes.values() {
+                if path_within_bot_dir(Path::new(&recipe.cwd), bot_dir) {
+                    targets.insert(recipe.agent_id.clone());
+                }
+            }
+        }
+        for agent_id in self.list_agents() {
+            if targets.contains(&agent_id) {
+                continue;
+            }
+            let mut belongs = false;
+            if let Ok(roots) = self.agent_session_roots(&agent_id).await {
+                belongs = roots.iter().any(|(session_id, root)| {
+                    path_within_bot_dir(root, bot_dir)
+                        || self.session_belongs_to_bot(session_id, slug, bot_dir)
+                });
+            }
+            if !belongs {
+                if let Ok(session_ids) = self.agent_session_ids(&agent_id).await {
+                    belongs = session_ids
+                        .iter()
+                        .any(|session_id| self.session_belongs_to_bot(session_id, slug, bot_dir));
+                }
+            }
+            if !belongs {
+                let config_id = self
+                    .agents
+                    .lock()
+                    .get(&agent_id)
+                    .and_then(|entry| entry.config_id.clone());
+                belongs = config_id
+                    .as_deref()
+                    .is_some_and(|id| bot_runtime_matches_slug(id, slug));
+            }
+            if belongs {
+                targets.insert(agent_id);
+            }
+        }
+        let count = targets.len();
+        for agent in targets {
+            if let Err(error) = self.kill(&agent).await {
+                log::warn!(
+                    "[bots] could not stop the live agent for {slug} (agent {}): {error}",
+                    agent.0
+                );
+            }
+        }
+        self.bot_overlays.lock().retain(|_, entry| entry.slug != slug);
+        self.provider_agents.lock().retain(|_, entry| entry.slug != slug);
+        if count > 0 {
+            log::info!("[bots] stopped {count} live agent(s) for bot {slug}");
+        }
+    }
+
+    fn session_belongs_to_bot(&self, session_id: &str, slug: &str, bot_dir: &Path) -> bool {
+        let Some(persistence) = &self.persistence else {
+            return false;
+        };
+        let Ok(metadata) = persistence.metadata(session_id) else {
+            return false;
+        };
+        metadata.bot_slug.as_deref() == Some(slug)
+            || path_within_bot_dir(Path::new(&metadata.cwd), bot_dir)
+    }
+}
+
+/// True when `candidate` is `root` itself or a path beneath it. Existing
+/// paths are canonicalized so Windows verbatim prefixes and relative segments
+/// compare cleanly; the comparison is case-insensitive on Windows.
+fn path_within_bot_dir(candidate: &Path, root: &Path) -> bool {
+    if candidate.as_os_str().is_empty() || root.as_os_str().is_empty() {
+        return false;
+    }
+    let normalize = |path: &Path| -> String {
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let text = crate::path_validation::strip_verbatim_path(resolved)
+            .to_string_lossy()
+            .into_owned();
+        if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    let candidate = normalize(candidate);
+    let root = normalize(root);
+    if candidate == root {
+        return true;
+    }
+    let prefix = if root.ends_with(std::path::MAIN_SEPARATOR) {
+        root
+    } else {
+        format!("{root}{}", std::path::MAIN_SEPARATOR)
+    };
+    candidate.starts_with(&prefix)
+}
+
+/// The OpenCode bot runtime's config id is `bot:<provider>:<digest>:<slug>:mcp-on|off`.
+fn bot_runtime_matches_slug(config_id: &str, slug: &str) -> bool {
+    let Some(rest) = config_id.strip_prefix("bot:") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    parts.len() >= 3
+        && matches!(parts[parts.len() - 1], "mcp-on" | "mcp-off")
+        && parts[parts.len() - 2] == slug
 }
 
 /// One live bot process: the slug it belongs to, the reuse key it was started

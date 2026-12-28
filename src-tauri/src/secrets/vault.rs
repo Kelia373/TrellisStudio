@@ -1,8 +1,13 @@
-//! Where secret values live: the OS keychain, or an owner-only file on a host
-//! that has none. The vault is a flat `account -> value` map; the account key
-//! carries the domain prefix (see [`super::SecretScope`]), so one vault serves
-//! automation, MCP and provider secrets without ever reading another domain's
-//! entry.
+//! Where secret values live: the OS encrypted credential store through the
+//! host's unified Trellis namespace, or an owner-only file on a non-Windows
+//! host that has no keychain (headless Linux). The vault is a flat
+//! `account -> value` map; the account key carries the domain prefix (see
+//! [`super::SecretScope`]), so one vault serves automation, MCP and provider
+//! secrets without ever reading another domain's entry.
+//!
+//! On Windows there is never a plaintext file fallback: if the credential
+//! store is unavailable, every operation fails closed. Old global entries are
+//! never read, migrated or deleted.
 //!
 //! Values are read only at the moment a caller needs them, never logged, and
 //! every failure fails closed.
@@ -16,7 +21,8 @@ use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 
-use crate::acp::{atomic_file, credentials};
+use crate::acp::atomic_file;
+use crate::host_credentials::{self, DOMAIN_VAULT};
 
 /// The file vault in the host data dir. The name predates the shared vault
 /// (it was `automation`'s only file); it is kept so an existing host keeps
@@ -77,16 +83,22 @@ pub struct KeychainVault;
 
 impl SecretVault for KeychainVault {
     fn get(&self, account: &str) -> Result<Option<String>, SecretError> {
-        credentials::read_secret(account, "empty").map_err(|_| SecretError::KeychainUnavailable)
+        match host_credentials::get(DOMAIN_VAULT, account) {
+            Ok(Some(value)) if !value.is_empty() => Ok(Some(value)),
+            Ok(Some(_)) => Err(SecretError::KeychainUnavailable),
+            Ok(None) => Ok(None),
+            Err(_) => Err(SecretError::KeychainUnavailable),
+        }
     }
 
     fn set(&self, account: &str, value: &str) -> Result<(), SecretError> {
-        credentials::write_secret(account, value, "save", "verify")
+        host_credentials::set(DOMAIN_VAULT, account, value)
             .map_err(|_| SecretError::KeychainUnavailable)
     }
 
     fn delete(&self, account: &str) -> Result<(), SecretError> {
-        credentials::delete_secret(account, "delete").map_err(|_| SecretError::KeychainUnavailable)
+        host_credentials::delete(DOMAIN_VAULT, account)
+            .map_err(|_| SecretError::KeychainUnavailable)
     }
 }
 
@@ -94,11 +106,13 @@ impl SecretVault for KeychainVault {
 /// dir, for hosts without an OS keychain (headless Linux, `troupe-server`).
 /// One process owns a data dir (AD-14), so the map is read once and written
 /// through on every change.
+#[allow(dead_code)]
 struct FileVault {
     path: PathBuf,
     entries: Mutex<BTreeMap<String, String>>,
 }
 
+#[allow(dead_code)]
 impl FileVault {
     /// Reads `path`; a missing file is an empty vault.
     fn open(path: PathBuf) -> io::Result<Self> {
@@ -168,14 +182,15 @@ impl SecretVault for NoVault {
     }
 }
 
-/// The vault this host keeps secrets in, chosen on the first secret read or
-/// write: the file vault when `data_dir` already holds one or the OS keychain
-/// does not answer, else the keychain. A file vault that cannot be read leaves
-/// the keychain, which fails closed where there is none. Choosing lazily
-/// keeps a locked Linux keyring from prompting when the app starts.
+/// The vault this host keeps secrets in. On Windows this is always the
+/// system encrypted credential store under the Trellis namespace; a missing
+/// store fails closed and never downgrades to a plaintext file. On other
+/// hosts a file vault is used when `data_dir` already holds one or the OS
+/// keychain does not answer. Choosing lazily keeps a locked Linux keyring from
+/// prompting when the app starts.
 pub fn open_vault(data_dir: &Path) -> Arc<dyn SecretVault> {
     lazy_vault(data_dir, || {
-        credentials::read_secret(PROBE_ACCOUNT, "empty").is_ok()
+        host_credentials::get(DOMAIN_VAULT, PROBE_ACCOUNT).is_ok()
     })
 }
 
@@ -222,23 +237,37 @@ pub(crate) fn choose_vault(
     data_dir: &Path,
     keychain_answers: impl FnOnce() -> bool,
 ) -> Arc<dyn SecretVault> {
-    let path = data_dir.join(FILE_VAULT_NAME);
-    if !path.exists() && keychain_answers() {
-        log::info!("[Secrets] secrets are kept in the OS keychain");
-        return Arc::new(KeychainVault);
+    #[cfg(target_os = "windows")]
+    {
+        let _ = data_dir;
+        let available = keychain_answers();
+        log::info!(
+            "[Secrets] secrets are kept in the Windows credential store (available={available})"
+        );
+        // Never read or write a plaintext `automation-secrets.json` here: an
+        // unavailable store fails closed instead of downgrading.
+        Arc::new(KeychainVault)
     }
-    match FileVault::open(path.clone()) {
-        Ok(vault) => {
-            log::info!("[Secrets] secrets are kept in {}", path.display());
-            Arc::new(vault)
+    #[cfg(not(target_os = "windows"))]
+    {
+        let path = data_dir.join(FILE_VAULT_NAME);
+        if !path.exists() && keychain_answers() {
+            log::info!("[Secrets] secrets are kept in the OS keychain");
+            return Arc::new(KeychainVault);
         }
-        Err(error) => {
-            log::error!(
-                "[Secrets] secrets file {} unreadable ({}); using the OS keychain",
-                path.display(),
-                error.kind()
-            );
-            Arc::new(KeychainVault)
+        match FileVault::open(path.clone()) {
+            Ok(vault) => {
+                log::info!("[Secrets] secrets are kept in {}", path.display());
+                Arc::new(vault)
+            }
+            Err(error) => {
+                log::error!(
+                    "[Secrets] secrets file {} unreadable ({}); using the OS keychain",
+                    path.display(),
+                    error.kind()
+                );
+                Arc::new(KeychainVault)
+            }
         }
     }
 }

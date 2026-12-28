@@ -1,9 +1,15 @@
 import { useEffect } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
+import { flushEditorPersistence } from '@/hooks/editor-persistence/flush-scheduler'
 import { saveTerminalLayout } from '@/hooks/useTerminalAutoSave'
 import { flushSessionHistory } from '@/lib/acp-history-persistence'
 import { loadCustomAgents } from '@/lib/agents/custom-agents'
+import { persistenceApi, systemApi } from '@/lib/api'
 import { setRouterNavigate } from '@/lib/router-navigate'
+import {
+  attachUnconfirmedPromptWakeSweeper,
+  unconfirmedPromptStager
+} from '@/lib/unconfirmed-prompt-staging'
 import { checkWebAuthGate } from '@/lib/web-auth-gate'
 import { useAcpStore } from '@/stores/acp-store'
 import { wireConnectionStatusTracking } from '@/stores/connection-status-store'
@@ -42,6 +48,17 @@ export function useWorkspaceBoot({ navigate, activeProjectId }: UseWorkspaceBoot
   useEffect(() => {
     void loadCustomAgents()
   }, [])
+  // Unconfirmed prompt staging is memory-only and capped at 10 minutes from
+  // first write; prune expired entries on boot and on app wake before any
+  // recovery read can observe them.
+  useEffect(() => {
+    const powerResume = (systemApi as typeof systemApi | undefined)?.onPowerResume
+    const detach = attachUnconfirmedPromptWakeSweeper(unconfirmedPromptStager, {
+      onPowerResume:
+        typeof powerResume === 'function' ? (callback) => powerResume(callback) : undefined
+    })
+    return detach
+  }, [])
   // Story 10: wire the web connection-health feeds (control + terminal
   // channel) into the connection-status store once per workspace mount.
   // No-op on Tauri desktop (the store stays at initial values and the
@@ -59,6 +76,16 @@ export function useWorkspaceBoot({ navigate, activeProjectId }: UseWorkspaceBoot
       void saveTerminalLayout(activeProjectId).catch((error) => {
         console.warn('Failed to persist terminal layout before reload:', error)
       })
+      // Flush the CURRENT editor/workspace state (superseding its 500 ms
+      // coalescing timer and sending the latest snapshot) before the page can
+      // go away, so a discard/save made just before reload is not reverted by
+      // an older debounced record. Best-effort: a hard refresh may abort the
+      // in-flight async send.
+      void flushEditorPersistence()
+        .then(() => persistenceApi.flushPendingWrites())
+        .catch((error) => {
+          console.warn('Failed to persist editor state before reload:', error)
+        })
       // R4: force-flush a non-debounced snapshot of every live ACP session's
       // cached payload on refresh unload so the durable copy is at worst one
       // turn behind (never truncated by a live-window trim). Best-effort: a

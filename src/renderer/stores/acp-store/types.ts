@@ -7,6 +7,7 @@ import type { BugReportContext, BugReportSubmitRequest } from '@shared/types/bug
 import type { McpInstallCommitResult } from '@shared/types/mcp-install.types'
 import type { BotSessionKind } from '@shared/types/web-protocol.types'
 import type { PendingLauncherOptions } from '@/components/agents/pending-launcher-options'
+import type { TurnTelemetrySnapshot } from '@/components/chat/turn-telemetry'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type {
   AgentCapabilities,
@@ -71,6 +72,7 @@ import type { StoredMcpServer } from '@/lib/acp-mcp-persistence'
 import type { TurnEndNotice } from '@/lib/agent-chat-notify'
 import type { RegistryAgent } from '@/lib/agents/acp-registry'
 import type { PrepareChatError } from '@/lib/agents/acp-spawn-errors'
+import type { PermissionTierId } from '@/lib/agents/permission-tiers'
 import type { PermissionBias } from '@/lib/bots-api'
 import type { BrowserConsentOptionId, BrowserConsentTicket } from '@/lib/browser-consent-api'
 import type { CommandState } from '@/lib/command-engine'
@@ -276,6 +278,18 @@ export interface AcpSession {
    */
   latestPromptTurnId?: string
   modes: SessionModeState | null
+  /**
+   * Host-level full-access auto-approval switch for this session. Used when
+   * the engine advertises no native bypass mode (e.g. Antigravity): the host
+   * auto-approves every permission request while this is on. Ephemeral.
+   */
+  hostFullAccess?: boolean
+  /**
+   * Host-managed unified permission tier for engines with no native mode for
+   * that tier (e.g. OpenCode reports no permission modes at all). When set it
+   * takes display precedence over the engine's raw current mode.
+   */
+  hostPermissionTier?: PermissionTierId
   models?: SessionModelState | null
   configOptions: SessionConfigOption[]
   lastError: string | null
@@ -589,6 +603,8 @@ export interface AcpState {
    * or cwd-only navigation.
    */
   agentOptionsCache: Record<string, AgentOptionsCacheEntry>
+  /** Config ids with an explicit model-list refresh in flight. */
+  refreshingAgentModels: Record<string, true>
   /** The agent the warm-session pool targets (drives refill-on-consume +
    * agent-switch drain). Null = no active pool (no refill, no drain). */
   selectedAgentConfigId: string | null
@@ -657,6 +673,11 @@ export interface AcpState {
 
   /** Agent-reported context window utilization keyed by session id. */
   sessionUsage: Record<SessionId, SessionUsage>
+  /**
+   * Latest single-turn performance snapshot per session (TTFT, TPS, three-track
+   * timing distribution). Pure data; updated from streaming events.
+   */
+  turnTelemetry: Record<SessionId, TurnTelemetrySnapshot>
 
   // Per-session conversation state
   messages: Record<SessionId, ChatMessage[]>
@@ -822,8 +843,23 @@ export interface AcpState {
     cwd: string,
     mcpServers: McpServer[] | undefined,
     projectId: string,
-    opts?: { silent?: boolean }
+    opts?: { silent?: boolean; quick?: boolean; botSlug?: string; botHome?: boolean }
   ) => void
+  /**
+   * Re-fetch the current agent's model list with a fresh `session/new`
+   * (detaching a stale process under a changed Command Code account). The
+   * previous list/selection/favorites stay intact on failure or if the caller
+   * aborts. `sessionId` updates that live chat's advertised list while keeping
+   * its chosen model; without it the fresh prepared draft is kept.
+   */
+  refreshAgentModels: (args: {
+    configId: string
+    cwd: string
+    projectId?: string
+    quick?: boolean
+    sessionId?: string | null
+    signal?: AbortSignal
+  }) => Promise<boolean>
   /** Drop any prepared session for this key (e.g. dialog closed or inputs changed). */
   cancelPreparedChat: (key: string) => void
   /** Spawn (or reuse a connected) agent for a config, create a session, return its id. */
@@ -841,7 +877,8 @@ export interface AcpState {
   ) => Promise<SessionId>
   /**
    * Start a quick chat. No project env is applied. The host creates the folder
-   * and the Codex Accounts account stays in effect.
+   * and the Command Code account stays in effect. A prepared quick draft is
+   * claimed instead of creating a second session.
    */
   startQuickChat: (configId: string) => Promise<SessionId>
   /**
@@ -1187,6 +1224,8 @@ export interface AcpState {
     opts?: OptionSetOptions
   ) => Promise<void>
   setMode: (sessionId: SessionId, modeId: string) => Promise<void>
+  /** Toggle the host-managed full-access switch for a session. */
+  setSessionFullAccess: (sessionId: SessionId, enabled: boolean, agentId?: AgentId) => Promise<void>
   setModel: (sessionId: SessionId, modelId: string, opts?: OptionSetOptions) => Promise<void>
   /**
    * Pick a model in the composer, then restore its option values: `values`

@@ -713,6 +713,14 @@
       "enabled": false
     }
   },
+  "set_session_full_access": {
+    "id": "req-full-access",
+    "type": "set_session_full_access",
+    "payload": {
+      "sessionId": "sess-da8ce08a",
+      "enabled": false
+    }
+  },
   "set_mode": {
     "id": "req-31",
     "type": "set_mode",

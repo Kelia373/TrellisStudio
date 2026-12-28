@@ -19,12 +19,14 @@ import { Popover, PopoverTrigger } from '@/components/ui/popover'
 import { Spinner } from '@/components/ui/spinner'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import type { SessionConfigOption } from '@/lib/acp-api'
+import { currentPermissionModeId, resolvePermissionSelection } from '@/lib/agents/permission-tiers'
+import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import type { AcpSession } from '@/stores/acp-store'
 import { ComposerPill } from './ComposerPill'
 import { flattenConfigOptionValues } from './chat-input-bar-config'
 import { useLabelReveal } from './composer/use-label-reveal'
-import { ModeIcon, ModeMenuList, modeChipLabel, modeKind } from './mode-menu'
+import { ModeIcon, ModeMenuList, PermissionTierIcon } from './mode-menu'
 import { KNOWN_CATEGORY_HEADINGS } from './slash-menu-model'
 import { useOptimisticSelect } from './use-optimistic-select'
 import { keepFocusOnMousePress, useTapSelect } from './use-tap-select'
@@ -291,16 +293,14 @@ export function ModeChip({
   session,
   disabled,
   onSelect,
-  label = 'Mode',
-  agentName,
+  label = 'Permission mode',
   compact = false
 }: {
   session: AcpSession
   disabled: boolean
   onSelect: (modeId: string) => void | Promise<void>
+  /** Modal title / fallback label when no tier matches. */
   label?: string
-  /** Names the "Let <agent> act" group. */
-  agentName?: string
   /**
    * Composer at rest (opens on focus): a square, icon-only chip; the full mode
    * name stays the accessible name and the tooltip.
@@ -308,24 +308,41 @@ export function ModeChip({
   compact?: boolean
 }): React.JSX.Element | null {
   const modes = session.modes
+  const availableModes = modes?.availableModes ?? []
   const [open, setOpen] = useState(false)
   const isMobile = useMobileWebShell()
+  const t = useT()
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
   const lastInputType = useRef<'mouse' | 'touch' | null>(null)
-  const { displayValue, pending, select } = useOptimisticSelect(modes?.currentModeId, onSelect)
+  const { displayValue, pending, select } = useOptimisticSelect(
+    currentPermissionModeId({
+      hostPermissionTier: session.hostPermissionTier,
+      hostFullAccess: session.hostFullAccess,
+      currentModeId: modes?.currentModeId
+    }),
+    onSelect
+  )
   const labelReveal = useLabelReveal(compact)
 
-  if (!modes || modes.availableModes.length === 0) return null
-
-  const current = modes.availableModes.find((m) => m.id === displayValue)
+  const selection = resolvePermissionSelection(
+    availableModes,
+    displayValue,
+    !pending && Boolean(session.hostFullAccess)
+  )
 
   const handleSelect = (modeId: string): void => {
     setOpen(false)
     select(modeId)
   }
 
-  const modeLabel = modeChipLabel(current?.id, current?.name ?? label)
-  const danger = modeKind(current?.id).risk === 'danger'
+  const modeLabel =
+    selection?.kind === 'tier'
+      ? selection.option.label
+      : selection?.kind === 'plan'
+        ? selection.plan.label
+        : label
+  const translatedModeLabel = t(modeLabel)
+  const danger = selection?.kind === 'tier' && selection.tier === 'full-access'
   // Composer V2 (Paper "2.1 Mode / Menu open", "2.3 Mode / Bypass on"): the
   // mode chip sits right of `+` with no chevron. A risky mode turns it into a
   // warning pill. While a switch is pending, a spinner takes the icon's place.
@@ -334,11 +351,12 @@ export function ModeChip({
       disabled={disabled}
       pending={pending}
       data-mode-risk={danger ? 'danger' : undefined}
+      data-permission-tier={selection?.kind === 'tier' ? selection.tier : undefined}
       data-compact={compact ? 'true' : undefined}
-      aria-label={compact ? modeLabel : undefined}
-      title={compact ? modeLabel : undefined}
+      aria-label={compact ? translatedModeLabel : undefined}
+      title={compact ? translatedModeLabel : undefined}
       className={cn(
-        'gap-1.5',
+        'shrink-0 gap-1.5 whitespace-nowrap',
         danger &&
           'h-7 min-h-7 rounded-lg bg-warning/[0.12] px-2.5 text-warning hover:text-warning disabled:text-warning/60',
         // Square, the icon centred. Hit area: 32×40 (the pill's own), and
@@ -354,12 +372,14 @@ export function ModeChip({
     >
       {pending ? (
         <Spinner size={12} decorative className="text-muted-foreground" />
+      ) : selection ? (
+        <PermissionTierIcon tier={selection.kind === 'tier' ? selection.tier : 'plan'} size={14} />
       ) : (
-        <ModeIcon modeId={current?.id} size={14} />
+        <ModeIcon modeId={displayValue} size={14} />
       )}
       {compact ? null : (
         <span className={labelReveal.className} onAnimationEnd={labelReveal.onAnimationEnd}>
-          {modeLabel}
+          {translatedModeLabel}
         </span>
       )}
     </ComposerPill>
@@ -403,9 +423,9 @@ export function ModeChip({
 
   const optionsList = (
     <ModeMenuList
-      modes={modes.availableModes}
+      modes={availableModes}
       selectedId={displayValue}
-      agentName={agentName}
+      hostFullAccess={!pending && Boolean(session.hostFullAccess)}
       touch={isMobile}
       onPick={handleSelect}
       rowHandlers={rowHandlers}

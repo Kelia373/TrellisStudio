@@ -218,6 +218,7 @@ export const WS_COMMAND_CLASSES: Readonly<
   stop_subagent: ['idempotent', null],
   set_config_option: ['idempotent', null],
   set_mode: ['idempotent', null],
+  set_session_full_access: ['idempotent', null],
   set_model: ['idempotent', null],
   respond_permission: ['command', 'payload'],
   answer_question: ['command', 'payload'],

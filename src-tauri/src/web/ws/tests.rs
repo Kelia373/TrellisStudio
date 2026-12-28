@@ -540,8 +540,15 @@ async fn handle_list_acp_catalog_ws_dispatch_returns_payload() {
 
     // HTTP `GET /acp/catalog` on the SAME store returns
     // `IpcBody { success: true, data: catalog, code: None }`. The WS reply's
-    // success/data/code fields must match byte-for-byte (deferred 8.3).
-    let http_catalog = catalog.list_catalog(false).await.unwrap();
+    // success/data/code fields must match byte-for-byte (deferred 8.3). Both
+    // transports also apply the external CLI overlays (OpenCode and `agy`), so
+    // apply the same overlays here; otherwise a host with those CLIs installed
+    // would diverge from the raw catalog.
+    let mut http_catalog = catalog.list_catalog(false).await.unwrap();
+    catalog.apply_external_opencode(&mut http_catalog).await;
+    catalog
+        .apply_external_antigravity_cli(&mut http_catalog)
+        .await;
     let http_data = serde_json::to_value(&http_catalog).unwrap();
     assert!(reply.ok, "WS ok matches HTTP success (true)");
     assert!(
@@ -2092,16 +2099,27 @@ async fn delete_session_malformed_or_empty_payload_is_rejected() {
 #[tokio::test]
 async fn handle_resume_session_ok_reply_carries_null_replay_snapshot() {
     let relay = Arc::new(WsRelaySink::new());
+    let dir = tempfile::tempdir().unwrap();
     let acp = Arc::new(AcpManager::new(vec![]));
-    acp.install_test_agent_with_resume(
+    acp.install_test_agent_with_ephemeral_resume(
         crate::acp::AgentId("agent-1".to_string()),
         ["sess-1".to_string()].into_iter().collect(),
+        vec![("sess-1".to_string(), dir.path().to_path_buf())],
     );
     let (tx, _rx) = test_outbound();
     let subs = Arc::new(Subscriptions::default());
     let registry = Arc::new(ProjectRegistry::new());
-    let reply = route(r#"{"id":"r1","type":"resume_session","payload":{"agentId":"agent-1","sessionId":"sess-1","cwd":"/tmp"}}"#, &test_env(&acp, &relay, &registry, &tx, &subs))
-        .await;
+    let frame = json!({
+        "id": "r1",
+        "type": "resume_session",
+        "payload": {
+            "agentId": "agent-1",
+            "sessionId": "sess-1",
+            "cwd": dir.path().to_string_lossy().to_string(),
+        }
+    })
+    .to_string();
+    let reply = route(&frame, &test_env(&acp, &relay, &registry, &tx, &subs)).await;
     assert!(reply.ok, "resume ok");
     let payload = reply.payload.expect("ok payload");
     assert_eq!(payload.get("replaySnapshot"), Some(&Value::Null));
@@ -2542,6 +2560,19 @@ fn handle_send_prompt_rejects_empty_text() {
     );
     assert!(!reply2.ok);
     assert_eq!(reply2.err.unwrap().code, "unsupported");
+}
+
+/// Deleting a session for an agent that already exited is idempotent: the
+/// manager reports `unknown agent`, and the WS handler answers ok instead of
+/// surfacing a DELETE_SESSION_FAILED / warn on every delete-history race.
+#[tokio::test]
+async fn delete_agent_session_unknown_agent_is_idempotent_ok() {
+    let reply = handle_request_without_catalog(
+        r#"{"id":"r1","type":"delete_agent_session","payload":{"agentId":"00000000-0000-0000-0000-000000000000","sessionId":"s-gone"}}"#,
+    )
+    .await;
+    assert!(reply.ok, "unknown agent delete must be idempotent ok");
+    assert!(reply.err.is_none());
 }
 
 /// Story 1.8 review: `acp_err_to_reply` maps recognizable agent errors to
@@ -4117,8 +4148,24 @@ async fn handle_set_default_project_publishes_to_all_watchers() {
 /// `ACP_SESSION_OWNED_BY_OTHER`) and never reaches `session/resume`.
 #[tokio::test]
 async fn handle_resume_session_rejected_mid_turn_maps_to_session_owned_by_other() {
-    let relay = Arc::new(WsRelaySink::new());
-    let acp = Arc::new(AcpManager::new(vec![]));
+    let dir = tempfile::tempdir().unwrap();
+    let persistence = crate::acp::SessionPersistence::open(dir.path().join("sessions"))
+        .await
+        .unwrap();
+    let cwd = dir.path().join("chat");
+    std::fs::create_dir_all(&cwd).unwrap();
+    persistence
+        .register_session(crate::acp::SessionRegistration {
+            session_id: "sess-mid".to_string(),
+            stable_agent_namespace: Some("config:test".to_string()),
+            runtime_agent_id: Some("agent-duplicate".to_string()),
+            cwd: cwd.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let relay = Arc::new(WsRelaySink::with_persistence(8, persistence.clone()));
+    let acp = Arc::new(AcpManager::with_persistence(vec![], persistence.clone()));
     // Original agent owns the session, turn in flight.
     acp.install_test_agent_with_mid_turn_session(
         crate::acp::AgentId("agent-original".to_string()),
@@ -4133,8 +4180,18 @@ async fn handle_resume_session_rejected_mid_turn_maps_to_session_owned_by_other(
     let (tx, _rx) = test_outbound();
     let subs = Arc::new(Subscriptions::default());
     let registry = Arc::new(ProjectRegistry::new());
-    let reply = route(r#"{"id":"r1","type":"resume_session","payload":{"agentId":"agent-duplicate","sessionId":"sess-mid","cwd":"/tmp"}}"#, &test_env(&acp, &relay, &registry, &tx, &subs))
-    .await;
+    let frame = json!({
+        "id": "r1",
+        "type": "resume_session",
+        "payload": {
+            "agentId": "agent-duplicate",
+            "sessionId": "sess-mid",
+            "cwd": cwd.to_string_lossy().to_string(),
+        }
+    })
+    .to_string();
+    let reply = route(&frame, &test_env(&acp, &relay, &registry, &tx, &subs)).await;
+    persistence.shutdown().await.unwrap();
     assert!(!reply.ok, "mid-turn cross-agent resume must fail");
     let err = reply.err.expect("err envelope");
     assert_eq!(err.code, "session_owned_by_other");

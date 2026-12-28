@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
 import { Spinner } from '@/components/ui/spinner'
 import { useAttachmentDropZone } from '@/hooks/use-attachment-drop-zone'
 import { joinPath, parentPath, useSftpBrowser } from '@/hooks/use-sftp-browser'
@@ -315,7 +316,10 @@ export function SSHFileExplorer({
           if (hasOsFiles(e)) dropProps.onDrop(e)
         }}
       >
-        <div className="min-h-0 flex-1 overflow-y-auto" aria-busy={browser.isLoadingRoot}>
+        <div
+          className={cn(SIDEBAR_SCROLL_CLASS, 'min-h-0 flex-1 overflow-y-auto overflow-x-hidden')}
+          aria-busy={browser.isLoadingRoot}
+        >
           {browser.error && !browser.isLoadingRoot ? (
             <div className="flex flex-col items-center gap-2 px-6 py-10 text-center" role="alert">
               <p className="text-sm font-medium text-foreground">Couldn't load the files</p>

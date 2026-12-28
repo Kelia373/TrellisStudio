@@ -985,6 +985,21 @@ describe('bounded full-payload cache', () => {
     expect(tail?.messages.map((m) => m.seq)).toEqual([7, 1478])
   })
 
+  it('deepens a full tail that starts mid-turn until the last user prompt is included', async () => {
+    const assistantOnly = [
+      { ...msg('agent', 'tool tail one'), seq: 1477 },
+      { ...msg('agent', 'final reply'), seq: 1478 }
+    ]
+    mockHistoryApi.getTail
+      .mockResolvedValueOnce(atSeq(payload('s-deepen', assistantOnly), 1655))
+      .mockResolvedValueOnce(atSeq(payload('s-deepen', current), 1655))
+
+    const tail = await loadSessionPayloadTail('s-deepen', 2)
+
+    expect(tail?.messages.map((m) => m.seq)).toEqual([7, 1478])
+    expect(mockHistoryApi.getTail.mock.calls.map((call) => call[1])).toEqual([2, 4])
+  })
+
   it('reads the tail through the transport in server mode even when a full payload is cached', async () => {
     mockTransport.historyMode.mockReturnValue('server')
     setCachedSessionPayload('s-web', atSeq(payload('s-web', early), 7))

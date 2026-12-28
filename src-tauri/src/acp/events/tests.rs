@@ -156,6 +156,7 @@ fn prompt_complete_serializes_stop_reason_snake_case() {
         stop_reason: StopReason::EndTurn.into(),
         turn_id: None,
         error: None,
+        usage: None,
     };
     let value = serde_json::to_value(&event).unwrap();
     assert_eq!(value["stopReason"], "end_turn");
@@ -164,6 +165,10 @@ fn prompt_complete_serializes_stop_reason_snake_case() {
     assert!(
         value.get("turnId").is_none(),
         "turnId must be absent when None"
+    );
+    assert!(
+        value.get("usage").is_none(),
+        "usage must be absent when the agent reported none"
     );
 }
 
@@ -233,9 +238,93 @@ fn prompt_complete_serializes_turn_id_when_set() {
         stop_reason: StopReason::EndTurn.into(),
         turn_id: Some("turn-123".to_string()),
         error: None,
+        usage: None,
     };
     let value = serde_json::to_value(&event).unwrap();
     assert_eq!(value["turnId"], "turn-123");
+}
+
+#[test]
+fn prompt_complete_serializes_reported_usage_camel_case() {
+    let event = PromptCompleteEvent {
+        agent_id: AgentId("a".to_string()),
+        session_id: SessionId::new("s"),
+        stop_reason: StopReason::EndTurn.into(),
+        turn_id: Some("turn-123".to_string()),
+        error: None,
+        usage: Some(PromptUsageEvent {
+            input_tokens: Some(400),
+            cached_read_tokens: Some(600),
+            cached_write_tokens: Some(25),
+            output_tokens: Some(50),
+            thought_tokens: Some(10),
+        }),
+    };
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        value["usage"],
+        serde_json::json!({
+            "inputTokens": 400,
+            "cachedReadTokens": 600,
+            "cachedWriteTokens": 25,
+            "outputTokens": 50,
+            "thoughtTokens": 10
+        })
+    );
+}
+
+#[test]
+fn prompt_usage_reads_response_usage_and_meta_fallback_without_estimating() {
+    let response: PromptResponse = serde_json::from_value(serde_json::json!({
+        "stopReason": "end_turn",
+        "usage": {
+            "totalTokens": 1010,
+            "inputTokens": 400,
+            "outputTokens": 50,
+            "thoughtTokens": 10,
+            "cachedReadTokens": 600,
+            "cachedWriteTokens": 25
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        prompt_usage_from_response(&response),
+        Some(PromptUsageEvent {
+            input_tokens: Some(400),
+            cached_read_tokens: Some(600),
+            cached_write_tokens: Some(25),
+            output_tokens: Some(50),
+            thought_tokens: Some(10),
+        })
+    );
+
+    let meta_response: PromptResponse = serde_json::from_value(serde_json::json!({
+        "stopReason": "end_turn",
+        "_meta": {
+            "usage": {
+                "input_tokens": 120,
+                "cached_read_tokens": 880,
+                "output_tokens": 30
+            }
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        prompt_usage_from_response(&meta_response),
+        Some(PromptUsageEvent {
+            input_tokens: Some(120),
+            cached_read_tokens: Some(880),
+            cached_write_tokens: None,
+            output_tokens: Some(30),
+            thought_tokens: None,
+        })
+    );
+
+    let none: PromptResponse = serde_json::from_value(serde_json::json!({
+        "stopReason": "end_turn"
+    }))
+    .unwrap();
+    assert_eq!(prompt_usage_from_response(&none), None);
 }
 
 /// Story 1.9 FR26: `AgentCrashedEvent` serializes camelCase, omits

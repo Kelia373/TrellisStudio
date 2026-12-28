@@ -77,6 +77,7 @@ vi.mock('@/components/sidebar/ssh-section', () => ({
 vi.mock('@/components/shell/quota/use-quota-overview', () => ({
   useQuotaOverview: () => ({
     providers: [],
+    status: 'empty' as const,
     trigger: { percent: null, usedPercent: null, providerName: null, tone: 'muted' as const },
     refreshing: false,
     displayMode: 'remaining' as const,
@@ -174,7 +175,8 @@ describe('ShellRail', () => {
       expect(within(nav).getByRole('button', { name: 'New chat' })).toBeInTheDocument()
       expect(within(nav).getByRole('button', { name: 'Search' })).toBeInTheDocument()
       expect(within(nav).getByRole('button', { name: 'Open canvas' })).toBeInTheDocument()
-      expect(within(nav).getByText('Projects')).toBeInTheDocument()
+      expect(within(nav).getByRole('tab', { name: 'Projects' })).toBeInTheDocument()
+      expect(within(nav).getByRole('heading', { name: 'Projects' })).toBeInTheDocument()
       expect(within(nav).getByText('Alpha')).toBeInTheDocument()
       expect(within(nav).getByText('Beta')).toBeInTheDocument()
       expect(within(nav).queryByText('Old')).not.toBeInTheDocument()
@@ -189,6 +191,34 @@ describe('ShellRail', () => {
       // The collapsed-only controls are absent.
       expect(within(nav).queryByRole('button', { name: /Switch project/ })).not.toBeInTheDocument()
       expect(screen.getByTestId('shell-rail')).toHaveStyle({ width: '248px' })
+    })
+
+    it('keeps the dual-tab Rail sections usable at the narrowest expanded width', () => {
+      localStorage.removeItem('trellis:sidebar-active-tab')
+      useShellLayoutStore.setState({ railWidth: 180 })
+      renderRail()
+
+      const nav = screen.getByRole('navigation', { name: 'Projects' })
+      expect(screen.getByTestId('shell-rail')).toHaveStyle({ width: '180px' })
+      for (const name of ['Projects', 'Quick Chats']) {
+        expect(within(nav).getByRole('heading', { name })).toBeInTheDocument()
+        expect(within(nav).getByRole('button', { name })).toHaveAttribute('aria-expanded', 'true')
+      }
+      for (const id of ['projects', 'quick-chats']) {
+        expect(within(nav).getByTestId(`rail-section-scroll-${id}`)).toHaveClass(
+          'min-h-0',
+          'flex-1',
+          'overflow-y-auto'
+        )
+      }
+      expect(within(nav).getByTestId('ssh-section')).toBeInTheDocument()
+
+      fireEvent.click(within(nav).getByRole('tab', { name: 'Bots' }))
+      expect(within(nav).getByRole('heading', { name: 'Bots' })).toBeInTheDocument()
+      expect(within(nav).getByRole('heading', { name: 'Quick Chats' })).toBeInTheDocument()
+      expect(within(nav).queryByRole('heading', { name: 'Projects' })).not.toBeInTheDocument()
+      expect(within(nav).queryByTestId('ssh-section')).not.toBeInTheDocument()
+      localStorage.removeItem('trellis:sidebar-active-tab')
     })
 
     it('shows no shortcut chip on the nav rows; the shortcut is in the tooltip', async () => {
@@ -305,7 +335,7 @@ describe('ShellRail', () => {
       expect(tooltip).toHaveTextContent('Open a project first')
     })
 
-    it('opens Settings from the footer row, with the resolved shortcut in its tooltip', async () => {
+    it('opens Settings from the footer row without showing its shortcut in the tooltip', async () => {
       const { shortcuts } = useKeyboardShortcutsStore.getState()
       useKeyboardShortcutsStore.setState({
         shortcuts: {
@@ -319,7 +349,10 @@ describe('ShellRail', () => {
       expect(settings.querySelector('kbd')).toBeNull()
 
       fireEvent.focus(settings)
-      expect(await screen.findByRole('tooltip')).toHaveTextContent('Ctrl+,')
+      const tooltip = await screen.findByRole('tooltip')
+      expect(tooltip).toHaveTextContent('Settings')
+      expect(tooltip).not.toHaveTextContent('Ctrl+,')
+      expect(tooltip.parentElement).toHaveAttribute('data-side', 'top')
 
       fireEvent.click(settings)
       expect(useSettingsModalStore.getState().view).toBe('app')
@@ -328,6 +361,23 @@ describe('ShellRail', () => {
 
       const { settings: _removed, ...rest } = useKeyboardShortcutsStore.getState().shortcuts
       useKeyboardShortcutsStore.setState({ shortcuts: rest })
+    })
+
+    it('opens every footer tooltip above its icon', async () => {
+      renderRail()
+      for (const label of [
+        'Settings',
+        'Report a bug',
+        'Color themes',
+        'Open keyboard shortcuts menu',
+        'Usage and quota'
+      ]) {
+        const button = screen.getByRole('button', { name: label })
+        fireEvent.focus(button)
+        const tooltip = await screen.findByRole('tooltip')
+        expect(tooltip.parentElement).toHaveAttribute('data-side', 'top')
+        fireEvent.blur(button)
+      }
     })
 
     it('toggles the color theme picker and the shortcuts menu from the footer', () => {
@@ -402,7 +452,12 @@ describe('ShellRail', () => {
     it('has an icon-only footer: four 32px buttons in one row at the left (Paper 2.2)', () => {
       renderRail()
       const settings = screen.getByRole('button', { name: 'Settings' })
-      expect(settings).toHaveClass('size-8')
+      expect(settings).toHaveClass('size-8', 'justify-center')
+      expect(settings.firstElementChild).toHaveClass(
+        'inline-flex',
+        'items-center',
+        'justify-center'
+      )
       expect(settings.textContent).toBe('')
       expect(screen.queryByText('Settings')).not.toBeInTheDocument()
 
@@ -481,14 +536,17 @@ describe('ShellRail', () => {
   describe('resize', () => {
     it('exposes a separator with the persisted width and resizes by keyboard', () => {
       renderRail()
-      const separator = screen.getByRole('separator')
+      const separator = screen.getByRole('separator', { name: 'Resize projects rail' })
       expect(separator).toHaveAttribute('aria-valuenow', '248')
       expect(separator).toHaveAttribute('aria-valuemin', '180')
       expect(separator).toHaveAttribute('aria-valuemax', '360')
 
       fireEvent.keyDown(separator, { key: 'ArrowRight' })
       expect(useShellLayoutStore.getState().railWidth).toBe(264)
-      expect(screen.getByRole('separator')).toHaveAttribute('aria-valuenow', '264')
+      expect(screen.getByRole('separator', { name: 'Resize projects rail' })).toHaveAttribute(
+        'aria-valuenow',
+        '264'
+      )
 
       fireEvent.keyDown(separator, { key: 'ArrowLeft' })
       expect(useShellLayoutStore.getState().railWidth).toBe(248)
@@ -506,12 +564,15 @@ describe('ShellRail', () => {
 
     it('resizes by dragging the handle and stops on mouseup', () => {
       renderRail()
-      const separator = screen.getByRole('separator')
+      const separator = screen.getByRole('separator', { name: 'Resize projects rail' })
 
       fireEvent.mouseDown(separator, { clientX: 248 })
       fireEvent.mouseMove(document, { clientX: 298 })
       expect(useShellLayoutStore.getState().railWidth).toBe(298)
-      expect(screen.getByRole('separator')).toHaveAttribute('aria-valuenow', '298')
+      expect(screen.getByRole('separator', { name: 'Resize projects rail' })).toHaveAttribute(
+        'aria-valuenow',
+        '298'
+      )
 
       fireEvent.mouseUp(document)
       fireEvent.mouseMove(document, { clientX: 340 })
@@ -520,7 +581,7 @@ describe('ShellRail', () => {
 
     it('clamps a drag to the store bounds', () => {
       renderRail()
-      const separator = screen.getByRole('separator')
+      const separator = screen.getByRole('separator', { name: 'Resize projects rail' })
       fireEvent.mouseDown(separator, { clientX: 200 })
       fireEvent.mouseMove(document, { clientX: 900 })
       expect(useShellLayoutStore.getState().railWidth).toBe(360)
@@ -660,6 +721,15 @@ describe('ShellRail', () => {
       const tooltip = await screen.findByRole('tooltip')
       expect(tooltip).toHaveTextContent('Search')
       expect(tooltip).toHaveTextContent('Ctrl+K')
+      expect(tooltip.parentElement).toHaveAttribute('data-side', 'right')
+    })
+
+    it('opens the collapsed footer tooltips upward', async () => {
+      renderRail()
+      fireEvent.focus(screen.getByRole('button', { name: 'Settings' }))
+      const tooltip = await screen.findByRole('tooltip')
+      expect(tooltip).toHaveTextContent('Settings')
+      expect(tooltip.parentElement).toHaveAttribute('data-side', 'top')
     })
 
     it('opens the command palette, the canvas and Settings from the icons', () => {

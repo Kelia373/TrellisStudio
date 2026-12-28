@@ -8,6 +8,18 @@ import { AnimatePresence, motion } from 'framer-motion'
 // RTL's auto-cleanup unmounts React. Mirrors `ChatInputBar.test.tsx`.
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Launcher mechanics suite: keep all catalogue agents selectable; account
+// activation filtering is covered by its own selector suite.
+vi.mock('@/components/chat/agent-model-selector/use-activated-agents', () => ({
+  useActivatedAgents: () => ({
+    loaded: false,
+    oauthActiveAgentIds: new Set<string>(),
+    apiActiveAgentIds: new Set<string>()
+  }),
+  filterActivatedAgentEntries: (entries: readonly unknown[]) => [...entries]
+}))
+
 import {
   createFavoritesStore,
   FavoritesStoreContext,
@@ -21,6 +33,7 @@ import {
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import { OUTSIDE_PROJECT_ROOT_REASON } from '@/lib/active-worktree'
+import { deriveAgentConfig, REGISTRY_AGENTS } from '@/lib/agents/acp-registry'
 import { __resetLastSelectedAgentCache } from '@/lib/agents/last-selected-agent'
 import {
   buildSupportedAcpAgents,
@@ -36,10 +49,10 @@ import { READ_ONLY_SERVER_REASON } from '@/lib/write-gate'
 import { agentReuseKey } from '@/stores/acp-reuse-keys'
 import type { AcpSession } from '@/stores/acp-store'
 import { hydrateOptionsCacheFromCatalog } from '@/stores/acp-store/model-catalog'
+import { useBotConnectorsStore } from '@/stores/bot-connectors-store'
 import { useLoginTerminalSignInStore } from '@/stores/login-terminal-sign-in-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
-import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useShellLayoutStore } from '@/stores/shell-layout-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { AgentLauncher } from './AgentLauncher'
@@ -65,8 +78,20 @@ function clickMenuOption(name: string | RegExp): void {
   fireEvent.click(within(dialog).getByText(name))
 }
 
+// Host-installed entries can be launchable before the user saves them.
+// Having npx on PATH alone no longer implies an installed registry agent.
+function installedCatalog(id: string) {
+  const agent = REGISTRY_AGENTS.find((entry) => entry.id === id)!
+  const derived = deriveAgentConfig(agent, 'windows-x86_64')
+  if (derived.kind !== 'runnable') throw new Error(`Expected runnable agent: ${id}`)
+  return buildSupportedAcpAgents(
+    [{ ...derived.config, id: `acp-registry:${id}`, templateId: id }],
+    'windows-x86_64'
+  )
+}
+
 function defaultReadyAgent(): SupportedAcpAgentEntry {
-  const entries = buildSupportedAcpAgents([], 'windows-x86_64')
+  const entries = installedCatalog('codex-acp')
   return pickDefaultSupportedAgent(entries) ?? entries[0]
 }
 
@@ -409,7 +434,9 @@ vi.mock('@/hooks/use-resolved-supported-acp-agents', async () => {
   return {
     useResolvedSupportedAcpAgents: (configs: readonly StoredAgentConfig[]) =>
       mockResolvedAgentsOverride.current ??
-      actual.buildSupportedAcpAgents(configs, 'windows-x86_64')
+      (configs.length
+        ? actual.buildSupportedAcpAgents(configs, 'windows-x86_64')
+        : installedCatalog('codex-acp').sort((a, b) => Number(b.installed) - Number(a.installed)))
   }
 })
 
@@ -671,6 +698,10 @@ vi.mock('@/stores/acp-store', async () => {
   const { agentReuseKey } =
     await vi.importActual<typeof import('@/stores/acp-reuse-keys')>('@/stores/acp-reuse-keys')
   const getState = () => ({
+    preparedSessions: acpStateRef.current.preparedSessions,
+    preparingChatKeys: acpStateRef.current.preparingChatKeys,
+    prepareChatErrors: acpStateRef.current.prepareChatErrors,
+    agentOptionsCache: acpStateRef.current.agentOptionsCache,
     startChat: mockStartChat,
     prepareChat: mockPrepareChat,
     cancelPreparedChat: mockCancelPreparedChat,
@@ -1383,9 +1414,7 @@ describe('AgentLauncher ACP new thread', () => {
   })
 
   it('collects a Factory key without sending the key through ACP authenticate', async () => {
-    const factory = buildSupportedAcpAgents([], 'windows-x86_64').find(
-      (entry) => entry.id === 'factory-droid'
-    )!
+    const factory = installedCatalog('factory-droid').find((entry) => entry.id === 'factory-droid')!
     mockResolvedAgentsOverride.current = [factory]
     mockSaveFactoryKey.mockResolvedValue(undefined)
     const key = `${factory.configId}\0/work\0`
@@ -1428,9 +1457,7 @@ describe('AgentLauncher ACP new thread', () => {
   })
 
   it('keeps browser Login available in the Factory auth-required banner', async () => {
-    const factory = buildSupportedAcpAgents([], 'windows-x86_64').find(
-      (entry) => entry.id === 'factory-droid'
-    )!
+    const factory = installedCatalog('factory-droid').find((entry) => entry.id === 'factory-droid')!
     mockResolvedAgentsOverride.current = [factory]
     acpStateRef.current.prepareChatErrors = {
       [`${factory.configId}\0/work\0`]: {
@@ -1460,9 +1487,7 @@ describe('AgentLauncher ACP new thread', () => {
   })
 
   it('hides Factory Login once a session is ready to chat', () => {
-    const factory = buildSupportedAcpAgents([], 'windows-x86_64').find(
-      (entry) => entry.id === 'factory-droid'
-    )!
+    const factory = installedCatalog('factory-droid').find((entry) => entry.id === 'factory-droid')!
     mockResolvedAgentsOverride.current = [factory]
     acpStateRef.current.configToLiveAgent = {
       [agentReuseKey(factory.configId, '/work', 'p1')]: 'factory-live'
@@ -1485,9 +1510,7 @@ describe('AgentLauncher ACP new thread', () => {
   })
 
   it('does not show Factory API Key in the agent picker after login', async () => {
-    const factory = buildSupportedAcpAgents([], 'windows-x86_64').find(
-      (entry) => entry.id === 'factory-droid'
-    )!
+    const factory = installedCatalog('factory-droid').find((entry) => entry.id === 'factory-droid')!
     mockResolvedAgentsOverride.current = [factory]
     acpStateRef.current.configToLiveAgent = {
       [agentReuseKey(factory.configId, '/work', 'p1')]: 'factory-live'
@@ -1788,10 +1811,24 @@ describe('AgentLauncher ACP new thread', () => {
     expect(mockCancelPreparedChat).not.toHaveBeenCalled()
   })
 
-  it('invalidates + re-prepares the warm session when an MCP server is toggled', async () => {
+  it('opens the external connectors panel from the foot row instead of an MCP server list', async () => {
     seedDefaultAgentConfigured()
     const defaultAgent = defaultReadyAgent()
     acpStateRef.current.mcpServers = [{ id: 's1', name: 'Files', enabled: true }]
+    useBotConnectorsStore.setState({
+      statuses: [
+        {
+          id: 'github',
+          name: 'GitHub',
+          description: 'GitHub via gh',
+          state: 'connected',
+          connected: true,
+          available: true,
+          account: 'octo'
+        }
+      ],
+      configs: {}
+    })
     renderLauncher()
 
     // Wait for the warm pool to retarget (prepares the session).
@@ -1799,20 +1836,13 @@ describe('AgentLauncher ACP new thread', () => {
       expect(mockRetargetWarmPool).toHaveBeenCalledWith(defaultAgent.configId, '/work', 'p1')
     )
 
-    // Open the foot row's Connectors menu and toggle the "Files" server off.
     fireEvent.pointerDown(screen.getByRole('button', { name: /^Connectors/ }), {
       button: 0,
       ctrlKey: false
     })
-    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'Files' }))
-
-    // The toggle persists to the registry, then cancels + re-prepares so the
-    // next launch resolves MCP from the updated registry instead of the stale
-    // pre-warmed session.
-    await waitFor(() => expect(mockSetMcpServerEnabled).toHaveBeenCalledWith('s1', false))
-    const key = `${defaultAgent.configId}\0${'/work'}\0`
-    expect(mockCancelPreparedChat).toHaveBeenCalledWith(key)
-    expect(mockPrepareChat).toHaveBeenCalledWith(defaultAgent.configId, '/work', undefined, 'p1')
+    expect(await screen.findByTestId('composer-connector-github')).toHaveTextContent('GitHub')
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Files' })).toBeNull()
+    expect(screen.queryByText('MCP servers')).toBeNull()
   })
 
   it('restores a persisted ACP selection', async () => {
@@ -2018,9 +2048,9 @@ describe('AgentLauncher ACP new thread', () => {
     clickMenuOption('Model Two')
     expect(mockPickModel).toHaveBeenCalledWith('prepared-1', 'm2', undefined)
 
-    expect(screen.getAllByRole('button', { name: /^Agent$/ })).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: /^Agent$/ }))
-    clickMenuOption('Plan')
+    expect(screen.getAllByRole('button', { name: /^Accept edits$/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: /^Accept edits$/ }))
+    clickMenuOption('Plan mode')
     expect(mockSetMode).toHaveBeenCalledWith('prepared-1', 'plan')
     expect(mockSetConfigOption).not.toHaveBeenCalled()
   }, 10000)
@@ -2039,11 +2069,13 @@ describe('AgentLauncher ACP new thread', () => {
       renderLauncher()
 
       fireEvent.click(await screen.findByRole('button', { name: /Currently Claude Agent/ }))
-      expect(screen.queryByRole('button', { name: /^Agent$/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: /^Accept edits$/ })).toBeNull()
       const sheet = await screen.findByRole('dialog', { name: 'Select model' })
-      fireEvent.click(within(sheet).getByRole('button', { name: 'Mode Agent' }))
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Permission mode Accept edits' }))
       fireEvent.click(
-        within(screen.getByRole('dialog', { name: 'Mode' })).getByRole('radio', { name: 'Plan' })
+        within(screen.getByRole('dialog', { name: 'Permission mode' })).getByRole('radio', {
+          name: 'Plan mode'
+        })
       )
       expect(mockSetMode).toHaveBeenCalledWith('prepared-1', 'plan')
     } finally {
@@ -2051,11 +2083,25 @@ describe('AgentLauncher ACP new thread', () => {
     }
   }, 10000)
 
-  it('toggles an MCP server from the + sheet on the phone shell and re-prepares', async () => {
+  it('shows external connectors in the + sheet on the phone shell, not MCP servers', async () => {
     mockMobileShell.current = true
     seedDefaultAgentConfigured()
     const defaultAgent = defaultReadyAgent()
     acpStateRef.current.mcpServers = [{ id: 's1', name: 'Files', enabled: true }]
+    useBotConnectorsStore.setState({
+      statuses: [
+        {
+          id: 'github',
+          name: 'GitHub',
+          description: 'GitHub via gh',
+          state: 'connected',
+          connected: true,
+          available: true,
+          account: 'octo'
+        }
+      ],
+      configs: {}
+    })
     try {
       renderLauncher()
       await waitFor(() =>
@@ -2065,15 +2111,10 @@ describe('AgentLauncher ACP new thread', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Add to chat' }))
       const sheet = await screen.findByRole('dialog', { name: 'Add to chat' })
       fireEvent.click(within(sheet).getByRole('button', { name: /Connectors/ }))
-      fireEvent.click(
-        await within(screen.getByRole('dialog', { name: 'Connectors' })).findByRole('switch', {
-          name: 'Files'
-        })
-      )
-
-      await waitFor(() => expect(mockSetMcpServerEnabled).toHaveBeenCalledWith('s1', false))
-      expect(mockCancelPreparedChat).toHaveBeenCalledWith(`${defaultAgent.configId}\0/work\0`)
-      expect(mockPrepareChat).toHaveBeenCalledWith(defaultAgent.configId, '/work', undefined, 'p1')
+      const connectorsSheet = await screen.findByRole('dialog', { name: 'Connectors' })
+      expect(within(connectorsSheet).getByText('GitHub')).toBeInTheDocument()
+      expect(within(connectorsSheet).queryByRole('switch', { name: 'Files' })).toBeNull()
+      expect(within(connectorsSheet).queryByText(/MCP servers/)).toBeNull()
     } finally {
       mockMobileShell.current = null
     }
@@ -2467,6 +2508,7 @@ describe('AgentLauncher ACP new thread', () => {
     // #840: the web default is a CONFIGURED agent — with none persisted the
     // picker falls back to the first supported entry instead of the
     // catalog-derived Codex (the desktop preferred default).
+    mockResolvedAgentsOverride.current = buildSupportedAcpAgents([], 'windows-x86_64')
     const fallbackEntry = firstSupportedAgent()
     renderLauncher()
 
@@ -2585,6 +2627,46 @@ describe('AgentLauncher ACP new thread', () => {
     }
   })
 
+  it('shows an installed CLI with a missing ACP adapter as ACP not ready on the home surface', async () => {
+    vi.mocked(isTauriContext).mockReturnValue(true)
+    try {
+      const claudeAdapterMissing: SupportedAcpAgentEntry = {
+        id: 'claude-acp',
+        configId: 'acp-registry:claude-acp',
+        agent: {
+          id: 'claude-acp',
+          name: 'Claude Code',
+          version: '1.0.0',
+          description: 'Claude Agent ACP',
+          distribution: {}
+        },
+        config: null,
+        status: 'install-required',
+        install: {
+          kind: 'managed-npm',
+          package: '@agentclientprotocol/claude-agent-acp@1.0.0'
+        },
+        manualInstall: null,
+        runtimeLauncher: null,
+        unavailableReason: null,
+        cliInstalled: true
+      } as SupportedAcpAgentEntry
+      mockResolvedAgentsOverride.current = [claudeAdapterMissing]
+      mockPersistRead.mockResolvedValue({
+        success: true,
+        data: { agentId: 'acp-registry:claude-acp', mode: 'acp' }
+      })
+      renderLauncher()
+
+      expect(await screen.findByText('Install required')).toBeInTheDocument()
+      expect(screen.getAllByText('ACP not ready').length).toBeGreaterThan(0)
+      expect(screen.getAllByText(/CLI installed/).length).toBeGreaterThan(0)
+      expect(screen.queryByText('Not installed')).toBeNull()
+    } finally {
+      vi.mocked(isTauriContext).mockReturnValue(false)
+    }
+  })
+
   it('saves a custom binary path for manual-install agents', async () => {
     const manualEntry: SupportedAcpAgentEntry = {
       id: 'legacy',
@@ -2667,7 +2749,7 @@ describe('AgentLauncher ACP new thread', () => {
     expect(modelChip).toBeEnabled()
     expect(screen.queryByRole('button', { name: /Loading model/ })).not.toBeInTheDocument()
     expect(screen.queryByText(/Connecting/)).not.toBeInTheDocument()
-    const modeChip = screen.getByRole('button', { name: /^Agent$/ })
+    const modeChip = screen.getByRole('button', { name: /^Accept edits$/ })
     expect(modeChip).toBeEnabled()
 
     fireEvent.click(modelChip)
@@ -2857,9 +2939,7 @@ describe('AgentLauncher ACP new thread', () => {
       status: 'ready',
       config: opencodeReadyConfig()
     }
-    const gemini = buildSupportedAcpAgents([], 'windows-x86_64').find(
-      (entry) => entry.id === 'gemini'
-    )!
+    const gemini = installedCatalog('gemini').find((entry) => entry.id === 'gemini')!
     mockResolvedAgentsOverride.current = [installedEntry, gemini]
     // Boot with Gemini as the restored last-selected (unconfigured-but-
     // ready entries restore selection-only per #907/#840)…
@@ -2885,7 +2965,7 @@ describe('AgentLauncher ACP new thread', () => {
     // OpenCode has a host config but no stored config, so it is in More.
     // The launcher must still accept the pick (issue #907).
     fireEvent.click(await screen.findByRole('tab', { name: 'More agents' }))
-    const openCode = await screen.findByRole('button', { name: 'OpenCode' })
+    const openCode = await screen.findByRole('button', { name: /^OpenCode/ })
     expect(openCode).toBeEnabled()
     fireEvent.click(openCode)
 
@@ -4170,23 +4250,74 @@ describe('AgentLauncher bot binding first frame', () => {
     )
   }
 
-  it('paints the bound model and effort synchronously on a cold options cache', () => {
+  it('silently warms the bot through its bot-scoped warm pool', async () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG]
+    acpStateRef.current.agentOptionsCache = {}
+    mockPrepareChat.mockClear()
+    renderBot(botTarget())
+
+    await waitFor(() =>
+      expect(mockPrepareChat).toHaveBeenCalledWith(ACP_CONFIG.id, '/bots/arch', undefined, '', {
+        silent: true,
+        botSlug: 'arch',
+        botHome: true
+      })
+    )
+  })
+
+  it('sends a home draft as a botHome session and demotes the previous home chat', async () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG]
+    acpStateRef.current.agentOptionsCache = {}
+    acpStateRef.current.sessions = {
+      'chat-old-home': {
+        id: 'chat-old-home',
+        agentId: 'old-agent',
+        cwd: '/bots/arch',
+        projectId: '',
+        status: 'closed',
+        botSlug: 'arch',
+        botHome: true
+      } as never
+    }
+    acpStateRef.current.sessionIndex = [
+      { id: 'chat-old-home', botSlug: 'arch', botHome: true } as never
+    ]
+    renderBot(botTarget())
+
+    await screen.findByLabelText('Agent prompt')
+    setComposerValue('hello home')
+    fireEvent.click(screen.getByLabelText('Start agent chat'))
+
+    await waitFor(() =>
+      expect(mockFinalizeChatLaunch).toHaveBeenCalledWith(
+        expect.objectContaining({ botSlug: 'arch', botHome: true })
+      )
+    )
+    await waitFor(() =>
+      expect(
+        acpStateRef.current.sessionIndex.find((entry) => entry.id === 'chat-old-home')?.botHome
+      ).toBeUndefined()
+    )
+    expect(acpStateRef.current.sessions['chat-old-home']?.botHome).toBeUndefined()
+  })
+
+  it('does not invent the bound model on a cold options cache; keeps the agent and effort', () => {
     acpStateRef.current.agentConfigs = [ACP_CONFIG, OTHER_ACP_CONFIG]
     acpStateRef.current.agentOptionsCache = {}
     renderBot(botTarget())
 
     const trigger = screen.getByTestId('agent-model-selector-trigger')
-    expect(trigger).toHaveTextContent('claude-sonnet-4')
-    expect(trigger).toHaveTextContent('high')
-    expect(trigger).toHaveAccessibleName(/claude-sonnet-4/)
+    expect(trigger).not.toHaveTextContent('claude-sonnet-4')
+    expect(trigger).toHaveTextContent('Claude Agent')
     expect(trigger).toHaveAccessibleName(/Claude Agent/)
+    expect(trigger).toHaveAccessibleName(/high/i)
     expect(trigger).not.toHaveTextContent('Loading model')
   })
 
-  it('switches to another bot binding on the very first frame, with no default engine flash', () => {
+  it('switches to another bot binding on the very first frame, with no default engine flash or fake model', () => {
     acpStateRef.current.agentConfigs = [ACP_CONFIG, OTHER_ACP_CONFIG]
     const { rerender } = renderBot(botTarget())
-    expect(screen.getByTestId('agent-model-selector-trigger')).toHaveTextContent('claude-sonnet-4')
+    expect(screen.getByTestId('agent-model-selector-trigger')).toHaveTextContent('Claude Agent')
 
     rerender(
       <TooltipProvider>
@@ -4209,9 +4340,10 @@ describe('AgentLauncher bot binding first frame', () => {
     )
 
     const trigger = screen.getByTestId('agent-model-selector-trigger')
-    expect(trigger).toHaveTextContent('gpt-5')
-    expect(trigger).toHaveTextContent('low')
+    expect(trigger).not.toHaveTextContent('gpt-5')
+    expect(trigger).toHaveTextContent('OpenCode')
     expect(trigger).toHaveAccessibleName(/OpenCode/)
+    expect(trigger).toHaveAccessibleName(/low/i)
     expect(trigger).not.toHaveTextContent('Claude Agent')
   })
 
@@ -4316,8 +4448,9 @@ describe('AgentLauncher bot binding first frame', () => {
         </MemoryRouter>
       </TooltipProvider>
     )
-    expect(trigger()).toHaveTextContent('gpt-5')
-    expect(trigger()).toHaveTextContent('low')
+    expect(trigger()).not.toHaveTextContent('gpt-5')
+    expect(trigger()).toHaveTextContent('OpenCode')
+    expect(trigger()).not.toHaveTextContent('Claude Agent')
 
     rerender(
       <TooltipProvider>
@@ -4340,6 +4473,67 @@ describe('AgentLauncher placeholder', () => {
     for (const name of ['Explain this project', 'Find a bug', 'Write tests', 'Summarize changes']) {
       expect(screen.queryByRole('button', { name })).toBeNull()
     }
+  })
+
+  it('does not invent a model from a saved pick and shows the no-models empty state', async () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG]
+    mockPersistRead.mockImplementation(async (key: string) => {
+      if (key === 'agents/last-selected') {
+        return { success: true, data: { agentId: ACP_CONFIG.id, mode: 'acp' } }
+      }
+      if (key === `agents/composer-options/${ACP_CONFIG.id}`) {
+        return { success: true, data: { modelId: 'ghost-model', configValues: {} } }
+      }
+      return { success: true, data: undefined }
+    })
+    renderLauncher()
+    await waitFor(() =>
+      expect(mockPersistRead).toHaveBeenCalledWith(`agents/composer-options/${ACP_CONFIG.id}`)
+    )
+    await act(async () => {})
+
+    const trigger = screen.getByTestId('agent-model-selector-trigger')
+    expect(trigger).not.toHaveTextContent('ghost-model')
+    expect(trigger).toHaveAccessibleName(/Claude Agent/)
+    fireEvent.click(trigger)
+
+    expect(await screen.findByText('This agent gives no model choice.')).toBeInTheDocument()
+    expect(screen.queryByText('Install required')).toBeNull()
+    expect(screen.queryByText('ghost-model')).toBeNull()
+  })
+
+  it('shows an initialize failure with retry instead of a fake model or install prompt', async () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG]
+    const key = `${ACP_CONFIG.id}\0/work\0`
+    acpStateRef.current.prepareChatErrors = {
+      [key]: { category: 'unknown', label: 'Setup failed', detail: 'initialize failed: boom' }
+    }
+    mockPersistRead.mockImplementation(async (readKey: string) => {
+      if (readKey === 'agents/last-selected') {
+        return { success: true, data: { agentId: ACP_CONFIG.id, mode: 'acp' } }
+      }
+      if (readKey === `agents/composer-options/${ACP_CONFIG.id}`) {
+        return { success: true, data: { modelId: 'ghost-model', configValues: {} } }
+      }
+      return { success: true, data: undefined }
+    })
+    renderLauncher()
+    await waitFor(() =>
+      expect(mockPersistRead).toHaveBeenCalledWith(`agents/composer-options/${ACP_CONFIG.id}`)
+    )
+    await act(async () => {})
+
+    const trigger = screen.getByTestId('agent-model-selector-trigger')
+    expect(trigger).not.toHaveTextContent('ghost-model')
+    expect(trigger).toHaveTextContent('Setup failed')
+    expect(screen.queryByText('Install required')).toBeNull()
+    expect(screen.getByText('Claude Agent: Setup failed')).toBeInTheDocument()
+    expect(screen.getByText('initialize failed: boom')).toBeInTheDocument()
+
+    fireEvent.click(trigger)
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(screen.queryByText('This agent gives no model choice.')).toBeNull()
+    expect(screen.queryByText('ghost-model')).toBeNull()
   })
 
   it('renders the launcher default placeholder in the empty editor on a ready agent', async () => {
@@ -4548,7 +4742,7 @@ describe('AgentLauncher per-agent update badge', () => {
     }
   }
 
-  it('applies the flagged update inline, absorbing the registry opt-in into the click', async () => {
+  it('keeps Update to x.x.x out of the launcher (upgrades live in Settings → Agents)', async () => {
     const config = entryWithPin('0.218.1').config!
     acpStateRef.current.agentConfigs = [config]
     mockPersistRead.mockResolvedValue({
@@ -4564,304 +4758,10 @@ describe('AgentLauncher per-agent update badge', () => {
 
     renderLauncher()
 
-    // Single-update CTA for the CURRENTLY SELECTED agent — no batch pill.
-    expect(screen.queryByTestId('agent-update-badge')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /update .+ to version 0\.219\.0/i }))
-    await waitFor(() => {
-      // One click: opt into the newer registry on the user's behalf, then
-      // rewrite the pin. No routing to Settings, no registry vocabulary.
-      expect(mockRegistryCatalogState.applyRemoteRegistry).toHaveBeenCalledTimes(1)
-      expect(mockApplyAgentUpdate).toHaveBeenCalledWith(
-        'acp-registry:factory-droid',
-        expect.objectContaining({ id: 'factory-droid' })
-      )
-    })
-    expect(useSettingsModalStore.getState().view).not.toBe('app')
-  })
-
-  it('keeps the updated pin when the supported-agent refresh still returns stale data', async () => {
-    const config = entryWithPin('0.218.1').config!
-    acpStateRef.current.agentConfigs = [config]
-    mockPersistRead.mockResolvedValue({
-      success: true,
-      data: { agentId: config.id, mode: 'acp' }
-    })
-    const key = `${config.id}\0/work\0`
-    acpStateRef.current.preparedSessions = { [key]: 'prepared-1' }
-    acpStateRef.current.sessions = { 'prepared-1': preparedSession(config) }
-    mockResolvedAgentsOverride.current = [entryWithPin('0.218.1')]
-    mockRegistryCatalogState.usingRemoteRegistry = false
-    mockRegistryCatalogState.remoteRegistry = [npxRegistryAgent('0.228.0')]
-    mockApplyAgentUpdate.mockImplementation(
-      async (_configId: string, agent: { version: string }) => {
-        // Model Update Application saving the target launch config before the
-        // supported-agent catalog has caught up and returned its new entry.
-        acpStateRef.current.agentConfigs = [entryWithPin(agent.version).config!]
-      }
-    )
-
-    const renderTree = () => (
-      <TooltipProvider>
-        <MemoryRouter>
-          <AgentLauncher target={{ kind: 'pane', paneId: 'pane1' }} />
-        </MemoryRouter>
-      </TooltipProvider>
-    )
-    const view = render(renderTree())
-
-    fireEvent.click(screen.getByRole('button', { name: /update .+ to version 0\.228\.0/i }))
-    await waitFor(() => expect(mockApplyAgentUpdate).toHaveBeenCalledTimes(1))
-
-    // A render against the stale 0.218.1 entry must not write that old pin
-    // back over the just-applied 0.228.0 config.
-    await waitFor(() => {
-      expect(acpStateRef.current.agentConfigs[0].args).toContain('droid@0.228.0')
-    })
-
-    // Once the async supported-agent refresh catches up, the update CTA clears.
-    mockResolvedAgentsOverride.current = [entryWithPin('0.228.0')]
-    view.rerender(renderTree())
-    await waitFor(() => expect(screen.queryByTestId('agent-update-cta')).toBeNull())
-  })
-
-  it('keeps Updating visible through catalog refresh, then Restart opens a new chat', async () => {
-    const config = entryWithPin('0.218.1').config!
-    acpStateRef.current.agentConfigs = [config]
-    mockPersistRead.mockResolvedValue({
-      success: true,
-      data: { agentId: config.id, mode: 'acp' }
-    })
-    const key = `${config.id}\0/work\0`
-    acpStateRef.current.preparedSessions = { [key]: 'prepared-1' }
-    acpStateRef.current.sessions = { 'prepared-1': preparedSession(config) }
-    mockResolvedAgentsOverride.current = [entryWithPin('0.218.1')]
-    mockRegistryCatalogState.usingRemoteRegistry = false
-    mockRegistryCatalogState.remoteRegistry = [npxRegistryAgent('0.228.0')]
-
-    let finishUpdate: (() => void) | undefined
-    mockApplyAgentUpdate.mockImplementation(
-      async (_configId: string, agent: { version: string }) => {
-        acpStateRef.current.agentConfigs = [entryWithPin(agent.version).config!]
-        await new Promise<void>((resolve) => {
-          finishUpdate = () => {
-            acpStateRef.current.pendingRestartVersions = { [config.id]: agent.version }
-            resolve()
-          }
-        })
-      }
-    )
-
-    const renderTree = () => (
-      <TooltipProvider>
-        <MemoryRouter>
-          <AgentLauncher target={{ kind: 'pane', paneId: 'pane1' }} />
-        </MemoryRouter>
-      </TooltipProvider>
-    )
-    const view = render(renderTree())
-
-    fireEvent.click(screen.getByRole('button', { name: /update .+ to version 0\.228\.0/i }))
-    await waitFor(() => expect(mockApplyAgentUpdate).toHaveBeenCalledTimes(1))
-
-    // The registry-backed agent view catches up before the install resolves.
-    // Keep the in-flight CTA visible instead of removing it with the drift.
-    mockResolvedAgentsOverride.current = [entryWithPin('0.228.0')]
-    view.rerender(renderTree())
-    expect(screen.getByRole('button', { name: /updating factory droid/i })).toBeDisabled()
-
-    finishUpdate?.()
-    const restartButton = await screen.findByRole('button', {
-      name: /restart factory droid with version 0\.228\.0/i
-    })
-    expect(restartButton).toBeEnabled()
-
-    let finishStartChat: (() => void) | undefined
-    mockStartChat.mockImplementation(
-      async () =>
-        await new Promise<string>((resolve) => {
-          finishStartChat = () => {
-            acpStateRef.current.pendingRestartVersions = {}
-            resolve('session-updated')
-          }
-        })
-    )
-    fireEvent.click(restartButton)
-    const restartingButton = await screen.findByRole('button', {
-      name: /restarting factory droid with version 0\.228\.0/i
-    })
-    expect(restartingButton).toBeDisabled()
-
-    finishStartChat?.()
-    await waitFor(() => {
-      expect(mockStartChat).toHaveBeenCalledWith(
-        'acp-registry:factory-droid',
-        '/work',
-        undefined,
-        'p1',
-        undefined
-      )
-      expect(mockAddAgentChatTab).toHaveBeenCalledWith('session-updated', 'pane1')
-    })
-    await waitFor(() => expect(screen.queryByTestId('agent-update-cta')).toBeNull())
-  })
-
-  it('keeps Restart available when the new chat fails to open', async () => {
-    const config = entryWithPin('0.218.1').config!
-    acpStateRef.current.agentConfigs = [config]
-    mockPersistRead.mockResolvedValue({
-      success: true,
-      data: { agentId: config.id, mode: 'acp' }
-    })
-    mockResolvedAgentsOverride.current = [entryWithPin('0.228.0')]
-    acpStateRef.current.pendingRestartVersions = { [config.id]: '0.228.0' }
-
-    renderLauncher()
-
-    const restartButton = await screen.findByRole('button', {
-      name: /restart factory droid with version 0\.228\.0/i
-    })
-    mockStartChat.mockImplementation(async () => {
-      acpStateRef.current.pendingRestartVersions = {}
-      throw new Error('session failed')
-    })
-    fireEvent.click(restartButton)
-
-    await waitFor(() => {
-      expect(mockStartChat).toHaveBeenCalledTimes(1)
-      expect(mockAddAgentChatTab).not.toHaveBeenCalled()
-    })
-    expect(mockToastError).toHaveBeenCalled()
-    expect(
-      await screen.findByRole('button', {
-        name: /restart factory droid with version 0\.228\.0/i
-      })
-    ).toBeEnabled()
-  })
-
-  it('starts the Restart chat in a new worktree when New worktree is selected', async () => {
-    mockProjectOverride.current = { isGitRepo: true, gitBranch: 'feat/x' }
-    mockWorktreeCreate.mockResolvedValue({
-      success: true,
-      data: {
-        name: 'abcd1234',
-        branch: 'chat/abcd1234',
-        path: '/work/.termul/worktrees/abcd1234',
-        headCommit: ''
-      }
-    })
-    mockWorktreeCopyInclude.mockResolvedValue({
-      success: true,
-      data: { ran: 1, copied: 1, skipped: [] }
-    })
-    mockWorktreeResolveBaseBranch.mockResolvedValue({
-      success: true,
-      data: { defaultBase: 'feat/x', currentBranch: 'feat/x', isDetached: false }
-    })
-
-    const config = entryWithPin('0.218.1').config!
-    acpStateRef.current.agentConfigs = [config]
-    mockPersistRead.mockResolvedValue({
-      success: true,
-      data: { agentId: config.id, mode: 'acp' }
-    })
-    mockResolvedAgentsOverride.current = [entryWithPin('0.228.0')]
-    acpStateRef.current.pendingRestartVersions = { [config.id]: '0.228.0' }
-
-    renderLauncher()
-
-    const mode = screen.getByRole('combobox', { name: 'Workspace' }) as HTMLSelectElement
-    fireEvent.change(mode, { target: { value: 'worktree' } })
-    await screen.findByRole('option', { name: /feat\/x/ })
-    const base = screen.getByRole('combobox', { name: 'Base branch' }) as HTMLSelectElement
-    fireEvent.change(base, { target: { value: 'feat/x' } })
-
-    const restartButton = await screen.findByRole('button', {
-      name: /restart factory droid with version 0\.228\.0/i
-    })
-    mockStartChat.mockResolvedValue('session-updated')
-    fireEvent.click(restartButton)
-
-    // The chat tab opens immediately (placeholder) and the worktree streams
-    // into the timeline card; finalize runs only after create resolves.
-    expect(mockCreateLaunchPlaceholder).toHaveBeenCalledWith(
-      expect.objectContaining({ worktreeProgressId: expect.any(String) })
-    )
-    expect(mockAddAgentChatTab).toHaveBeenCalledWith('launch-placeholder-1', 'pane1')
-
-    await waitFor(() => expect(mockWorktreeCreate).toHaveBeenCalledTimes(1))
-    const createArgs = mockWorktreeCreate.mock.calls[0][0] as {
-      startRef: string
-      isNewBranch: boolean
-    }
-    expect(createArgs.startRef).toBe('feat/x')
-    expect(createArgs.isNewBranch).toBe(true)
-    await waitFor(() => {
-      expect(mockFinalizeChatLaunch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          placeholderId: 'launch-placeholder-1',
-          configId: 'acp-registry:factory-droid',
-          cwd: '/work/.termul/worktrees/abcd1234',
-          projectId: 'p1',
-          worktreePath: '/work/.termul/worktrees/abcd1234',
-          worktreeBranch: expect.stringMatching(/^chat\//)
-        })
-      )
-    })
-    expect(mockRemapAgentChatSession).toHaveBeenCalledWith(
-      'launch-placeholder-1',
-      'session-1',
-      'pane1'
-    )
-    expect(mockReconcileWorktrees).toHaveBeenCalledWith('p1')
-  })
-
-  it('starts the Restart chat in the selected existing worktree without creating one', async () => {
-    mockProjectOverride.current = { isGitRepo: true, gitBranch: 'feat/x' }
-    mockStoredWorktrees.length = 0
-    mockStoredWorktrees.push({
-      id: 'wt1',
-      name: 'wt1',
-      branch: 'feat/wt1',
-      path: '/work/.termul/worktrees/wt1'
-    })
-    mockWorktreeResolveBaseBranch.mockResolvedValue({
-      success: true,
-      data: { defaultBase: 'feat/x', currentBranch: 'feat/x', isDetached: false }
-    })
-    const config = entryWithPin('0.218.1').config!
-    acpStateRef.current.agentConfigs = [config]
-    mockPersistRead.mockResolvedValue({
-      success: true,
-      data: { agentId: config.id, mode: 'acp' }
-    })
-    mockResolvedAgentsOverride.current = [entryWithPin('0.228.0')]
-    acpStateRef.current.pendingRestartVersions = { [config.id]: '0.228.0' }
-
-    try {
-      renderLauncher()
-      fireEvent.change(screen.getByRole('combobox', { name: 'Workspace' }), {
-        target: { value: 'existing' }
-      })
-      const restartButton = await screen.findByRole('button', {
-        name: /restart factory droid with version 0\.228\.0/i
-      })
-      mockStartChat.mockResolvedValue('session-updated')
-      fireEvent.click(restartButton)
-
-      await waitFor(() =>
-        expect(mockStartChat).toHaveBeenCalledWith(
-          config.id,
-          '/work/.termul/worktrees/wt1',
-          undefined,
-          'p1',
-          { worktreePath: '/work/.termul/worktrees/wt1', worktreeBranch: 'feat/wt1' }
-        )
-      )
-      expect(mockWorktreeCreate).not.toHaveBeenCalled()
-      expect(mockSetWorktreePick).not.toHaveBeenCalled()
-    } finally {
-      mockStoredWorktrees.length = 0
-    }
+    await screen.findByLabelText('Agent prompt')
+    expect(screen.queryByTestId('agent-update-cta')).toBeNull()
+    expect(screen.queryByRole('button', { name: /update .+ to version/i })).toBeNull()
+    expect(mockApplyAgentUpdate).not.toHaveBeenCalled()
   })
 
   it('marks outdated agents in the agent picker so the entrance shows drift', async () => {
@@ -4876,9 +4776,7 @@ describe('AgentLauncher per-agent update badge', () => {
     acpStateRef.current.sessions = { 'prepared-1': preparedSession(config) }
     // A second agent opens the tab track. One agent hides the track, so the
     // drift marker on the Factory Droid tab would not render.
-    const gemini = buildSupportedAcpAgents([], 'windows-x86_64').find(
-      (entry) => entry.id === 'gemini'
-    )!
+    const gemini = installedCatalog('gemini').find((entry) => entry.id === 'gemini')!
     mockResolvedAgentsOverride.current = [entryWithPin('0.218.1'), gemini]
     mockRegistryCatalogState.usingRemoteRegistry = false
     mockRegistryCatalogState.remoteRegistry = [npxRegistryAgent('0.219.0')]
@@ -5188,17 +5086,24 @@ describe('AgentLauncher Claude account chip', () => {
     ).toBeInTheDocument()
   })
 
-  it('keeps the phone row to add, model and launch, with the account usage in the model sheet', async () => {
+  it('keeps the phone row aligned with the chat composer: add, model, account chip and launch', async () => {
     mockMobileShell.current = true
     renderLauncher()
 
     const pill = await screen.findByRole('button', { name: /Currently Claude Agent/ })
+    const chip = await screen.findByTestId('claude-account-chip')
     const row = pill.closest('[data-composer-toolbar-row="mobile"]') as HTMLElement
     expect(
       within(row)
         .getAllByRole('button')
         .map((button) => button.getAttribute('aria-label'))
-    ).toEqual(['Add to chat', pill.getAttribute('aria-label'), 'Start agent chat'])
+    ).toEqual([
+      'Add to chat',
+      pill.getAttribute('aria-label'),
+      'Claude account: Personal, 5-hour 37% used. Change account',
+      'Start agent chat'
+    ])
+    expect(chip).toHaveClass('shrink-0', 'whitespace-nowrap')
 
     fireEvent.click(pill)
     const sheet = await screen.findByRole('dialog', { name: 'Select model' })
@@ -5286,17 +5191,23 @@ describe('AgentLauncher for a new quick chat', () => {
     expect(screen.queryByRole('combobox', { name: 'Workspace' })).not.toBeInTheDocument()
   })
 
-  it('warms only the agent process under the quick chat key, never a project session', async () => {
+  it('prepares the quick chat draft under the quick chat key, never a project session', async () => {
     seedDefaultAgentConfigured()
     const defaultAgent = defaultReadyAgent()
     renderQuickLauncher()
 
     await waitFor(() =>
-      expect(mockPrewarmAgent).toHaveBeenCalledWith(defaultAgent.configId, 'quick-chat')
+      expect(mockPrepareChat).toHaveBeenCalledWith(
+        defaultAgent.configId,
+        'quick-chat',
+        undefined,
+        '',
+        { silent: true, quick: true }
+      )
     )
     expect(mockSetSelectedAgentConfigId).toHaveBeenCalledWith(defaultAgent.configId)
     expect(mockRetargetWarmPool).not.toHaveBeenCalled()
-    expect(mockPrepareChat).not.toHaveBeenCalled()
+    expect(mockPrewarmAgent).not.toHaveBeenCalled()
   })
 
   it('on web warms no agent nobody configured (#840)', async () => {
@@ -5306,6 +5217,25 @@ describe('AgentLauncher for a new quick chat', () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
     expect(mockPrewarmAgent).not.toHaveBeenCalled()
+    expect(mockPrepareChat).not.toHaveBeenCalled()
+  })
+
+  it('drops the quick draft when the launcher closes without sending', async () => {
+    seedDefaultAgentConfigured()
+    const defaultAgent = defaultReadyAgent()
+    const key = `${defaultAgent.configId}\0quick-chat\0`
+    acpStateRef.current.preparedSessions[key] = 'quick-draft-1'
+    const { unmount } = render(
+      <TooltipProvider>
+        <MemoryRouter>
+          <AgentLauncher target={{ kind: 'quick' }} />
+        </MemoryRouter>
+      </TooltipProvider>
+    )
+    await waitFor(() => expect(mockPrepareChat).toHaveBeenCalled())
+    expect(mockCancelPreparedChat).not.toHaveBeenCalled()
+    unmount()
+    expect(mockCancelPreparedChat).toHaveBeenCalledWith(key)
   })
 
   it('Escape closes the quick view, not a pane launcher', async () => {

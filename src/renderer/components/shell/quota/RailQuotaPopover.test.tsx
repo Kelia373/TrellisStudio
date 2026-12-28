@@ -1,7 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type RailDensity, RailDensityProvider } from '@/components/shell/rail/rail-density'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
+import { DEFAULT_APP_SETTINGS } from '@/types/settings'
 import type { ProviderQuotaSummary } from './quota-summary'
 import { RailQuotaPopover } from './RailQuotaPopover'
 import type { QuotaOverviewState } from './use-quota-overview'
@@ -182,6 +184,7 @@ function makeState(overrides: Partial<QuotaOverviewState> = {}): QuotaOverviewSt
       tone: 'warning'
     },
     refreshing: false,
+    status: 'ready' as const,
     displayMode: 'remaining',
     density: 'detailed',
     toggleDisplayMode: vi.fn(),
@@ -203,10 +206,22 @@ function renderPopover(density: RailDensity = 'expanded') {
 }
 
 describe('RailQuotaPopover', () => {
+  const originalInnerWidth = window.innerWidth
+
   beforeEach(() => {
     mockOpenApp.mockReset()
     mockTouchPointer = false
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true })
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
     mockUseQuotaOverview.mockReturnValue(makeState())
+  })
+
+  afterEach(() => {
+    Object.defineProperty(window, 'innerWidth', {
+      value: originalInnerWidth,
+      configurable: true
+    })
+    vi.useRealTimers()
   })
 
   it('shows ring + tightest percentage when expanded and icon-only when collapsed', () => {
@@ -262,6 +277,60 @@ describe('RailQuotaPopover', () => {
     expect(mockOpenApp).toHaveBeenCalledWith('provider')
   })
 
+  it('shows a loading placeholder while every usage source is still loading', () => {
+    mockUseQuotaOverview.mockReturnValue(
+      makeState({
+        providers: [],
+        status: 'loading',
+        trigger: { percent: null, usedPercent: null, providerName: null, tone: 'muted' }
+      })
+    )
+    renderPopover('expanded')
+
+    fireEvent.click(screen.getByTestId('rail-quota-trigger'))
+    expect(screen.getByTestId('quota-popover-loading')).toHaveTextContent('Loading usage…')
+    expect(screen.getByTestId('quota-popover-loading')).toHaveAttribute('aria-busy', 'true')
+    expect(screen.queryByTestId('quota-provider-row-antigravity')).not.toBeInTheDocument()
+  })
+
+  it('shows an empty placeholder when no provider has a bound account', () => {
+    mockUseQuotaOverview.mockReturnValue(
+      makeState({
+        providers: [],
+        status: 'empty',
+        trigger: { percent: null, usedPercent: null, providerName: null, tone: 'muted' }
+      })
+    )
+    renderPopover('expanded')
+
+    fireEvent.click(screen.getByTestId('rail-quota-trigger'))
+    expect(screen.getByTestId('quota-popover-empty')).toHaveTextContent('No accounts connected')
+    expect(screen.getByTestId('quota-popover-empty')).toHaveTextContent(
+      'Sign in to an account to see usage here.'
+    )
+    expect(screen.getByTestId('quota-manage-accounts')).toBeInTheDocument()
+  })
+
+  it('shows a temporary failure with Try again and retries all usage sources', () => {
+    const refreshAll = vi.fn().mockResolvedValue(undefined)
+    mockUseQuotaOverview.mockReturnValue(
+      makeState({
+        providers: [],
+        status: 'error',
+        trigger: { percent: null, usedPercent: null, providerName: null, tone: 'muted' },
+        refreshAll
+      })
+    )
+    renderPopover('expanded')
+
+    fireEvent.click(screen.getByTestId('rail-quota-trigger'))
+    expect(screen.getByTestId('quota-popover-error')).toHaveTextContent(
+      'Usage is not available right now.'
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(refreshAll).toHaveBeenCalledWith(true)
+  })
+
   it('drills down inline on touch devices with a Back button', () => {
     mockTouchPointer = true
     mockUseQuotaOverview.mockReturnValue(makeState())
@@ -275,5 +344,62 @@ describe('RailQuotaPopover', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to all agents' }))
     expect(screen.getByTestId('quota-popover-l1')).toBeInTheDocument()
+  })
+
+  it('expands inline without clipping when viewport is 741–940px wide', () => {
+    Object.defineProperty(window, 'innerWidth', { value: 840, configurable: true })
+    renderPopover('expanded')
+
+    fireEvent.click(screen.getByTestId('rail-quota-trigger'))
+    fireEvent.mouseEnter(screen.getByTestId('quota-provider-row-antigravity'))
+    expect(screen.queryByTestId('quota-flyout-shell')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('quota-provider-row-antigravity'))
+    expect(screen.getByTestId('quota-inline-detail-antigravity')).toBeInTheDocument()
+    expect(screen.getByTestId('quota-flyout-antigravity')).toBeInTheDocument()
+    expect(screen.queryByTestId('quota-flyout-shell')).not.toBeInTheDocument()
+
+    // Clicking the same row again collapses it.
+    fireEvent.click(screen.getByTestId('quota-provider-row-antigravity'))
+    expect(screen.queryByTestId('quota-inline-detail-antigravity')).not.toBeInTheDocument()
+  })
+
+  it('pins the side flyout on click so mouse leave does not dismiss it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderPopover('expanded')
+
+    fireEvent.click(screen.getByTestId('rail-quota-trigger'))
+    const row = screen.getByTestId('quota-provider-row-antigravity')
+    fireEvent.click(row)
+    expect(row).toHaveAttribute('data-pinned', 'true')
+    expect(screen.getByTestId('quota-flyout-shell')).toBeInTheDocument()
+
+    fireEvent.mouseLeave(row)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500)
+    })
+    expect(screen.getByTestId('quota-flyout-shell')).toBeInTheDocument()
+
+    // Clicking again unpins and closes the side flyout.
+    fireEvent.click(row)
+    expect(row).not.toHaveAttribute('data-pinned')
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    await waitFor(() => {
+      expect(screen.queryByTestId('quota-flyout-shell')).not.toBeInTheDocument()
+    })
+  })
+
+  it('translates dynamic refresh and short window labels in zh-CN', () => {
+    useAppSettingsStore.setState({
+      settings: { ...DEFAULT_APP_SETTINGS, language: 'zh-CN' },
+      isLoaded: true
+    })
+    renderPopover('expanded')
+
+    fireEvent.click(screen.getByTestId('rail-quota-trigger'))
+    expect(screen.getByText('Gemini · 每周')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('quota-provider-row-antigravity'))
+    expect(screen.getByRole('button', { name: '刷新 Antigravity 使用量' })).toBeInTheDocument()
+    expect(screen.getByText(/更新于 \d+ 分钟前/)).toBeInTheDocument()
   })
 })

@@ -259,6 +259,14 @@ impl State {
             {
                 return;
             }
+            if !self.book.active_wire_turns.contains_key(session_id)
+                && let Some(open) = self.sessions.get(session_id)
+                    .and_then(|session| session.open_turn_id.as_deref())
+                    .and_then(|id| id.strip_prefix("turn:"))
+                && open != turn_id
+            {
+                return;
+            }
             if !self.claim_turn_end(turn_id) {
                 self.flush_next_queued_prompt(session_id, env, fx);
                 return;

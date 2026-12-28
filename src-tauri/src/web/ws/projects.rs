@@ -132,12 +132,7 @@ pub(super) async fn handle_create_session(
                         format!("BOT_PAUSED: bot {} is paused", view.meta.slug),
                     );
                 }
-                Ok(_) => match bots.session_package(slug) {
-                    Ok(package) => Some(package),
-                    Err(error) => {
-                        return WsReply::err(id, WsErrorCode::Unsupported, error.to_string())
-                    }
-                },
+                Ok(view) => Some(view),
                 Err(error) => {
                     return WsReply::err(id, WsErrorCode::Unsupported, error.to_string())
                 }
@@ -157,11 +152,12 @@ pub(super) async fn handle_create_session(
     // chat still needs one.
     let cwd = if !quick && cwd.trim().is_empty() {
         match bot.as_ref() {
-            Some(package) => package
+            Some(view) => view
+                .meta
                 .default_working_dir
                 .clone()
                 .filter(|dir| !dir.trim().is_empty())
-                .unwrap_or_else(|| package.bot_dir.display().to_string()),
+                .unwrap_or_else(|| view.folder_path.clone()),
             None => {
                 return WsReply::err(
                     id,
@@ -200,7 +196,7 @@ pub(super) async fn handle_create_session(
             );
         }
         let bot_workspace = match bot.as_ref() {
-            Some(package) => is_inside(&cwd, &package.bot_dir),
+            Some(view) => is_inside(&cwd, std::path::Path::new(&view.folder_path)),
             None => false,
         };
         if !parsed.ephemeral && !bot_workspace && registry.find_by_path(&cwd).is_none() {
@@ -239,17 +235,8 @@ pub(super) async fn handle_create_session(
             );
         }
     };
-    // The effective skill list depends on the mounted project, so compile the
-    // bot package again now that the owning project is resolved. The first
-    // compile above only supplied the manifest fields used to derive a missing cwd.
-    let bot = if let (Some(service), Some(slug)) = (
-        bots,
-        parsed
-            .bot_slug
-            .as_deref()
-            .map(str::trim)
-            .filter(|slug| !slug.is_empty()),
-    ) {
+    // Compile only once, after resolving the project that supplies shared skills.
+    let bot = if let (Some(service), Some(view)) = (bots, bot) {
         let project_root = if project_id == crate::acp::session_persistence::UNASSIGNED_PROJECT_ID {
             None
         } else {
@@ -260,14 +247,27 @@ pub(super) async fn handle_create_session(
                         .into_owned()
                 })
         };
-        match service.session_package_with_project(slug, project_root.as_deref()) {
-            Ok(package) => Some(package),
-            Err(error) => {
+        let service = (*service).clone();
+        let slug = view.meta.slug;
+        match tokio::task::spawn_blocking(move || {
+            service.session_package_with_project(&slug, project_root.as_deref())
+        })
+        .await
+        {
+            Ok(Ok(package)) => Some(package),
+            Ok(Err(error)) => {
                 return WsReply::err(id, WsErrorCode::Unsupported, error.to_string())
+            }
+            Err(error) => {
+                return WsReply::err(
+                    id,
+                    WsErrorCode::Unsupported,
+                    format!("bot session package task failed: {error}"),
+                )
             }
         }
     } else {
-        bot
+        None
     };
     // A project being removed or archived takes no new sessions.
     if registry.is_removing(&project_id) {
@@ -556,6 +556,7 @@ pub(super) async fn handle_load_session(
     id: String,
     payload: &Value,
     acp: &Arc<AcpManager>,
+    registry: &Arc<ProjectRegistry>,
 ) -> WsReply {
     let parsed: LoadResumeSessionPayload = match serde_json::from_value(payload.clone()) {
         Ok(p) => p,
@@ -567,7 +568,15 @@ pub(super) async fn handle_load_session(
             );
         }
     };
-    let cwd = match super::lifecycle::cwd_for_reopen(acp, &parsed.session_id.0, &parsed.cwd).await {
+    let cwd = match super::lifecycle::cwd_for_reopen(
+        acp,
+        registry.as_ref(),
+        &parsed.agent_id,
+        &parsed.session_id.0,
+        &parsed.cwd,
+    )
+    .await
+    {
         Ok(cwd) => cwd,
         Err(message) => {
             return WsReply::err(id, WsErrorCode::Unsupported, message);

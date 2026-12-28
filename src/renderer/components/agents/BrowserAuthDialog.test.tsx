@@ -8,6 +8,7 @@ const {
   mockToastError,
   mockCompleteBrowserAuth,
   mockClearPendingSignIn,
+  mockKillAgent,
   mockIsTauriContext,
   dialogStoreState
 } = vi.hoisted(() => ({
@@ -16,6 +17,7 @@ const {
   mockToastError: vi.fn(),
   mockCompleteBrowserAuth: vi.fn(),
   mockClearPendingSignIn: vi.fn(),
+  mockKillAgent: vi.fn(async () => undefined),
   mockIsTauriContext: vi.fn(() => false),
   dialogStoreState: {
     pendingSignIn: {} as Record<string, AgentSignInPrompt>,
@@ -50,7 +52,8 @@ vi.mock('@/stores/acp-store', () => {
   const state = () => ({
     ...dialogStoreState,
     clearPendingSignIn: mockClearPendingSignIn,
-    completeBrowserAuth: mockCompleteBrowserAuth
+    completeBrowserAuth: mockCompleteBrowserAuth,
+    killAgent: mockKillAgent
   })
   const useAcpStore = (sel?: (s: ReturnType<typeof state>) => unknown) =>
     sel ? sel(state()) : state()
@@ -110,6 +113,8 @@ describe('BrowserAuthDialog', () => {
     mockToastError.mockClear()
     mockCompleteBrowserAuth.mockClear()
     mockClearPendingSignIn.mockClear()
+    mockKillAgent.mockClear()
+    mockKillAgent.mockResolvedValue(undefined)
     mockIsTauriContext.mockReturnValue(false)
     dialogStoreState.pendingSignIn = {}
     dialogStoreState.configToLiveAgent = {}
@@ -203,10 +208,24 @@ describe('BrowserAuthDialog', () => {
     expect(onDismiss).not.toHaveBeenCalled()
   })
 
-  it('dismisses via the Dismiss button', () => {
+  it('cancels via the Cancel sign-in button', () => {
     const { onDismiss } = renderDialog()
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }))
     expect(onDismiss).toHaveBeenCalled()
+  })
+
+  it('offers paste-back when the agent already opened the browser (blank/closed fallback)', () => {
+    render(
+      <BrowserAuthDialog
+        agentId="agent-1"
+        agentName="Google Antigravity"
+        url={AUTH_URL}
+        agentOpened
+        onDismiss={vi.fn()}
+      />
+    )
+    expect(screen.getByLabelText('Paste the redirect address')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Complete sign-in' })).toBeInTheDocument()
   })
 
   it('shows a plain string thrown by the transport as the toast', async () => {
@@ -286,8 +305,10 @@ describe('BrowserAuthDialogHost', () => {
     expect(screen.getByText('https://evil.example.com/')).toBeInTheDocument()
   })
 
-  it('offers Open and Copy, without opening it again, for a URL the agent opened itself', () => {
+  it('offers Open, Copy, and paste-back, without auto-opening it again, for a URL the agent opened itself', () => {
     // Antigravity on Windows opens Google itself and prints the URL to stderr.
+    // The page may be blank or the window may disappear; paste-back gives the
+    // user a callback path that still works on this host.
     mockIsTauriContext.mockReturnValue(true)
     dialogStoreState.pendingSignIn = {
       'sign-in-agent': {
@@ -303,8 +324,8 @@ describe('BrowserAuthDialogHost', () => {
     expect(screen.getByText(/Waiting for sign-in in your browser/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
-    expect(screen.queryByLabelText('Paste the redirect address')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Complete sign-in' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Paste the redirect address')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Complete sign-in' })).toBeInTheDocument()
   })
 
   it('keeps the paste-back on a remote client for a URL the agent opened on the host', () => {
@@ -345,11 +366,12 @@ describe('BrowserAuthDialogHost', () => {
     expect(screen.getByText(/this machine cannot open a browser/)).toBeInTheDocument()
   })
 
-  it('falls back to a generic name and clears the entry on dismiss', () => {
+  it('falls back to a generic name and cancels the agent on dismiss', () => {
     dialogStoreState.pendingSignIn = { 'agent-9': { kind: 'browser', url: AUTH_URL } }
     render(<BrowserAuthDialogHost />)
     expect(screen.getByText('Finish signing in to Agent')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }))
     expect(mockClearPendingSignIn).toHaveBeenCalledWith('agent-9')
+    expect(mockKillAgent).toHaveBeenCalledWith('agent-9')
   })
 })

@@ -33,9 +33,67 @@ const VERSION_MAX_BYTES: usize = 256;
 #[must_use]
 pub fn installed_command() -> Option<std::path::PathBuf> {
     let path = crate::acp::config::runtime_resolution_path();
-    SHIMS
-        .iter()
-        .find_map(|shim| crate::acp::config::resolve_runtime_executable(shim, &path))
+    resolve_installed_command_from_path(&path)
+}
+
+/// A shim candidate must be Command Code's npm shim, never Windows' own
+/// `cmd.exe` (or a bare `cmd` batch-less script) that PATH happens to contain.
+fn is_command_code_shim_candidate(shim: &str, candidate: &std::path::Path) -> bool {
+    if candidate
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("cmd.exe"))
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    if shim.eq_ignore_ascii_case("cmd") {
+        return candidate
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+    }
+    #[cfg(not(windows))]
+    let _ = shim;
+    true
+}
+
+/// Resolve the Command Code CLI against an explicit PATH string, skipping
+/// `cmd.exe` and continuing to later directories instead of accepting the
+/// first file named `cmd` (which Windows always has in System32).
+fn resolve_installed_command_from_path(path: &str) -> Option<std::path::PathBuf> {
+    for shim in SHIMS {
+        for directory in std::env::split_paths(&std::ffi::OsString::from(path)) {
+            #[cfg(windows)]
+            let candidates = [
+                directory.join(format!("{shim}.exe")),
+                directory.join(format!("{shim}.cmd")),
+                directory.join(format!("{shim}.bat")),
+                directory.join(shim),
+            ];
+            #[cfg(not(windows))]
+            let candidates = [directory.join(shim)];
+
+            for candidate in candidates {
+                if !candidate.is_file() || !is_command_code_shim_candidate(shim, &candidate) {
+                    continue;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if !std::fs::metadata(&candidate)
+                        .ok()
+                        .is_some_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+                    {
+                        continue;
+                    }
+                }
+                #[cfg(not(unix))]
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 /// The catalog row for this host: `ready` on the detected CLI, `ready` on the
@@ -110,7 +168,9 @@ fn read_version(path: &std::path::Path) -> Option<String> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buffer = Vec::new();
-        let _ = stdout.take(VERSION_MAX_BYTES as u64).read_to_end(&mut buffer);
+        let _ = stdout
+            .take(VERSION_MAX_BYTES as u64)
+            .read_to_end(&mut buffer);
         let _ = sender.send(buffer);
     });
     let bytes = match receiver.recv_timeout(VERSION_TIMEOUT) {

@@ -3,13 +3,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use serde::Serialize;
 use uuid::Uuid;
 
 use super::types::{
     BotMail, BotMailThread, MailError, MailFilter, MailMessageType, MailStatus, SendMailRequest,
     MAX_MAIL_BODY_CHARS,
 };
+use crate::bots::dispatch::store::insert_queue_tx;
+use crate::bots::dispatch::DispatchKind;
 use crate::bots::items::{open_shared_db, open_shared_in_memory};
 
 /// A mail store bound to one app-data directory.
@@ -25,6 +28,71 @@ pub struct NewSystemMail<'a> {
     pub msg_type: MailMessageType,
     pub body: &'a str,
     pub status: MailStatus,
+}
+
+/// Fully validated/normalized bot_send input, ready for one DB transaction.
+struct PreparedSend {
+    from_slug: String,
+    to_slug: String,
+    msg_type: MailMessageType,
+    subject: String,
+    body: String,
+    item_id: Option<String>,
+    thread_id: Option<String>,
+    worktree_path: Option<String>,
+    diff_only: bool,
+    target_chat_mode: Option<String>,
+    target_session_id: Option<String>,
+    request_id: Option<String>,
+    fingerprint: Option<String>,
+}
+
+/// Result of the atomic bot_send path used by dispatch. `replayed` means the
+/// existing mail/result was returned without writing a new mail or wake row.
+pub(crate) struct AtomicMailSubmission {
+    pub mail: BotMail,
+    pub queued: bool,
+    pub escalated_item_id: Option<String>,
+    pub replayed: bool,
+}
+
+struct ExistingRequest {
+    mail: BotMail,
+    fingerprint: Option<String>,
+    queued: bool,
+    escalated_item_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SendFingerprint<'a> {
+    to_bot_slug: &'a str,
+    msg_type: &'a str,
+    subject: &'a str,
+    body: &'a str,
+    item_id: Option<&'a str>,
+    thread_id: Option<&'a str>,
+    worktree_path: Option<&'a str>,
+    diff_only: bool,
+    target_chat_mode: Option<&'a str>,
+    target_session_id: Option<&'a str>,
+}
+
+fn parse_chat_target(
+    chat: Option<String>,
+) -> Result<(Option<String>, Option<String>), MailError> {
+    let Some(chat) = normalize_optional(chat) else {
+        return Ok((None, None));
+    };
+    if chat.chars().any(char::is_control) {
+        return Err(MailError::InvalidInput(
+            "bot_send chat cannot contain control characters".to_string(),
+        ));
+    }
+    match chat.as_str() {
+        "home" => Ok((Some("home".to_string()), None)),
+        "new" => Ok((Some("new".to_string()), None)),
+        session_id => Ok((Some("session".to_string()), Some(session_id.to_string()))),
+    }
 }
 
 impl MailStore {
@@ -61,13 +129,39 @@ impl MailStore {
     }
 
     /// Create a bot-authored peer mail. Thread hop count and item linkage are
-    /// inherited from the thread when not supplied.
+    /// inherited from the thread when not supplied. When `request_id` is set,
+    /// the same sender + id + content returns the original row; reusing the id
+    /// for different content is rejected.
     pub fn create_from_bot(
         &self,
         from_slug: &str,
         request: SendMailRequest,
         now_ms: i64,
     ) -> Result<BotMail, MailError> {
+        let prepared = self.prepare_send(from_slug, request)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(request_id) = prepared.request_id.as_deref() {
+            if let Some(existing) =
+                find_existing_request(&tx, &prepared.from_slug, request_id)?
+            {
+                check_request_fingerprint(&existing, &prepared, request_id)?;
+                return Ok(existing.mail);
+            }
+        }
+        let (mail, _queued) = insert_prepared_tx(&tx, &prepared, now_ms, None, None)?;
+        tx.commit()?;
+        Ok(mail)
+    }
+
+    /// Validate and normalize one bot_send request before opening the shared
+    /// transaction. Bot directories are checked here so a bad target never
+    /// reaches the database.
+    fn prepare_send(
+        &self,
+        from_slug: &str,
+        request: SendMailRequest,
+    ) -> Result<PreparedSend, MailError> {
         let from_slug = self.ensure_bot(from_slug)?;
         let to_slug = self.ensure_bot(&request.to_bot_slug)?;
         if !request.msg_type.is_bot_initiated() {
@@ -87,51 +181,101 @@ impl MailStore {
             ));
         }
         let body = validate_body(&request.body)?;
-        let explicit_item = normalize_optional(request.item_id);
-        let explicit_thread = normalize_optional(request.thread_id);
+        let item_id = normalize_optional(request.item_id);
+        let thread_id = normalize_optional(request.thread_id);
         let worktree_path = normalize_optional(request.worktree_path);
-        let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
-        let (thread_id, item_id, hop_count) = if let Some(thread_id) = explicit_thread {
-            let latest: Option<(Option<String>, i64)> = tx
-                .query_row(
-                    "SELECT item_id, MAX(hop_count) FROM bot_mail WHERE thread_id = ?1",
-                    params![thread_id],
-                    |row| Ok((row.get(0)?, row.get::<_, Option<i64>>(1)?.unwrap_or(0))),
-                )
-                .optional()?;
-            let inherited_item = latest.as_ref().and_then(|(item, _)| item.clone());
-            let next_hop = latest.map(|(_, max)| max as u32 + 1).unwrap_or(1);
-            (thread_id, explicit_item.or(inherited_item), next_hop)
-        } else {
-            (new_id(), explicit_item, 1)
-        };
-        let id = new_id();
-        tx.execute(
-            "INSERT INTO bot_mail (id, thread_id, item_id, from_bot_slug, to_bot_slug,
-                msg_type, subject, body, reply_to_id, hop_count, status, session_id,
-                created_at, updated_at, worktree_path, diff_only)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, NULL, ?11, ?11, ?12, ?13)",
-            params![
-                id,
-                thread_id,
-                item_id,
-                from_slug,
-                to_slug,
-                request.msg_type.as_str(),
+        let (target_chat_mode, target_session_id) = parse_chat_target(request.chat)?;
+        let request_id = normalize_request_id(request.request_id)?;
+        let fingerprint = request_id.as_ref().map(|_| {
+            serde_json::to_string(&SendFingerprint {
+                to_bot_slug: &to_slug,
+                msg_type: request.msg_type.as_str(),
                 subject,
-                body,
-                hop_count,
-                MailStatus::Queued.as_str(),
-                now_ms,
-                worktree_path,
-                request.diff_only as i64,
-            ],
-        )?;
+                body: &body,
+                item_id: item_id.as_deref(),
+                thread_id: thread_id.as_deref(),
+                worktree_path: worktree_path.as_deref(),
+                diff_only: request.diff_only,
+                target_chat_mode: target_chat_mode.as_deref(),
+                target_session_id: target_session_id.as_deref(),
+            })
+        })
+        .transpose()?;
+        Ok(PreparedSend {
+            from_slug,
+            to_slug,
+            msg_type: request.msg_type,
+            subject: subject.to_string(),
+            body,
+            item_id,
+            thread_id,
+            worktree_path,
+            diff_only: request.diff_only,
+            target_chat_mode,
+            target_session_id,
+            request_id,
+            fingerprint,
+        })
+    }
+
+    /// Atomic bot_send path for `BotDispatch`: idempotency lookup/create,
+    /// mail row and wake row (or hop-ceiling NACK) commit in one IMMEDIATE
+    /// transaction. Replays return the stored original result without adding
+    /// a mail or queue row.
+    pub(crate) fn submit_from_bot_atomic(
+        &self,
+        from_slug: &str,
+        request: SendMailRequest,
+        now_ms: i64,
+        max_hops: u32,
+        origin_session_id: Option<&str>,
+    ) -> Result<AtomicMailSubmission, MailError> {
+        let prepared = self.prepare_send(from_slug, request)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(request_id) = prepared.request_id.as_deref() {
+            if let Some(existing) =
+                find_existing_request(&tx, &prepared.from_slug, request_id)?
+            {
+                check_request_fingerprint(&existing, &prepared, request_id)?;
+                let mut mail = existing.mail;
+                mail.status = if existing.queued {
+                    MailStatus::Queued
+                } else {
+                    MailStatus::Nacked
+                };
+                return Ok(AtomicMailSubmission {
+                    mail,
+                    queued: existing.queued,
+                    escalated_item_id: existing.escalated_item_id,
+                    replayed: true,
+                });
+            }
+        }
+        let (mail, queued) =
+            insert_prepared_tx(&tx, &prepared, now_ms, Some(max_hops), origin_session_id)?;
         tx.commit()?;
-        drop(conn);
-        self.get(&id)?
-            .ok_or_else(|| MailError::Db("inserted mail row disappeared".to_string()))
+        Ok(AtomicMailSubmission {
+            mail,
+            queued,
+            escalated_item_id: None,
+            replayed: false,
+        })
+    }
+
+    /// Persist the fuse item id on the original submission row so an
+    /// idempotent replay returns the same original result after restart.
+    pub(crate) fn set_submission_escalated_item_id(
+        &self,
+        mail_id: &str,
+        item_id: &str,
+    ) -> Result<(), MailError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE bot_mail SET submission_escalated_item_id = ?1 WHERE id = ?2",
+            params![item_id, mail_id],
+        )?;
+        Ok(())
     }
 
     /// Insert a host-authored or bot-authored reply/NACK against an existing
@@ -172,8 +316,8 @@ impl MailStore {
         tx.execute(
             "INSERT INTO bot_mail (id, thread_id, item_id, from_bot_slug, to_bot_slug,
                 msg_type, subject, body, reply_to_id, hop_count, status, session_id,
-                created_at, updated_at, worktree_path, diff_only)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?12, ?13, 0)",
+                origin_session_id, created_at, updated_at, worktree_path, diff_only)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?13, ?13, ?14, 0)",
             params![
                 id,
                 original.thread_id,
@@ -186,6 +330,7 @@ impl MailStore {
                 original.id,
                 hop_count,
                 mail.status.as_str(),
+                original.origin_session_id,
                 now_ms,
                 original.worktree_path,
             ],
@@ -230,22 +375,79 @@ impl MailStore {
         Ok(())
     }
 
+    /// Cancel a queued or running mail, recording why the dispatching bot
+    /// stopped it. Terminal mails are left untouched and returned as they are.
+    pub fn mark_cancelled(
+        &self,
+        id: &str,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Result<BotMail, MailError> {
+        let reason = normalize_optional(reason.map(str::to_string));
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE bot_mail SET status = 'cancelled', cancel_reason = ?1, updated_at = ?2
+             WHERE id = ?3 AND status NOT IN ('replied', 'nacked', 'cancelled')",
+            params![reason, now_ms, id],
+        )?;
+        drop(conn);
+        self.get(id)?
+            .ok_or_else(|| MailError::NotFound(format!("no mail {id}")))
+    }
+
+    /// Cancel a mail even if it was already cancelled, refreshing the reason.
+    pub fn mark_cancelled_with_reason(
+        &self,
+        id: &str,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Result<BotMail, MailError> {
+        let reason = normalize_optional(reason.map(str::to_string));
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE bot_mail SET status = 'cancelled', cancel_reason = ?1, updated_at = ?2
+             WHERE id = ?3 AND status NOT IN ('replied', 'nacked')",
+            params![reason, now_ms, id],
+        )?;
+        drop(conn);
+        self.get(id)?
+            .ok_or_else(|| MailError::NotFound(format!("no mail {id}")))
+    }
+
+    /// Every mail linked to one item, newest first.
+    pub fn list_by_item(&self, item_id: &str) -> Result<Vec<BotMail>, MailError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM bot_mail WHERE item_id = ?1
+             ORDER BY updated_at DESC, created_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![item_id], read_mail)?;
+        let mut mails = Vec::new();
+        for row in rows {
+            mails.push(row??);
+        }
+        Ok(mails)
+    }
+
+    /// Atomically claim the one-way `queued` → `delivered` transition before
+    /// invoking the driver. Returns `true` only when exactly one queued row
+    /// changed. Callers must not deliver on `false` or error.
     pub fn mark_delivered(
         &self,
         id: &str,
         session_id: &str,
         now_ms: i64,
-    ) -> Result<(), MailError> {
+    ) -> Result<bool, MailError> {
         let conn = self.conn()?;
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE bot_mail SET
-                status = CASE WHEN status = 'queued' THEN 'delivered' ELSE status END,
+                status = 'delivered',
                 session_id = COALESCE(session_id, ?1),
                 updated_at = ?2
-             WHERE id = ?3",
+             WHERE id = ?3 AND status = 'queued'",
             params![session_id, now_ms, id],
         )?;
-        Ok(())
+        Ok(changed == 1)
     }
 
     /// List mails involving `slug` (sent or received), newest first.
@@ -330,6 +532,182 @@ impl MailStore {
     }
 }
 
+fn find_existing_request(
+    tx: &Transaction<'_>,
+    from_slug: &str,
+    request_id: &str,
+) -> Result<Option<ExistingRequest>, MailError> {
+    let mail = tx
+        .query_row(
+            "SELECT * FROM bot_mail WHERE from_bot_slug = ?1 AND request_id = ?2",
+            params![from_slug, request_id],
+            read_mail,
+        )
+        .optional()?
+        .transpose()?;
+    let Some(mail) = mail else {
+        return Ok(None);
+    };
+    let (fingerprint, queued, escalated_item_id): (
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+    ) = tx
+        .query_row(
+            "SELECT request_fingerprint, submission_queued, submission_escalated_item_id
+             FROM bot_mail WHERE id = ?1",
+            params![mail.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .unwrap_or((None, None, None));
+    let queued = queued.map(|value| value != 0).unwrap_or(!matches!(
+        mail.status,
+        MailStatus::Nacked | MailStatus::Cancelled
+    ));
+    Ok(Some(ExistingRequest {
+        mail,
+        fingerprint,
+        queued,
+        escalated_item_id,
+    }))
+}
+
+fn check_request_fingerprint(
+    existing: &ExistingRequest,
+    prepared: &PreparedSend,
+    request_id: &str,
+) -> Result<(), MailError> {
+    if existing.fingerprint.as_deref() != prepared.fingerprint.as_deref() {
+        return Err(MailError::InvalidInput(format!(
+            "bot_send request_id {request_id:?} was already used with different content"
+        )));
+    }
+    Ok(())
+}
+
+fn insert_prepared_tx(
+    tx: &Transaction<'_>,
+    prepared: &PreparedSend,
+    now_ms: i64,
+    route_max_hops: Option<u32>,
+    origin_session_id: Option<&str>,
+) -> Result<(BotMail, bool), MailError> {
+    let (thread_id, item_id, hop_count) = if let Some(thread_id) = prepared.thread_id.clone() {
+        let latest: Option<(Option<String>, i64)> = tx
+            .query_row(
+                "SELECT item_id, MAX(hop_count) FROM bot_mail WHERE thread_id = ?1",
+                params![thread_id],
+                |row| Ok((row.get(0)?, row.get::<_, Option<i64>>(1)?.unwrap_or(0))),
+            )
+            .optional()?;
+        let inherited_item = latest.as_ref().and_then(|(item, _)| item.clone());
+        let next_hop = latest.map(|(_, max)| max as u32 + 1).unwrap_or(1);
+        (
+            thread_id,
+            prepared.item_id.clone().or(inherited_item),
+            next_hop,
+        )
+    } else {
+        (new_id(), prepared.item_id.clone(), 1)
+    };
+    let queued = match route_max_hops {
+        Some(limit) => {
+            let max = if limit == 0 { u32::MAX } else { limit };
+            hop_count <= max
+        }
+        None => true,
+    };
+    let status = if queued {
+        MailStatus::Queued
+    } else {
+        MailStatus::Nacked
+    };
+    let id = new_id();
+    let origin_session_id = normalize_optional(origin_session_id.map(str::to_string));
+    tx.execute(
+        "INSERT INTO bot_mail (id, thread_id, item_id, from_bot_slug, to_bot_slug,
+            msg_type, subject, body, reply_to_id, hop_count, status, session_id,
+            origin_session_id, created_at, updated_at, worktree_path, diff_only,
+            target_chat_mode, target_session_id, request_id, request_fingerprint,
+            submission_queued, submission_escalated_item_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, NULL, ?11, ?12, ?12, ?13, ?14,
+            ?15, ?16, ?17, ?18, ?19, NULL)",
+        params![
+            id,
+            thread_id,
+            item_id,
+            prepared.from_slug,
+            prepared.to_slug,
+            prepared.msg_type.as_str(),
+            prepared.subject,
+            prepared.body,
+            hop_count,
+            status.as_str(),
+            origin_session_id,
+            now_ms,
+            prepared.worktree_path,
+            prepared.diff_only as i64,
+            prepared.target_chat_mode,
+            prepared.target_session_id,
+            prepared.request_id,
+            prepared.fingerprint,
+            i64::from(queued),
+        ],
+    )?;
+    if route_max_hops.is_some() && queued {
+        insert_queue_tx(
+            tx,
+            DispatchKind::Mail,
+            &id,
+            &prepared.to_slug,
+            0,
+            now_ms,
+        )?;
+    }
+    let mail = BotMail {
+        id,
+        thread_id,
+        item_id,
+        from_bot_slug: prepared.from_slug.clone(),
+        to_bot_slug: prepared.to_slug.clone(),
+        msg_type: prepared.msg_type,
+        subject: prepared.subject.clone(),
+        body: prepared.body.clone(),
+        reply_to_id: None,
+        hop_count,
+        status,
+        session_id: None,
+        origin_session_id,
+        target_chat_mode: prepared.target_chat_mode.clone(),
+        target_session_id: prepared.target_session_id.clone(),
+        created_at: now_ms,
+        updated_at: now_ms,
+        worktree_path: prepared.worktree_path.clone(),
+        diff_only: prepared.diff_only,
+        request_id: prepared.request_id.clone(),
+        cancel_reason: None,
+    };
+    Ok((mail, queued))
+}
+
+fn normalize_request_id(value: Option<String>) -> Result<Option<String>, MailError> {
+    let Some(value) = normalize_optional(value) else {
+        return Ok(None);
+    };
+    if value.chars().count() > 200 {
+        return Err(MailError::InvalidInput(
+            "a bot_send request_id is at most 200 characters".to_string(),
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(MailError::InvalidInput(
+            "a bot_send request_id cannot contain control characters".to_string(),
+        ));
+    }
+    Ok(Some(value))
+}
+
 fn read_mail(row: &Row<'_>) -> rusqlite::Result<Result<BotMail, MailError>> {
     let id: String = row.get("id")?;
     let thread_id: String = row.get("thread_id")?;
@@ -343,10 +721,23 @@ fn read_mail(row: &Row<'_>) -> rusqlite::Result<Result<BotMail, MailError>> {
     let hop_count: i64 = row.get("hop_count")?;
     let status: String = row.get("status")?;
     let session_id: Option<String> = row.get("session_id")?;
+    let origin_session_id = row
+        .get::<_, Option<String>>("origin_session_id")
+        .unwrap_or(None);
+    let target_chat_mode = row
+        .get::<_, Option<String>>("target_chat_mode")
+        .unwrap_or(None);
+    let target_session_id = row
+        .get::<_, Option<String>>("target_session_id")
+        .unwrap_or(None);
     let created_at: i64 = row.get("created_at")?;
     let updated_at: i64 = row.get("updated_at")?;
     let worktree_path: Option<String> = row.get("worktree_path")?;
     let diff_only: i64 = row.get("diff_only")?;
+    let request_id: Option<String> = row.get("request_id")?;
+    let cancel_reason = row
+        .get::<_, Option<String>>("cancel_reason")
+        .unwrap_or(None);
     Ok((|| {
         let msg_type = MailMessageType::parse(&msg_type)?;
         let status = MailStatus::parse(&status)?;
@@ -363,10 +754,15 @@ fn read_mail(row: &Row<'_>) -> rusqlite::Result<Result<BotMail, MailError>> {
             hop_count: hop_count.max(0) as u32,
             status,
             session_id,
+            origin_session_id,
+            target_chat_mode,
+            target_session_id,
             created_at,
             updated_at,
             worktree_path,
             diff_only: diff_only != 0,
+            request_id,
+            cancel_reason,
         })
     })())
 }

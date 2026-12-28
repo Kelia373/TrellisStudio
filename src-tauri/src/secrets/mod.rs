@@ -27,7 +27,9 @@ pub use service::{
 };
 pub use vault::{open_vault, SecretError, SecretVault, FILE_VAULT_NAME, MAX_NAME_LEN};
 #[cfg(test)]
-pub(crate) use vault::{choose_vault, lazy_vault};
+pub(crate) use vault::choose_vault;
+#[cfg(all(test, not(windows)))]
+pub(crate) use vault::lazy_vault;
 
 #[cfg(test)]
 mod tests;

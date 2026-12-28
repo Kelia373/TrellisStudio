@@ -1,7 +1,25 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ModelSelectorV2Composer } from './model-selector'
+
+vi.mock('@/components/chat/agent-model-selector/use-activated-agents', async () => ({
+  ...(await vi.importActual<
+    typeof import('@/components/chat/agent-model-selector/use-activated-agents')
+  >('@/components/chat/agent-model-selector/use-activated-agents')),
+  useActivatedAgents: () => ({
+    loaded: true,
+    oauthActiveAgentIds: new Set<string>(),
+    apiActiveAgentIds: new Set([
+      'cursor',
+      'claude-acp',
+      'codex-acp',
+      'opencode',
+      'pi-acp',
+      'gemini'
+    ])
+  })
+}))
 
 describe('ModelSelectorV2Composer', () => {
   it('opens the left-rail picker from the composer pill and a pick updates the pill', async () => {

@@ -9,7 +9,7 @@ import { persistState } from '@/hooks/editor-persistence/persist'
 import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { useProjectStore } from '@/stores/project-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
-import { flushEditorWork } from './editor-flush'
+import { flushEditorBuffers, flushEditorWork } from './editor-flush'
 import { useProjectSwitchStatus } from './status-store'
 import type { SwitchDeps } from './types'
 
@@ -17,6 +17,8 @@ export function createProjectSwitchDeps(): SwitchDeps {
   return {
     getCommittedProjectId: () => useWorkspaceStore.getState().activeProjectId,
     getActiveProjectId: () => useProjectStore.getState().activeProjectId,
+    isCommittedWorkspaceProject: () =>
+      parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId).kind === 'project',
     getFocusedPaneId: () => useWorkspaceStore.getState().activePaneId,
     hasTree: (projectId) => useWorkspaceStore.getState().hasProjectTree(projectId),
     leave: async (fromProjectId) => {
@@ -27,6 +29,7 @@ export function createProjectSwitchDeps(): SwitchDeps {
       retainVisibleAgentChats(fromProjectId)
       persistState(fromProjectId)
     },
+    flushLeavingEditors: () => flushEditorBuffers(),
     hydrate: (projectId, isCurrent) => hydrateProject(projectId, isCurrent),
     hydrateEditor: (projectId, isCurrent) =>
       hydrateProject(projectId, isCurrent, { withTree: false }),

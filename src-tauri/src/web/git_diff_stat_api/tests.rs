@@ -199,13 +199,10 @@ async fn diff_stat_rejects_cwd_outside_project_root() {
 
 #[tokio::test]
 async fn diff_stat_reports_error_code_for_non_repo() {
-    if git_missing() {
-        return;
-    }
     let root = TempDir::new("not-a-repo");
     let body = post_diff_stat(test_state(root.path()), root.path(), loopback()).await;
     assert!(!body.success, "a non-repo cwd must fail");
-    assert_eq!(body.code.as_deref(), Some("GIT_DIFF_STAT_ERROR"));
+    assert_eq!(body.code.as_deref(), Some("NOT_A_GIT_REPO"));
     assert!(body.error.is_some());
 }
 

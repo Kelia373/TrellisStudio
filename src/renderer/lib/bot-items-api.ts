@@ -12,12 +12,13 @@ export type BotItemStatus =
   | 'planned'
   | 'in_progress'
   | 'waiting'
+  | 'snoozed'
   | 'needs_you'
   | 'done'
   | 'cancelled'
 
 export type BotItemAuthorKind = 'owner' | 'bot' | 'system'
-export type BotItemEventKind = 'comment' | 'status' | 'ask' | 'answer'
+export type BotItemEventKind = 'created' | 'comment' | 'status' | 'linked' | 'ask' | 'answer'
 
 export interface BotItemAsk {
   question: string
@@ -32,14 +33,23 @@ export interface BotItemLink {
 
 export interface BotItem {
   id: string
+  /** Global short number, backfilled for older items and incremented on create. */
+  number?: number
   botSlug: string
   title: string
   doneMeans: string
   description: string
   status: BotItemStatus
+  /** Future epoch milliseconds until which a `snoozed` item waits. */
+  snoozedUntil?: number | null
   waitingNote?: string | null
   pendingAsk?: BotItemAsk | null
   links: unknown[]
+  /** Session that created the item and the live title lookup, when known. */
+  sessionId?: string | null
+  sessionTitle?: string | null
+  /** Required reason recorded when an item is cancelled. */
+  cancelReason?: string | null
   createdAt: number
   updatedAt: number
   closedAt?: number | null
@@ -47,6 +57,8 @@ export interface BotItem {
   groupId?: string | null
   parentItemId?: number | null
   lockedBotSlug?: string | null
+  /** Upstream bot slug when a delegated child item was handed back. */
+  handoffToBotSlug?: string | null
   /** Managed worktree bound to this item while it is open. */
   worktreePath?: string | null
   worktreeBranch?: string | null
@@ -56,6 +68,8 @@ export interface BotItemEvent {
   id: string
   itemId: string
   authorKind: BotItemAuthorKind
+  authorName?: string | null
+  authorSlug?: string | null
   kind: BotItemEventKind
   body: string
   createdAt: number
@@ -71,15 +85,21 @@ export interface CreateBotItemInput {
   doneMeans?: string
   description?: string
   status?: BotItemStatus
+  snoozedUntil?: number | null
   waitingNote?: string | null
   pendingAsk?: BotItemAsk | null
   links?: unknown[]
+  sessionId?: string | null
+  sessionTitle?: string | null
 }
 
 export interface SetBotItemStatusInput {
   status: BotItemStatus
+  snoozedUntil?: number | null
   waitingNote?: string | null
   pendingAsk?: BotItemAsk | null
+  cancelReason?: string | null
+  comment?: string | null
 }
 
 export interface AnswerBotItemInput {
@@ -163,6 +183,22 @@ export function setBotItemStatus(
   )
 }
 
+/** Snooze one item until a future epoch-millisecond timestamp. */
+export function snoozeBotItem(
+  botSlug: string,
+  itemId: string,
+  snoozedUntil: number
+): Promise<BotItemOutcome<BotItemDetail>> {
+  if (isTauriContext()) {
+    return desktop('bots_items_snooze', { slug: botSlug, id: itemId, snoozedUntil })
+  }
+  return web(() =>
+    postJsonOnce<BotItemDetail>(`/bots/${seg(botSlug)}/items/${seg(itemId)}/snooze`, {
+      snoozedUntil
+    })
+  )
+}
+
 export function commentBotItem(
   botSlug: string,
   id: string,
@@ -193,19 +229,45 @@ export function doneBotItem(botSlug: string, id: string): Promise<BotItemOutcome
 export function cancelBotItem(
   botSlug: string,
   id: string,
-  note?: string
+  reason?: string
 ): Promise<BotItemOutcome<BotItemDetail>> {
   if (isTauriContext()) {
-    return desktop('bots_items_cancel', { slug: botSlug, id, ...(note ? { note } : {}) })
+    return desktop('bots_items_cancel', {
+      slug: botSlug,
+      id,
+      ...(reason !== undefined ? { cancelReason: reason } : {})
+    })
   }
   return web(() =>
     postJsonOnce<BotItemDetail>(`/bots/${seg(botSlug)}/items/${seg(id)}/cancel`, {
-      ...(note ? { note } : {})
+      ...(reason !== undefined ? { cancelReason: reason } : {})
     })
   )
 }
 
+/** Append links to one item; the host writes a `linked` audit event. */
+export function linkBotItem(
+  botSlug: string,
+  itemId: string,
+  links: BotItemLink[]
+): Promise<BotItemOutcome<BotItemDetail>> {
+  if (isTauriContext()) {
+    return desktop('bots_items_link', { slug: botSlug, id: itemId, links })
+  }
+  return web(() =>
+    postJsonOnce<BotItemDetail>(`/bots/${seg(botSlug)}/items/${seg(itemId)}/link`, { links })
+  )
+}
+
+/** True when an item belongs in the owner's needs-you main list. */
+export function isOwnerNeedsYouItem(item: {
+  status?: string | null
+  handoffToBotSlug?: string | null
+}): boolean {
+  return item.status === 'needs_you' && !item.handoffToBotSlug?.trim()
+}
+
 /** Items waiting on the owner, for the Rail badge. */
 export function needsYouCount(items: readonly BotItem[] | undefined): number {
-  return (items ?? []).filter((item) => item.status === 'needs_you').length
+  return (items ?? []).filter((item) => isOwnerNeedsYouItem(item)).length
 }

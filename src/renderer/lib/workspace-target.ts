@@ -23,17 +23,20 @@ export type WorkspaceTarget =
 
 /** Right-panel views, in the order the tool strip shows them. */
 export const PROJECT_SIDE_VIEWS = ['explorer', 'notes', 'changes', 'github'] as const
-export const BOT_SIDE_VIEWS = ['explorer', 'notes', 'home', 'connectors', 'chats'] as const
-/** A group workspace shows mounted project files and its aggregated Home. */
-export const GROUP_SIDE_VIEWS = ['explorer', 'home'] as const
+export const BOT_SIDE_VIEWS = ['explorer', 'notes', 'changes', 'home', 'chats', 'settings'] as const
+/**
+ * A group workspace shows mounted project files, Git changes for the selected
+ * mounted project, and its aggregated Home.
+ */
+export const GROUP_SIDE_VIEWS = ['explorer', 'changes', 'home'] as const
 export const WORKSPACE_SIDE_VIEWS = [
   'explorer',
   'notes',
   'changes',
   'github',
   'home',
-  'connectors',
-  'chats'
+  'chats',
+  'settings'
 ] as const
 export type WorkspaceSideView = (typeof WORKSPACE_SIDE_VIEWS)[number]
 
@@ -78,6 +81,16 @@ export function parseWorkspaceTarget(id: string | null | undefined): WorkspaceTa
   const slug = botSlugFromWorkspaceId(id)
   if (slug) return { kind: 'bot', slug }
   return { kind: 'project', projectId: id ?? '' }
+}
+
+/**
+ * The real project id when `id` names a project workspace, or `null` for a
+ * bot/group virtual workspace (and an empty target). Project-scoped commands
+ * and persistence APIs use this boundary instead of reading another store.
+ */
+export function projectTargetId(id: string | null | undefined): string | null {
+  const target = parseWorkspaceTarget(id)
+  return target.kind === 'project' && target.projectId ? target.projectId : null
 }
 
 /** The workspace id a target maps back to (the store/UI key). */
@@ -158,8 +171,8 @@ export interface WorkspaceCapabilities {
  *
  * A Bot workspace is a settled virtual target even while the previous project
  * remains selected; its folder is the bot's managed directory. A group target
- * roots its Explorer at the selected mounted repo and offers only Explorer and
- * the aggregate Home. A project target is settled only when the supplied
+ * roots its Explorer at the selected mounted repo and offers Explorer, Changes
+ * and the aggregate Home. A project target is settled only when the supplied
  * project record is the target (or the empty pre-commit id), so a slow switch
  * never opens tabs in the old tree.
  */

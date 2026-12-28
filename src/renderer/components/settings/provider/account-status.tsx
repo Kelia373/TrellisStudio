@@ -105,7 +105,7 @@ export const PERCENT_TEXT: Record<UsageTone, string> = {
   critical: 'text-destructive'
 }
 
-/** A 4px usage track. Any value above zero shows at least a visible sliver. */
+/** A 6px usage track. Any value above zero shows at least a visible sliver. */
 export function UsageBar({
   window,
   label,
@@ -125,7 +125,7 @@ export function UsageBar({
       aria-valuemax={100}
       aria-valuenow={percent}
       aria-valuetext={valueText}
-      className="h-1 w-full overflow-hidden rounded-full bg-muted"
+      className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.08]"
     >
       <div
         className={cn(

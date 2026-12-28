@@ -187,45 +187,42 @@ export function BrowserAuthDialog({
           </Button>
         </div>
 
-        {!agentOpened && (
-          <div className="space-y-1.5">
-            <label
-              htmlFor="acp-auth-redirect-paste"
-              className="text-xs font-medium text-foreground/85"
-            >
-              Paste the redirect address
-            </label>
-            <Input
-              id="acp-auth-redirect-paste"
-              value={pastedUrl}
-              onChange={(e) => setPastedUrl(e.target.value)}
-              placeholder="http://127.0.0.1:PORT/callback?code=…"
-              spellCheck={false}
-              autoComplete="off"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !delivering) void handleDeliver()
-              }}
-            />
-            <p className="text-xs text-muted-foreground">
-              After signing in, your browser fails to load a localhost address — copy it from the
-              address bar and paste it here. Only localhost/127.0.0.1 addresses are accepted.
-            </p>
-          </div>
-        )}
+        <div className="space-y-1.5">
+          <label
+            htmlFor="acp-auth-redirect-paste"
+            className="text-xs font-medium text-foreground/85"
+          >
+            Paste the redirect address
+          </label>
+          <Input
+            id="acp-auth-redirect-paste"
+            value={pastedUrl}
+            onChange={(e) => setPastedUrl(e.target.value)}
+            placeholder="http://127.0.0.1:PORT/callback?code=…"
+            spellCheck={false}
+            autoComplete="off"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !delivering) void handleDeliver()
+            }}
+          />
+          <p className="text-xs text-muted-foreground">
+            If the browser page was blank or its window closed, sign in from Open/Copy and paste the
+            localhost address your browser landed on here. Only localhost/127.0.0.1 addresses are
+            accepted.
+          </p>
+        </div>
 
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onDismiss}>
-            Dismiss
+            Cancel sign-in
           </Button>
-          {!agentOpened && (
-            <Button
-              type="button"
-              disabled={delivering || pastedUrl.trim().length === 0}
-              onClick={() => void handleDeliver()}
-            >
-              {delivering ? 'Delivering…' : 'Complete sign-in'}
-            </Button>
-          )}
+          <Button
+            type="button"
+            disabled={delivering || pastedUrl.trim().length === 0}
+            onClick={() => void handleDeliver()}
+          >
+            {delivering ? 'Delivering…' : 'Complete sign-in'}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -246,6 +243,7 @@ export function BrowserAuthDialogHost(): React.JSX.Element {
   const agentConfigs = useAcpStore((s) => s.agentConfigs)
   const autoOpenBrowserUrl = useAcpStore((s) => s.autoOpenBrowserUrl)
   const clearPendingSignIn = useAcpStore((s) => s.clearPendingSignIn)
+  const killAgent = useAcpStore((s) => s.killAgent)
   // Desktop can finish the localhost callback in the system browser. The
   // web client cannot: that callback lands on the host, so paste-back stays.
   const desktopCanOpenBrowser = isTauriContext()
@@ -289,7 +287,13 @@ export function BrowserAuthDialogHost(): React.JSX.Element {
               autoOpenBrowserUrl[agentId] === prompt.url &&
               (desktopCanOpenBrowser || agentNames[agentId] === 'Factory Droid')
             }
-            onDismiss={() => clearPendingSignIn(agentId)}
+            // Cancel/dismiss must stop the dedicated sign-in agent (releasing
+            // its process and credential lease) instead of only hiding the
+            // modal while the agent waits forever for a callback.
+            onDismiss={() => {
+              clearPendingSignIn(agentId)
+              if (killAgent) void killAgent(agentId).catch(() => undefined)
+            }}
           />
         )
       )}

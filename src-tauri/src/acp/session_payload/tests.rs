@@ -215,6 +215,22 @@ fn metadata_carries_the_log_epoch_when_the_session_has_one() {
 }
 
 #[test]
+fn metadata_carries_bot_attribution_when_present() {
+    let mut meta = metadata();
+    meta.bot_slug = Some("antigravity-bot".to_string());
+    meta.bot_home = Some(true);
+    let value = serde_json::to_value(materialize_session_payload(&meta, &[]).metadata).unwrap();
+    assert_eq!(value["botSlug"], "antigravity-bot");
+    assert_eq!(value["botHome"], true);
+
+    meta.bot_slug = None;
+    meta.bot_home = None;
+    let value = serde_json::to_value(materialize_session_payload(&meta, &[]).metadata).unwrap();
+    assert!(value.get("botSlug").is_none(), "absent, never null: {value}");
+    assert!(value.get("botHome").is_none(), "absent, never null: {value}");
+}
+
+#[test]
 fn metadata_omits_agent_config_id_without_config_prefix() {
     let mut meta = metadata();
     meta.stable_agent_namespace = Some("opaque-namespace".to_string());
@@ -856,6 +872,125 @@ fn tool_call_summaries_fold_latest_field_wins_with_first_seq() {
     // The message fold is untouched by the summaries.
     let ids: Vec<&str> = payload.messages.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, vec!["turn:turn-1", "snapshot:agent:3"]);
+}
+
+#[test]
+fn bot_collaboration_tools_restore_as_cards_with_input_and_result() {
+    let records = vec![
+        user_prompt(1, Some("turn-1"), "send and remember"),
+        tool_record(
+            2,
+            "tool_call",
+            json!({
+                "toolCallId": "send-1",
+                "kind": "other",
+                "status": "pending",
+                "botTool": {
+                    "name": "bot_send",
+                    "input": {
+                        "to_bot_slug": "writer",
+                        "msg_type": "question",
+                        "subject": "Check build",
+                        "body": "Please check"
+                    }
+                }
+            }),
+        ),
+        tool_record(
+            3,
+            "tool_call_update",
+            json!({
+                "toolCallId": "send-1",
+                "status": "completed",
+                "botTool": {
+                    "result": {"mail_id": "mail-1", "thread_id": "thread-1", "status": "queued"}
+                }
+            }),
+        ),
+        tool_record(
+            4,
+            "tool_call",
+            json!({
+                "toolCallId": "mem-1",
+                "kind": "other",
+                "status": "completed",
+                "botTool": {
+                    "name": "bot_memory_save",
+                    "input": {"fact": "Ships on Fridays", "topic": "release"}
+                }
+            }),
+        ),
+        tool_record(
+            5,
+            "tool_call",
+            json!({
+                "toolCallId": "item-1",
+                "kind": "other",
+                "status": "completed",
+                "botTool": {
+                    "name": "bot_item_add",
+                    "input": {"title": "Ship release"},
+                    "result": {"item": {"id": "154", "title": "Ship release", "status": "planned"}}
+                }
+            }),
+        ),
+        prompt_complete(6, "turn-1"),
+    ];
+    let value = serde_json::to_value(materialize_session_payload(&metadata(), &records)).unwrap();
+    assert_eq!(
+        value["toolCalls"],
+        json!([
+            {
+                "toolCallId": "send-1",
+                "kind": "other",
+                "status": "completed",
+                "seq": 2,
+                "timestamp": 102,
+                "title": "bot_send",
+                "rawInput": {
+                    "to_bot_slug": "writer",
+                    "msg_type": "question",
+                    "subject": "Check build",
+                    "body": "Please check"
+                },
+                "content": [{
+                    "type": "content",
+                    "content": {
+                        "type": "text",
+                        "text": "{\"mail_id\":\"mail-1\",\"status\":\"queued\",\"thread_id\":\"thread-1\"}"
+                    }
+                }],
+                "restoredSummary": false
+            },
+            {
+                "toolCallId": "mem-1",
+                "kind": "other",
+                "status": "completed",
+                "seq": 4,
+                "timestamp": 104,
+                "title": "bot_memory_save",
+                "rawInput": {"fact": "Ships on Fridays", "topic": "release"},
+                "restoredSummary": false
+            },
+            {
+                "toolCallId": "item-1",
+                "kind": "other",
+                "status": "completed",
+                "seq": 5,
+                "timestamp": 105,
+                "title": "bot_item_add",
+                "rawInput": {"title": "Ship release"},
+                "content": [{
+                    "type": "content",
+                    "content": {
+                        "type": "text",
+                        "text": "{\"item\":{\"id\":\"154\",\"status\":\"planned\",\"title\":\"Ship release\"}}"
+                    }
+                }],
+                "restoredSummary": false
+            }
+        ])
+    );
 }
 
 #[test]

@@ -65,6 +65,10 @@ struct SessionAuth {
     /// The child runs on a private session no client subscribes to. `None`:
     /// the session itself.
     card_session_id: Option<String>,
+    /// The token a later reopen on this agent/session should reuse (newest
+    /// settled binding). Older same-agent tokens can stay valid for a reused
+    /// MCP child without becoming the preferred rebind credential.
+    primary: bool,
     /// The bot this session runs as, when it is bound to one: the memory
     /// tools answer against its directory, and only a `trellis`-memory bot is
     /// offered them at all.
@@ -266,6 +270,11 @@ impl HostPlanServer {
         crate::bots::items::BotItems::open(&root).ok()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_bot_items_root_for_tests(&self, root: &std::path::Path) {
+        let _ = self.bot_items_root.set(root.to_path_buf());
+    }
+
     /// Register a session at injection time (before `session/new` is sent).
     /// Returns `(port, token, provisional_session_id)` to inject into the
     /// `McpServer::Stdio` env: `TERMUL_PLAN_PORT`, `TERMUL_PLAN_TOKEN`,
@@ -299,6 +308,7 @@ impl HostPlanServer {
                     real_session_id: None,
                     reopen_pending: false,
                     card_session_id: None,
+                    primary: false,
                     bot,
                 },
             );
@@ -319,6 +329,7 @@ impl HostPlanServer {
         match sessions.get_mut(token) {
             Some(auth) => {
                 auth.real_session_id = Some(real_session_id.to_string());
+                auth.primary = !auth.reopen_pending;
                 log::debug!(
                     "[host-mcp] bound token → session {} (agent {})",
                     crate::logging::redact_session_id(real_session_id),
@@ -379,12 +390,49 @@ impl HostPlanServer {
         real_session_id: &str,
     ) -> Option<(u16, String, String)> {
         let sessions = self.sessions.lock();
-        let (token, auth) = sessions.iter().find(|(_, auth)| {
+        let matching = |auth: &&SessionAuth| {
             !auth.reopen_pending
                 && auth.agent_id == agent_id
                 && auth.real_session_id.as_deref() == Some(real_session_id)
-        })?;
+        };
+        let (token, auth) = sessions
+            .iter()
+            .find(|(_, auth)| matching(auth) && auth.primary)
+            .or_else(|| sessions.iter().find(|(_, auth)| matching(auth)))?;
         Some((self.port(), token.clone(), auth.provisional_sid.clone()))
+    }
+
+    /// Cross-agent reopen/wake credentials for `real_session_id`: any live
+    /// token bound to that session is reused (never minted/revoked just because
+    /// a shared Language Server restarted under another `agent_id`). Every
+    /// token bound to the session is re-pointed to `agent_id` so its host
+    /// frames route through the latest agent identity.
+    #[must_use]
+    pub fn reuse_session_credentials(
+        &self,
+        agent_id: &str,
+        real_session_id: &str,
+    ) -> Option<(u16, String, String)> {
+        let mut sessions = self.sessions.lock();
+        let chosen = sessions
+            .iter()
+            .find(|(_, auth)| {
+                auth.primary
+                    && !auth.reopen_pending
+                    && auth.real_session_id.as_deref() == Some(real_session_id)
+            })
+            .or_else(|| {
+                sessions.iter().find(|(_, auth)| {
+                    !auth.reopen_pending && auth.real_session_id.as_deref() == Some(real_session_id)
+                })
+            })
+            .map(|(token, auth)| (token.clone(), auth.provisional_sid.clone()))?;
+        for auth in sessions.values_mut() {
+            if auth.real_session_id.as_deref() == Some(real_session_id) {
+                auth.agent_id = agent_id.to_string();
+            }
+        }
+        Some((self.port(), chosen.0, chosen.1))
     }
 
     /// Mark an accepted prompt turn as active before the agent can call tools.
@@ -447,7 +495,7 @@ impl HostPlanServer {
     /// closed sessions, so a stale in-flight call is harmless, but evicting
     /// avoids token reuse + bounds the map size.
     pub fn unregister_session(&self, real_session_id: &str) {
-        self.unregister_session_except(real_session_id, None);
+        self.unregister_session_except(real_session_id, None, None);
     }
 
     /// Settle the plan token of a history reopen (#1420) once its outcome is
@@ -463,7 +511,32 @@ impl HostPlanServer {
     ///   session's state (plan cache, title flags) are untouched.
     pub fn settle_reopen_token(&self, real_session_id: &str, new_token: &str, reopened: bool) {
         if reopened {
-            self.unregister_session_except(real_session_id, Some(new_token));
+            // A resume/load/rebind on one shared runtime agent (or a restarted
+            // agent reusing a still-live MCP child) must never revoke a token
+            // the child already holds: keep every token of this real session
+            // alive and re-point all of them to the newest agent id.
+            let new_agent = {
+                let mut sessions = self.sessions.lock();
+                let agent = sessions
+                    .get(new_token)
+                    .map(|auth| auth.agent_id.clone());
+                for (token, auth) in sessions.iter_mut() {
+                    if auth.real_session_id.as_deref() == Some(real_session_id) {
+                        if let Some(agent) = agent.as_deref() {
+                            auth.agent_id = agent.to_string();
+                        }
+                        auth.primary = token == new_token;
+                    }
+                }
+                agent
+            };
+            self.clear_session_state(real_session_id, true);
+            log::info!(
+                "[host-mcp] reopened session {} for agent {} without revoking its live tokens (new-agent={})",
+                crate::logging::redact_session_id(real_session_id),
+                new_agent.as_deref().unwrap_or("unknown"),
+                new_agent.is_some()
+            );
             if let Some(auth) = self.sessions.lock().get_mut(new_token) {
                 auth.reopen_pending = false;
             }
@@ -474,14 +547,26 @@ impl HostPlanServer {
         }
     }
 
-    /// `unregister_session`, but a token equal to `keep_token` survives.
-    fn unregister_session_except(&self, real_session_id: &str, keep_token: Option<&str>) {
+    /// `unregister_session`: drop every token bound to the session and clear
+    /// its auxiliary state. Explicit session deletion/teardown only.
+    fn unregister_session_except(
+        &self,
+        real_session_id: &str,
+        keep_token: Option<&str>,
+        keep_same_agent: Option<&str>,
+    ) {
         let mut sessions = self.sessions.lock();
         sessions.retain(|token, auth| {
             keep_token == Some(token.as_str())
+                || (keep_same_agent == Some(auth.agent_id.as_str())
+                    && auth.real_session_id.as_deref() == Some(real_session_id))
                 || auth.real_session_id.as_deref() != Some(real_session_id)
         });
         drop(sessions);
+        self.clear_session_state(real_session_id, keep_token.is_some());
+    }
+
+    fn clear_session_state(&self, real_session_id: &str, keep_comu: bool) {
         self.active_turns.forget_session(real_session_id);
         self.title_set_for_session.lock().remove(real_session_id);
         self.branch_attempted_for_session
@@ -493,7 +578,7 @@ impl HostPlanServer {
         // Close agent-controlled browser tabs + drop the consent grant. The
         // host no-ops when no browser feature was used by this session.
         crate::browser_automation::session_ended(real_session_id);
-        if keep_token.is_none() {
+        if !keep_comu {
             crate::comu::session_ended(real_session_id);
         }
     }
@@ -687,14 +772,33 @@ impl HostPlanServer {
                 return FrameReply::err("the bot item store is unavailable on this host");
             };
             let tool = req.bot_tool.unwrap_or_default();
-            let input = req.bot_input.unwrap_or(serde_json::Value::Null);
+            let mut input = req.bot_input.unwrap_or(serde_json::Value::Null);
+            if tool == "bot_item_add" {
+                if let Some(session_id) = auth.real_session_id.as_deref() {
+                    if let Some(object) = input.as_object_mut() {
+                        object
+                            .entry("sessionId".to_string())
+                            .or_insert_with(|| serde_json::Value::String(session_id.to_string()));
+                    }
+                }
+            }
             let now = chrono::Utc::now().timestamp_millis();
-            return match crate::acp::host_mcp::bot_tools::item_reply(
+            let peer_origin = match auth.real_session_id.as_deref() {
+                Some(session_id) => match crate::bots::dispatch::installed() {
+                    Some(dispatch) => dispatch.active_peer_dispatch(&bot.slug, session_id),
+                    None => Ok(None),
+                },
+                None => Ok(None),
+            };
+            let caller_session_id = auth.real_session_id.as_deref();
+            return match crate::acp::host_mcp::bot_tools::item_reply_with_origin(
                 &items,
                 &bot.slug,
                 &tool,
                 input,
                 now,
+                peer_origin,
+                caller_session_id,
             ) {
                 Ok(value) => {
                     if let Some(relay) = self.sinks.iter().find_map(|sink| sink.as_ws_relay()) {
@@ -713,7 +817,17 @@ impl HostPlanServer {
                 return FrameReply::err("the bot store is unavailable on this host");
             };
             let tool = req.bot_tool.unwrap_or_default();
-            let input = req.bot_input.unwrap_or(serde_json::Value::Null);
+            let mut input = req.bot_input.unwrap_or(serde_json::Value::Null);
+            if let Some(request_id) = req.request_id.as_deref() {
+                if let Some(object) = input.as_object_mut() {
+                    if !object.contains_key("request_id") {
+                        object.insert(
+                            "request_id".to_string(),
+                            serde_json::Value::String(request_id.to_string()),
+                        );
+                    }
+                }
+            }
             let now = chrono::Utc::now().timestamp_millis();
             if tool == "bot_list" {
                 return match crate::acp::host_mcp::bot_tools::list_reply(&root) {
@@ -728,6 +842,9 @@ impl HostPlanServer {
                 "bot_send" => crate::acp::host_mcp::bot_tools::peer_send(
                     &dispatch,
                     &bot.slug,
+                    auth.real_session_id
+                        .as_deref()
+                        .map(|session_id| (auth.agent_id.as_str(), session_id)),
                     input,
                     now,
                 ),
@@ -737,6 +854,15 @@ impl HostPlanServer {
                     input,
                     now,
                 ),
+                "bot_control_dispatch" => {
+                    crate::acp::host_mcp::bot_tools::peer_control(
+                        &dispatch,
+                        &bot.slug,
+                        input,
+                        now,
+                    )
+                    .await
+                }
                 other => Err(format!("unknown bot collaboration tool: {other}")),
             };
             return match result {
@@ -747,6 +873,44 @@ impl HostPlanServer {
                     FrameReply::ok_with(value)
                 }
                 Err(error) => FrameReply::err(error),
+            };
+        }
+
+        if req.kind == FrameKind::BotComposio {
+            let Some(bot) = auth.bot.as_ref() else {
+                return FrameReply::err("this session is not bound to a bot");
+            };
+            let tool = req.bot_tool.unwrap_or_default();
+            let input = req.bot_input.unwrap_or(serde_json::Value::Null);
+            let service = crate::secrets::SecretService::global();
+            let base = crate::bots::connectors::composio::api_base();
+            let result = match tool.as_str() {
+                "bot_composio_search" => {
+                    crate::bots::connectors::composio::bot_search(
+                        &service,
+                        &bot.bot_dir,
+                        &base,
+                        &input,
+                    )
+                    .await
+                }
+                "bot_composio_execute" => {
+                    crate::bots::connectors::composio::bot_execute(
+                        &service,
+                        &bot.bot_dir,
+                        &base,
+                        &input,
+                    )
+                    .await
+                }
+                other => Err(crate::bots::connectors::composio::ComposioError::new(
+                    "COMPOSIO_TOOL_INVALID",
+                    format!("unknown bot Composio tool: {other}"),
+                )),
+            };
+            return match result {
+                Ok(value) => FrameReply::ok_with(value),
+                Err(error) => FrameReply::err(error.to_string()),
             };
         }
 
@@ -908,6 +1072,7 @@ impl HostPlanServer {
             FrameKind::BotMemory => FrameReply::ok(),
             FrameKind::BotItem => FrameReply::err("bot item frame was not handled"),
             FrameKind::BotMail => FrameReply::err("bot mail frame was not handled"),
+            FrameKind::BotComposio => FrameReply::err("bot composio frame was not handled"),
             FrameKind::Comu => {
                 self.comu_call(
                     &real_session_id,

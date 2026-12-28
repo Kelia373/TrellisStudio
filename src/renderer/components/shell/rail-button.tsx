@@ -35,8 +35,10 @@ interface RailTooltipProps {
   hint?: string
   /** Keyboard shortcut: a muted line when expanded, a keycap on the collapsed Rail. */
   shortcut?: string
-  /** Defaults to `right`, away from the Rail. */
+  /** Defaults to `right`, away from the Rail. Footer controls use `top`. */
   side?: 'top' | 'right' | 'bottom' | 'left'
+  /** Keep the tooltip label untranslated when DOM i18n is active. */
+  ignoreI18n?: boolean
   /** The trigger: one focusable element that accepts a ref. */
   children: React.ReactElement
 }
@@ -52,6 +54,7 @@ export function RailTooltip({
   hint,
   shortcut,
   side = 'right',
+  ignoreI18n = false,
   children
 }: RailTooltipProps): React.JSX.Element {
   const collapsed = useRailCollapsed()
@@ -59,10 +62,21 @@ export function RailTooltip({
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       {collapsed ? (
-        <RailHoverTooltipContent label={label} hint={hint} shortcut={shortcut} />
+        <RailHoverTooltipContent
+          label={label}
+          hint={hint}
+          shortcut={shortcut}
+          side={side}
+          ignoreI18n={ignoreI18n}
+        />
       ) : (
         <TooltipContent side={side} className="flex flex-col gap-0.5 px-2.5 py-1.5 text-xs">
-          <span className="text-popover-foreground">{label}</span>
+          <span
+            data-i18n-ignore={ignoreI18n ? 'true' : undefined}
+            className="text-popover-foreground"
+          >
+            {label}
+          </span>
           {(hint ?? shortcut) && <span className="text-muted-foreground">{hint ?? shortcut}</span>}
         </TooltipContent>
       )}
@@ -76,6 +90,8 @@ interface RailButtonProps {
   hint?: string
   /** Keyboard shortcut shown in the tooltip. */
   shortcut?: string
+  /** Tooltip side; the footer opens its tooltips upward. */
+  side?: 'top' | 'right' | 'bottom' | 'left'
   'aria-label': string
   /** Accessible description: status that is not part of the name (the click does not act on it). */
   description?: string
@@ -93,6 +109,7 @@ export function RailButton({
   label,
   hint,
   shortcut,
+  side,
   'aria-label': ariaLabel,
   description,
   disabled = false,
@@ -122,7 +139,7 @@ export function RailButton({
   )
 
   return (
-    <RailTooltip label={label} hint={hint} shortcut={shortcut}>
+    <RailTooltip label={label} hint={hint} shortcut={shortcut} side={side}>
       {/* A disabled button gets no pointer events, so the wrapper carries
           the tooltip that explains why the action is off. */}
       {disabled ? <span className="inline-flex">{button}</span> : button}

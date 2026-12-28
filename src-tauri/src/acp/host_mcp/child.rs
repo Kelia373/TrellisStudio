@@ -59,6 +59,9 @@ pub struct ChildConfig {
     pub bot_memory: bool,
     /// This session is bound to any bot, so the seven item tools are listed.
     pub bot_items: bool,
+    /// This session's bot has Composio enabled with a non-empty app whitelist,
+    /// so the two host-proxied Composio tools are listed.
+    pub bot_composio: bool,
 }
 
 /// Parse the child's env (`TERMUL_PLAN_PORT` / `_TOKEN` / `_SESSION_ID` /
@@ -84,6 +87,8 @@ pub fn parse_env() -> Result<ChildConfig, String> {
         .is_ok_and(|value| value.trim() == "1");
     let bot_items = std::env::var(crate::acp::host_mcp::ENV_BOT_ITEMS)
         .is_ok_and(|value| value.trim() == "1");
+    let bot_composio = std::env::var(crate::acp::host_mcp::ENV_BOT_COMPOSIO)
+        .is_ok_and(|value| value.trim() == "1");
     Ok(ChildConfig {
         port,
         token,
@@ -91,6 +96,7 @@ pub fn parse_env() -> Result<ChildConfig, String> {
         agent_id,
         bot_memory,
         bot_items,
+        bot_composio,
     })
 }
 
@@ -457,7 +463,7 @@ impl TermulPlanServer {
 
     #[tool(
         name = "comu_guide",
-        description = "Trellis Comu (local Computer Use) operating guide. Call with no `topic` before your first `comu_*` action in a session to read the overview and topic index, then request `workflow`, `macos`, `windows`, `linux`, or `troubleshooting` as needed. Explains background-first window targeting, `element_token` refs, `comu_run_steps` batching, and OS permission setup. Returns Markdown.",
+        description = "Trellis Comu (local Computer Use) operating guide. For the classic `comu_*` tools, call with no `topic` before your first action in a session to read the overview and topic index, then request `workflow`, `macos`, `windows`, `linux`, or `troubleshooting` as needed. When the `comu_fast_*` tools are advertised (Turbo mode), they are self-contained: call `comu_fast_observe` / `comu_fast_batch` / `comu_fast_window` directly without reading this guide first. Returns Markdown.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn comu_guide(
@@ -678,7 +684,7 @@ where
     // From the spawn env, not the parent: a bot-bound session lists the memory
     // tools immediately, and the parent still refuses a call from a session
     // that is not bound.
-    let bot_tools = bot_tools::tool_set(config.bot_memory, config.bot_items);
+    let bot_tools = bot_tools::tool_set(config.bot_memory, config.bot_items, config.bot_composio);
     let service = TermulPlanServer::new(config, browser, comu, bot_tools);
     let running = serve_server(service, (server_read, stdout))
         .await

@@ -85,11 +85,23 @@ pub(super) struct ToolPolicies {
     /// tool, keyed by the child's own session id, with the kind each of
     /// their tool calls reported.
     auto_approved: HashMap<String, HashMap<String, ToolKind>>,
+    /// Tool-call titles/raw inputs seen per chat session, kept for every
+    /// session (not only headless allowlisted ones) so a permission request
+    /// can recognize a host-injected collaboration tool by the name its
+    /// earlier `tool_call` update carried.
+    named_calls: HashMap<String, HashMap<String, SeenIdentity>>,
 }
 
 struct SessionPolicy {
     allowlist: ToolAllowlist,
     calls: HashMap<String, SeenCall>,
+}
+
+#[derive(Default, Clone)]
+struct SeenIdentity {
+    title: Option<String>,
+    raw_input: Option<serde_json::Value>,
+    kind: Option<ToolKind>,
 }
 
 #[derive(Default)]
@@ -112,6 +124,7 @@ impl ToolPolicies {
     pub(super) fn forget(&mut self, session_id: &str) {
         self.sessions.remove(session_id);
         self.auto_approved.remove(session_id);
+        self.named_calls.remove(session_id);
     }
 
     pub(super) fn auto_approve(&mut self, session_id: String) {
@@ -164,7 +177,26 @@ impl ToolPolicies {
         tool_call_id: &str,
         kind: Option<ToolKind>,
         paths: Option<Vec<PathBuf>>,
+        title: Option<String>,
+        raw_input: Option<serde_json::Value>,
     ) {
+        if title.is_some() || raw_input.is_some() || kind.is_some() {
+            let seen = self
+                .named_calls
+                .entry(session_id.to_string())
+                .or_default()
+                .entry(tool_call_id.to_string())
+                .or_default();
+            if title.is_some() {
+                seen.title = title;
+            }
+            if raw_input.is_some() {
+                seen.raw_input = raw_input;
+            }
+            if kind.is_some() {
+                seen.kind = kind;
+            }
+        }
         let Some(policy) = self.sessions.get_mut(session_id) else {
             return;
         };
@@ -175,6 +207,41 @@ impl ToolPolicies {
         if let Some(paths) = paths {
             seen.paths = paths;
         }
+    }
+
+    /// The tool kind a permission request names, falling back to the kind the
+    /// preceding `tool_call` update reported for this chat session.
+    pub(super) fn permission_tool_kind(
+        &self,
+        session_id: &str,
+        tool_call: &ToolCallUpdate,
+    ) -> Option<ToolKind> {
+        tool_call.fields.kind.or_else(|| {
+            self.named_calls
+                .get(session_id)
+                .and_then(|calls| calls.get(tool_call.tool_call_id.0.as_ref()))
+                .and_then(|seen| seen.kind)
+        })
+    }
+
+    /// Whether a permission request for a bot session names one of the
+    /// host-injected collaboration tools (`bot_reply`, `bot_send`, `bot_list`,
+    /// `bot_item_*`, `bot_memory_*`, `bot_group_*`). The tool name may arrive
+    /// on the request itself or only on the earlier `tool_call` update.
+    pub(super) fn is_host_collab_tool(
+        &self,
+        session_id: &str,
+        tool_call: &ToolCallUpdate,
+    ) -> bool {
+        let seen = self
+            .named_calls
+            .get(session_id)
+            .and_then(|calls| calls.get(tool_call.tool_call_id.0.as_ref()));
+        is_host_collab_tool_call(
+            tool_call,
+            seen.and_then(|s| s.title.as_deref()),
+            seen.and_then(|s| s.raw_input.as_ref()),
+        )
     }
 
     /// `None` when the session has no allowlist. `root` is the session's
@@ -219,6 +286,138 @@ impl ToolPolicies {
             outcome,
         })
     }
+}
+
+/// The exact host-injected bot collaboration tool names.
+const HOST_COLLAB_TOOL_NAMES: [&str; 6] = [
+    "bot_reply",
+    "bot_send",
+    "bot_list",
+    "bot_item_update",
+    "bot_item_link",
+    "bot_control_dispatch",
+];
+/// The host-injected bot collaboration tool name prefixes.
+const HOST_COLLAB_TOOL_PREFIXES: [&str; 3] = ["bot_item_", "bot_memory_", "bot_group_"];
+
+/// Whether `text` names a host-injected bot collaboration tool. Matches the
+/// bare name and the common MCP spellings (`mcp__trellis__bot_reply`,
+/// `troupe__bot_send`, `mcp_trellis_bot_reply`); an agent's own tool whose
+/// name merely contains the words does not match.
+fn text_names_host_collab_tool(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    for token in lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        if token.is_empty() {
+            continue;
+        }
+        let mut candidates = vec![token];
+        if let Some(tail) = token.rsplit("__").next() {
+            if tail != token {
+                candidates.push(tail);
+            }
+        }
+        // Flattened MCP spelling used by some adapters:
+        // `mcp_trellis_bot_reply` / `mcp_troupe_bot_item_add`.
+        if token.starts_with("mcp_") || token.starts_with("troupe_") || token.starts_with("trellis_") {
+            for (index, _) in token.match_indices('_') {
+                let tail = &token[index + 1..];
+                if !tail.is_empty() {
+                    candidates.push(tail);
+                }
+            }
+        }
+        for candidate in candidates {
+            if HOST_COLLAB_TOOL_NAMES.contains(&candidate)
+                || HOST_COLLAB_TOOL_PREFIXES
+                    .iter()
+                    .any(|prefix| candidate.starts_with(prefix))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn value_names_host_collab_tool(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => text_names_host_collab_tool(text),
+        serde_json::Value::Array(items) => items.iter().any(value_names_host_collab_tool),
+        _ => false,
+    }
+}
+
+/// The tool-name-bearing fields of a raw input or meta object. Other fields
+/// (a message body, a shell command) are never inspected so ordinary content
+/// mentioning a bot tool cannot trigger auto-approval.
+fn identity_map_names_host_collab_tool(map: &serde_json::Map<String, serde_json::Value>) -> bool {
+    map.iter().any(|(key, value)| {
+        let key = key.to_ascii_lowercase();
+        let names_tool = key == "name"
+            || key == "tool"
+            || key == "toolname"
+            || key == "tool_name"
+            || key == "function"
+            || key == "mcp"
+            || key.contains("tool");
+        names_tool && value_names_host_collab_tool(value)
+    })
+}
+
+fn raw_input_names_host_collab_tool(raw_input: &serde_json::Value) -> bool {
+    match raw_input {
+        serde_json::Value::String(text) => text_names_host_collab_tool(text),
+        serde_json::Value::Object(map) => identity_map_names_host_collab_tool(map),
+        _ => false,
+    }
+}
+
+fn is_host_collab_tool_call(
+    tool_call: &ToolCallUpdate,
+    seen_title: Option<&str>,
+    seen_raw_input: Option<&serde_json::Value>,
+) -> bool {
+    if tool_call
+        .fields
+        .title
+        .as_deref()
+        .is_some_and(text_names_host_collab_tool)
+        || seen_title.is_some_and(text_names_host_collab_tool)
+    {
+        return true;
+    }
+    if tool_call
+        .fields
+        .raw_input
+        .as_ref()
+        .is_some_and(raw_input_names_host_collab_tool)
+        || seen_raw_input.is_some_and(raw_input_names_host_collab_tool)
+    {
+        return true;
+    }
+    tool_call
+        .meta
+        .as_ref()
+        .is_some_and(identity_map_names_host_collab_tool)
+}
+
+/// The host's allow answer to a request that is approved automatically: the
+/// agent's allow-once option first, then allow-always, never a mode switch.
+/// `None` when the request offers no allow option.
+pub(crate) fn auto_allow_outcome(options: &[PermissionOption]) -> Option<RequestPermissionOutcome> {
+    options
+        .iter()
+        .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+        .or_else(|| {
+            options
+                .iter()
+                .find(|o| o.kind == PermissionOptionKind::AllowAlways)
+        })
+        .map(|option| {
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                option.option_id.clone(),
+            ))
+        })
 }
 
 fn is_file_kind(kind: ToolKind) -> bool {

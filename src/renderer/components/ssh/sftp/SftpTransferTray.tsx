@@ -2,6 +2,7 @@ import type { SFTPTransferProgress } from '@shared/types/ssh.types'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { ArrowDown, ArrowUp } from '@/components/icons'
 import { Button } from '@/components/ui/button'
+import { SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
 import { localFileName } from '@/hooks/use-sftp-transfers'
 import { formatSize } from '@/lib/sftp-format'
 import { cn } from '@/lib/utils'
@@ -116,7 +117,9 @@ export function SftpTransferTray({ connectionId }: { connectionId: string }): Re
               </Button>
             )}
           </div>
-          <ul className="max-h-40 overflow-y-auto pb-1">
+          <ul
+            className={cn(SIDEBAR_SCROLL_CLASS, 'max-h-40 overflow-y-auto overflow-x-hidden pb-1')}
+          >
             {transfers.map((t) => (
               <TransferRow key={`${t.direction}:${t.remotePath}`} transfer={t} />
             ))}

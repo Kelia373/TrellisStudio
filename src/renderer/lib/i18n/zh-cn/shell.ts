@@ -9,6 +9,7 @@ export const ZH_CN_SHELL: Record<string, string> = {
   'New quick chat': '新建快速对话',
   'Quick chat': '快速对话',
   'Quick chats': '快速对话',
+  'Quick Chats': '快速对话',
   'Older chats': '更早的对话',
   Search: '搜索',
   Canvas: '画布',
@@ -123,6 +124,11 @@ export const ZH_CN_SHELL: Record<string, string> = {
   'Manage accounts…': '管理账户…',
   'Back to all agents': '返回所有代理',
   'Updating…': '正在更新…',
+  'Refreshing…': '正在刷新…',
+  'Try again': '重试',
+  Active: '正常',
+  '5h': '5 小时',
+  Wk: '每周',
   Reset: '重置',
   Check: '查询',
   'Check usage': '查询用量',
@@ -136,6 +142,10 @@ export const ZH_CN_SHELL: Record<string, string> = {
   'Usage unavailable': '用量不可用',
   'No usage yet': '暂无用量',
   'No accounts': '暂无账户',
+  'Loading usage…': '正在加载用量…',
+  'Usage is not available right now.': '当前无法获取用量信息。',
+  'No accounts connected': '暂未绑定账号',
+  'Sign in to an account to see usage here.': '登录账号后即可在此查看用量。',
   Unavailable: '不可用',
   '5-hour': '5 小时',
   Weekly: '每周',
@@ -161,6 +171,9 @@ export const ZH_CN_SHELL: Record<string, string> = {
   'Git history': 'Git 历史',
   GitHub: 'GitHub',
   Notes: '笔记',
+  Items: '事项',
+  Tools: '工具',
+  Settings: '设置',
   History: '历史',
   Snapshots: '快照',
   Activity: '活动',
@@ -209,6 +222,14 @@ export const ZH_CN_SHELL: Record<string, string> = {
   'Failed to save file. No tabs were closed.': '保存文件失败，未关闭任何标签页。',
   'Resolve the draft conflict first': '请先解决草稿冲突',
   'Bulk close aborted': '批量关闭已中止',
+  'Additional changes were made while saving. Save again or discard them.':
+    '保存期间又产生了新更改，请再次保存或放弃这些更改。',
+  'Additional changes were made while saving. No tabs were closed.':
+    '保存期间又产生了新更改，未关闭任何标签页。',
+  'Unsaved editor changes could not be captured yet. The app is still open; try closing again.':
+    '尚未捕获编辑器中的未保存更改，应用仍保持打开，请重试关闭。',
+  'Editor state could not be persisted. Unsaved drafts are still open.':
+    '编辑器状态暂未持久化，未保存的草稿仍保持打开。',
   ', unsaved changes': '，有未保存的更改',
 
   // Command palette

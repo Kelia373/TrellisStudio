@@ -146,6 +146,10 @@ pub struct BotView {
     pub memory_lines: usize,
     /// Directories under `skills/` that hold a `SKILL.md`.
     pub skills: Vec<String>,
+    /// Servers in the bot's own `.trellis/bot-tools.json`, if any. Older
+    /// clients ignore the extra field.
+    #[serde(default)]
+    pub private_mcp_count: usize,
     /// The bot's own folder on this host, for "open folder" and for a chat
     /// that starts in the bot's workspace.
     pub folder_path: String,

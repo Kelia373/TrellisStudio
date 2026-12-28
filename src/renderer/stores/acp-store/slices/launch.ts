@@ -15,6 +15,7 @@ import {
   SETUP_ERROR_LABELS
 } from '@/lib/agents/acp-spawn-errors'
 import { findStoredAgentConfig } from '@/lib/agents/agent-aliases'
+import { demoteOtherBotHomesInState } from '@/lib/bot-chats'
 import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
 import { listBots } from '@/lib/bots-api'
 import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-context'
@@ -24,7 +25,7 @@ import { sanitizeDisplayText } from '@/lib/skill-tokens'
 import { QUICK_CHAT_AGENT_CWD } from '../../acp-reuse-keys'
 import { pendingRestartVersionsAfterSpawn } from '../../agent-update-orchestration'
 import { dropPromptQueueForSession } from '../../prompt-queue-orchestration'
-import { derivedBotConfig } from '../bot-agent-config'
+import { botAgentConfigId, derivedBotConfig } from '../bot-agent-config'
 import { isScopedOption, userPickedDuringRestore } from '../composer-options'
 import {
   cacheOptionsFromSession,
@@ -38,6 +39,7 @@ import {
   reapOrphanPreparedSession,
   waitForReadvertisedOptions
 } from '../helpers'
+import { clearQuickDraftSession, markQuickDraftSession } from '../quick-draft-marker'
 import {
   forgetRegistryMcpServers,
   registryMcpServersAreCurrent
@@ -60,6 +62,56 @@ import {
   type ChatMessage
 } from '../types'
 import { flushNextQueuedPrompt, runPromptTurn } from './prompt'
+
+const BOT_KEY_MARKER = '::bot:'
+
+/** The bot slug encoded in a prepared-chat key's MCP segment, or null. */
+function botSlugFromPreparedKey(key: string): string | null {
+  const mcpKey = key.split('\0')[2] ?? ''
+  const at = mcpKey.lastIndexOf(BOT_KEY_MARKER)
+  if (at < 0) return null
+  const slug = mcpKey.slice(at + BOT_KEY_MARKER.length)
+  return slug.length > 0 ? slug : null
+}
+
+/**
+ * The config a prepared key's agent was actually spawned with: a bot with
+ * flags runs its derived config (`<base>::bot:<slug>`), a bot without flags
+ * (and every ordinary chat) runs the base config.
+ */
+function preparedLaunchConfigId(state: AcpState, key: string, configId: string): string {
+  const botSlug = botSlugFromPreparedKey(key)
+  if (!botSlug) return configId
+  const derivedId = botAgentConfigId(configId, botSlug)
+  return state.agentConfigs.some((config) => config.id === derivedId) ? derivedId : configId
+}
+
+/**
+ * The derived config a bot chat's process spawns with (the base config plus
+ * the bot's extra flags), or the base config when the bot has no flags.
+ */
+async function resolveBotConfigId(
+  get: () => AcpState,
+  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void,
+  configId: string,
+  botSlug: string
+): Promise<string> {
+  const bots = await listBots()
+  const bot = bots.ok ? bots.data?.find((entry) => entry.slug === botSlug) : undefined
+  const flags = bot?.extraArgs ?? []
+  const base = findStoredAgentConfig(get().agentConfigs, configId)
+  const derived = base ? derivedBotConfig(base, botSlug, flags) : null
+  if (base && derived) {
+    set((s) => ({
+      agentConfigs: [
+        ...s.agentConfigs.filter((entry) => entry.id !== derived.id),
+        { ...base, ...derived }
+      ]
+    }))
+    return derived.id
+  }
+  return configId
+}
 
 function cancelPreparedChatEntry(
   key: string,
@@ -259,11 +311,17 @@ function preparedSessionFitsProject(
 function preparedLaunchIsCurrent(state: AcpState, key: string, sessionId: SessionId): boolean {
   const session = state.sessions[sessionId]
   if (!session) return false
-  // `key` is a prepareChatKey (`configId\0cwd\0mcpKey`).
+  // `key` is a prepareChatKey (`configId\0cwd\0mcpKey[::bot:slug]`).
   const [configId = '', cwd = ''] = key.split('\0')
+  const launchConfigId = preparedLaunchConfigId(state, key, configId)
   return (
-    runsCurrentLaunch(state, session.agentId, configId, cwd, session.projectId) &&
-    registryMcpServersAreCurrent(state, sessionId, session.agentId)
+    runsCurrentLaunch(
+      state,
+      session.agentId,
+      launchConfigId,
+      cwd,
+      session.kind === 'quick' ? '' : session.projectId
+    ) && registryMcpServersAreCurrent(state, sessionId, session.agentId)
   )
 }
 
@@ -311,6 +369,41 @@ function reconcilePreparedSlot(
   return null
 }
 
+/** Prepend the quick chat row once the user actually starts it. */
+function prependQuickChatIndex(
+  get: () => AcpState,
+  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void,
+  sessionId: SessionId,
+  configId: string,
+  agentId: AgentId,
+  startedAt: number
+): void {
+  const session = get().sessions[sessionId]
+  const now = Date.now()
+  const title = session?.title ?? 'Untitled Chat'
+  const cwd = session?.cwd ?? ''
+  set((state) => ({
+    activeSessionId: state.activeSessionId ?? sessionId,
+    pendingRestartVersions: pendingRestartVersionsAfterSpawn(state, configId),
+    sessionIndex: [
+      {
+        id: sessionId,
+        agentId,
+        agentConfigId: configId,
+        title,
+        cwd,
+        projectId: '__unassigned__',
+        createdAt: startedAt,
+        lastActivityAt: now,
+        messageCount: 0,
+        status: 'active' as const,
+        kind: 'quick' as const
+      },
+      ...state.sessionIndex.filter((entry) => entry.id !== sessionId)
+    ]
+  }))
+}
+
 type LaunchSliceState = Pick<
   AcpState,
   | 'preparedSessions'
@@ -342,6 +435,13 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     // it down, not just drop the lookup entry.
     const sessionId = get().preparedSessions[key]
     cancelPreparedChatEntry(key, set)
+    if (sessionId && get().sessions[sessionId]?.kind === 'quick') {
+      // Deleting a quick chat stops the agent that owns it. Detach that warm
+      // process before the async delete so the next quick prepare spawns fresh
+      // instead of racing a process that is about to be stopped.
+      const [configId = '', cwd = ''] = key.split('\0')
+      get().detachAgentForNewCredentials(configId, cwd)
+    }
     if (!sessionId) return
     // If the user already navigated to this session, don't reap it.
     if (get().activeSessionId === sessionId) return
@@ -351,7 +451,19 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
   prepareChat: (configId, cwd, mcpServers, projectId, opts) => {
     const trimmedCwd = cwd.trim()
     if (!configId || trimmedCwd.length === 0) return
-    const key = prepareChatKey(configId, trimmedCwd, mcpServers)
+    const quick = opts?.quick === true
+    const effectiveProjectId = quick ? '' : projectId
+    const key = prepareChatKey(configId, trimmedCwd, mcpServers, opts?.botSlug)
+    if (opts?.botSlug) {
+      // A bot's warm slot is per bot slug; a home draft and a normal chat must
+      // not claim each other's prepared session (the host stamps `botHome` at
+      // creation, so a mismatch has to be prepared again).
+      const existing = get().preparedSessions[key]
+      if (existing && Boolean(get().sessions[existing]?.botHome) !== (opts?.botHome === true)) {
+        cancelPreparedChatEntry(key, set)
+        void reapOrphanPreparedSession(get, set, existing).catch(() => undefined)
+      }
+    }
     if (reconcilePreparedSlot(key, get, set) || inFlightPrepared.has(key)) return
     // AD-5: a definite host rejection (missing binary / invalid config) is not
     // retried by background (`silent`) seeds — pool reseed, retarget, model
@@ -378,9 +490,17 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     let heldAgentId: AgentId | null = null
 
     void (async (): Promise<void> => {
+      let effectiveConfigId = configId
       try {
-        const agentId = await ensureLiveAgent(get, set, configId, trimmedCwd, {
-          projectId,
+        if (opts?.botSlug) {
+          effectiveConfigId = await resolveBotConfigId(get, set, configId, opts.botSlug)
+          if (inFlightPrepared.get(key) !== task) {
+            settle(null)
+            return
+          }
+        }
+        const agentId = await ensureLiveAgent(get, set, effectiveConfigId, trimmedCwd, {
+          projectId: effectiveProjectId,
           holder: 'warm'
         })
         heldAgentId = agentId
@@ -390,7 +510,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         }
         if (!agentId) {
           if (inFlightPrepared.get(key) === task) {
-            const config = get().agentConfigs.find((c) => c.id === configId)
+            const config = get().agentConfigs.find((c) => c.id === effectiveConfigId)
             // Classify the spawn failure so the launcher renders a category
             // label (consistent with the catch path); only toast when
             // user-initiated (pool seeds stay silent).
@@ -398,7 +518,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
               category: 'spawn',
               label: SETUP_ERROR_LABELS.spawn,
               detail: formatAcpSpawnError(
-                new Error(`failed to spawn agent for config ${configId}`),
+                new Error(`failed to spawn agent for config ${effectiveConfigId}`),
                 config
               )
             }
@@ -414,16 +534,32 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         // no per-boot junk "Untitled Chat") + promotable (plan tool injected;
         // `promote_session` on claim makes it durable before the first
         // prompt).
-        const sessionId = await get().createSession(agentId, trimmedCwd, mcpServers, projectId, {
-          ephemeral: true,
-          backendEphemeral: true,
-          promotable: true
-        })
+        const sessionId = await get().createSession(
+          agentId,
+          trimmedCwd,
+          mcpServers,
+          effectiveProjectId,
+          quick
+            ? { ephemeral: true, kind: 'quick' as const }
+            : {
+                ephemeral: true,
+                backendEphemeral: true,
+                promotable: true,
+                ...(opts?.botSlug ? { botSlug: opts.botSlug } : {}),
+                ...(opts?.botHome ? { botHome: true } : {})
+              }
+        )
         // Disconnect race: if the agent died mid-prepare, don't register a dead
         // session — drop it (createSession added it to `ephemeralSessionIds`) and
         // bail so the pool re-seeds lazily on the next chat (re-spawn + refill).
         if (get().agentStatus[agentId] !== 'connected') {
           forgetRegistryMcpServers(sessionId)
+          // A durable quick draft must also be removed from host history.
+          if (quick) {
+            void reapOrphanPreparedSession(get, set, sessionId)
+            settle(null)
+            return
+          }
           if (ephemeralSessionIds.has(sessionId)) {
             ephemeralSessionIds.delete(sessionId)
             set((s) => {
@@ -443,12 +579,12 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           settle(null)
           return
         }
-        if (prepareChatKey(configId, trimmedCwd, mcpServers) !== key) {
+        if (prepareChatKey(configId, trimmedCwd, mcpServers, opts?.botSlug) !== key) {
           reapOrphanPreparedSession(get, set, sessionId)
           settle(null)
           return
         }
-        if (!runsCurrentLaunch(get(), agentId, configId, trimmedCwd, projectId)) {
+        if (!runsCurrentLaunch(get(), agentId, effectiveConfigId, trimmedCwd, effectiveProjectId)) {
           // The Project's Claude account changed while this warm session was
           // prepared: it sits on the old account. Prepare it again.
           void logFrontendError({
@@ -462,6 +598,20 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           outdated = true
           settle(null)
           return
+        }
+        // A quick draft is durable on the host from session/new: persist its
+        // draft marker before publishing the prepared slot so a crash/restart
+        // keeps it out of history until the first send claims it. A failed
+        // write (or a same-key user draft we must not overwrite) must not leave
+        // an unprotected persistent quick draft.
+        if (quick) {
+          const marked = await markQuickDraftSession(sessionId)
+          if (!marked) {
+            get().detachAgentForNewCredentials(configId, trimmedCwd)
+            await reapOrphanPreparedSession(get, set, sessionId).catch(() => undefined)
+            settle(null)
+            return
+          }
         }
         set((s) => ({
           preparedSessions: { ...s.preparedSessions, [key]: sessionId }
@@ -497,7 +647,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             delete preparingChatKeys[key]
             return { preparingChatKeys }
           })
-          if (outdated) get().prepareChat(configId, trimmedCwd, mcpServers, projectId, opts)
+          if (outdated)
+            get().prepareChat(configId, trimmedCwd, mcpServers, effectiveProjectId, opts)
         }
       }
     })()
@@ -507,13 +658,12 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     const trimmedCwd = cwd.trim()
     const config = findStoredAgentConfig(get().agentConfigs, configId)
     if (!config) throw new Error(`unknown agent config ${configId}`)
-    const key = prepareChatKey(configId, trimmedCwd, mcpServers)
-    // A bot-bound chat is not a warm session: the pool key carries no bot, so a
-    // prepared session could belong to another bot's instructions.
-    const botBound = Boolean(opts?.botSlug)
+    const botSlug = opts?.botSlug
+    const botHome = opts?.botHome === true
+    const key = prepareChatKey(configId, trimmedCwd, mcpServers, botSlug)
     // Loop so a cancelled in-flight prepare that returns null can pick up a
     // newer prepare that started during the await (cancel+reopen race).
-    while (!botBound) {
+    while (true) {
       const prepared = reconcilePreparedSlot(key, get, set)
       if (prepared) {
         if (!preparedSessionFitsProject(get, prepared, projectId)) {
@@ -524,44 +674,95 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           })
           break
         }
+        if (Boolean(get().sessions[prepared]?.botHome) !== botHome) {
+          void logFrontendError({
+            level: 'info',
+            source: 'acp-store.startChat',
+            message: `Prepared session ${prepared} for ${configId} at ${trimmedCwd} was prepared for a different bot home state; starting a separate session`
+          })
+          cancelPreparedChatEntry(key, set)
+          void reapOrphanPreparedSession(get, set, prepared).catch(() => undefined)
+          break
+        }
         promotePreparedSession(key, prepared, projectId, get, set)
+        if (botSlug && botHome) {
+          set((s) => demoteOtherBotHomesInState(s, botSlug, prepared))
+        }
         return prepared
       }
       const inFlight = inFlightPrepared.get(key)
       if (!inFlight) break
       await inFlight
     }
-    // A bot's flags reach the process here: the chat already skips the warm
-    // pool, so a derived config is spawned for this bot and no one else. With
-    // no flags the configured agent is used exactly as before.
+    // A bot's flags reach the process here: the base config plus the bot's
+    // flags becomes a derived config for this bot alone. With no flags the
+    // configured agent is used exactly as before.
     let effectiveConfigId = configId
-    if (opts?.botSlug) {
-      const bots = await listBots()
-      const bot = bots.ok ? bots.data?.find((entry) => entry.slug === opts.botSlug) : undefined
-      const flags = bot?.extraArgs ?? []
-      const base = findStoredAgentConfig(get().agentConfigs, configId)
-      const derived = base ? derivedBotConfig(base, opts.botSlug, flags) : null
-      if (base && derived) {
-        set((s) => ({
-          agentConfigs: [
-            ...s.agentConfigs.filter((entry) => entry.id !== derived.id),
-            { ...base, ...derived }
-          ]
-        }))
-        effectiveConfigId = derived.id
-      }
+    if (botSlug) {
+      effectiveConfigId = await resolveBotConfigId(get, set, configId, botSlug)
     }
     const agentId = await ensureLiveAgent(get, set, effectiveConfigId, trimmedCwd, {
       projectId,
       holder: 'chat'
     })
     if (!agentId) throw new Error(`failed to spawn agent for config ${configId}`)
-    return get().createSession(agentId, trimmedCwd, mcpServers, projectId, opts)
+    const sessionId = await get().createSession(agentId, trimmedCwd, mcpServers, projectId, opts)
+    if (botSlug && botHome) {
+      set((s) => demoteOtherBotHomesInState(s, botSlug, sessionId))
+    }
+    return sessionId
   },
 
   startQuickChat: async (configId) => {
     const config = findStoredAgentConfig(get().agentConfigs, configId)
     if (!config) throw new Error(`unknown agent config ${configId}`)
+    const key = prepareChatKey(configId, QUICK_CHAT_AGENT_CWD, undefined)
+    let preparedId: SessionId | null = null
+    // Claim the launcher's prepared quick draft (a real host quick session
+    // whose model list was fetched before Send) instead of creating another.
+    for (;;) {
+      const prepared = reconcilePreparedSlot(key, get, set)
+      if (prepared) {
+        preparedId = prepared
+        break
+      }
+      const inFlight = inFlightPrepared.get(key)
+      if (!inFlight) break
+      await inFlight
+    }
+    if (preparedId) {
+      const session = get().sessions[preparedId]
+      const agentId = session?.agentId ?? ''
+      // Claiming turns the draft into a real chat: clear the durable draft
+      // marker before the chat is exposed/sent so a restart keeps sent history
+      // visible (sent rows are never hidden even if this marker clear fails).
+      if (session?.kind === 'quick') {
+        const cleared = await clearQuickDraftSession(preparedId)
+        if (!cleared) {
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp-store.startQuickChat',
+            message: `Could not clear the quick draft marker for ${preparedId}; sent history stays visible`
+          })
+        }
+      }
+      ephemeralSessionIds.delete(preparedId)
+      cancelPreparedChatEntry(key, set)
+      prependQuickChatIndex(
+        get,
+        set,
+        preparedId,
+        configId,
+        agentId,
+        session?.createdAt ?? Date.now()
+      )
+      void logFrontendError({
+        level: 'info',
+        source: 'acp-store.startQuickChat',
+        message: `Started quick chat ${preparedId} with ${configId} from its prepared draft`
+      })
+      return preparedId
+    }
     // The spawn key is not a project path, so no project env (and no
     // per-project CODEX_HOME) is applied. The session cwd comes from the host.
     const agentId = await ensureLiveAgent(get, set, configId, QUICK_CHAT_AGENT_CWD, {
@@ -1103,6 +1304,12 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           }
         })
         adoptSession?.(placeholderId, sessionId)
+      }
+      if (botSlug && botHome) {
+        // The fresh home chat replaces the bot's previous main chat: mirror the
+        // host's demotion locally before the first turn paints so the sidebar
+        // pins this chat and leaves the old home in history.
+        set((s) => demoteOtherBotHomesInState(s, botSlug, sessionId))
       }
       await get().applyPendingLauncherOptions(sessionId, pending)
 

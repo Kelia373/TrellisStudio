@@ -11,6 +11,7 @@ pub enum ItemStatus {
     Planned,
     InProgress,
     Waiting,
+    Snoozed,
     NeedsYou,
     Done,
     Cancelled,
@@ -23,6 +24,7 @@ impl ItemStatus {
             Self::Planned => "planned",
             Self::InProgress => "in_progress",
             Self::Waiting => "waiting",
+            Self::Snoozed => "snoozed",
             Self::NeedsYou => "needs_you",
             Self::Done => "done",
             Self::Cancelled => "cancelled",
@@ -34,6 +36,7 @@ impl ItemStatus {
             "planned" => Ok(Self::Planned),
             "in_progress" => Ok(Self::InProgress),
             "waiting" => Ok(Self::Waiting),
+            "snoozed" => Ok(Self::Snoozed),
             "needs_you" => Ok(Self::NeedsYou),
             "done" => Ok(Self::Done),
             "cancelled" => Ok(Self::Cancelled),
@@ -88,8 +91,10 @@ impl ItemAuthorKind {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ItemEventKind {
+    Created,
     Comment,
     Status,
+    Linked,
     Ask,
     Answer,
 }
@@ -98,8 +103,10 @@ impl ItemEventKind {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Created => "created",
             Self::Comment => "comment",
             Self::Status => "status",
+            Self::Linked => "linked",
             Self::Ask => "ask",
             Self::Answer => "answer",
         }
@@ -107,8 +114,10 @@ impl ItemEventKind {
 
     pub fn parse(value: &str) -> Result<Self, ItemError> {
         match value {
+            "created" => Ok(Self::Created),
             "comment" => Ok(Self::Comment),
             "status" => Ok(Self::Status),
+            "linked" => Ok(Self::Linked),
             "ask" => Ok(Self::Ask),
             "answer" => Ok(Self::Answer),
             other => Err(ItemError::InvalidInput(format!(
@@ -133,14 +142,20 @@ pub struct ItemAsk {
 
 impl ItemAsk {
     pub fn validate(&self) -> Result<(), ItemError> {
-        if self.question.trim().is_empty() {
+        let question = self.question.trim();
+        if question.is_empty() {
             return Err(ItemError::InvalidInput(
                 "an ask needs a question".to_string(),
             ));
         }
-        if self.question.chars().count() > 2000 {
+        if question.contains(['\n', '\r']) {
             return Err(ItemError::InvalidInput(
-                "an ask question is at most 2000 characters".to_string(),
+                "an ask question must be a single line".to_string(),
+            ));
+        }
+        if question.chars().count() > 140 {
+            return Err(ItemError::InvalidInput(
+                "an ask question is at most 140 characters".to_string(),
             ));
         }
         if self.options.len() > 20 {
@@ -184,17 +199,30 @@ pub struct ItemLink {
 #[serde(rename_all = "camelCase")]
 pub struct BotItem {
     pub id: String,
+    /// Global short number, backfilled for existing items and incremented on create.
+    pub number: i64,
     pub bot_slug: String,
     pub title: String,
     pub done_means: String,
     pub description: String,
     pub status: ItemStatus,
+    /// Future timestamp until which a `snoozed` item waits before auto-resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_ask: Option<ItemAsk>,
     #[serde(default)]
     pub links: Vec<serde_json::Value>,
+    /// Session that created the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
+    /// Required reason recorded when the item is cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_reason: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,11 +234,30 @@ pub struct BotItem {
     pub parent_item_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked_bot_slug: Option<String>,
+    /// Upstream bot that owns reply/handoff for this delegated child item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_to_bot_slug: Option<String>,
     /// Managed worktree bound to this item when a bot executes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
+}
+
+impl BotItem {
+    /// True when this item was handed back to an upstream dispatching bot.
+    #[must_use]
+    pub fn is_handed_off(&self) -> bool {
+        self.handoff_to_bot_slug
+            .as_deref()
+            .is_some_and(|slug| !slug.trim().is_empty())
+    }
+
+    /// True when this item belongs in the owner's needs-you main list.
+    #[must_use]
+    pub fn is_owner_needs_you(&self) -> bool {
+        self.status == ItemStatus::NeedsYou && !self.is_handed_off()
+    }
 }
 
 /// One immutable audit event against an item.
@@ -222,6 +269,10 @@ pub struct BotItemEvent {
     pub id: String,
     pub item_id: String,
     pub author_kind: ItemAuthorKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_slug: Option<String>,
     pub kind: ItemEventKind,
     pub body: String,
     pub created_at: i64,
@@ -250,27 +301,41 @@ pub struct CreateItemRequest {
     pub description: String,
     #[serde(default)]
     pub status: Option<ItemStatus>,
+    /// Required when creating a `snoozed` item: future epoch milliseconds.
+    #[serde(default)]
+    pub snoozed_until: Option<i64>,
     #[serde(default)]
     pub waiting_note: Option<String>,
     #[serde(default)]
     pub pending_ask: Option<ItemAsk>,
     #[serde(default)]
     pub links: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub session_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
+    /// Parent item number when this item is a delegated child task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_item_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
 }
 
-/// Body for changing status.
+/// Body for changing status. `cancelReason` is required for `cancelled`;
+/// `comment` appends a comment event alongside the transition.
 #[derive(
     Debug, Clone, Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "camelCase")]
 pub struct SetStatusRequest {
     pub status: ItemStatus,
+    /// Future epoch milliseconds; required when moving to `snoozed`.
+    #[serde(default)]
+    pub snoozed_until: Option<i64>,
     #[serde(default)]
     pub waiting_note: Option<String>,
     #[serde(default)]
@@ -281,6 +346,22 @@ pub struct SetStatusRequest {
     pub worktree_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub cancel_reason: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+/// Body for editing an open item's title, description or completion criteria.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateItemRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub done_means: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// Body for answering a structured ask. When `optionIndex` is present the

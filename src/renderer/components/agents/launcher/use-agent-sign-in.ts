@@ -12,6 +12,7 @@ import { resolveAgentEnv } from '@/lib/agent-launch'
 import { agentPolicy } from '@/lib/agents/acp-registry'
 import { passThroughProjectEnv } from '@/lib/env-parser'
 import { logFrontendError } from '@/lib/log-api'
+import { notifySignedInProviderForConfig } from '@/lib/provider-account-sign-in'
 import { agentReuseKey, useAcpStore } from '@/stores/acp-store'
 import {
   beginLoginTerminalSignIn,
@@ -104,6 +105,9 @@ export function useAgentSignIn({
         const store = useAcpStore.getState()
         if (input) await store.authenticateAgent(liveAgentId, methodId, input)
         else await store.authenticateAgent(liveAgentId, methodId)
+        if (configId) {
+          notifySignedInProviderForConfig(configId, { reason: 'sign-in' })
+        }
         onSignedIn()
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'Sign-in failed')
@@ -111,7 +115,7 @@ export function useAgentSignIn({
         setAuthenticatingMethodId(null)
       }
     },
-    [liveAgentId, signingInMethodId, onSignedIn]
+    [liveAgentId, signingInMethodId, onSignedIn, configId]
   )
 
   // Terminal auth methods (spec-acp-terminal-auth): spawn the agent binary

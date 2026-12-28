@@ -73,7 +73,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const tagName = context.ref.replace('refs/tags/', '')
-            const releaseName = `Trellis ${tagName} (Preview)`
+            const releaseName = `Trellis ${tagName}`
             const releaseBody = process.env.RELEASE_BODY || ''
 
             let release
@@ -157,7 +157,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Windows x64 preview only: the release channel ships a single Windows build
+  # Windows x64 only: the release channel ships a single Windows build
   # until the other platforms come back. The matrix keeps the platform name
   # `windows-x64` so prepare-platform-artifacts.mjs and publish_release agree.
   build:
@@ -245,6 +245,8 @@ jobs:
           TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TRELLIS_ANTIGRAVITY_OAUTH_CLIENT_ID: ${{ secrets.TRELLIS_ANTIGRAVITY_OAUTH_CLIENT_ID }}
+          TRELLIS_ANTIGRAVITY_OAUTH_CLIENT_SECRET: ${{ secrets.TRELLIS_ANTIGRAVITY_OAUTH_CLIENT_SECRET }}
         with:
           tauriScript: bun run tauri
           args: ${{ matrix.args }} --config src-tauri/tauri.conf.prod.json
@@ -290,7 +292,7 @@ jobs:
           retention-days: 1
 
   publish_release:
-    name: Validate, upload, and publish preview release
+    name: Validate, upload, and publish release
     needs: [changelog, create_release, build]
     runs-on: ubuntu-latest
     permissions:
@@ -386,7 +388,7 @@ jobs:
               repo: context.repo.repo,
               release_id: Number(process.env.RELEASE_ID),
               tag_name: tagName,
-              name: `Trellis ${tagName} (Preview)`,
+              name: `Trellis ${tagName}`,
               body: process.env.RELEASE_BODY || '',
               draft: false,
               prerelease: false,

@@ -123,4 +123,29 @@ describe('chat live state', () => {
     expect(result.current.liveState).toBe('running')
     expect(result.current.statusWord).toBe('Running')
   })
+
+  it('uses the live session when it settled idle even if the host feels busy', () => {
+    useAcpStore.setState({
+      sessions: {
+        a: {
+          id: 'a',
+          agentId: 'agent-1',
+          cwd: '/repo',
+          projectId: 'p1',
+          status: 'active',
+          title: 'Chat a',
+          activeTurn: false,
+          openTurnId: null,
+          modes: null,
+          configOptions: [],
+          lastError: null,
+          createdAt: 1
+        } as never
+      }
+    })
+    seedChatActivity({ a: { busy: true } })
+    const { result } = renderHook(() => useChatLiveState('a'))
+    expect(result.current.liveState).toBe('idle')
+    expect(result.current.signals.turnBusy).toBe(false)
+  })
 })

@@ -179,3 +179,49 @@ describe('media tab refresh on external change', () => {
     expect(mocks.readFile).not.toHaveBeenCalled()
   })
 })
+
+describe('watcher dirty-file Reload action', () => {
+  beforeEach(() => {
+    vi.useRealTimers()
+    vi.clearAllMocks()
+    mocks.writeFile.mockResolvedValue({ success: true, data: undefined })
+    seedOpenFile()
+  })
+
+  afterEach(() => {
+    useEditorStore.setState({ openFiles: new Map(), activeFilePath: null })
+  })
+
+  it('forces the newer disk content into the dirty buffer when Reload is chosen', async () => {
+    mocks.readFile.mockResolvedValue({
+      success: true,
+      data: {
+        content: 'disk newer',
+        encoding: 'utf-8',
+        size: 11,
+        modifiedAt: 50,
+        contentHash: 'hash-disk'
+      }
+    })
+
+    render(createElement(WatcherHost))
+    // Consume any self-save marker left by a previous test for this same path,
+    // then deliver the genuine external change.
+    mocks.handlers.changed?.({ type: 'change', path })
+    mocks.toast.mockClear()
+    mocks.handlers.changed?.({ type: 'change', path })
+
+    expect(mocks.toast).toHaveBeenCalledWith('File changed externally', expect.any(Object))
+    const options = mocks.toast.mock.calls[0]?.[1] as {
+      action?: { label: string; onClick?: () => void }
+      cancel?: { label: string }
+    }
+    expect(options?.action?.label).toBe('Reload')
+    expect(options?.cancel?.label).toBe('Overwrite')
+
+    options?.action?.onClick?.()
+    await vi.waitFor(() => {
+      expect(useEditorStore.getState().openFiles.get(path)?.content).toBe('disk newer')
+    })
+  })
+})

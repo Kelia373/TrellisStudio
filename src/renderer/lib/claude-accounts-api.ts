@@ -21,6 +21,7 @@ import type {
 import { WS_ERROR_CODES } from '@shared/types/web-protocol.types'
 import { invoke } from '@tauri-apps/api/core'
 import { getAcpTransport } from './acp-transport'
+import { notifyClaudeAccountListChanged } from './claude-account-list'
 import { runCommand } from './command-engine'
 import { logFrontendError } from './log-api'
 import { isTauriContext } from './tauri-runtime'
@@ -145,10 +146,12 @@ export const claudeAccountsApi = {
     }),
 
   /** The `browser` flow: opens the host's browser; resolves when the login finishes. */
-  login: (accountId: string): Promise<void> =>
-    desktopOnly('login', 'Signing in to', () =>
+  login: async (accountId: string): Promise<void> => {
+    await desktopOnly('login', 'Signing in to', () =>
       invoke<void>('claude_accounts_login', { accountId })
-    ),
+    )
+    notifyClaudeAccountListChanged({ reason: 'sign-in', accountId })
+  },
 
   /** The `link` flow: resolves the Claude sign-in link for the user to open. */
   startLinkLogin: (accountId: string): Promise<string> =>
@@ -159,8 +162,8 @@ export const claudeAccountsApi = {
    * with {@link isClaudeLoginCodeIncomplete} and {@link isClaudeLoginBusy}:
    * the sign-in then still runs.
    */
-  finishLinkLogin: (accountId: string, code: string): Promise<void> =>
-    logged('finishLinkLogin', async () => {
+  finishLinkLogin: async (accountId: string, code: string): Promise<void> => {
+    await logged('finishLinkLogin', async () => {
       await runCommand({
         kind: 'finish_claude_link_login',
         entityKey: accountId,
@@ -169,7 +172,9 @@ export const claudeAccountsApi = {
         fresh: true,
         acceptedWithoutResult: () => undefined
       })
-    }),
+    })
+    notifyClaudeAccountListChanged({ reason: 'sign-in', accountId })
+  },
 
   /** Stop a browser or link sign-in; resolves `false` when none was running. */
   cancelLogin: (accountId: string): Promise<boolean> =>

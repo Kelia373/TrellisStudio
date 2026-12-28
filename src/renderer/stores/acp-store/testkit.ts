@@ -21,6 +21,7 @@ export const FRESH = {
   preparingChatKeys: {},
   prepareChatErrors: {},
   agentOptionsCache: {},
+  refreshingAgentModels: {},
   sessionIndex: [],
   openingHistoryIds: {},
   restoringChatIds: {},
@@ -48,6 +49,7 @@ export const FRESH = {
   promptCommandStates: {},
   transportReconnecting: false,
   resyncingSessions: {},
+  degradedRecoverySessions: {},
   pendingSignIn: {},
   autoOpenBrowserUrl: {}
 }

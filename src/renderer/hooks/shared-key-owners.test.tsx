@@ -23,7 +23,8 @@ vi.mock('@/lib/api', async () => ({
     setTurnIdleTimeout: vi.fn(),
     setSessionNewTimeout: vi.fn(),
     setSessionReopenTimeout: vi.fn(),
-    setAgentIdleWindow: vi.fn()
+    setAgentIdleWindow: vi.fn(),
+    setGroupMaxHops: vi.fn()
   }
 }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))

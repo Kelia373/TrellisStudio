@@ -1,6 +1,9 @@
 import type { Automation, AutomationId } from '@shared/types/automation.types'
+import { openNewChat } from '@/components/chat/new-chat/open-new-chat'
 import { CalendarClock } from '@/components/icons'
+import { Button } from '@/components/ui/button'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
+import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import {
   automationState,
@@ -16,14 +19,17 @@ interface AutomationListProps {
   automations: Automation[]
   selectedId: AutomationId | null
   onSelect: (id: AutomationId) => void
+  /** Open a chat where the user can ask an agent to build an automation. */
+  onCreateInChat?: () => void
 }
 
 export function AutomationList({
   automations,
   selectedId,
-  onSelect
+  onSelect,
+  onCreateInChat
 }: AutomationListProps): React.JSX.Element {
-  if (automations.length === 0) return <AutomationListEmpty />
+  if (automations.length === 0) return <AutomationListEmpty onCreateInChat={onCreateInChat} />
   return (
     <ul className="flex flex-col gap-1 p-2" aria-label="Automations">
       {automations.map((automation) => (
@@ -106,17 +112,30 @@ function AutomationRow({
   )
 }
 
-export function AutomationListEmpty(): React.JSX.Element {
+export function AutomationListEmpty({
+  onCreateInChat
+}: {
+  onCreateInChat?: () => void
+} = {}): React.JSX.Element {
+  const t = useT()
+  const createInChat = (): void => {
+    if (onCreateInChat) onCreateInChat()
+    else void openNewChat({ reason: 'automations-empty' })
+  }
   return (
     <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
       <CalendarClock size={24} className="text-muted-foreground" />
       <div className="flex max-w-xs flex-col gap-1">
-        <p className="text-sm font-medium text-foreground">No automations yet</p>
+        <p className="text-sm font-medium text-foreground">{t('No automations yet')}</p>
         <p className="text-xs text-muted-foreground">
-          Automations are built in chat. Ask an agent, for example: “{EMPTY_EXAMPLE}”. It shows up
-          here for you to review and approve.
+          {t(
+            `Automations are built in chat. Ask an agent, for example: “${t(EMPTY_EXAMPLE)}”. It shows up here for you to review and approve.`
+          )}
         </p>
       </div>
+      <Button type="button" size="xs" variant="secondary" onClick={createInChat}>
+        Create in chat
+      </Button>
     </div>
   )
 }

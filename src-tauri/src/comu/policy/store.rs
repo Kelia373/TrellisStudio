@@ -42,6 +42,9 @@ struct AppFile {
     ask_before_clipboard_read: bool,
     #[serde(default)]
     allowed_apps: Vec<String>,
+    /// Backward compatible: files written before Turbo Comu default to off.
+    #[serde(default)]
+    turbo_mode: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,6 +123,14 @@ impl ComuPolicyFiles {
     pub async fn read_app(&self) -> Result<ComuAppPolicy, ComuPolicyRefusal> {
         let _guard = self.app_lock.lock().await;
         Ok(read_app_unlocked(&self.app_path()))
+    }
+
+    /// Synchronous read of the atomic app policy file. Used only for cheap
+    /// live capability queries (which tool family to advertise); callers that
+    /// mutate the policy still go through the async lock.
+    #[must_use]
+    pub fn read_app_sync(&self) -> ComuAppPolicy {
+        read_app_unlocked(&self.app_path())
     }
 
     pub async fn read_project(&self, project_id: &str) -> Result<ComuProjectPolicy, ComuPolicyRefusal> {
@@ -229,6 +240,7 @@ fn read_app_unlocked(path: &Path) -> ComuAppPolicy {
             ask_before_foreground_desktop: file.ask_before_foreground_desktop,
             ask_before_clipboard_read: file.ask_before_clipboard_read,
             allowed_apps: sanitize_apps(file.allowed_apps),
+            turbo_mode: file.turbo_mode,
         },
         Err(_) => {
             log::warn!("[comu-policy] corrupt app policy JSON (fail-closed read-only)");
@@ -288,6 +300,7 @@ fn write_app_unlocked(path: &Path, policy: &ComuAppPolicy) -> Result<(), ComuPol
         ask_before_foreground_desktop: policy.ask_before_foreground_desktop,
         ask_before_clipboard_read: policy.ask_before_clipboard_read,
         allowed_apps: policy.allowed_apps.clone(),
+        turbo_mode: policy.turbo_mode,
     };
     let bytes = serde_json::to_vec_pretty(&file)
         .map_err(|e| ComuPolicyRefusal::StorageFailed(e.to_string()))?;

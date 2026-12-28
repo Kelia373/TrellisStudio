@@ -1312,6 +1312,11 @@
       }
     }
   },
+  "set_session_full_access": {
+    "id": "req-full-access",
+    "ok": true,
+    "payload": {}
+  },
   "set_mode": {
     "id": "req-31",
     "ok": true,

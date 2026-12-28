@@ -71,8 +71,9 @@ export interface LauncherPlace {
   dismiss: () => void
   /**
    * Warm the picked agent so Send pays less: a pane retargets the warm pool
-   * (a prepared session), a quick chat starts the agent process only.
-   * `null` when nothing can be warmed (no active project or a bot chat).
+   * (a prepared session), a quick chat prepares its quick draft session so the
+   * real model list is available before Send.
+   * `null` when nothing can be warmed (no active project for a pane).
    */
   warm: ((configId: string) => void) | null
 }
@@ -118,14 +119,20 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
         warm: (configId) => {
           const store = useAcpStore.getState()
           store.setSelectedAgentConfigId(configId)
-          void store.prewarmAgent(configId, QUICK_CHAT_AGENT_CWD)
+          // A quick chat's draft is a real host quick session (no project) so
+          // the selector shows the model list the agent reports before Send.
+          store.prepareChat(configId, QUICK_CHAT_AGENT_CWD, undefined, '', {
+            silent: true,
+            quick: true
+          })
         }
       }
     }
     if (botSlug && botName !== undefined && botFolderPath !== undefined && botBinding) {
       // A bot chat runs as the bot in its own managed folder: no project
-      // belongs to it, no warm pool (a warm session carries no bot), and the
-      // host stamps `botSlug` when the session is created.
+      // belongs to it, and its warm-pool key carries the bot slug so it can
+      // never be claimed by another bot or a plain project chat. The host
+      // stamps `botSlug` when the session is created.
       return {
         key: `bot:${botSlug}:${paneId}`,
         paneId,
@@ -146,7 +153,17 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
         surface: { kind: 'pane', paneId },
         chatHostSelector: '[data-pane-content]',
         dismiss: () => useWorkspaceStore.getState().hideAgentLauncher(),
-        warm: null
+        warm: (configId) => {
+          // A bot chat runs as the bot in its own managed folder with its own
+          // warm-pool key (`::bot:<slug>`), so a prepared session can never be
+          // claimed by another bot or a plain project chat.
+          const store = useAcpStore.getState()
+          store.prepareChat(configId, botFolderPath, undefined, '', {
+            silent: true,
+            botSlug,
+            botHome: botHome === true
+          })
+        }
       }
     }
     return {

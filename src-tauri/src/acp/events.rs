@@ -12,8 +12,9 @@
 use crate::acp::config::{AgentId, SessionId};
 use agent_client_protocol::schema::v1::{
     AgentCapabilities, AvailableCommand, ContentBlock, EnumOption, Meta, PermissionOption, Plan,
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    PromptResponse, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
     SessionConfigSelectOptions, SessionMode, SessionModeId, StopReason, ToolCall, ToolCallUpdate,
+    Usage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -175,6 +176,10 @@ pub const EVENT_AGENT_SIGN_IN_REQUEST: &str = "acp:agent_sign_in_request";
 pub const EVENT_AGENT_SIGN_IN_RESOLVED: &str = "acp:agent_sign_in_resolved";
 /// Event name: a prompt turn finished with a stop reason.
 pub const EVENT_PROMPT_COMPLETE: &str = "acp:prompt_complete";
+/// Event name: the carrier accepted a user prompt and recorded it on the
+/// session log. The relay publishes it with its assigned seq; other sinks
+/// receive the same payload so the desktop Tauri window sees the prompt too.
+pub const EVENT_USER_PROMPT: &str = "acp:user_prompt";
 /// Event name: a non-fatal error occurred while talking to the agent.
 pub const EVENT_AGENT_ERROR: &str = "acp:agent_error";
 /// Event name: the agent subprocess crashed (Story 1.9 FR26) — a typed crash
@@ -796,6 +801,116 @@ impl From<TurnFailureStop> for PromptStopReason {
     }
 }
 
+/// Token usage reported with an ACP `PromptResponse` (`response.usage`, or the
+/// same standard fields under `_meta`). Every field is optional so agents that
+/// omit or partially report usage stay honest (`None` = not reported).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptUsageEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_read_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_write_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thought_tokens: Option<u64>,
+}
+
+impl PromptUsageEvent {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.input_tokens.is_none()
+            && self.cached_read_tokens.is_none()
+            && self.cached_write_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.thought_tokens.is_none()
+    }
+
+    #[must_use]
+    pub fn from_acp_usage(usage: &Usage) -> Self {
+        Self {
+            input_tokens: Some(usage.input_tokens),
+            cached_read_tokens: usage.cached_read_tokens,
+            cached_write_tokens: usage.cached_write_tokens,
+            output_tokens: Some(usage.output_tokens),
+            thought_tokens: usage.thought_tokens,
+        }
+    }
+
+    /// Extract standard usage fields from a `_meta` map. Supports a nested
+    /// `usage` / `tokenUsage` object or standard fields directly on `_meta` in
+    /// either snake_case or camelCase.
+    #[must_use]
+    pub fn from_meta(meta: &Meta) -> Option<Self> {
+        const NESTED_KEYS: [&str; 5] = [
+            "usage",
+            "token_usage",
+            "tokenUsage",
+            "end_turn_token_usage",
+            "endTurnTokenUsage",
+        ];
+        for key in NESTED_KEYS {
+            if let Some(object) = meta.get(key).and_then(serde_json::Value::as_object) {
+                if let Some(usage) = parse_usage_meta_object(object) {
+                    return Some(usage);
+                }
+            }
+        }
+        parse_usage_meta_object(meta)
+    }
+}
+
+fn meta_u64(object: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|key| object.get(*key).and_then(serde_json::Value::as_u64))
+}
+
+fn parse_usage_meta_object(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Option<PromptUsageEvent> {
+    let usage = PromptUsageEvent {
+        input_tokens: meta_u64(object, &["input_tokens", "inputTokens"]),
+        cached_read_tokens: meta_u64(
+            object,
+            &[
+                "cached_read_tokens",
+                "cachedReadTokens",
+                "cache_read_input_tokens",
+                "cacheReadInputTokens",
+            ],
+        ),
+        cached_write_tokens: meta_u64(
+            object,
+            &[
+                "cached_write_tokens",
+                "cachedWriteTokens",
+                "cache_creation_input_tokens",
+                "cacheCreationInputTokens",
+            ],
+        ),
+        output_tokens: meta_u64(object, &["output_tokens", "outputTokens"]),
+        thought_tokens: meta_u64(object, &["thought_tokens", "thoughtTokens"]),
+    };
+    (!usage.is_empty()).then_some(usage)
+}
+
+/// Pull turn token usage from a `PromptResponse`: the standard `usage` field
+/// first, else the same fields carried in `_meta`. `None` when the agent did
+/// not report usage (never estimated here).
+#[must_use]
+pub(crate) fn prompt_usage_from_response(response: &PromptResponse) -> Option<PromptUsageEvent> {
+    if let Some(usage) = response.usage.as_ref() {
+        let event = PromptUsageEvent::from_acp_usage(usage);
+        if !event.is_empty() {
+            return Some(event);
+        }
+    }
+    response.meta.as_ref().and_then(PromptUsageEvent::from_meta)
+}
+
 /// `acp:prompt_complete`
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -816,6 +931,10 @@ pub struct PromptCompleteEvent {
     /// terminator that has no error detail of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<TurnErrorSummary>,
+    /// Standard ACP turn token usage reported with the agent's
+    /// `PromptResponse` (or its `_meta`). Absent when the agent reported none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<PromptUsageEvent>,
 }
 
 /// The part of a failed turn's `acp:agent_error` that its durable terminator

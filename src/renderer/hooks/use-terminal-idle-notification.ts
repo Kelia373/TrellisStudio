@@ -115,6 +115,7 @@ export function useTerminalIdleNotification(): void {
       const title = sanitizeNotificationText(project?.name ?? 'Trellis')
       const terminalName = sanitizeNotificationText(terminal.name)
       void sendDesktopNotification(title, `${terminalName} — agent finished`, {
+        target: { kind: 'terminal', terminalId: terminal.id },
         onClick: () => activateNotifiedTerminal(terminal.id)
       })
     }

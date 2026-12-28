@@ -184,6 +184,14 @@ export async function editAppComuPolicy(
   }
 }
 
+/** Flip the persisted experimental Turbo Comu flag (the host picks it up live). */
+export async function setComuTurboMode(
+  enabled: boolean,
+  known?: AppComuPolicy
+): Promise<IpcResult<AppComuPolicy>> {
+  return editAppComuPolicy({ op: 'set_turbo_mode', enabled }, known)
+}
+
 type ChangeListener = (change: ComuPolicyChange) => void
 
 const changeListeners = new Set<ChangeListener>()

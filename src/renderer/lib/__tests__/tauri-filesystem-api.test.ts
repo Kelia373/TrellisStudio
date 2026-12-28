@@ -80,7 +80,17 @@ import {
   watchImmediate,
   writeTextFile
 } from '@tauri-apps/plugin-fs'
-import { _resetFilesystemStateForTesting, tauriFilesystemApi } from '../tauri-filesystem-api'
+import {
+  EXPLORER_DIRECTORY_WATCH_OWNER,
+  editorDirectoryWatchOwner,
+  ROOT_DIRECTORY_WATCH_OWNER,
+  withDirectoryWatchOwner
+} from '../desktop-watch-owner'
+import {
+  _resetFilesystemStateForTesting,
+  releaseOrphanedDesktopDirectoryWatches,
+  tauriFilesystemApi
+} from '../tauri-filesystem-api'
 import notifyWatchEvents from './fixtures/notify-watch-events.json'
 
 function makeFileInfo(overrides: Partial<FileInfo>): FileInfo {
@@ -93,6 +103,8 @@ function makeFileInfo(overrides: Partial<FileInfo>): FileInfo {
 describe('tauriFilesystemApi', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockInvoke.mockReset()
+    mockInvoke.mockResolvedValue(undefined)
     _resetFilesystemStateForTesting()
 
     // Restore default mocks after clearing
@@ -276,23 +288,35 @@ describe('tauriFilesystemApi', () => {
   })
 
   describe('readFile', () => {
-    it('should successfully read file content', async () => {
-      const testDate = new Date('2024-01-01')
-      vi.mocked(readTextFile).mockResolvedValue('Hello, World!')
-      vi.mocked(stat).mockResolvedValue(makeFileInfo({ size: 13, mtime: testDate }))
+    const hostFile = {
+      content: 'Hello, World!',
+      encoding: 'utf-8',
+      size: 13,
+      modifiedAt: 1704067200000,
+      contentHash: 'a'.repeat(64)
+    }
+
+    it('invokes host fs_read_file and returns content plus contentHash', async () => {
+      mockInvoke.mockResolvedValueOnce({ success: true, data: hostFile })
 
       const result = await tauriFilesystemApi.readFile('/test/file.txt')
 
+      expect(mockInvoke).toHaveBeenCalledWith('fs_read_file', { path: '/test/file.txt' })
       expect(result.success).toBe(true)
       if (result.success) {
-        expect(result.data.content).toBe('Hello, World!')
-        expect(result.data.size).toBe(13)
-        expect(result.data.encoding).toBe('utf-8')
+        expect(result.data).toEqual(hostFile)
+        expect(result.data.contentHash).toBe('a'.repeat(64))
       }
+      expect(readTextFile).not.toHaveBeenCalled()
+      expect(stat).not.toHaveBeenCalled()
     })
 
-    it('should reject files larger than MAX_FILE_SIZE', async () => {
-      vi.mocked(stat).mockResolvedValue(makeFileInfo({ size: 2 * 1024 * 1024 }))
+    it('passes through the host FILE_TOO_LARGE refusal', async () => {
+      mockInvoke.mockResolvedValueOnce({
+        success: false,
+        error: 'File too large (2097152 bytes, max 1048576)',
+        code: 'FILE_TOO_LARGE'
+      })
 
       const result = await tauriFilesystemApi.readFile('/test/large.bin')
 
@@ -303,10 +327,12 @@ describe('tauriFilesystemApi', () => {
       expect(readTextFile).not.toHaveBeenCalled()
     })
 
-    it('should reject binary files by inspecting read content (no separate sample read)', async () => {
-      vi.mocked(stat).mockResolvedValue(makeFileInfo({ size: 11 }))
-      // Contains a null byte within the first 512 chars -> isBinaryFile() true
-      vi.mocked(readTextFile).mockResolvedValue('Hello\u0000World')
+    it('passes through the host BINARY_FILE refusal', async () => {
+      mockInvoke.mockResolvedValueOnce({
+        success: false,
+        error: 'Binary file cannot be displayed',
+        code: 'BINARY_FILE'
+      })
 
       const result = await tauriFilesystemApi.readFile('/test/binary.bin')
 
@@ -314,12 +340,17 @@ describe('tauriFilesystemApi', () => {
       if (!result.success) {
         expect(result.code).toBe('BINARY_FILE')
       }
-      // Must NOT open a separate file handle for binary sampling
+      // Host checks raw bytes; the renderer does not open a second sample handle.
       expect(open).not.toHaveBeenCalled()
+      expect(readTextFile).not.toHaveBeenCalled()
     })
 
-    it('should handle errors', async () => {
-      vi.mocked(stat).mockRejectedValue(new Error('File not found'))
+    it('passes through the host READ_ERROR refusal', async () => {
+      mockInvoke.mockResolvedValueOnce({
+        success: false,
+        error: 'File not found',
+        code: 'READ_ERROR'
+      })
 
       const result = await tauriFilesystemApi.readFile('/test/nonexistent.txt')
 
@@ -328,8 +359,15 @@ describe('tauriFilesystemApi', () => {
         expect(result.code).toBe('READ_ERROR')
       }
     })
-  })
 
+    it('maps a thrown invoke failure to READ_ERROR', async () => {
+      mockInvoke.mockRejectedValueOnce(new Error('ipc transport closed'))
+
+      const result = await tauriFilesystemApi.readFile('/test/file.txt')
+
+      expect(result).toEqual({ success: false, error: 'ipc transport closed', code: 'READ_ERROR' })
+    })
+  })
   describe('getFileInfo', () => {
     it('should return file metadata', async () => {
       const testDate = new Date('2024-01-01T00:00:00Z')
@@ -411,25 +449,67 @@ describe('tauriFilesystemApi', () => {
   })
 
   describe('writeFile', () => {
-    it('should successfully write file', async () => {
-      const result = await tauriFilesystemApi.writeFile('/test/file.txt', 'content')
+    it('sends content and expected sha256 precondition to host fs_write_file', async () => {
+      mockInvoke.mockResolvedValueOnce({ success: true, data: undefined })
+      const expected = { sha256: 'b'.repeat(64) }
 
-      expect(result.success).toBe(true)
-      expect(vi.mocked(writeTextFile)).toHaveBeenCalledWith('/test/file.txt', 'content')
+      const result = await tauriFilesystemApi.writeFile('/test/file.txt', 'content', { expected })
+
+      expect(result).toEqual({ success: true, data: undefined })
+      expect(mockInvoke).toHaveBeenCalledWith('fs_write_file', {
+        path: '/test/file.txt',
+        content: 'content',
+        expected
+      })
+      expect(writeTextFile).not.toHaveBeenCalled()
     })
 
-    it('should handle errors', async () => {
-      vi.mocked(writeTextFile).mockRejectedValue(new Error('Write failed'))
+    it('sends an explicit unchecked overwrite without expected', async () => {
+      mockInvoke.mockResolvedValueOnce({ success: true, data: undefined })
 
       const result = await tauriFilesystemApi.writeFile('/test/file.txt', 'content')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.code).toBe('WRITE_ERROR')
+      expect(result).toEqual({ success: true, data: undefined })
+      expect(mockInvoke).toHaveBeenCalledWith('fs_write_file', {
+        path: '/test/file.txt',
+        content: 'content'
+      })
+    })
+
+    it('passes through a stale PRECONDITION refusal unchanged', async () => {
+      const stale = {
+        success: false as const,
+        error: 'the file changed since it was read; nothing was written',
+        code: 'PRECONDITION_FAILED'
       }
+      mockInvoke.mockResolvedValueOnce(stale)
+
+      const result = await tauriFilesystemApi.writeFile('/test/file.txt', 'content', {
+        expected: { sha256: 'c'.repeat(64) }
+      })
+
+      expect(result).toEqual(stale)
+    })
+
+    it('passes through a host WRITE_ERROR unchanged', async () => {
+      const writeError = { success: false as const, error: 'access denied', code: 'WRITE_ERROR' }
+      mockInvoke.mockResolvedValueOnce(writeError)
+
+      const result = await tauriFilesystemApi.writeFile('/test/file.txt', 'content')
+
+      expect(result).toEqual(writeError)
+    })
+
+    it('maps a thrown invoke failure to OUTCOME_UNKNOWN so the editor can read back the disk', async () => {
+      mockInvoke.mockRejectedValueOnce(new Error('reply lost'))
+
+      const result = await tauriFilesystemApi.writeFile('/test/file.txt', 'content', {
+        expected: { sha256: 'd'.repeat(64) }
+      })
+
+      expect(result).toEqual({ success: false, error: 'reply lost', code: 'OUTCOME_UNKNOWN' })
     })
   })
-
   describe('createFile', () => {
     it('should successfully create new file', async () => {
       const result = await tauriFilesystemApi.createFile('/test/new.txt', 'content')
@@ -868,6 +948,276 @@ describe('tauriFilesystemApi', () => {
       expect(shared).toHaveBeenCalledWith({ type: 'add', path: '/test/new.txt' })
 
       cleanupCreated()
+    })
+  })
+
+  describe('watch lifecycle races (#134)', () => {
+    it('shares one in-flight host watch for concurrent same-path calls', async () => {
+      const pending = Promise.withResolvers<() => void>()
+      const unlisten = vi.fn()
+      vi.mocked(watchImmediate).mockImplementation(() => pending.promise)
+
+      const first = tauriFilesystemApi.watchDirectory('/test')
+      const second = tauriFilesystemApi.watchDirectory('/test')
+      expect(vi.mocked(watchImmediate)).toHaveBeenCalledTimes(1)
+
+      pending.resolve(unlisten)
+      const results = await Promise.all([first, second])
+      expect(results.map((result) => result.success)).toEqual([true, true])
+
+      await tauriFilesystemApi.unwatchDirectory('/test')
+      expect(unlisten).toHaveBeenCalledTimes(1)
+    })
+
+    it('cancels a pending watch, releases only its late handle, and leaves a newer watch intact', async () => {
+      const first = Promise.withResolvers<() => void>()
+      const second = Promise.withResolvers<() => void>()
+      let calls = 0
+      vi.mocked(watchImmediate).mockImplementation(() => {
+        calls += 1
+        return calls === 1 ? first.promise : second.promise
+      })
+
+      const oldWatch = tauriFilesystemApi.watchDirectory('/test')
+      const cancel = await tauriFilesystemApi.unwatchDirectory('/test')
+      expect(cancel.success).toBe(true)
+
+      const newWatch = tauriFilesystemApi.watchDirectory('/test')
+      expect(vi.mocked(watchImmediate)).toHaveBeenCalledTimes(2)
+      const newUnlisten = vi.fn()
+      second.resolve(newUnlisten)
+      expect((await newWatch).success).toBe(true)
+
+      const oldUnlisten = vi.fn()
+      first.resolve(oldUnlisten)
+      expect((await oldWatch).success).toBe(true)
+      expect(oldUnlisten).toHaveBeenCalledTimes(1)
+
+      await tauriFilesystemApi.unwatchDirectory('/test')
+      expect(newUnlisten).toHaveBeenCalledTimes(1)
+      expect(oldUnlisten).toHaveBeenCalledTimes(1)
+    })
+
+    it('a canceled pending watch that later rejects does not disturb a newer same-path watch', async () => {
+      const first = Promise.withResolvers<() => void>()
+      const second = Promise.withResolvers<() => void>()
+      let calls = 0
+      vi.mocked(watchImmediate).mockImplementation(() => {
+        calls += 1
+        return calls === 1 ? first.promise : second.promise
+      })
+
+      const oldWatch = tauriFilesystemApi.watchDirectory('/test')
+      await tauriFilesystemApi.unwatchDirectory('/test')
+      const newWatch = tauriFilesystemApi.watchDirectory('/test')
+      first.reject(new Error('old watch refused'))
+      const oldResult = await oldWatch
+      expect(oldResult.success).toBe(false)
+
+      const newUnlisten = vi.fn()
+      second.resolve(newUnlisten)
+      expect((await newWatch).success).toBe(true)
+      await tauriFilesystemApi.unwatchDirectory('/test')
+      expect(newUnlisten).toHaveBeenCalledTimes(1)
+    })
+
+    it('drops old watcher events across A→B→A and preserves callback cleanup on unmount/rewatch', async () => {
+      const callbacks: WatchCallback[] = []
+      const handles = [vi.fn(), vi.fn(), vi.fn()]
+      let calls = 0
+      vi.mocked(watchImmediate).mockImplementation(async (_paths, callback) => {
+        callbacks.push(callback as WatchCallback)
+        return handles[calls++]
+      })
+      const received = vi.fn()
+      const cleanup = tauriFilesystemApi.onFileChanged(received)
+
+      await tauriFilesystemApi.watchDirectory('/a')
+      await tauriFilesystemApi.unwatchDirectory('/a') // unmount A
+      await tauriFilesystemApi.watchDirectory('/b')
+      await tauriFilesystemApi.unwatchDirectory('/b')
+      await tauriFilesystemApi.watchDirectory('/a') // rewatch A
+
+      // Old A and B handles can still fire before their unlisten completes;
+      // neither may reach the new A subscription/global listeners.
+      callbacks[0](notifyWatchEvents.modifyData)
+      callbacks[1](notifyWatchEvents.modifyData)
+      expect(received).not.toHaveBeenCalled()
+
+      callbacks[2](notifyWatchEvents.modifyData)
+      expect(received).toHaveBeenCalledTimes(1)
+      cleanup()
+      callbacks[2](notifyWatchEvents.modifyData)
+      expect(received).toHaveBeenCalledTimes(1)
+
+      const later = vi.fn()
+      const cleanupLater = tauriFilesystemApi.onFileChanged(later)
+      callbacks[2](notifyWatchEvents.modifyData)
+      expect(later).toHaveBeenCalledTimes(1)
+      cleanupLater()
+      await tauriFilesystemApi.unwatchDirectory('/a')
+      callbacks[2](notifyWatchEvents.modifyData)
+      expect(later).toHaveBeenCalledTimes(1)
+      expect(handles[0]).toHaveBeenCalledTimes(1)
+      expect(handles[1]).toHaveBeenCalledTimes(1)
+      expect(handles[2]).toHaveBeenCalledTimes(1)
+    })
+
+    it('shares a refused in-flight watch among concurrent callers and allows a retry', async () => {
+      const retryUnlisten = vi.fn()
+      vi.mocked(watchImmediate)
+        .mockRejectedValueOnce(new Error('Watch failed'))
+        .mockResolvedValueOnce(retryUnlisten)
+
+      const [first, second] = await Promise.all([
+        tauriFilesystemApi.watchDirectory('/test'),
+        tauriFilesystemApi.watchDirectory('/test')
+      ])
+      expect(first.success).toBe(false)
+      expect(second.success).toBe(false)
+      expect(vi.mocked(watchImmediate)).toHaveBeenCalledTimes(1)
+
+      const retried = await tauriFilesystemApi.watchDirectory('/test')
+      expect(retried.success).toBe(true)
+      expect(vi.mocked(watchImmediate)).toHaveBeenCalledTimes(2)
+      await tauriFilesystemApi.unwatchDirectory('/test')
+      expect(retryUnlisten).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('desktop directory-watch ownership', () => {
+    const shared = '/repo'
+    const owners = [
+      ROOT_DIRECTORY_WATCH_OWNER,
+      EXPLORER_DIRECTORY_WATCH_OWNER,
+      editorDirectoryWatchOwner('/repo/notes.md')
+    ]
+    const watchAs = (owner: string, dirPath: string) =>
+      withDirectoryWatchOwner(owner, () => tauriFilesystemApi.watchDirectory(dirPath))
+    const unwatchAs = (owner: string, dirPath: string) =>
+      withDirectoryWatchOwner(owner, () => tauriFilesystemApi.unwatchDirectory(dirPath))
+
+    it('shares one host watcher across root/explorer/editor owners and stops only at the last release', async () => {
+      let callback: WatchCallback | null = null
+      const unlisten = vi.fn()
+      vi.mocked(watchImmediate).mockImplementation(async (_paths, cb) => {
+        callback = cb as WatchCallback
+        return unlisten
+      })
+      const received = vi.fn()
+      const cleanup = tauriFilesystemApi.onFileChanged(received)
+
+      for (const owner of owners) {
+        expect((await watchAs(owner, shared)).success).toBe(true)
+      }
+      expect(watchImmediate).toHaveBeenCalledTimes(1)
+      // Same owner re-acquiring is idempotent.
+      expect((await watchAs(owners[0], shared)).success).toBe(true)
+      expect(watchImmediate).toHaveBeenCalledTimes(1)
+
+      callback?.(notifyWatchEvents.modifyData)
+      expect(received).toHaveBeenCalledTimes(1)
+
+      // Repeated release of one owner is a no-op and never stops the others.
+      await unwatchAs(owners[0], shared)
+      await unwatchAs(owners[0], shared)
+      expect(unlisten).not.toHaveBeenCalled()
+      await unwatchAs(owners[1], shared)
+      expect(unlisten).not.toHaveBeenCalled()
+      callback?.(notifyWatchEvents.modifyData)
+      expect(received).toHaveBeenCalledTimes(2)
+
+      await unwatchAs(owners[2], shared)
+      expect(unlisten).toHaveBeenCalledTimes(1)
+      // A stale handle firing after the final release cannot dispatch.
+      callback?.(notifyWatchEvents.modifyData)
+      expect(received).toHaveBeenCalledTimes(2)
+      cleanup()
+    })
+
+    it('keeps a shared pending registration alive until the last owner cancels, releasing only its late handle', async () => {
+      const first = Promise.withResolvers<() => void>()
+      const second = Promise.withResolvers<() => void>()
+      let calls = 0
+      vi.mocked(watchImmediate).mockImplementation(() => {
+        calls += 1
+        return calls === 1 ? first.promise : second.promise
+      })
+
+      const rootWatch = watchAs(owners[0], shared)
+      const treeWatch = watchAs(owners[1], shared)
+      expect(watchImmediate).toHaveBeenCalledTimes(1)
+      await unwatchAs(owners[0], shared)
+      expect(watchImmediate).toHaveBeenCalledTimes(1)
+      const editorWatch = watchAs(owners[2], shared)
+      expect(watchImmediate).toHaveBeenCalledTimes(1)
+      await unwatchAs(owners[1], shared)
+      // The editor owner still waits on the same pending registration.
+      expect(watchImmediate).toHaveBeenCalledTimes(1)
+      await unwatchAs(owners[2], shared) // last owner cancels
+
+      const replacement = watchAs(owners[0], shared)
+      expect(watchImmediate).toHaveBeenCalledTimes(2)
+      const oldUnlisten = vi.fn()
+      first.resolve(oldUnlisten)
+      const oldResults = await Promise.all([rootWatch, treeWatch, editorWatch])
+      expect(oldResults.map((result) => result.success)).toEqual([true, true, true])
+      expect(oldUnlisten).toHaveBeenCalledTimes(1)
+
+      const newUnlisten = vi.fn()
+      second.resolve(newUnlisten)
+      expect((await replacement).success).toBe(true)
+      await unwatchAs(owners[0], shared)
+      expect(newUnlisten).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears owner claims after a refused shared registration so the same owner can retry', async () => {
+      const retryUnlisten = vi.fn()
+      vi.mocked(watchImmediate)
+        .mockRejectedValueOnce(new Error('Watch failed'))
+        .mockResolvedValueOnce(retryUnlisten)
+
+      const [first, second] = await Promise.all([
+        watchAs(owners[0], shared),
+        watchAs(owners[1], shared)
+      ])
+      expect(first.success).toBe(false)
+      expect(second.success).toBe(false)
+      expect(watchImmediate).toHaveBeenCalledTimes(1)
+
+      const retried = await watchAs(owners[0], shared)
+      expect(retried.success).toBe(true)
+      expect(watchImmediate).toHaveBeenCalledTimes(2)
+      await unwatchAs(owners[0], shared)
+      expect(retryUnlisten).toHaveBeenCalledTimes(1)
+      // The failed second owner does not own the retried watcher.
+      await unwatchAs(owners[1], shared)
+      expect(retryUnlisten).toHaveBeenCalledTimes(1)
+    })
+
+    it('releases only orphaned explorer owners and keeps root/editor holders on the same path', async () => {
+      const oldHandles = [vi.fn(), vi.fn()]
+      let calls = 0
+      vi.mocked(watchImmediate).mockImplementation(async () => oldHandles[calls++])
+      const old = '/old-root'
+      const keep = '/keep-root'
+      await watchAs(EXPLORER_DIRECTORY_WATCH_OWNER, old)
+      await watchAs(ROOT_DIRECTORY_WATCH_OWNER, old)
+      await watchAs(editorDirectoryWatchOwner('/old-root/notes.md'), old)
+      await watchAs(EXPLORER_DIRECTORY_WATCH_OWNER, keep)
+      expect(watchImmediate).toHaveBeenCalledTimes(2)
+
+      releaseOrphanedDesktopDirectoryWatches(EXPLORER_DIRECTORY_WATCH_OWNER, keep)
+      // Explorer released old, but root + editor owners keep old alive.
+      expect(oldHandles[0]).not.toHaveBeenCalled()
+      await unwatchAs(ROOT_DIRECTORY_WATCH_OWNER, old)
+      expect(oldHandles[0]).not.toHaveBeenCalled()
+      await unwatchAs(editorDirectoryWatchOwner('/old-root/notes.md'), old)
+      expect(oldHandles[0]).toHaveBeenCalledTimes(1)
+      // The incoming keep path's explorer owner was preserved.
+      expect(oldHandles[1]).not.toHaveBeenCalled()
+      await unwatchAs(EXPLORER_DIRECTORY_WATCH_OWNER, keep)
+      expect(oldHandles[1]).toHaveBeenCalledTimes(1)
     })
   })
 })

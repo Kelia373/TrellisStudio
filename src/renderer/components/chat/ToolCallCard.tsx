@@ -27,6 +27,8 @@ import { type FilePathResolutionContext, openFilePathFromTerminal } from '@/lib/
 import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import { useToolCallReveal } from '@/stores/tool-call-reveal-store'
+import { isBotActivityToolCall } from './activity-row/adapters/bot-activity-tools'
+import { BotActivityStatusRow } from './activity-row/BotActivityStatusRow'
 import { MediaBlocks } from './ChatMessage'
 import { CHAT_ROW_ICON, CHAT_ROW_MIN_H } from './chat-layout'
 import { CHEVRON_TRANSITION } from './chat-motion'
@@ -213,7 +215,7 @@ function toolCallFilePath(toolCall: ToolCall): string | undefined {
   return toolCallPath(toolCall)
 }
 
-function ToolCallCardComponent({
+function StandardToolCallCardComponent({
   toolCall,
   filePathContext
 }: ToolCallCardProps): React.JSX.Element {
@@ -242,13 +244,17 @@ function ToolCallCardComponent({
     detailItems.length > 0 || (!inlineDiff && resultText.length > 0) || terminalOutput.length > 0
 
   // Collapsed by default for a clean, scannable list; a click reveals details.
-  // Settle time is stamped only on an observed transition, so history-loaded
-  // cards never show a bogus duration.
-  const [open, setOpen] = useState(false)
+  // A failed call opens expanded so its error detail is not hidden behind a
+  // second disclosure click. Settle time is stamped only on an observed
+  // transition, so history-loaded cards never show a bogus duration.
+  const [open, setOpen] = useState(failed)
   const [endedAt, setEndedAt] = useState<number | null>(null)
   const running = isToolCallRunning(toolCall)
   const settled = status === 'completed' || status === 'failed'
   const prevSettled = useRef(settled)
+  useEffect(() => {
+    if (failed) setOpen(true)
+  }, [failed])
   useEffect(() => {
     if (prevSettled.current === settled) return
     if (settled) setEndedAt(Date.now())
@@ -476,6 +482,18 @@ function ToolCallCardComponent({
       </div>
     </>
   )
+}
+
+/**
+ * `bot_send` calls are event-shaped dispatch statuses, not ordinary tool cards:
+ * hand them to the shared activity row primitive so the canvas shows live
+ * queue → running → replied/failed transitions instead of stale result JSON.
+ */
+function ToolCallCardComponent(props: ToolCallCardProps): React.JSX.Element {
+  if (isBotActivityToolCall(props.toolCall)) {
+    return <BotActivityStatusRow toolCall={props.toolCall} />
+  }
+  return <StandardToolCallCardComponent {...props} />
 }
 
 export const ToolCallCard = memo(ToolCallCardComponent)

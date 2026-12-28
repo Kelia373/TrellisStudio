@@ -19,7 +19,9 @@ pub use crate::secrets::{
     open_vault, SecretError, SecretVault, FILE_VAULT_NAME, MAX_NAME_LEN,
 };
 #[cfg(test)]
-pub(crate) use crate::secrets::{choose_vault, lazy_vault};
+pub(crate) use crate::secrets::choose_vault;
+#[cfg(all(test, not(windows)))]
+pub(crate) use crate::secrets::lazy_vault;
 
 pub fn validate_name(name: &str) -> Result<(), SecretError> {
     secrets::validate_name(name)

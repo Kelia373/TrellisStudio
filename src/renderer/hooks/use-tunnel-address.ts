@@ -47,7 +47,7 @@ function hostLocalCredential(): string | undefined {
         '',
         window.location.pathname +
           window.location.search +
-          (fragment.size ? '#' + fragment.toString() : '')
+          (fragment.size ? `#${fragment.toString()}` : '')
       )
     }
     return supplied ?? window.sessionStorage.getItem('troupe.hostLocalToken') ?? undefined
@@ -73,15 +73,29 @@ export function useTunnelAddress(enabled = true, hostLocalProof = hostLocalCrede
     setLoading(true)
     setError(null)
     let inFlight = false
+    const isPageVisible = () =>
+      typeof document === 'undefined' || document.visibilityState === 'visible'
+
     const load = async () => {
-      if (inFlight) return
+      if (cancelled || inFlight) return
       inFlight = true
       try {
         let status: TunnelStatus
         if (isTauriContext()) {
-          const result = await remoteServerApi.status()
-          if (!result.success) throw new Error(result.error)
-          status = result.data
+          // Desktop: `useRemoteProjects` keeps the shared status store fresh
+          // every 3s. Prefer that snapshot over a second identical status IPC
+          // from every mounted tunnel-address consumer.
+          const sharedStatus = useRemoteStatusStore.getState().status
+          if (sharedStatus) {
+            status = sharedStatus
+          } else {
+            const result = await remoteServerApi.status()
+            if (!result.success) throw new Error(result.error)
+            status = result.data
+            // Seed the shared store so other consumers (and our own next poll)
+            // reuse this answer instead of issuing a second status IPC.
+            useRemoteStatusStore.getState().setStatus(result.data)
+          }
         } else {
           const result = await postJson<TunnelStatus>('/server/tunnel/status', {})
           if (!result.success) throw new Error(result.error)
@@ -120,10 +134,38 @@ export function useTunnelAddress(enabled = true, hostLocalProof = hostLocalCrede
         if (!cancelled) setLoading(false)
       }
     }
-    void load()
-    const poll = window.setInterval(() => void load(), 3000)
-    return () => {
+
+    let poll: ReturnType<typeof setInterval> | undefined
+    const stopPolling = () => {
+      if (poll === undefined) return
       window.clearInterval(poll)
+      poll = undefined
+    }
+    const startPolling = () => {
+      if (cancelled || poll !== undefined || !isPageVisible()) return
+      void load()
+      poll = window.setInterval(() => void load(), 3000)
+    }
+    const onVisibilityChange = () => {
+      if (isPageVisible()) startPolling()
+      else stopPolling()
+    }
+
+    // Desktop: react immediately when the shared status store changes instead
+    // of waiting up to 3s for our own timer (still no duplicate IPC).
+    const unsubscribeShared =
+      isTauriContext() && typeof useRemoteStatusStore.subscribe === 'function'
+        ? useRemoteStatusStore.subscribe(() => {
+            if (isPageVisible()) void load()
+          })
+        : undefined
+
+    startPolling()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      stopPolling()
+      unsubscribeShared?.()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       cancelled = true
     }
   }, [attempt, enabled, hostLocalProof])

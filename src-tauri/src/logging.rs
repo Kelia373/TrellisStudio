@@ -5,6 +5,8 @@
 //! banner, and exposes a per-run correlation id used to correlate user-attached
 //! log slices with a single run.
 
+use std::cell::Cell;
+use std::io::IsTerminal;
 use std::panic;
 use std::sync::LazyLock;
 
@@ -154,7 +156,7 @@ pub fn build_log_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
         file_name: Some(LOG_FILE_NAME.to_string()),
     })];
 
-    if cfg!(debug_assertions) {
+    if include_stdout_target(cfg!(debug_assertions), stdout_is_terminal()) {
         targets.push(Target::new(TargetKind::Stdout));
     }
 
@@ -178,12 +180,55 @@ pub fn build_log_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     builder.build()
 }
 
+/// Only attach the stdout target when stdout is an actual terminal (and this is
+/// a debug build). Windows release / GUI launches have no usable console, and a
+/// piped/redirected stdout has no reader worth logging to.
+pub(super) fn include_stdout_target(debug_build: bool, stdout_is_terminal: bool) -> bool {
+    debug_build && stdout_is_terminal
+}
+
+fn stdout_is_terminal() -> bool {
+    std::io::stdout().is_terminal()
+}
+
+thread_local! {
+    /// Per-thread re-entrancy guard: true while this thread is inside the panic
+    /// hook. A panic raised while formatting/logging the first one must not
+    /// re-enter the hook and turn into a double-panic abort.
+    static IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+struct PanicHookGuard;
+
+impl Drop for PanicHookGuard {
+    fn drop(&mut self) {
+        IN_PANIC_HOOK.with(|flag| flag.set(false));
+    }
+}
+
+/// Enter the panic hook once per thread; `None` means the hook is already
+/// running on this thread (a re-entrant/double panic).
+fn enter_panic_hook() -> Option<PanicHookGuard> {
+    IN_PANIC_HOOK.with(|flag| {
+        if flag.replace(true) {
+            None
+        } else {
+            Some(PanicHookGuard)
+        }
+    })
+}
+
 /// Install a global panic hook that routes panic payloads + a captured
 /// backtrace to the `log` facade, so panics land in the file sink instead of a
 /// discarded stderr. Chains to the previously installed hook.
 pub fn install_panic_hook() {
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
+        let Some(_guard) = enter_panic_hook() else {
+            // Re-entered while already handling a panic on this thread: skip
+            // logging/backtrace capture to avoid a double-panic abort.
+            return;
+        };
         let location = info
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
@@ -208,6 +253,7 @@ pub fn install_panic_hook() {
         );
 
         // Preserve default behavior (prints to stderr in debug, aborts flow).
+        // The guard resets whether `previous` returns or unwinds.
         previous(info);
     }));
 }

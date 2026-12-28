@@ -79,6 +79,7 @@ function makeAppPolicy(overrides: Partial<AppComuPolicy> = {}): AppComuPolicy {
     askBeforeForegroundDesktop: true,
     askBeforeClipboardRead: true,
     allowedApps: [],
+    turboMode: false,
     ...overrides
   }
 }

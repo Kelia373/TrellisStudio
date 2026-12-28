@@ -4,20 +4,29 @@
 
 import { PersistenceKeys } from '@shared/types/persistence.types'
 import type { StateCreator } from 'zustand'
+import { flattenConfigOptionValues } from '@/components/chat/chat-input-bar-config'
 import {
   loadAgentConfigs as loadAgentConfigsFromDisk,
   normalizeAgentConfigs,
+  type StoredAgentConfig,
   saveAgentConfigs as saveAgentConfigsToDisk
 } from '@/lib/acp-agents-persistence'
+import type { SessionConfigOption, SessionId } from '@/lib/acp-api'
 import { type AgentId, acpApi } from '@/lib/acp-api'
 import {
   loadAuthMethodMemory as loadAuthMethodMemoryFromDisk,
   normalizeAuthMethodMemory
 } from '@/lib/acp-auth-method-memory'
+import { agentConfigIdentityKey } from '@/lib/agents/acp-config-identity'
+import { agentPolicyForConfigId } from '@/lib/agents/acp-registry'
+import { findStoredAgentConfig } from '@/lib/agents/agent-aliases'
+import { registryConfigId } from '@/lib/agents/registry-config-id'
 import {
+  COMMAND_CODE_AGENT_ID,
   legacyCommandCodeConfigs,
   migrateRetiredCodexConfig
 } from '@/lib/agents/supported-acp-agents'
+import { commandCodeAccountListEpoch } from '@/lib/commandcode-account-list'
 import { logFrontendError } from '@/lib/log-api'
 import { syncSharedKey } from '@/lib/shared-key-sync'
 import { configIdFromReuseKey, parseReuseKey } from '../../acp-reuse-keys'
@@ -26,15 +35,30 @@ import {
   applyAgentUpdateFlow,
   detachAgentForNewCredentials as detachAgentForNewCredentialsFlow
 } from '../../agent-update-orchestration'
-import { agentConfigIdentityChanged, invalidateAgentOptionsCache, normalizeCwd } from '../helpers'
-import { hydrateOptionsCacheFromCatalog } from '../model-catalog'
+import {
+  isConfigWriteQueueIdle,
+  markConfigWritesBusy,
+  markConfigWritesIdle,
+  reportConfigWriteFailure,
+  waitForConfigWritesIdle
+} from '../config-write-signal'
+import {
+  agentConfigIdentityChanged,
+  cacheOptionsFromSession,
+  configIdForAgentId,
+  invalidateAgentOptionsCache,
+  normalizeCwd,
+  prepareChatKey,
+  reapOrphanPreparedSession
+} from '../helpers'
+import { hydrateOptionsCacheFromCatalog, restorePersistedModelCatalog } from '../model-catalog'
 import {
   ensureLiveAgent,
   inFlightPrepared,
   inFlightWarms,
   isEphemeralAcpSession
 } from '../shared-state'
-import type { AcpGet, AcpSet, AcpState } from '../types'
+import type { AcpGet, AcpSession, AcpSet, AcpState, TurnEndSetter } from '../types'
 import {
   forgetAuthMethodForConfig,
   forgottenAuthMethodConfigs,
@@ -58,6 +82,196 @@ function agentUpdateDeps(get: AcpGet, set: AcpSet): AgentUpdateStoreDeps {
 }
 
 let sharedConfigSyncStarted = false
+
+type ConfigWriteEntry =
+  | {
+      kind: 'save'
+      config: StoredAgentConfig
+      apply: (list: StoredAgentConfig[]) => StoredAgentConfig[]
+      resolve: () => void
+      reject: (err: unknown) => void
+    }
+  | {
+      kind: 'delete'
+      apply: (list: StoredAgentConfig[]) => StoredAgentConfig[]
+      resolve: () => void
+      reject: (err: unknown) => void
+    }
+  | {
+      kind: 'migration'
+      apply: (list: StoredAgentConfig[]) => StoredAgentConfig[]
+      buildTarget: (base: StoredAgentConfig[]) => StoredAgentConfig[] | Promise<StoredAgentConfig[]>
+      resolve: () => void
+      reject: (err: unknown) => void
+    }
+
+const configWriteQueue: ConfigWriteEntry[] = []
+let configWriteBase: StoredAgentConfig[] | null = null
+let configWriteDraining = false
+let configWriteVersion = 0
+
+function upsertAgentConfig(
+  list: readonly StoredAgentConfig[],
+  config: StoredAgentConfig
+): StoredAgentConfig[] {
+  const idx = list.findIndex((entry) => entry.id === config.id)
+  return idx === -1
+    ? [...list, config]
+    : list.map((entry) => (entry.id === config.id ? config : entry))
+}
+
+function applyPendingConfigWrites(
+  base: readonly StoredAgentConfig[],
+  entries: readonly ConfigWriteEntry[]
+): StoredAgentConfig[] {
+  let list = [...base]
+  for (const entry of entries) {
+    if (entry.kind !== 'migration') list = entry.apply(list)
+  }
+  return list
+}
+
+function setConfigStateSafely(
+  set: TurnEndSetter,
+  next: StoredAgentConfig[],
+  context: string
+): void {
+  try {
+    set({ agentConfigs: next })
+  } catch (err) {
+    void logFrontendError({
+      level: 'warn',
+      source: 'acp-store.configWrite',
+      message: `failed to apply config state after ${context}: ${err instanceof Error ? err.message : String(err)}`
+    })
+  }
+}
+
+async function drainConfigWrites(set: TurnEndSetter, get: AcpGet): Promise<void> {
+  if (configWriteDraining) return
+  configWriteDraining = true
+  try {
+    while (configWriteQueue.length > 0) {
+      const base = configWriteBase ?? get().agentConfigs
+      const entry = configWriteQueue[0]
+      let target: StoredAgentConfig[]
+      try {
+        target = entry.kind === 'migration' ? await entry.buildTarget(base) : entry.apply(base)
+      } catch (err) {
+        configWriteQueue.shift()
+        configWriteBase = base
+        setConfigStateSafely(
+          set,
+          applyPendingConfigWrites(base, configWriteQueue),
+          'target build failure'
+        )
+        reportConfigWriteFailure(err)
+        entry.reject(err)
+        continue
+      }
+      try {
+        await saveAgentConfigsToDisk(target)
+      } catch (err) {
+        configWriteQueue.shift()
+        configWriteBase = base
+        setConfigStateSafely(set, applyPendingConfigWrites(base, configWriteQueue), 'write failure')
+        reportConfigWriteFailure(err)
+        entry.reject(err)
+        continue
+      }
+      // The write is committed: shift before any post-commit cache/state side
+      // effect so a throwing subscriber can never make the failure path shift
+      // the entry behind this one.
+      configWriteQueue.shift()
+      configWriteBase = target
+      try {
+        if (entry.kind === 'save') {
+          const prev = base.find((c) => c.id === entry.config.id)
+          if (agentConfigIdentityChanged(prev, entry.config)) {
+            invalidateAgentOptionsCache(set, entry.config.id)
+          }
+        } else if (entry.kind === 'migration') {
+          set({ agentConfigs: applyPendingConfigWrites(target, configWriteQueue) })
+        }
+      } catch (err) {
+        void logFrontendError({
+          level: 'warn',
+          source: 'acp-store.configWrite',
+          message: `config write committed but post-commit update failed: ${err instanceof Error ? err.message : String(err)}`
+        })
+      }
+      entry.resolve()
+    }
+  } finally {
+    configWriteDraining = false
+    if (configWriteQueue.length === 0) {
+      configWriteBase = null
+      markConfigWritesIdle()
+    } else {
+      void drainConfigWrites(set, get)
+    }
+  }
+}
+
+function enqueueConfigSave(
+  set: TurnEndSetter,
+  get: AcpGet,
+  config: StoredAgentConfig
+): Promise<void> {
+  if (configWriteQueue.length === 0) configWriteBase = [...get().agentConfigs]
+  set({ agentConfigs: upsertAgentConfig(get().agentConfigs, config) })
+  configWriteVersion += 1
+  markConfigWritesBusy()
+  return new Promise((resolve, reject) => {
+    configWriteQueue.push({
+      kind: 'save',
+      config,
+      apply: (list) => upsertAgentConfig(list, config),
+      resolve,
+      reject
+    })
+    void drainConfigWrites(set, get)
+  })
+}
+
+function enqueueConfigDelete(set: TurnEndSetter, get: AcpGet, id: string): Promise<void> {
+  if (configWriteQueue.length === 0) configWriteBase = [...get().agentConfigs]
+  set({ agentConfigs: get().agentConfigs.filter((c) => c.id !== id) })
+  configWriteVersion += 1
+  markConfigWritesBusy()
+  return new Promise((resolve, reject) => {
+    configWriteQueue.push({
+      kind: 'delete',
+      apply: (list) => list.filter((c) => c.id !== id),
+      resolve,
+      reject
+    })
+    void drainConfigWrites(set, get)
+  })
+}
+
+function enqueueConfigMigration(
+  set: TurnEndSetter,
+  get: AcpGet,
+  loadedBase: readonly StoredAgentConfig[],
+  optimistic: StoredAgentConfig[],
+  buildTarget: (base: StoredAgentConfig[]) => StoredAgentConfig[] | Promise<StoredAgentConfig[]>
+): Promise<void> {
+  configWriteBase = [...loadedBase]
+  set({ agentConfigs: optimistic })
+  configWriteVersion += 1
+  markConfigWritesBusy()
+  return new Promise((resolve, reject) => {
+    configWriteQueue.push({
+      kind: 'migration',
+      apply: (list) => list,
+      buildTarget,
+      resolve,
+      reject
+    })
+    void drainConfigWrites(set, get)
+  })
+}
 
 /**
  * Show agent configs and remembered auth methods that another device or tab
@@ -91,12 +305,82 @@ function startSharedConfigSync(set: AcpSet, get: AcpGet): void {
   })
 }
 
+function optionOffersValue(
+  option: SessionConfigOption,
+  value: SessionConfigOption['currentValue']
+) {
+  if (option.type === 'boolean') return value === true || value === false
+  if (typeof value !== 'string') return false
+  return flattenConfigOptionValues(option).some((entry) => entry.value === value)
+}
+
+function preserveConfigOptionValue(
+  previous: SessionConfigOption | undefined,
+  next: SessionConfigOption
+): SessionConfigOption {
+  if (!previous || previous.currentValue === next.currentValue) return next
+  return optionOffersValue(next, previous.currentValue)
+    ? { ...next, currentValue: previous.currentValue }
+    : next
+}
+
+/** Apply a freshly fetched option snapshot to a live chat while keeping its chosen values. */
+function mergeRefreshedLiveOptions(
+  live: AcpSession,
+  probe: AcpSession
+): Pick<AcpSession, 'models' | 'modes' | 'configOptions'> {
+  const models =
+    probe.models && probe.models.availableModels.length > 0
+      ? {
+          ...probe.models,
+          currentModelId:
+            live.models &&
+            probe.models.availableModels.some(
+              (model) => model.modelId === live.models?.currentModelId
+            )
+              ? live.models.currentModelId
+              : probe.models.currentModelId
+        }
+      : live.models
+  const modes =
+    probe.modes && probe.modes.availableModes.length > 0
+      ? {
+          ...probe.modes,
+          currentModeId:
+            live.modes &&
+            probe.modes.availableModes.some((mode) => mode.id === live.modes?.currentModeId)
+              ? live.modes.currentModeId
+              : probe.modes.currentModeId
+        }
+      : live.modes
+  const configOptions =
+    probe.configOptions.length > 0
+      ? probe.configOptions.map((option) =>
+          preserveConfigOptionValue(
+            live.configOptions.find((previous) => previous.id === option.id),
+            option
+          )
+        )
+      : live.configOptions
+  return { models, modes, configOptions }
+}
+
+let modelRefreshSequence = 0
+const inFlightModelRefreshes = new Map<string, { promise: Promise<boolean> }>()
+const latestModelRefreshByConfig = new Map<string, number>()
+const COMMAND_CODE_CONFIG_ID = registryConfigId(COMMAND_CODE_AGENT_ID)
+
+function isCommandCodeConfig(configId: string, config: StoredAgentConfig | null): boolean {
+  return configId === COMMAND_CODE_CONFIG_ID || config?.templateId === COMMAND_CODE_AGENT_ID
+}
+
 type ConfigSliceState = Pick<
   AcpState,
   | 'agentConfigs'
   | 'configToLiveAgent'
   | 'warmingConfigs'
   | 'agentOptionsCache'
+  | 'refreshingAgentModels'
   | 'selectedAgentConfigId'
   | 'loadAgentConfigs'
   | 'saveAgentConfig'
@@ -107,6 +391,7 @@ type ConfigSliceState = Pick<
   | 'testConnection'
   | 'setSelectedAgentConfigId'
   | 'retargetWarmPool'
+  | 'refreshAgentModels'
 >
 
 export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState> = (set, get) => ({
@@ -114,11 +399,21 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
   configToLiveAgent: {},
   warmingConfigs: {},
   agentOptionsCache: {},
+  refreshingAgentModels: {},
   selectedAgentConfigId: null,
 
   loadAgentConfigs: async () => {
     try {
-      const loaded = await loadAgentConfigsFromDisk()
+      let loaded: StoredAgentConfig[] = []
+      for (;;) {
+        await waitForConfigWritesIdle()
+        // Re-check synchronously after the await: a save issued in the same
+        // stack before this continuation resumed already made the queue busy.
+        if (!isConfigWriteQueueIdle()) continue
+        const versionAtRead = configWriteVersion
+        loaded = await loadAgentConfigsFromDisk()
+        if (configWriteVersion === versionAtRead && isConfigWriteQueueIdle()) break
+      }
       // Command Code used to be a pasted custom agent. It is a built-in row
       // now, so its saved custom configs are dropped once at load: two rows for
       // one CLI is a duplicate, and new chats launch the built-in config.
@@ -132,10 +427,9 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
           changed = true
           return migrated
         })
-      set({ agentConfigs: configs })
       if (legacyCommandCode.size > 0) {
         try {
-          await saveAgentConfigsToDisk(configs)
+          await enqueueConfigMigration(set, get, loaded, configs, () => configs)
           void logFrontendError({
             level: 'info',
             source: 'acp.loadAgentConfigs',
@@ -145,32 +439,35 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
           void logFrontendError({
             level: 'warn',
             source: 'acp.loadAgentConfigs',
-            message: `Command Code config cleanup was kept in memory but not saved: ${error instanceof Error ? error.message : String(error)}`
+            message: `Command Code config cleanup was not saved and was rolled back: ${error instanceof Error ? error.message : String(error)}`
           })
         }
       } else if (changed) {
-        try {
-          const fresh = await loadAgentConfigsFromDisk()
-          const migratedById = new Map(
-            configs.flatMap((config, index) =>
-              config !== loaded[index] ? [[config.id, config] as const] : []
-            )
+        const migratedById = new Map(
+          configs.flatMap((config, index) =>
+            config !== loaded[index] ? [[config.id, config] as const] : []
           )
-          const merged = fresh.map((config) => {
-            const migrated = migratedById.get(config.id)
-            if (!migrated) return config
-            const original = loaded.find((item) => item.id === config.id)
-            if (original && JSON.stringify(original) === JSON.stringify(config)) return migrated
-            return config
+        )
+        try {
+          await enqueueConfigMigration(set, get, loaded, configs, async () => {
+            const fresh = await loadAgentConfigsFromDisk()
+            return fresh.map((config) => {
+              const migrated = migratedById.get(config.id)
+              if (!migrated) return config
+              const original = loaded.find((item) => item.id === config.id)
+              if (original && JSON.stringify(original) === JSON.stringify(config)) return migrated
+              return config
+            })
           })
-          await saveAgentConfigsToDisk(merged)
         } catch (error) {
           void logFrontendError({
             level: 'warn',
             source: 'acp.loadAgentConfigs',
-            message: `Codex config migration was kept in memory but not saved: ${error instanceof Error ? error.message : String(error)}`
+            message: `Codex config migration was not saved and was rolled back: ${error instanceof Error ? error.message : String(error)}`
           })
         }
+      } else {
+        set({ agentConfigs: configs })
       }
     } catch {
       // A real storage/backend error is surfaced by the persistence layer; at the
@@ -213,25 +510,12 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
     }
   },
 
-  saveAgentConfig: async (config) => {
-    const list = get().agentConfigs
-    const idx = list.findIndex((c) => c.id === config.id)
-    const prev = idx === -1 ? undefined : list[idx]
-    const next = idx === -1 ? [...list, config] : list.map((c) => (c.id === config.id ? config : c))
-    set({ agentConfigs: next })
-    try {
-      await saveAgentConfigsToDisk(next)
-    } catch (err) {
-      // roll back the in-memory change on persistence failure
-      set({ agentConfigs: list })
-      throw err
-    }
-    // Invalidate options cache only on identity-changing fields (cmd/args/env).
-    // Do not kill warm agents here — that remains deleteAgentConfig's job.
-    if (agentConfigIdentityChanged(prev, config)) {
-      invalidateAgentOptionsCache(set, config.id)
-    }
-  },
+  // Whole-list persistence writes are serialized by the config writer; only
+  // one snapshot is in flight, and each target is built from the last committed
+  // base plus its own operation so failed changes never ride a later write.
+  // Invalidate options cache only on identity-changing fields (cmd/args/env).
+  // Do not kill warm agents here; that remains deleteAgentConfig's job.
+  saveAgentConfig: (config) => enqueueConfigSave(set, get, config),
   applyAgentUpdate: (configId, agent) =>
     // Delegated to the agent-update orchestration module (in-flight dedupe,
     // managed-npm/archive/runnable derivation, teardown + pending-restart
@@ -239,15 +523,7 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
     applyAgentUpdateFlow(agentUpdateDeps(get, set), configId, agent),
 
   deleteAgentConfig: async (id) => {
-    const list = get().agentConfigs
-    const next = list.filter((c) => c.id !== id)
-    set({ agentConfigs: next })
-    try {
-      await saveAgentConfigsToDisk(next)
-    } catch (err) {
-      set({ agentConfigs: list })
-      throw err
-    }
+    await enqueueConfigDelete(set, get, id)
     // Tear down every per-project warmed process for this config so none can be
     // reused stale. The reuse map and warm map are keyed by config+cwd, so a
     // single config may own several live processes (one per project/cwd).
@@ -342,6 +618,182 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
   },
 
   setSelectedAgentConfigId: (configId) => set({ selectedAgentConfigId: configId }),
+
+  refreshAgentModels: (args) => {
+    const { configId, quick = false, sessionId = null, signal } = args
+    const trimmedCwd = args.cwd.trim()
+    const projectId = quick ? '' : (args.projectId ?? '')
+    if (!configId || trimmedCwd.length === 0 || signal?.aborted) return Promise.resolve(false)
+    const existing = inFlightModelRefreshes.get(configId)
+    if (existing) return existing.promise
+    const requestId = ++modelRefreshSequence
+    latestModelRefreshByConfig.set(configId, requestId)
+
+    const run = async (): Promise<boolean> => {
+      const configBefore = findStoredAgentConfig(get().agentConfigs, configId)
+      if (!configBefore) return false
+      const identityBefore = agentConfigIdentityKey(configBefore)
+      const commandCode = isCommandCodeConfig(configId, configBefore)
+      const accountEpochBefore = commandCode ? commandCodeAccountListEpoch() : 0
+      const oldEntry = get().agentOptionsCache[configId]
+      const key = prepareChatKey(configId, trimmedCwd, undefined)
+      set((s) => ({
+        refreshingAgentModels: { ...(s.refreshingAgentModels ?? {}), [configId]: true }
+      }))
+
+      const clearRefreshing = (): void => {
+        if (latestModelRefreshByConfig.get(configId) !== requestId) return
+        set((s) => {
+          if (!s.refreshingAgentModels?.[configId]) return s
+          const refreshingAgentModels = { ...s.refreshingAgentModels }
+          delete refreshingAgentModels[configId]
+          return { refreshingAgentModels }
+        })
+      }
+      const restore = (): void => {
+        if (latestModelRefreshByConfig.get(configId) !== requestId) return
+        clearRefreshing()
+        set((s) => {
+          const agentOptionsCache = { ...s.agentOptionsCache }
+          if (oldEntry) agentOptionsCache[configId] = oldEntry
+          else delete agentOptionsCache[configId]
+          return { agentOptionsCache }
+        })
+        restorePersistedModelCatalog(configId, oldEntry ?? null)
+      }
+      const stale = (): boolean => {
+        if (signal?.aborted) return true
+        if (latestModelRefreshByConfig.get(configId) !== requestId) return true
+        const currentConfig = findStoredAgentConfig(get().agentConfigs, configId)
+        if (!currentConfig || agentConfigIdentityKey(currentConfig) !== identityBefore) return true
+        if (commandCode && commandCodeAccountListEpoch() !== accountEpochBefore) return true
+        return false
+      }
+      const onAbort = (): void => {
+        // Let an in-flight prepare finish/cancel cleanly; only touch the slot
+        // when this request still owns it.
+        if (
+          get().preparedSessions[key] ||
+          get().preparingChatKeys[key] ||
+          inFlightPrepared.has(key)
+        ) {
+          get().cancelPreparedChat(key)
+        }
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      try {
+        const liveSession = sessionId ? get().sessions[sessionId] : undefined
+        // A chat refresh on its own non-isolating agent asks that same process
+        // for a throwaway session/new: the list matches the live chat's
+        // credentials and the chosen model survives the merge.
+        const liveConfigId = liveSession
+          ? (configIdForAgentId(get(), liveSession.agentId) ??
+            liveSession.launchConfigId ??
+            get().sessionIndex.find((entry) => entry.id === sessionId)?.agentConfigId ??
+            null)
+          : null
+        const sameLiveAgent = Boolean(
+          !quick &&
+            liveSession &&
+            liveSession.status === 'active' &&
+            liveConfigId === configId &&
+            get().agentStatus[liveSession.agentId] === 'connected' &&
+            agentPolicyForConfigId(configId).auth.isolateNewSessions !== true
+        )
+        if (sameLiveAgent && liveSession && sessionId) {
+          let probeId: SessionId
+          try {
+            probeId = await get().createSession(
+              liveSession.agentId,
+              trimmedCwd,
+              undefined,
+              projectId,
+              quick
+                ? { ephemeral: true, kind: 'quick' as const }
+                : { ephemeral: true, backendEphemeral: true, promotable: true }
+            )
+          } catch {
+            restore()
+            return false
+          }
+          if (stale()) {
+            restore()
+            void reapOrphanPreparedSession(get, set, probeId).catch(() => undefined)
+            return false
+          }
+          const probe = get().sessions[probeId]
+          const live = get().sessions[sessionId]
+          if (probe && live && live.agentId === probe.agentId) {
+            const merged = mergeRefreshedLiveOptions(live, probe)
+            set((s) => {
+              const current = s.sessions[sessionId]
+              if (!current || current.agentId !== live.agentId) return s
+              return { sessions: { ...s.sessions, [sessionId]: { ...current, ...merged } } }
+            })
+            cacheOptionsFromSession(set, get, sessionId)
+          }
+          void reapOrphanPreparedSession(get, set, probeId).catch(() => undefined)
+          clearRefreshing()
+          return true
+        }
+        // A refresh is a real new fetch, never a cache hit: drop the old draft first.
+        if (
+          get().preparedSessions[key] ||
+          get().preparingChatKeys[key] ||
+          inFlightPrepared.has(key)
+        ) {
+          get().cancelPreparedChat(key)
+        }
+        get().prepareChat(configId, trimmedCwd, undefined, projectId, { silent: true, quick })
+        const task = inFlightPrepared.get(key)
+        if (!task) {
+          restore()
+          return false
+        }
+        const preparedId = await task
+        if (!preparedId) {
+          restore()
+          return false
+        }
+        if (stale()) {
+          if (get().preparedSessions[key] === preparedId) get().cancelPreparedChat(key)
+          restore()
+          return false
+        }
+        if (sessionId) {
+          const probe = get().sessions[preparedId]
+          const live = get().sessions[sessionId]
+          if (probe && live && live.agentId === probe.agentId) {
+            const merged = mergeRefreshedLiveOptions(live, probe)
+            set((s) => {
+              const current = s.sessions[sessionId]
+              if (!current || current.agentId !== live.agentId) return s
+              return { sessions: { ...s.sessions, [sessionId]: { ...current, ...merged } } }
+            })
+            cacheOptionsFromSession(set, get, sessionId)
+          }
+          // A chat refresh only probes; drop the temporary prepared slot.
+          if (get().preparedSessions[key] === preparedId) get().cancelPreparedChat(key)
+        }
+        clearRefreshing()
+        return true
+      } catch (err) {
+        console.warn('[acp] refreshAgentModels failed', configId, err)
+        restore()
+        return false
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
+        clearRefreshing()
+      }
+    }
+    const promise = run()
+    const entry = { promise }
+    inFlightModelRefreshes.set(configId, entry)
+    void promise.finally(() => {
+      if (inFlightModelRefreshes.get(configId) === entry) inFlightModelRefreshes.delete(configId)
+    })
+    return promise
+  },
 
   retargetWarmPool: (configId, cwd, projectId) => {
     const trimmedCwd = cwd.trim()

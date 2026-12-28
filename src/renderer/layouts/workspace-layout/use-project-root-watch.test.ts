@@ -1,8 +1,11 @@
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetReconciledUnresolvedForTests } from '@/lib/active-working-copy'
+import type { BotView } from '@/lib/bots-api'
 import { mockAcpSession } from '@/lib/test-utils/acp'
 import { useAcpStore } from '@/stores/acp-store'
+import { useBotGroupsStore } from '@/stores/bot-groups-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
 import { useProjectStore } from '@/stores/project-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
@@ -86,8 +89,11 @@ beforeEach(() => {
   resetReconciledUnresolvedForTests()
   resetShellLayoutStoreForTests()
   useShellLayoutStore.setState({ status: 'unavailable' })
-  useAcpStore.setState({ sessions: {} })
+  useAcpStore.setState({ sessions: {}, sessionIndex: [] })
+  useBotWorkspaceStore.setState({ bots: [] })
+  useBotGroupsStore.setState({ groups: [], homesByGroup: {}, selectedProjectByGroup: {} })
   setActiveTab(null)
+  useWorkspaceStore.setState({ activeProjectId: '' })
   useFileExplorerStore.setState({ rootPath: null, scopeRoot: null, worktreeRoot: null })
   seed([proj('a', ROOT_A, [wt('wa', WT_A)]), proj('b', ROOT_B, [wt('wb', WT_B)])], 'a')
 })
@@ -217,6 +223,45 @@ describe('useProjectRootWatch', () => {
     expect(fs.unwatchDirectory).toHaveBeenCalledWith(ROOT_A)
   })
 
+  it('does not unwatch the same path when an older A watch resolves after A→B→A and A is live again', async () => {
+    let releaseA1: (value: { success: true }) => void = () => {}
+    let releaseA2: (value: { success: true }) => void = () => {}
+    let aCalls = 0
+    fs.watchDirectory.mockImplementation((path: string) => {
+      if (path !== ROOT_A) return Promise.resolve({ success: true })
+      aCalls += 1
+      return new Promise((resolve) => {
+        if (aCalls === 1) releaseA1 = resolve
+        else releaseA2 = resolve
+      })
+    })
+    mountReactive()
+    act(() => useProjectStore.setState({ activeProjectId: 'b' }))
+    await flush()
+    expect(explorer().rootPath).toBe(ROOT_B)
+
+    act(() => useProjectStore.setState({ activeProjectId: 'a' }))
+    await flush()
+    expect(aCalls).toBe(2)
+    // A same-path listener can already be live again (e.g. re-armed by the
+    // explorer store while the hook's new A watch is still pending).
+    act(() => useFileExplorerStore.getState().setRootPath(ROOT_A))
+    fs.unwatchDirectory.mockClear()
+
+    await act(async () => {
+      releaseA1({ success: true })
+      await Promise.resolve()
+    })
+    expect(explorer().rootPath).toBe(ROOT_A)
+    expect(fs.unwatchDirectory).not.toHaveBeenCalledWith(ROOT_A)
+
+    await act(async () => {
+      releaseA2({ success: true })
+      await Promise.resolve()
+    })
+    expect(explorer().rootPath).toBe(ROOT_A)
+  })
+
   it('reports a watch failure and still applies the root', async () => {
     fs.watchDirectory.mockResolvedValue({ success: false, error: 'denied', code: 'EACCES' })
     mountReactive()
@@ -257,5 +302,234 @@ describe('useProjectRootWatch', () => {
     act(() => seed([proj('a', ROOT_A, [wt('wa', WT_A)]), proj('b', ROOT_B)], 'a'))
     await flush()
     expect(fs.watchDirectory).not.toHaveBeenCalled()
+  })
+})
+
+const BOT_DEV = {
+  slug: 'dev',
+  name: 'Dev',
+  folderPath: '/bots/dev'
+} as BotView
+
+function setBotTree(sessionId: string | null, targetId = 'bot:dev'): void {
+  useWorkspaceStore.setState({
+    activeProjectId: targetId,
+    root: {
+      type: 'leaf',
+      id: 'pane-bot',
+      tabs: sessionId ? [{ type: 'agent-chat', id: `chat-${sessionId}`, sessionId }] : [],
+      activeTabId: sessionId ? `chat-${sessionId}` : null
+    },
+    activePaneId: 'pane-bot'
+  })
+}
+
+function mountBot() {
+  return renderHook(() =>
+    useProjectRootWatch({
+      activeProject: {
+        id: 'bot:dev',
+        name: 'Dev',
+        color: 'blue',
+        path: '/bots/dev',
+        isGitRepo: false
+      },
+      activeProjectId: 'bot:dev'
+    })
+  )
+}
+
+describe('useProjectRootWatch — associated project contexts (#106)', () => {
+  it('roots a bot-owned session in its associated project worktree and follows session switches', async () => {
+    useBotWorkspaceStore.setState({ bots: [BOT_DEV] })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: `${WT_A}/src`,
+          worktreePath: WT_A,
+          worktreeBranch: 'b-wa'
+        })
+      }
+    })
+    setBotTree('s1')
+    let releaseA: (value: { success: true }) => void = () => {}
+    fs.watchDirectory.mockImplementation((path: string) =>
+      path === WT_A
+        ? new Promise((resolve) => {
+            releaseA = resolve
+          })
+        : Promise.resolve({ success: true })
+    )
+    mountBot()
+    await flush()
+    expect(fs.watchDirectory).toHaveBeenCalledWith(WT_A)
+
+    // Switch the active bot session to project b's worktree before A's watch resolves.
+    useAcpStore.setState({
+      sessions: {
+        ...useAcpStore.getState().sessions,
+        s2: mockAcpSession({
+          id: 's2',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: `${WT_B}/src`,
+          worktreePath: WT_B,
+          worktreeBranch: 'b-wb'
+        })
+      }
+    })
+    act(() => setBotTree('s2'))
+    await flush()
+    expect(explorer()).toMatchObject({
+      scopeRoot: ROOT_B,
+      worktreeRoot: WT_B,
+      rootPath: WT_B
+    })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(WT_B)
+
+    await act(async () => {
+      releaseA({ success: true })
+      await Promise.resolve()
+    })
+    expect(explorer()).toMatchObject({ scopeRoot: ROOT_B, worktreeRoot: WT_B, rootPath: WT_B })
+    expect(fs.unwatchDirectory).toHaveBeenCalledWith(WT_A)
+  })
+
+  it('keeps bot folder asset browsing for a project-less bot (ignores project-store folder and pick)', async () => {
+    useBotWorkspaceStore.setState({ bots: [BOT_DEV] })
+    setPick('a', WT_A)
+    setBotTree(null)
+    mountBot()
+    await flush()
+    expect(fs.watchDirectory).toHaveBeenCalledWith('/bots/dev')
+    expect(fs.watchDirectory).not.toHaveBeenCalledWith(ROOT_A)
+    expect(explorer()).toMatchObject({
+      scopeRoot: '/bots/dev',
+      rootPath: '/bots/dev',
+      worktreeRoot: null
+    })
+  })
+
+  it('clears the explorer root and unwatches for a bot session owned by another bot', async () => {
+    useBotWorkspaceStore.setState({ bots: [BOT_DEV] })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'someone-else',
+          cwd: `${WT_A}/src`,
+          worktreePath: WT_A
+        })
+      }
+    })
+    setBotTree('s1')
+    mountBot()
+    await flush()
+    expect(fs.watchDirectory).not.toHaveBeenCalled()
+    expect(explorer().rootPath).toBeNull()
+    expect(explorer().scopeRoot).toBeNull()
+  })
+
+  it('roots a group at only the explicitly selected mounted project, never the first one', async () => {
+    useBotGroupsStore.setState({
+      groups: [
+        {
+          id: 'g1',
+          slug: 'crew',
+          name: 'Crew',
+          description: '',
+          projectIds: ['a', 'b'],
+          createdAt: 1,
+          updatedAt: 1,
+          members: []
+        }
+      ],
+      selectedProjectByGroup: { g1: 'b' }
+    })
+    useWorkspaceStore.setState({ activeProjectId: 'group:g1' })
+    renderHook(() =>
+      useProjectRootWatch({
+        activeProject: {
+          id: 'group:g1',
+          name: 'Crew',
+          color: 'blue',
+          path: ROOT_B,
+          isGitRepo: true
+        },
+        activeProjectId: 'group:g1'
+      })
+    )
+    await flush()
+    expect(fs.watchDirectory).toHaveBeenCalledWith(ROOT_B)
+    expect(fs.watchDirectory).not.toHaveBeenCalledWith(ROOT_A)
+    expect(explorer().rootPath).toBe(ROOT_B)
+
+    // Clearing the explicit selection must not fall back to the first mounted project.
+    act(() =>
+      useBotGroupsStore.setState((state) => ({
+        selectedProjectByGroup: { ...state.selectedProjectByGroup, g1: '' }
+      }))
+    )
+    await flush()
+    expect(fs.watchDirectory).toHaveBeenCalledTimes(1)
+    expect(explorer().rootPath).toBeNull()
+    expect(explorer().scopeRoot).toBeNull()
+  })
+
+  it('respects a selected group worktree and ignores a late watch response after selection switch', async () => {
+    useBotGroupsStore.setState({
+      groups: [
+        {
+          id: 'g1',
+          slug: 'crew',
+          name: 'Crew',
+          description: '',
+          projectIds: ['a', 'b'],
+          createdAt: 1,
+          updatedAt: 1,
+          members: []
+        }
+      ],
+      selectedProjectByGroup: { g1: 'a' }
+    })
+    setPick('a', WT_A)
+    useWorkspaceStore.setState({ activeProjectId: 'group:g1' })
+    let releaseA: (value: { success: true }) => void = () => {}
+    fs.watchDirectory.mockImplementation((path: string) =>
+      path === WT_A
+        ? new Promise((resolve) => {
+            releaseA = resolve
+          })
+        : Promise.resolve({ success: true })
+    )
+    renderHook(() =>
+      useProjectRootWatch({
+        activeProject: {
+          id: 'group:g1',
+          name: 'Crew',
+          color: 'blue',
+          path: ROOT_A,
+          isGitRepo: true
+        },
+        activeProjectId: 'group:g1'
+      })
+    )
+    await flush()
+    act(() =>
+      useBotGroupsStore.setState((state) => ({
+        selectedProjectByGroup: { ...state.selectedProjectByGroup, g1: 'b' }
+      }))
+    )
+    await flush()
+    expect(explorer()).toMatchObject({ scopeRoot: ROOT_B, rootPath: ROOT_B, worktreeRoot: null })
+    await act(async () => {
+      releaseA({ success: true })
+      await Promise.resolve()
+    })
+    expect(explorer().rootPath).toBe(ROOT_B)
+    expect(fs.unwatchDirectory).toHaveBeenCalledWith(WT_A)
   })
 })

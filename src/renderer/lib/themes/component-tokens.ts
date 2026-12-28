@@ -93,7 +93,35 @@ export const COMPONENT_TOKEN_DEFAULTS = {
 export type ComponentToken = keyof typeof COMPONENT_TOKEN_DEFAULTS
 export type ThemeComponentTokens = Partial<Record<ComponentToken, string>>
 
+/**
+ * Calibrated light-mode elevation and control shadow defaults so bundled light
+ * themes without custom `chrome.tokens` never inherit dark-mode `rgb(0 0 0 / 0.5)`
+ * shadows. `LIFT_TOKENS` (composer/keycap tokens) stay governed by each theme.
+ */
+export const LIGHT_COMPONENT_SHADOW_DEFAULTS: ThemeComponentTokens = {
+  '--elevation-2xs': '0 1px rgb(0 0 0 / 0.04)',
+  '--elevation-xs': '0 1px 2px 0 rgb(0 0 0 / 0.05)',
+  '--elevation-sm': '0 1px 2px 0 rgb(0 0 0 / 0.06), 0 1px 1px -1px rgb(0 0 0 / 0.04)',
+  '--elevation-md': '0 3px 8px -2px rgb(0 0 0 / 0.08), 0 1px 3px -1px rgb(0 0 0 / 0.05)',
+  '--elevation-lg': '0 8px 20px -4px rgb(0 0 0 / 0.09), 0 3px 8px -3px rgb(0 0 0 / 0.05)',
+  '--elevation-xl': '0 14px 32px -6px rgb(0 0 0 / 0.1), 0 4px 12px -4px rgb(0 0 0 / 0.06)',
+  '--elevation-2xl': '0 18px 42px -10px rgb(0 0 0 / 0.14), 0 6px 16px -6px rgb(0 0 0 / 0.06)',
+  '--elevation-pill': '0 2px 10px -2px oklch(0 0 0 / 0.1), 0 1px 3px oklch(0 0 0 / 0.06)',
+  '--elevation-panel': '0 8px 28px -6px oklch(0 0 0 / 0.12), 0 2px 8px -2px oklch(0 0 0 / 0.06)',
+  '--elevation-menu': '0 8px 28px -6px oklch(0 0 0 / 0.14), 0 2px 8px -2px oklch(0 0 0 / 0.06)',
+  '--shadow-control': '0 0 0 0.5px var(--popover-edge), 0 1px 2px rgb(0 0 0 / 0.06)',
+  '--rail-edge': 'color-mix(in oklab, oklch(var(--muted)), oklch(var(--foreground)) 10%)',
+  '--shadow-rail': '0 0 0 0.5px var(--rail-edge), 0 1px 2px rgb(0 0 0 / 0.06)'
+}
+
 /** Defaults with the theme's overrides on top. */
-export function componentTokenVars(overrides?: ThemeComponentTokens): Record<string, string> {
-  return { ...COMPONENT_TOKEN_DEFAULTS, ...overrides }
+export function componentTokenVars(
+  overrides?: ThemeComponentTokens,
+  appearance: 'dark' | 'light' = 'dark'
+): Record<string, string> {
+  return {
+    ...COMPONENT_TOKEN_DEFAULTS,
+    ...(appearance === 'light' ? LIGHT_COMPONENT_SHADOW_DEFAULTS : undefined),
+    ...overrides
+  }
 }

@@ -30,11 +30,13 @@ vi.mock('@/lib/acp-api', async (importActual) => {
   }
 })
 
+import { WS_ERROR_CODES } from '@shared/types/web-protocol.types'
 import type {
   AskUserQuestionEvent,
   ElicitationRequestEvent,
   PermissionRequestEvent
 } from '@/lib/acp-api'
+import { AcpTransportError } from '@/lib/acp-transport'
 import type { PendingPrompts } from '@/lib/acp-transport/pending-permissions'
 import type { McpInstallRequestEvent, McpInstallResolvedEvent } from '@/lib/mcp-install-request'
 import { useAcpStore } from '@/stores/acp-store'
@@ -275,6 +277,49 @@ describe('syncPendingPrompts: questions and elicitations', () => {
     await useAcpStore.getState().respondElicitation('el-1', 'accept', { plan: 'pro' })
     syncPrompts(SID, { elicitations: [elicitation('el-1')] })
     expect(elicitationIds()).toEqual(['el-1'])
+  })
+})
+
+describe('terminal permission errors are scoped to permissions', () => {
+  it.each([
+    WS_ERROR_CODES.STALE,
+    WS_ERROR_CODES.DUPLICATE,
+    WS_ERROR_CODES.ALREADY_RESOLVED
+  ])('clears an answered permission on terminal host error %s', async (code) => {
+    useAcpStore.getState()._onPermissionRequest(request('perm-terminal'))
+    respondPermissionMock.mockRejectedValueOnce(new AcpTransportError(code, 'permission is gone'))
+
+    await expect(
+      useAcpStore.getState().respondPermission('perm-terminal', 'allow')
+    ).resolves.toBeUndefined()
+    expect(pendingIds()).toEqual([])
+  })
+
+  it('keeps a permission and rethrows when the error is retryable', async () => {
+    useAcpStore.getState()._onPermissionRequest(request('perm-retry'))
+    respondPermissionMock.mockRejectedValueOnce(new AcpTransportError('closed', 'offline'))
+
+    await expect(
+      useAcpStore.getState().respondPermission('perm-retry', 'allow')
+    ).rejects.toMatchObject({ code: 'closed' })
+    expect(pendingIds()).toEqual(['perm-retry'])
+  })
+
+  it.each([
+    WS_ERROR_CODES.STALE,
+    WS_ERROR_CODES.DUPLICATE
+  ])('does not swallow %s for an ordinary structured question', async (code) => {
+    useAcpStore.getState()._onQuestionRequest(question('q-terminal'))
+    answerQuestionMock.mockRejectedValueOnce(new AcpTransportError(code, 'question error'))
+
+    await expect(
+      useAcpStore.getState().answerQuestion('q-terminal', ['main'])
+    ).rejects.toMatchObject({ code })
+    expect(questionIds()).toEqual(['q-terminal'])
+    expect(useAcpStore.getState().pendingQuestions['q-terminal']).toMatchObject({
+      questionId: 'q-terminal',
+      sessionId: SID
+    })
   })
 })
 

@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { useShallow } from 'zustand/shallow'
 import type { PrepareChatError } from '@/lib/agents/acp-spawn-errors'
 import { logFrontendError } from '@/lib/log-api'
+import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
 import { prepareChatKey } from '@/stores/acp-store/helpers'
 import { readModelCatalog } from '@/stores/acp-store/model-catalog'
@@ -105,7 +106,7 @@ export const AUTO_LOAD_SETTLE_MS = 300
  * the tab has stayed open for `AUTO_LOAD_SETTLE_MS`.
  */
 export function useOtherAgentCatalog(
-  workspace: { cwd: string; projectId: string },
+  workspace: { cwd: string; projectId: string; quick?: boolean },
   configId: string | null,
   autoLoad: boolean
 ): {
@@ -115,7 +116,8 @@ export function useOtherAgentCatalog(
   retry: () => void
 } {
   const ids = useMemo(() => (configId ? [configId] : []), [configId])
-  const { cwd, projectId } = workspace
+  const { projectId, quick } = workspace
+  const cwd = quick ? QUICK_CHAT_AGENT_CWD : workspace.cwd
   const [known] = useKnownCatalogs(cwd, ids)
   const savedRead = usePersistedCatalogs((s) => (configId ? configId in s.byConfig : false))
   const key = configId && cwd ? prepareChatKey(configId, cwd, undefined) : null
@@ -130,8 +132,11 @@ export function useOtherAgentCatalog(
       source: 'composer.selector.loadModels',
       message: `Starting ${configId} silently in ${cwd} to read its models`
     })
-    useAcpStore.getState().prepareChat(configId, cwd, undefined, projectId, { silent: true })
-  }, [configId, cwd, projectId])
+    useAcpStore.getState().prepareChat(configId, cwd, undefined, quick ? '' : projectId, {
+      silent: true,
+      quick
+    })
+  }, [configId, cwd, projectId, quick])
 
   useEffect(() => {
     if (configId) loadPersistedCatalog(configId)

@@ -154,8 +154,8 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
             )
             .await
         }
-        "load_session" => handle_load_session(id, &req.payload, acp).await,
-        "resume_session" => handle_resume_session(id, &req.payload, acp).await,
+        "load_session" => handle_load_session(id, &req.payload, acp, registry).await,
+        "resume_session" => handle_resume_session(id, &req.payload, acp, registry).await,
         "close_session" => handle_close_session(id, &req.payload, acp).await,
         "dispose_ephemeral_session" => {
             handle_dispose_ephemeral_session(id, &req.payload, acp, relay, subscribed_clients).await
@@ -364,6 +364,7 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         "subagent_settings_get" => handle_subagent_settings_get(id),
         "subagent_settings_set" => handle_subagent_settings_set(id, &req.payload),
         "set_mode" => handle_set_mode(id, &req.payload, acp).await,
+        "set_session_full_access" => handle_set_session_full_access(id, &req.payload, acp).await,
         "set_model" => handle_set_model(id, &req.payload, acp).await,
         "set_config_option" => handle_set_config_option(id, &req.payload, acp).await,
         // Test hook: a handler that panics (the connection must be closed).

@@ -40,10 +40,17 @@ export interface BotGroupMessage {
   createdAt: number
 }
 
+export interface BotGroupFailedDelivery {
+  sourceMessageId: string
+  targetBotSlugs: string[]
+}
+
 export interface BotGroupHome {
   group: BotGroup
   items: BotItem[]
   messages: BotGroupMessage[]
+  /** Persistent failed queue targets grouped by original message id. */
+  failedDeliveries?: BotGroupFailedDelivery[]
 }
 
 export interface CreateBotGroupInput {
@@ -142,6 +149,21 @@ export function sendBotGroupMessage(
 ): Promise<BotGroupOutcome<BotGroupMessage>> {
   if (isTauriContext()) return desktop('bots_groups_send', { id, ...input })
   return web(() => postJsonOnce<BotGroupMessage>(`/bots/groups/${seg(id)}/messages`, input))
+}
+
+export function retryBotGroupMessage(
+  id: string,
+  messageId: string,
+  expectedFailedTargets: readonly string[]
+): Promise<BotGroupOutcome<BotGroupMessage>> {
+  if (isTauriContext()) {
+    return desktop('bots_groups_retry', { id, messageId, expectedFailedTargets })
+  }
+  return web(() =>
+    postJsonOnce<BotGroupMessage>(`/bots/groups/${seg(id)}/messages/${seg(messageId)}/retry`, {
+      expectedFailedTargets
+    })
+  )
 }
 
 export function listBotGroupItems(id: string): Promise<BotGroupOutcome<BotItem[]>> {

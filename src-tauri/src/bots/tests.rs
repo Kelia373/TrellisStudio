@@ -201,10 +201,78 @@ fn delete_removes_the_directory_and_a_second_delete_is_quiet() {
     let (dir, bots) = fixture();
     bots.save(request("Dev")).unwrap();
 
+    assert!(bots.bot_dir("dev").unwrap().ends_with("bots/dev"));
     assert!(bots.delete("dev").unwrap());
     assert!(!dir.path().join("bots/dev").exists());
     assert!(bots.list().unwrap().is_empty());
     assert!(!bots.delete("dev").unwrap());
+}
+
+#[test]
+fn transient_directory_lock_is_retried_until_the_handle_releases() {
+    use std::cell::Cell;
+
+    let calls = Cell::new(0);
+    let sleeps = Cell::new(0);
+    super::remove_dir_all_retrying_with(
+        std::path::Path::new("bot-dir"),
+        |_| {
+            let next = calls.get() + 1;
+            calls.set(next);
+            if next < 3 {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "os error 32",
+                ))
+            } else {
+                Ok(())
+            }
+        },
+        |_| sleeps.set(sleeps.get() + 1),
+    )
+    .unwrap();
+    assert_eq!(calls.get(), 3);
+    assert_eq!(sleeps.get(), 2, "two transient locks wait before the third try");
+}
+
+#[test]
+fn persistent_lock_gives_up_after_the_retry_limit() {
+    use std::cell::Cell;
+
+    let calls = Cell::new(0);
+    let sleeps = Cell::new(0);
+    let error = super::remove_dir_all_retrying_with(
+        std::path::Path::new("bot-dir"),
+        |_| {
+            calls.set(calls.get() + 1);
+            Err(std::io::Error::from_raw_os_error(32))
+        },
+        |_| sleeps.set(sleeps.get() + 1),
+    )
+    .unwrap_err();
+    assert_eq!(calls.get(), super::DELETE_RETRY_LIMIT + 1);
+    assert_eq!(sleeps.get(), super::DELETE_RETRY_LIMIT);
+    assert_eq!(error.raw_os_error(), Some(32));
+}
+
+#[test]
+fn a_non_transient_delete_error_is_not_retried() {
+    use std::cell::Cell;
+
+    let calls = Cell::new(0);
+    super::remove_dir_all_retrying_with(
+        std::path::Path::new("bot-dir"),
+        |_| {
+            calls.set(calls.get() + 1);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "missing",
+            ))
+        },
+        |_| panic!("a missing directory must not wait"),
+    )
+    .unwrap_err();
+    assert_eq!(calls.get(), 1);
 }
 
 #[test]
@@ -434,6 +502,30 @@ fn a_session_package_carries_the_package_and_the_memory_location() {
 }
 
 #[test]
+fn session_fingerprint_tracks_body_only_skill_edits_and_compiled_instructions() {
+    let (dir, bots) = fixture();
+    let mut req = request("Dev");
+    req.skill_mode = SkillMode::Isolated;
+    bots.save(req).unwrap();
+    let dev = dir.path().join("bots/dev");
+    let skill = dev.join("skills/notes/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    let write = |body: &str| {
+        fs::write(&skill, format!("---\nname: notes\ndescription: test\n---\n{body}")).unwrap();
+    };
+    write("first");
+    let first = bots.session_package("dev").unwrap();
+    assert_eq!(first.skills.len(), 1);
+    assert_eq!(first.fingerprint, bots.session_package("dev").unwrap().fingerprint);
+    write("second");
+    let edited = bots.session_package("dev").unwrap();
+    assert_eq!(first.instructions, edited.instructions);
+    assert_ne!(first.fingerprint, edited.fingerprint);
+    fs::write(dev.join("SOUL.md"), "New rules").unwrap();
+    assert_ne!(edited.fingerprint, bots.session_package("dev").unwrap().fingerprint);
+}
+
+#[test]
 fn a_session_package_for_an_unknown_bot_is_not_found() {
     let (_dir, bots) = fixture();
     assert_eq!(
@@ -577,6 +669,63 @@ fn extra_args_and_a_default_working_dir_are_part_of_the_manifest() {
     assert_eq!(stored["defaultWorkingDir"], serde_json::json!("/work/dev"));
     let listed = bots.get("dev").unwrap();
     assert_eq!(listed.meta.extra_args.len(), 2);
+}
+
+#[test]
+fn reading_memory_through_the_service_restores_an_agent_wiped_line() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+    let dev = dir.path().join("bots/dev");
+    memory::save(&dev, "prefers small diffs", None, None, "2026-12-13").unwrap();
+    fs::write(dev.join("MEMORY.md"), "<!-- One fact per line. -->\n").unwrap();
+
+    let file = bots.read_file("dev", "MEMORY.md").unwrap();
+
+    assert!(file.content.contains("2026-12-13 prefers small diffs"), "{}", file.content);
+}
+
+#[test]
+fn an_explicit_memory_save_lets_a_user_deletion_stick() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+    let dev = dir.path().join("bots/dev");
+    memory::save(&dev, "first fact", None, None, "2026-12-01").unwrap();
+
+    bots.write_file("dev", "MEMORY.md", "2026-12-02 second fact\n").unwrap();
+    let file = bots.read_file("dev", "MEMORY.md").unwrap();
+
+    assert!(!file.content.contains("first fact"), "{}", file.content);
+    assert!(file.content.contains("second fact"), "{}", file.content);
+}
+
+#[test]
+fn private_mcp_round_trips_and_counts_in_the_bot_view() {
+    let (dir, bots) = fixture();
+    let saved = bots.save(request("Dev")).unwrap();
+    assert_eq!(saved.private_mcp_count, 0);
+    assert!(bots.read_private_mcp("dev").unwrap().is_empty());
+    assert!(!dir.path().join("bots/dev/.trellis").exists());
+
+    let stored = bots
+        .save_private_mcp(
+            "dev",
+            crate::bots::PrivateMcpConfig {
+                servers: vec![crate::bots::PrivateMcpServer {
+                    name: "Local".into(),
+                    command: Some("npx".into()),
+                    args: vec!["local-mcp".into()],
+                    url: None,
+                    transport: None,
+                    env: Default::default(),
+                    headers: Default::default(),
+                }],
+            },
+        )
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert!(dir.path().join("bots/dev/.trellis/bot-tools.json").is_file());
+    assert_eq!(bots.get("dev").unwrap().private_mcp_count, 1);
+    assert_eq!(bots.read_private_mcp("dev").unwrap(), stored);
 }
 
 #[test]

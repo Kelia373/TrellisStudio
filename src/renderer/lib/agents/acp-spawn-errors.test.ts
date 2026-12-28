@@ -64,6 +64,141 @@ describe('formatAcpSpawnError', () => {
     )
   })
 
+  describe('npm cache permission and busy failures on the npx launcher', () => {
+    const PRIVATE_MARKER = 'private-alpha-user'
+    const FORBIDDEN_ADVICE =
+      /administrator|sudo|elevat|runas|npm cache clean|--force|rmdir|\bdelete\b|\bremove\b/i
+
+    const npmV11 = (code: string, path: string): string =>
+      [
+        'agent initialize failed: Codex process has exited with code 1:',
+        `npm error code ${code}`,
+        'npm error syscall open',
+        `npm error path ${path}`,
+        `npm error [Error: ${code}: operation not permitted or denied, open '${path.replaceAll('\\', '\\\\')}']`
+      ].join('\n')
+
+    const expectSafe = (detail: string): void => {
+      expect(detail).not.toContain(PRIVATE_MARKER)
+      expect(detail).not.toMatch(/[A-Za-z]:\\|\/Users\/|\/home\/|AppData/i)
+      expect(detail).not.toMatch(FORBIDDEN_ADVICE)
+      expect(detail).not.toMatch(/Model unavailable/)
+    }
+
+    it('classifies npm EPERM on the _cacache/tmp folder as a safe permission error', () => {
+      const raw = npmV11(
+        'EPERM',
+        `C:\\Users\\${PRIVATE_MARKER}\\AppData\\Local\\npm-cache\\_cacache\\tmp\\a1b2c3`
+      )
+      const result = classifySetupError(raw, { command: 'npx' })
+      expect(result).toMatchObject({ category: 'spawn', label: 'Agent unavailable' })
+      expect(result.detail).toBe(formatAcpSpawnError(raw, { command: 'npx' }))
+      expect(result.detail).toMatch(/permission|denied|access/i)
+      expect(result.detail).toContain('npm cache verify')
+      expect(result.detail).not.toMatch(/busy|locked|in use/i)
+      expectSafe(result.detail)
+    })
+
+    it.each([
+      [
+        'EACCES',
+        '_logs',
+        `C:\\Users\\${PRIVATE_MARKER}\\AppData\\Local\\npm-cache\\_logs\\2026-12-20-debug-0.log`
+      ],
+      [
+        'EPERM',
+        '_npx',
+        `C:\\Users\\${PRIVATE_MARKER}\\AppData\\Local\\npm-cache\\_npx\\a1b2c3\\package.json`
+      ],
+      ['EACCES', '_npx', `/home/${PRIVATE_MARKER}/.npm/_npx/a1b2c3/node_modules/.bin/codex`]
+    ])('classifies npm %s on %s as the same safe permission error', (code, _dir, path) => {
+      const raw = [
+        `npm ERR! code ${code}`,
+        'npm ERR! syscall mkdir',
+        `npm ERR! path ${path}`,
+        `npm ERR! errno -13`
+      ].join('\n')
+      const result = classifySetupError(raw, { command: 'npx' })
+      expect(result).toMatchObject({ category: 'spawn', label: 'Agent unavailable' })
+      expect(result.detail).toMatch(/permission|denied|access/i)
+      expect(result.detail).toContain('npm cache verify')
+      expectSafe(result.detail)
+    })
+
+    it.each([
+      [
+        '_cacache/tmp',
+        `C:\\Users\\${PRIVATE_MARKER}\\AppData\\Local\\npm-cache\\_cacache\\tmp\\a1b2c3`
+      ],
+      [
+        '_logs',
+        `C:\\Users\\${PRIVATE_MARKER}\\AppData\\Local\\npm-cache\\_logs\\2026-12-20-debug-0.log`
+      ],
+      [
+        '_npx',
+        `C:\\Users\\${PRIVATE_MARKER}\\AppData\\Local\\npm-cache\\_npx\\a1b2c3\\package.json`
+      ]
+    ])('classifies npm EBUSY on %s as cache busy, distinct from permission', (_dir, path) => {
+      const raw = npmV11('EBUSY', path)
+      const busy = classifySetupError(raw, { command: 'npx' })
+      const permission = classifySetupError(npmV11('EACCES', path), { command: 'npx' })
+      expect(busy).toMatchObject({ category: 'spawn', label: 'Agent unavailable' })
+      expect(busy.detail).toMatch(/busy|locked|in use/i)
+      expect(busy.detail).toContain('Close other')
+      expect(busy.detail).not.toContain('npm cache verify')
+      expect(busy.detail).not.toBe(permission.detail)
+      expectSafe(busy.detail)
+      expectSafe(permission.detail)
+    })
+
+    it('normalizes an absolute Windows npx.cmd launcher and honors an omitted command', () => {
+      const raw = npmV11(
+        'EPERM',
+        `C:\\Users\\${PRIVATE_MARKER}\\AppData\\Local\\npm-cache\\_cacache\\tmp\\a1b2c3`
+      )
+      const fromCmd = formatAcpSpawnError(raw, { command: 'C:\\Program Files\\nodejs\\npx.cmd' })
+      const fromNoCommand = formatAcpSpawnError(raw)
+      expect(fromCmd).toBe(fromNoCommand)
+      expect(fromCmd).toContain('npm cache verify')
+      expectSafe(fromCmd)
+    })
+
+    it('does not misclassify npm cache-looking EPERM/EACCES/EBUSY that is not npm output', () => {
+      const raw =
+        "Error: EACCES: permission denied, open 'C:\\\\Users\\\\private-alpha-user\\\\AppData\\\\Local\\\\npm-cache\\\\_logs\\\\x.log'"
+      const result = classifySetupError(raw, { command: 'npx' })
+      expect(result).toMatchObject({ category: 'unknown', label: 'Setup failed', detail: raw })
+      expect(result.detail).not.toContain('npm cache verify')
+
+      const busyWithoutNpm =
+        "Error: EBUSY: resource busy or locked, open 'C:\\\\Users\\\\private-alpha-user\\\\AppData\\\\Local\\\\npm-cache\\\\_cacache\\\\tmp\\\\x'"
+      expect(classifySetupError(busyWithoutNpm, { command: 'npx' })).toMatchObject({
+        category: 'unknown',
+        detail: busyWithoutNpm
+      })
+    })
+
+    it('does not classify an npm EPERM outside the cache folders as an npm cache error', () => {
+      const raw = npmV11('EPERM', `C:\\Users\\${PRIVATE_MARKER}\\work\\app\\package.json`)
+      const result = classifySetupError(raw, { command: 'npx' })
+      expect(result.category).toBe('unknown')
+      expect(result.detail).toBe(raw)
+      expect(result.detail).not.toContain('npm cache verify')
+    })
+
+    it('does not apply the npm cache classification to a non-npx agent command', () => {
+      const raw = npmV11(
+        'EPERM',
+        `C:\\Users\\${PRIVATE_MARKER}\\AppData\\Local\\npm-cache\\_cacache\\tmp\\a1b2c3`
+      )
+      for (const command of ['node', 'uvx', 'codex']) {
+        const result = classifySetupError(raw, { command })
+        expect(result.category).toBe('unknown')
+        expect(result.detail).toBe(raw)
+      }
+    })
+  })
+
   it('explains an npx package executable missing after npx itself launched (exit 127)', () => {
     // JSON data escapes its newline; the appended stderr tail uses real newlines.
     const raw =

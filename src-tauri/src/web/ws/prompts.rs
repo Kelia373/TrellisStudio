@@ -201,6 +201,52 @@ pub(super) async fn handle_set_mode(id: String, payload: &Value, acp: &Arc<AcpMa
     }
 }
 
+/// `set_session_full_access` → host-level full-access auto-approval switch.
+/// Accepts `{ sessionId, enabled }` or the existing convention
+/// `{ agentId, sessionId, enabled }`; without an agent id the host finds the
+/// live agent that owns the session.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SetSessionFullAccessPayload {
+    #[serde(default)]
+    agent_id: Option<crate::acp::AgentId>,
+    session_id: crate::acp::SessionId,
+    enabled: bool,
+}
+
+pub(super) async fn handle_set_session_full_access(
+    id: String,
+    payload: &Value,
+    acp: &Arc<AcpManager>,
+) -> WsReply {
+    let parsed: SetSessionFullAccessPayload = match serde_json::from_value(payload.clone()) {
+        Ok(p) => p,
+        Err(e) => {
+            return WsReply::err(
+                id,
+                WsErrorCode::Unsupported,
+                format!(
+                    "malformed set_session_full_access payload (want sessionId, enabled, optional agentId): {e}"
+                ),
+            )
+        }
+    };
+    let result = match parsed.agent_id {
+        Some(agent_id) => {
+            acp.set_session_full_access(&agent_id, parsed.session_id, parsed.enabled)
+                .await
+        }
+        None => {
+            acp.set_session_full_access_for_session(parsed.session_id, parsed.enabled)
+                .await
+        }
+    };
+    match result {
+        Ok(()) => WsReply::ok(id, Some(json!({}))),
+        Err(e) => acp_err_to_reply(id, e),
+    }
+}
+
 /// `set_model` → `AcpManager::set_model(agent_id, session_id, model_id)`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

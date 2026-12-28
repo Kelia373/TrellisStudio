@@ -484,9 +484,7 @@
      "pending": true
     },
     "state": {
-     "paths": {
-      "/repo": "/repo"
-     },
+     "paths": {},
      "statuses": {},
      "diffs": {},
      "diffErrors": {},
@@ -754,9 +752,7 @@
      "pending": true
     },
     "state": {
-     "paths": {
-      "/repo": "/repo"
-     },
+     "paths": {},
      "statuses": {},
      "diffs": {},
      "diffErrors": {},
@@ -1062,9 +1058,7 @@
      "pending": true
     },
     "state": {
-     "paths": {
-      "/repo": "/repo"
-     },
+     "paths": {},
      "statuses": {},
      "diffs": {},
      "diffErrors": {},
@@ -6855,9 +6849,7 @@
     "ids": [],
     "effects": [],
     "state": {
-     "paths": {
-      "/repo": "/repo"
-     },
+     "paths": {},
      "statuses": {},
      "diffs": {},
      "diffErrors": {},
@@ -7032,8 +7024,7 @@
     "effects": [],
     "state": {
      "paths": {
-      "/repo": "/repo",
-      "/other": "/other"
+      "/repo": "/repo"
      },
      "statuses": {
       "/repo": [
@@ -7345,9 +7336,7 @@
     "ids": [],
     "effects": [],
     "state": {
-     "paths": {
-      "/repo": "/repo"
-     },
+     "paths": {},
      "statuses": {},
      "diffs": {},
      "diffErrors": {},
@@ -7385,9 +7374,7 @@
      }
     ],
     "state": {
-     "paths": {
-      "/repo": "/repo"
-     },
+     "paths": {},
      "statuses": {},
      "diffs": {},
      "diffErrors": {},
@@ -7448,9 +7435,7 @@
     "ids": [],
     "effects": [],
     "state": {
-     "paths": {
-      "/repo": "/repo"
-     },
+     "paths": {},
      "statuses": {},
      "diffs": {},
      "diffErrors": {},
@@ -7514,9 +7499,7 @@
      }
     ],
     "state": {
-     "paths": {
-      "/repo": "/repo"
-     },
+     "paths": {},
      "statuses": {},
      "diffs": {},
      "diffErrors": {},

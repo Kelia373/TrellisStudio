@@ -54,8 +54,8 @@ pub(super) struct HostAccount {
 
 /// Every host `gh` has an account for, keyed by lowercase hostname.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct HostInventory {
-    pub hosts: BTreeMap<String, Vec<HostAccount>>,
+pub(crate) struct HostInventory {
+    pub(super) hosts: BTreeMap<String, Vec<HostAccount>>,
 }
 
 pub(super) fn login_command(host: &str) -> String {
@@ -180,7 +180,7 @@ fn split_scopes(raw: &str) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn parse_auth_json(stdout: &[u8]) -> Option<HostInventory> {
+pub(crate) fn parse_auth_json(stdout: &[u8]) -> Option<HostInventory> {
     let parsed: AuthJson = serde_json::from_slice(stdout).ok()?;
     let hosts = parsed
         .hosts
@@ -205,7 +205,7 @@ pub(super) fn parse_auth_json(stdout: &[u8]) -> Option<HostInventory> {
 /// Parse the human `gh auth status` report (stdout and stderr together).
 /// Handles the current layout (`account <login> (<source>)`, `Active
 /// account:` lines) and the pre-2.40 one (`as <login> (<source>)`).
-pub(super) fn parse_auth_text(text: &str) -> HostInventory {
+pub(crate) fn parse_auth_text(text: &str) -> HostInventory {
     let mut inventory = HostInventory::default();
     let mut host: Option<String> = None;
     for raw in text.lines() {

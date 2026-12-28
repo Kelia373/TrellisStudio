@@ -38,7 +38,8 @@ function config(id: string, name: string): StoredAgentConfig {
 function entry(
   c: StoredAgentConfig | null,
   id: string,
-  status: SupportedAcpAgentEntry['status'] = 'ready'
+  status: SupportedAcpAgentEntry['status'] = 'ready',
+  installed: boolean = status === 'ready'
 ): SupportedAcpAgentEntry {
   return {
     id,
@@ -46,10 +47,12 @@ function entry(
     agent: { id, name: c?.name ?? id, version: '', description: '', distribution: {} },
     config: c,
     status,
+    installed,
     install: null,
     manualInstall: null,
     runtimeLauncher: null,
-    unavailableReason: null
+    unavailableReason: null,
+    source: 'bundled'
   }
 }
 
@@ -235,6 +238,26 @@ describe('agentGroup', () => {
     expect(agentGroup(unconfigured('q', 'Qwen Code'), STORED, 'q')).toBe('ready')
     expect(agentGroup(unconfigured('q', 'Qwen Code'), STORED, 'c')).toBe('setup')
     expect(agentGroup(tab('o', 'OpenCode', 'install-required'), STORED, 'o')).toBe('install')
+  })
+
+  it('keeps an uninstalled entry (installed: false) out of ready tabs even if status is ready', () => {
+    const npxUninstalled: AgentTab = {
+      configId: 'acp-registry:droid',
+      name: 'Factory Droid',
+      config: null,
+      entry: entry(null, 'droid', 'ready', false)
+    }
+    expect(agentGroup(npxUninstalled, STORED, null)).toBe('install')
+    const { visible, overflow } = stableAgentTabs({
+      currentConfigId: 'a',
+      armedConfigId: null,
+      viewConfigId: null,
+      entries: [entry(A, 'a', 'ready', true), npxUninstalled.entry!],
+      agentConfigs: [A],
+      capacity: 8
+    })
+    expect(ids(visible)).toEqual(['a'])
+    expect(ids(overflow)).toEqual(['droid'])
   })
 })
 

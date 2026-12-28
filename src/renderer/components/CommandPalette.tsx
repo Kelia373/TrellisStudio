@@ -42,7 +42,12 @@ import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import type { Project, ProjectColor } from '@/types/project'
 import type { AppLanguage, TerminalProfile } from '@/types/settings'
 
-type CommandShortcutId = 'newTerminal' | 'newBrowserTab' | 'commandHistory' | 'colorThemePicker'
+type CommandShortcutId =
+  | 'newTerminal'
+  | 'newChat'
+  | 'newBrowserTab'
+  | 'commandHistory'
+  | 'colorThemePicker'
 
 interface CommandPaletteProps {
   isOpen: boolean
@@ -180,6 +185,7 @@ export function CommandPalette({
               label: 'New Terminal',
               description: 'Open a new shell in the active pane',
               keywords: ['shell', 'console', 'pty', 'workspace'],
+              shortcut: getShortcutLabel?.('newTerminal'),
               execute: onAddTerminal
             }
           ]
@@ -218,7 +224,7 @@ export function CommandPalette({
               label: 'New chat',
               description: 'Start a new chat in the active pane',
               keywords: ['agent', 'ai', 'claude', 'codex', 'prompt', 'chat', 'new'],
-              shortcut: getShortcutLabel?.('newTerminal'),
+              shortcut: getShortcutLabel?.('newChat'),
               execute: onNewChat
             }
           ]
@@ -473,6 +479,7 @@ export function CommandPalette({
   }, [commands, pinnedCommandIds, recentCommandIds])
 
   const pinnedIdSet = useMemo(() => new Set(pinnedCommandIds), [pinnedCommandIds])
+  const recentIdSet = useMemo(() => new Set(recentCommandIds), [recentCommandIds])
 
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -608,7 +615,7 @@ export function CommandPalette({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           className={cn(
-            'fixed inset-0 z-[60] flex flex-col items-center bg-overlay/40 backdrop-blur-sm',
+            'fixed inset-0 z-[105] flex flex-col items-center bg-overlay/40 backdrop-blur-sm',
             // Story 11 (QA F9): mobile anchor is the lower third (thumb
             // zone) instead of the desktop pt-[7vh] top anchor, honoring safe
             // areas and lifting above the iOS on-screen keyboard.
@@ -708,11 +715,22 @@ export function CommandPalette({
                   </CommandGroup>
                 )}
 
-                {commandsByCategory.map(({ category, commands: categoryCommands }) => (
-                  <CommandGroup key={category} heading={t(COMMAND_CATEGORY_LABELS[category])}>
-                    {categoryCommands.map((cmd) => renderCommandItem(cmd))}
-                  </CommandGroup>
-                ))}
+                {commandsByCategory.map(({ category, commands: categoryCommands }) => {
+                  // With an empty search, commands already shown in Pinned or
+                  // Recent must not repeat in the category groups below.
+                  const visibleCommands =
+                    query === ''
+                      ? categoryCommands.filter(
+                          (cmd) => !pinnedIdSet.has(cmd.id) && !recentIdSet.has(cmd.id)
+                        )
+                      : categoryCommands
+                  if (visibleCommands.length === 0) return null
+                  return (
+                    <CommandGroup key={category} heading={t(COMMAND_CATEGORY_LABELS[category])}>
+                      {visibleCommands.map((cmd) => renderCommandItem(cmd))}
+                    </CommandGroup>
+                  )
+                })}
               </CommandList>
 
               {/* Story 11 (QA F9): ↑↓/↵/Esc kbd hints are dead affordances

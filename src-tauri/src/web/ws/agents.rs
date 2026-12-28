@@ -165,6 +165,8 @@ pub(super) async fn handle_list_acp_catalog(
                 crate::acp::overlay_installed(&mut catalog, &installed);
             }
             service.apply_external_opencode(&mut catalog).await;
+            service.apply_external_antigravity_cli(&mut catalog).await;
+            service.apply_external_codex_adapter(&mut catalog).await;
             ok_with_payload(id, &catalog)
         }
         Err(error) => WsReply::err_with_code(
@@ -515,6 +517,17 @@ pub(super) async fn handle_delete_agent_session(
         .await
     {
         Ok(()) => WsReply::ok(id, Some(json!({}))),
+        // The agent may have exited/been reaped between the renderer's fetch
+        // and this request. Deleting its session is already done, so treat the
+        // missing agent as an idempotent success instead of warning/failing.
+        Err(error) if error.starts_with("unknown agent") => {
+            debug!(
+                target: "termul::web::ws",
+                agent = %parsed.agent_id,
+                "delete_agent_session: agent already gone; treating as deleted"
+            );
+            WsReply::ok(id, Some(json!({})))
+        }
         Err(error) => {
             warn!("[acp] session/delete failed: {error}");
             WsReply::err_with_code(id, "DELETE_SESSION_FAILED", error)

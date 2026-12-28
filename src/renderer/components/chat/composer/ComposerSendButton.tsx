@@ -39,14 +39,28 @@ export function ComposerSendButton({
 }: ComposerSendButtonProps): React.JSX.Element {
   const iconMotion = iconPop(reduced)
   const phone = size === 'phone'
+  // Keep Stop visible during a turn even when the draft is ready to queue:
+  // Stop sits to the left of the queue/send button instead of being replaced.
+  const stopVisible = showStop || busy
+  // Idle: always render Send (disabled until canSend). Busy: only with a draft.
+  const sendVisible = !busy || canSend
+  const bothVisible = stopVisible && sendVisible
   // Phone: 36px, radius 10, a 4px hit extension on every side (44px).
   const sizeClass = phone
     ? "size-9 rounded-[10px] after:absolute after:-inset-1 after:content-['']"
     : "after:absolute after:-inset-1.5 after:content-[''] @[400px]:pointer-fine:after:-inset-1"
   return (
-    <div className={cn('relative size-8 shrink-0 overflow-visible', phone && 'size-9')}>
+    <div
+      className={cn(
+        bothVisible
+          ? 'flex shrink-0 items-center gap-1.5'
+          : 'relative size-8 shrink-0 overflow-visible',
+        !bothVisible && phone && 'size-9',
+        bothVisible && phone && 'gap-1'
+      )}
+    >
       <AnimatePresence initial={false} mode="popLayout">
-        {showStop ? (
+        {stopVisible ? (
           <motion.button
             key="stop"
             type="button"
@@ -58,14 +72,20 @@ export function ComposerSendButton({
             exit={iconMotion.exit}
             transition={iconMotion.transition}
             className={cn(
-              buttonVariants({ variant: 'composer', size: 'icon-sm' }),
-              'absolute inset-0 [&_svg]:size-3.5',
+              buttonVariants({
+                variant: bothVisible ? 'secondary' : 'composer',
+                size: 'icon-sm'
+              }),
+              bothVisible
+                ? 'relative text-muted-foreground [&_svg]:size-3.5'
+                : 'absolute inset-0 [&_svg]:size-3.5',
               sizeClass
             )}
           >
             <Square fill="currentColor" strokeWidth={0} />
           </motion.button>
-        ) : (
+        ) : null}
+        {sendVisible ? (
           <motion.button
             key="send"
             type="button"
@@ -79,13 +99,13 @@ export function ComposerSendButton({
             transition={iconMotion.transition}
             className={cn(
               buttonVariants({ variant: 'composer', size: 'icon-sm' }),
-              'absolute inset-0 [&_svg]:size-[18px]',
+              bothVisible ? 'relative [&_svg]:size-[18px]' : 'absolute inset-0 [&_svg]:size-[18px]',
               sizeClass
             )}
           >
             <ArrowUp />
           </motion.button>
-        )}
+        ) : null}
       </AnimatePresence>
     </div>
   )

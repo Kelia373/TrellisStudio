@@ -72,6 +72,7 @@ function renderPalette(overrides: Partial<React.ComponentProps<typeof CommandPal
     onOpenThemePicker: vi.fn(),
     getShortcutLabel: (id) => {
       const labels: Record<string, string> = {
+        newChat: 'Ctrl+Shift+T',
         newTerminal: 'Ctrl+T',
         newBrowserTab: 'Ctrl+Shift+N',
         commandHistory: 'Ctrl+R',
@@ -146,6 +147,7 @@ describe('CommandPalette', () => {
     renderPalette({
       getShortcutLabel: (id) => {
         const labels: Record<string, string> = {
+          newChat: 'Alt+C',
           newTerminal: 'Alt+T',
           newBrowserTab: 'Alt+B',
           commandHistory: 'Alt+H',
@@ -156,6 +158,7 @@ describe('CommandPalette', () => {
       getProjectShortcutLabel: (index) => `Alt+${index + 1}`
     })
 
+    expect(screen.getByText('Alt+C')).toBeInTheDocument()
     expect(screen.getByText('Alt+T')).toBeInTheDocument()
     expect(screen.getByText('Alt+B')).toBeInTheDocument()
     expect(screen.getByText('Alt+H')).toBeInTheDocument()
@@ -164,6 +167,15 @@ describe('CommandPalette', () => {
     expect(screen.queryByText('Ctrl+T')).not.toBeInTheDocument()
     expect(screen.queryByText('Ctrl+Shift+N')).not.toBeInTheDocument()
     expect(screen.queryByText('Ctrl+R')).not.toBeInTheDocument()
+  })
+
+  it('binds each workspace command to its own shortcut instead of sharing newTerminal', () => {
+    renderPalette()
+    const newTerminalRow = screen.getByText('New Terminal').closest('[cmdk-item]')
+    const newChatRow = screen.getByText('New chat').closest('[cmdk-item]')
+    expect(newTerminalRow).toHaveTextContent('Ctrl+T')
+    expect(newChatRow).toHaveTextContent('Ctrl+Shift+T')
+    expect(newChatRow).not.toHaveTextContent('Ctrl+T')
   })
 
   it('searches settings, prefs, and history keywords', async () => {
@@ -360,24 +372,38 @@ describe('CommandPalette', () => {
     })
   })
 
-  it('keeps recent commands visible when the search is empty', () => {
+  it('keeps recent commands visible when the search is empty without repeating them below', () => {
     recentCommandIds = ['open-command-history', 'project-alpha']
 
     renderPalette()
 
     expect(screen.getByText('Recent')).toBeInTheDocument()
-    expect(screen.getAllByText('Command History')).toHaveLength(2)
-    expect(screen.getAllByText('Alpha')).toHaveLength(2)
+    expect(screen.getAllByText('Command History')).toHaveLength(1)
+    expect(screen.getAllByText('Alpha')).toHaveLength(1)
   })
 
-  it('renders a Pinned group with pinned commands when the search is empty', () => {
+  it('renders a Pinned group with pinned commands when the empty search hides duplicates', () => {
     pinnedCommandIds = ['new-terminal', 'project-beta']
 
     renderPalette()
 
     expect(screen.getByText('Pinned')).toBeInTheDocument()
-    expect(screen.getAllByText('New Terminal')).toHaveLength(2)
-    expect(screen.getAllByText('Beta')).toHaveLength(2)
+    expect(screen.getAllByText('New Terminal')).toHaveLength(1)
+    expect(screen.getAllByText('Beta')).toHaveLength(1)
+  })
+
+  it('shows the category copy again once the user searches', async () => {
+    pinnedCommandIds = ['new-terminal']
+    recentCommandIds = ['open-command-history']
+
+    renderPalette()
+    expect(screen.getAllByText('New Terminal')).toHaveLength(1)
+    expect(screen.getAllByText('Command History')).toHaveLength(1)
+
+    fireEvent.change(screen.getByPlaceholderText('Search commands, projects, settings…'), {
+      target: { value: 'terminal' }
+    })
+    await waitFor(() => expect(screen.getAllByText('New Terminal')).toHaveLength(1))
   })
 
   it('ignores pinned ids that do not resolve to a current command', () => {
@@ -442,7 +468,7 @@ describe('CommandPalette', () => {
     consoleWarn.mockRestore()
   })
 
-  it('closes on Escape and backdrop click', () => {
+  it('closes on Escape and backdrop click and overlays desktop window controls', () => {
     const { container, props } = renderPalette()
 
     fireEvent.keyDown(window, { key: 'Escape' })
@@ -450,6 +476,7 @@ describe('CommandPalette', () => {
 
     const backdrop = container.querySelector('.fixed.inset-0')
     expect(backdrop).not.toBeNull()
+    expect(backdrop?.className).toContain('z-[105]')
     fireEvent.click(backdrop as Element)
     expect(props.onClose).toHaveBeenCalledTimes(2)
   })

@@ -10,6 +10,7 @@ wire_enum! {
         StopSubagent = "stop_subagent",
         SetConfigOption = "set_config_option",
         SetMode = "set_mode",
+        SetSessionFullAccess = "set_session_full_access",
         SetModel = "set_model",
         RespondPermission = "respond_permission",
         AnswerQuestion = "answer_question",

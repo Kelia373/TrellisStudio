@@ -110,6 +110,7 @@ function notifyChatEvent(
     // Delivery failure must never break the event stream; log durably.
     void Promise.resolve(
       sendDesktopNotification(title, sanitizeNotificationText(body), {
+        target: { kind: 'chat', sessionId },
         onClick: () => {
           // Bring the chat on screen in its own project (switching when it
           // belongs to another one) — the notification layer itself focuses

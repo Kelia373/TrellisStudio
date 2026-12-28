@@ -202,24 +202,21 @@ describe('ConfigChip pending selection', () => {
 })
 
 describe('ModeChip pending selection', () => {
-  it('shows a leading bot icon beside the mode label', () => {
-    render(
-      <ModeChip session={session('agent')} disabled={false} onSelect={vi.fn()} label="Agent" />
-    )
-    const button = pill(/^Agent$/)
+  it('shows a leading tier icon beside the mode label', () => {
+    render(<ModeChip session={session('agent')} disabled={false} onSelect={vi.fn()} />)
+    const button = pill(/^Accept edits$/)
     expect(button.querySelector('svg')).toBeTruthy()
   })
 
-  it('shows up to six modes without an inner scroll at 180px', () => {
-    render(
-      <ModeChip session={session('agent')} disabled={false} onSelect={vi.fn()} label="Agent" />
-    )
+  it('shows the fixed three tiers with an inner scroll at 180px', () => {
+    render(<ModeChip session={session('agent')} disabled={false} onSelect={vi.fn()} />)
 
-    fireEvent.click(pill(/^Agent$/))
+    fireEvent.click(pill(/^Accept edits$/))
 
     const list = screen.getByTestId('mode-chip-options')
     expect(list).not.toHaveClass('max-h-[180px]')
     expect(list).toHaveClass('overflow-y-auto')
+    expect(within(list).getByRole('group', { name: 'Permission mode' })).toBeInTheDocument()
   })
 
   it('scrolls config chip options even without maxVisibleOptions', () => {
@@ -242,22 +239,20 @@ describe('ModeChip pending selection', () => {
         })
     )
 
-    render(
-      <ModeChip session={session('agent')} disabled={false} onSelect={onSelect} label="Agent" />
-    )
+    render(<ModeChip session={session('agent')} disabled={false} onSelect={onSelect} />)
 
-    fireEvent.click(pill(/^Agent$/))
-    clickMenuOption('Plan')
+    fireEvent.click(pill(/^Accept edits$/))
+    clickMenuOption('Plan mode')
 
     expect(onSelect).toHaveBeenCalledWith('plan')
-    expect(pill(/^Plan$/)).toHaveAttribute('aria-busy', 'true')
+    expect(pill(/^Plan mode$/)).toHaveAttribute('aria-busy', 'true')
 
     await act(async () => {
       resolveSelect()
     })
 
     await waitFor(() => {
-      expect(pill(/^Plan$/)).not.toHaveAttribute('aria-busy')
+      expect(pill(/^Plan mode$/)).not.toHaveAttribute('aria-busy')
     })
   })
 
@@ -270,21 +265,19 @@ describe('ModeChip pending selection', () => {
         })
     )
 
-    render(
-      <ModeChip session={session('agent')} disabled={false} onSelect={onSelect} label="Agent" />
-    )
+    render(<ModeChip session={session('agent')} disabled={false} onSelect={onSelect} />)
 
-    fireEvent.click(pill(/^Agent$/))
-    clickMenuOption('Plan')
-    expect(pill(/^Plan$/)).toBeInTheDocument()
+    fireEvent.click(pill(/^Accept edits$/))
+    clickMenuOption('Plan mode')
+    expect(pill(/^Plan mode$/)).toBeInTheDocument()
 
     await act(async () => {
       rejectSelect(new Error('nope'))
     })
 
     await waitFor(() => {
-      expect(pill(/^Agent$/)).toBeInTheDocument()
-      expect(pill(/^Agent$/)).not.toHaveAttribute('aria-busy')
+      expect(pill(/^Accept edits$/)).toBeInTheDocument()
+      expect(pill(/^Accept edits$/)).not.toHaveAttribute('aria-busy')
     })
   })
 })
@@ -323,16 +316,14 @@ describe('mobile modal selection', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('opens a centered dialog with mode chip options on mobile', () => {
-    render(
-      <ModeChip session={session('agent')} disabled={false} onSelect={vi.fn()} label="Agent" />
-    )
+  it('opens a centered dialog with the fixed permission tiers on mobile', () => {
+    render(<ModeChip session={session('agent')} disabled={false} onSelect={vi.fn()} />)
 
-    fireEvent.click(pill(/^Agent$/))
+    fireEvent.click(pill(/^Accept edits$/))
 
-    const dialog = screen.getByRole('dialog', { name: 'Agent' })
+    const dialog = screen.getByRole('dialog', { name: 'Permission mode' })
     expect(within(dialog).getByTestId('mode-chip-options')).toBeInTheDocument()
-    expect(within(dialog).getByText('Plan')).toBeInTheDocument()
+    expect(within(dialog).getByText('Plan mode')).toBeInTheDocument()
   })
 
   it('renders the search input inside the modal when showSearch is true', () => {
@@ -387,10 +378,8 @@ describe('mobile modal selection', () => {
     expect(screen.getByRole('dialog').className).toContain('max-h-[80dvh]')
     promoted.unmount()
 
-    render(
-      <ModeChip session={session('agent')} disabled={false} onSelect={vi.fn()} label="Agent" />
-    )
-    fireEvent.click(screen.getByRole('button', { name: /^Agent$/ }))
+    render(<ModeChip session={session('agent')} disabled={false} onSelect={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Accept edits$/ }))
     expect(screen.getByRole('dialog').className).toContain('max-h-[80dvh]')
     expect(screen.getByRole('dialog').className).not.toContain('max-h-[80vh]')
   })
@@ -431,12 +420,10 @@ describe('mobile modal selection', () => {
 
   it('closes the mode-chip modal and fires onSelect when an option is tapped', () => {
     const onSelect = vi.fn(async () => undefined)
-    render(
-      <ModeChip session={session('agent')} disabled={false} onSelect={onSelect} label="Agent" />
-    )
+    render(<ModeChip session={session('agent')} disabled={false} onSelect={onSelect} />)
 
-    fireEvent.click(pill(/^Agent$/))
-    clickMenuOption('Plan')
+    fireEvent.click(pill(/^Accept edits$/))
+    clickMenuOption('Plan mode')
 
     expect(onSelect).toHaveBeenCalledWith('plan')
     expect(onSelect).toHaveBeenCalledTimes(1)
@@ -473,95 +460,98 @@ function iconOf(element: HTMLElement): string | null {
   return element.querySelector('[data-termul-icon]')?.getAttribute('data-termul-icon') ?? null
 }
 
-describe('ModeChip mode menu (icons and risk groups)', () => {
+describe('ModeChip mode menu (fixed permission tiers)', () => {
   beforeEach(() => {
     mobileShellRef.current = false
   })
 
-  it('groups modes by risk: Ask first, Let <agent> act, and Bypass set apart', () => {
-    render(
-      <ModeChip
-        session={claudeSession()}
-        disabled={false}
-        onSelect={vi.fn()}
-        label="Agent"
-        agentName="Claude Agent"
-      />
-    )
-    fireEvent.click(pill(/^Ask first$/))
+  it('renders the fixed three tiers plus a separated plan row with canonical copy', () => {
+    render(<ModeChip session={claudeSession()} disabled={false} onSelect={vi.fn()} />)
+    fireEvent.click(pill(/^Ask for approval$/))
 
-    const askFirst = screen.getByRole('group', { name: 'Ask first' })
+    const tiers = screen.getByRole('group', { name: 'Permission mode' })
     expect(
-      within(askFirst)
+      within(tiers)
         .getAllByRole('button')
-        .map((b) => b.dataset.modeId)
-    ).toEqual(['default', 'plan'])
-    const act = screen.getByRole('group', { name: 'Let Claude Agent act' })
+        .map((b) => [b.dataset.tier, b.dataset.modeId])
+    ).toEqual([
+      ['ask', 'default'],
+      ['accept-edits', 'acceptEdits'],
+      ['full-access', 'bypassPermissions']
+    ])
+    expect(within(tiers).getByRole('button', { name: /^Ask for approval/ })).toHaveTextContent(
+      'Ask before editing files or running commands.'
+    )
+    expect(within(tiers).getByRole('button', { name: /^Accept edits/ })).toHaveTextContent(
+      'Auto-accept file edits; running commands and risky actions still ask.'
+    )
+    const fullAccess = within(tiers).getByRole('button', { name: /^Full access/ })
+    expect(fullAccess).toHaveTextContent('Run without asking (use with care).')
+    expect(fullAccess).toBeEnabled()
+    expect(fullAccess.querySelector('[data-termul-icon="ShieldAlert"]')).toHaveClass('text-warning')
+
+    const planGroup = screen.getByRole('group', { name: 'Plan mode' })
     expect(
-      within(act)
+      within(planGroup)
         .getAllByRole('button')
-        .map((b) => b.dataset.modeId)
-    ).toEqual(['acceptEdits', 'auto'])
-    const careful = screen.getByRole('group', { name: 'Use with care' })
-    const bypass = within(careful).getByRole('button', { name: /Bypass permissions/ })
-    expect(bypass).toHaveTextContent('Accepts all permissions. Use with care.')
-    expect(bypass.querySelector('[data-termul-icon="ShieldAlert"]')).toHaveClass('text-warning')
+        .map((b) => [b.dataset.modeId, iconOf(b)])
+    ).toEqual([['plan', 'Maps']])
+    expect(planGroup).toHaveTextContent('Plan carefully before executing a task.')
+    // No raw engine mode names or descriptions leak into the menu.
+    expect(screen.getByTestId('mode-chip-options')).not.toHaveTextContent(
+      /Bypass permissions|Automatically accept all file edits|Create a plan|Claude handles/
+    )
   })
 
-  it('gives each mode its hugeicons icon', () => {
-    render(<ModeChip session={claudeSession()} disabled={false} onSelect={vi.fn()} label="Agent" />)
-    fireEvent.click(pill(/^Ask first$/))
+  it('gives each tier its icon', () => {
+    render(<ModeChip session={claudeSession()} disabled={false} onSelect={vi.fn()} />)
+    fireEvent.click(pill(/^Ask for approval$/))
 
-    const icons = Object.fromEntries(
-      screen
-        .getAllByRole('button')
-        .filter((b) => b.dataset.modeId)
-        .map((b) => [b.dataset.modeId, iconOf(b)])
+    const tierIcons = Object.fromEntries(
+      Array.from(
+        screen
+          .getByRole('group', { name: 'Permission mode' })
+          .querySelectorAll<HTMLElement>('[data-tier]')
+      ).map((b) => [b.dataset.tier, iconOf(b)])
     )
-    expect(icons).toEqual({
-      default: 'Hand',
-      plan: 'Maps',
-      acceptEdits: 'FileEdit',
-      auto: 'Sparkles',
-      bypassPermissions: 'ShieldAlert'
+    expect(tierIcons).toEqual({
+      ask: 'Hand',
+      'accept-edits': 'FileEdit',
+      'full-access': 'ShieldAlert'
     })
   })
 
-  it('marks the picked mode with the model picker fill and no tick; hover is lighter', () => {
-    render(<ModeChip session={claudeSession()} disabled={false} onSelect={vi.fn()} label="Agent" />)
-    fireEvent.click(pill(/^Ask first$/))
+  it('marks the picked tier with the model picker fill and no tick; hover is lighter', () => {
+    render(<ModeChip session={claudeSession()} disabled={false} onSelect={vi.fn()} />)
+    fireEvent.click(pill(/^Ask for approval$/))
 
-    const manual = screen.getByRole('button', { name: /^Manual/, pressed: true })
-    expect(manual).toHaveClass('bg-foreground/10')
-    expect(manual.querySelector('[data-termul-icon="Check"]')).toBeNull()
-    const plan = screen.getByRole('button', { name: /^Plan/, pressed: false })
+    const ask = screen.getByRole('button', { name: /^Ask for approval/, pressed: true })
+    expect(ask).toHaveClass('bg-foreground/10')
+    expect(ask.querySelector('[data-termul-icon="Check"]')).toBeNull()
+    const plan = screen.getByRole('button', { name: /^Plan mode/, pressed: false })
     expect(plan).not.toHaveClass('bg-foreground/10')
     expect(plan).toHaveClass('hover:bg-foreground/[0.06]', 'py-1.5', 'text-left')
-    expect(plan.textContent).toContain('Plan')
+    expect(plan.textContent).toContain('Plan mode')
   })
 
-  it('shows the current mode icon on the chip, in yellow for a risky mode', () => {
+  it('shows the current tier icon on the chip, in yellow for full access', () => {
     const { rerender } = render(
-      <ModeChip session={claudeSession()} disabled={false} onSelect={vi.fn()} label="Agent" />
+      <ModeChip session={claudeSession()} disabled={false} onSelect={vi.fn()} />
     )
-    expect(iconOf(pill(/^Ask first$/))).toBe('Hand')
+    expect(iconOf(pill(/^Ask for approval$/))).toBe('Hand')
 
     rerender(
-      <ModeChip
-        session={claudeSession('bypassPermissions')}
-        disabled={false}
-        onSelect={vi.fn()}
-        label="Agent"
-      />
+      <ModeChip session={claudeSession('bypassPermissions')} disabled={false} onSelect={vi.fn()} />
     )
-    const chip = pill(/^Bypass permissions$/)
+    const chip = pill(/^Full access$/)
     expect(chip.querySelector('[data-termul-icon="ShieldAlert"]')).toHaveClass('text-warning')
     // Composer V2: a risky mode turns the chip into a warning pill.
     expect(chip).toHaveAttribute('data-mode-risk', 'danger')
+    expect(chip).toHaveAttribute('data-permission-tier', 'full-access')
     expect(chip).toHaveClass('text-warning')
   })
 
-  it('maps Cursor and Codex modes, and puts unknown modes under Other modes', () => {
+  it('keeps the fixed tier structure for Cursor and Codex modes and folds unknown modes', () => {
     const s = session('agent')
     s.modes = {
       currentModeId: 'agent',
@@ -574,47 +564,73 @@ describe('ModeChip mode menu (icons and risk groups)', () => {
         { id: 'yolo-2', name: 'Something new' }
       ]
     }
-    render(<ModeChip session={s} disabled={false} onSelect={vi.fn()} label="Agent" />)
-    fireEvent.click(pill(/^Agent$/))
+    render(<ModeChip session={s} disabled={false} onSelect={vi.fn()} />)
+    fireEvent.click(pill(/^Accept edits$/))
 
+    const tiers = screen.getByRole('group', { name: 'Permission mode' })
     expect(
-      within(screen.getByRole('group', { name: 'Ask first' }))
+      within(tiers)
         .getAllByRole('button')
-        .map((b) => [b.dataset.modeId, iconOf(b)])
+        .map((b) => [b.dataset.tier, b.dataset.modeId, iconOf(b)])
     ).toEqual([
-      ['ask', 'MessageQuestion'],
-      ['read-only', 'Eye']
+      ['ask', 'ask', 'Hand'],
+      ['accept-edits', 'workspace-write', 'FileEdit'],
+      ['full-access', 'agent-full-access', 'ShieldAlert']
     ])
-    expect(
-      within(screen.getByRole('group', { name: 'Let the agent act' }))
-        .getAllByRole('button')
-        .map((b) => [b.dataset.modeId, iconOf(b)])
-    ).toEqual([
-      ['agent', 'Bot'],
-      ['workspace-write', 'FolderEdit']
-    ])
-    expect(
-      within(screen.getByRole('group', { name: 'Use with care' })).getByRole('button', {
-        name: /Full access/
-      })
-    ).toBeInTheDocument()
-    expect(
-      within(screen.getByRole('group', { name: 'Other modes' })).getByRole('button', {
-        name: /Something new/
-      })
-    ).toBeInTheDocument()
+    expect(within(tiers).queryByText(/Something new/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Plan mode' })).not.toBeInTheDocument()
   })
 
-  it('selects a mode and closes the menu', async () => {
+  it('selects a tier via its raw mode id and closes the menu', async () => {
     const onSelect = vi.fn()
-    render(
-      <ModeChip session={claudeSession()} disabled={false} onSelect={onSelect} label="Agent" />
-    )
-    fireEvent.click(pill(/^Ask first$/))
-    fireEvent.click(screen.getByRole('button', { name: /^Auto/ }))
+    render(<ModeChip session={claudeSession()} disabled={false} onSelect={onSelect} />)
+    fireEvent.click(pill(/^Ask for approval$/))
+    fireEvent.click(screen.getByRole('button', { name: /^Full access/ }))
 
-    expect(onSelect).toHaveBeenCalledWith('auto')
+    expect(onSelect).toHaveBeenCalledWith('bypassPermissions')
     await waitFor(() => expect(screen.queryByTestId('mode-chip-options')).toBeNull())
+  })
+
+  it('unlocks host-managed full access for engines without a native bypass mode', () => {
+    const s = session('default')
+    s.modes = {
+      currentModeId: 'default',
+      availableModes: [
+        { id: 'default', name: 'Default', description: 'Default permission prompt flow' },
+        { id: 'plan', name: 'Plan', description: 'Plan carefully before executing a task.' },
+        { id: 'acceptEdits', name: 'Accept edits' }
+      ]
+    }
+    const onSelect = vi.fn(async () => undefined)
+    render(<ModeChip session={s} disabled={false} onSelect={onSelect} />)
+    fireEvent.click(pill(/^Ask for approval$/))
+
+    const fullAccess = screen.getByRole('button', { name: /Full access/ })
+    expect(fullAccess).toBeEnabled()
+    expect(fullAccess).toHaveAttribute('data-tier', 'full-access')
+    expect(fullAccess).toHaveAttribute('data-enabled', 'true')
+    expect(fullAccess).toHaveAttribute('data-host-full-access', 'true')
+    expect(fullAccess).toHaveTextContent('Run without asking (use with care).')
+    fireEvent.click(fullAccess)
+    expect(onSelect).toHaveBeenCalledWith('__host_full_access__')
+  })
+
+  it('shows Full access when the session host full-access switch is on', () => {
+    const s = session('default')
+    s.modes = {
+      currentModeId: 'default',
+      availableModes: [
+        { id: 'default', name: 'Default' },
+        { id: 'acceptEdits', name: 'Accept edits' }
+      ]
+    }
+    s.hostFullAccess = true
+    render(<ModeChip session={s} disabled={false} onSelect={vi.fn()} />)
+    const chip = pill(/^Full access$/)
+    expect(chip).toHaveAttribute('data-mode-risk', 'danger')
+    expect(chip).toHaveAttribute('data-permission-tier', 'full-access')
+    fireEvent.click(chip)
+    expect(screen.getByRole('button', { name: /Full access/, pressed: true })).toBeInTheDocument()
   })
 })
 
@@ -624,8 +640,8 @@ describe('composer menus share the dropdown motion', () => {
   })
 
   it('the mode menu opens with the shared dropdown motion', () => {
-    render(<ModeChip session={claudeSession()} disabled={false} onSelect={vi.fn()} label="Agent" />)
-    fireEvent.click(pill(/^Ask first$/))
+    render(<ModeChip session={claudeSession()} disabled={false} onSelect={vi.fn()} />)
+    fireEvent.click(pill(/^Ask for approval$/))
     expect(screen.getByTestId('mode-chip-options').closest('[data-menu-motion]')).toHaveAttribute(
       'data-menu-motion',
       'dropdown'

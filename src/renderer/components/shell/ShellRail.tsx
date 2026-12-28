@@ -4,6 +4,7 @@ import { RailBody } from '@/components/shell/RailBody'
 import { RailDensityProvider } from '@/components/shell/rail/rail-density'
 import { RAIL_WIDTH_TRANSITION_CLASS, useRailMotion } from '@/components/shell/rail/rail-motion'
 import { COLLAPSED_WIDTH, RAIL_HOVER_OPEN_DELAY } from '@/components/shell/rail-layout'
+import { suppressSidebarContextMenu } from '@/components/shell/sidebar-context-menu-guard'
 import { useRailResize } from '@/components/shell/use-rail-resize'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useRegionFontZoom } from '@/hooks/use-region-font-zoom'
@@ -98,6 +99,7 @@ export function ShellRail({
         data-expanded={expanded}
         data-rail-motion={phase}
         data-rail-surface
+        onContextMenu={suppressSidebarContextMenu}
         className={cn(
           'group/rail relative h-full shrink-0 overflow-hidden bg-background',
           animating && RAIL_WIDTH_TRANSITION_CLASS

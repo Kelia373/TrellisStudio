@@ -15,19 +15,28 @@
  * Never logs prompt content — only session/turn ids and counts.
  */
 
-import type { PromptDispatchResult, SessionId } from '@/lib/acp-api'
+import { acpApi, isPromptReceipt, type PromptDispatchResult, type SessionId } from '@/lib/acp-api'
 import {
   abandonDetached,
   beginDetachedCommand,
   dropDetached,
   dropDetachedForCommand,
+  getDetachedState,
   recheckDetached,
-  resendDetached
+  resendDetached,
+  revokeDetachedForCommand,
+  settleCommand
 } from '@/lib/command-engine'
-import { dropRecordKey } from '../helpers'
+import { logFrontendError } from '@/lib/log-api'
+import {
+  type UnconfirmedPromptIds,
+  unconfirmedPromptStager
+} from '@/lib/unconfirmed-prompt-staging'
+import { readOnlyGuardOfSession } from '@/stores/github-chat-links-store'
+import { dropRecordKey, finalizeStreaming, plainLastError, sessionProjectId } from '../helpers'
 import { useAcpStore } from '../index'
 import { activeWirePromptTurns, claimPromptTurnEnd, echoedWirePromptTurns } from '../shared-state'
-import type { PromptCommandState } from '../types'
+import type { AcpState, PromptCommandState } from '../types'
 
 export interface PromptReconcileHandlers {
   /** The prompt's wire `turnId` — its `commandId` (AD-5). */
@@ -53,6 +62,25 @@ function publishState(sessionId: SessionId, state: PromptCommandState | null): v
 }
 
 /**
+ * CAP-6 guard of a read-only GitHub chat (Ask / Review), or null. The chat's
+ * link names it on the device that started it; any other device finds it on
+ * the replayed turns, since every turn carried it.
+ */
+export function readOnlyGuardOf(
+  state: Pick<AcpState, 'sessions' | 'sessionIndex' | 'messages'>,
+  sessionId: SessionId
+): string | null {
+  const linked = readOnlyGuardOfSession(sessionProjectId(state, sessionId), sessionId)
+  if (linked) return linked
+  const messages = state.messages[sessionId] ?? []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const guard = messages[i].readOnlyGuard
+    if (guard) return guard
+  }
+  return null
+}
+
+/**
  * Move a prompt command to pending-reconcile: the transport dropped before a
  * reply. Keeps the turn open and schedules a same-`turnId` resend.
  */
@@ -74,7 +102,14 @@ export function beginPromptReconcile(
       const session = state.sessions[sessionId]
       return !session || (session.status === 'closed' && !state.openingHistoryIds[sessionId])
     },
-    isBlocked: () => useAcpStore.getState().transportReconnecting,
+    // While transport recovery is in flight, or after degraded recovery gave
+    // up the live subscription, a timer tick re-arms instead of racing it.
+    // The user can still manually re-check (same turn id) or let the next
+    // recovery snapshot resolve the command.
+    isBlocked: () => {
+      const state = useAcpStore.getState()
+      return state.transportReconnecting || state.degradedRecoverySessions[sessionId] === true
+    },
     onChange: (state) => publishState(sessionId, state)
   })
 }
@@ -112,6 +147,167 @@ export function clearPromptReconcileForTurn(sessionId: SessionId, turnId: string
   dropDetachedForCommand(sessionId, turnId)
 }
 
+export const PROMPT_EXPIRED_UNCONFIRMED_MESSAGE =
+  'Prompt was not confirmed within 10 minutes; it was not resent. Check the chat before sending again.'
+
+/**
+ * Release the local optimistic turn view after an unconfirmed prompt's 10-minute
+ * staging window expires. This never claims the prompt reached the agent: it
+ * clears only the still-open local turn that belongs to `turnId`, records the
+ * honest unconfirmed note, and leaves a newer turn / confirmed running turn
+ * (echo acknowledged) untouched.
+ */
+export function releaseExpiredPromptTurn(
+  sessionId: SessionId,
+  turnId: string,
+  options?: { expectedOpenTurnId?: string | null }
+): boolean {
+  const state = useAcpStore.getState()
+  // An echo-confirmed turn is running on the host (awaiting its terminator).
+  if (echoedWirePromptTurns.get(sessionId) === turnId) return false
+  // A recovery command for a newer turn owns the session now.
+  const pending = state.promptCommandStates[sessionId]
+  if (pending && pending.commandId !== turnId) return false
+  const activeWire = activeWirePromptTurns.get(sessionId)
+  if (activeWire && activeWire !== turnId) return false
+  const session = state.sessions[sessionId]
+  if (!session || (!session.activeTurn && !session.openTurnId)) return false
+  if (session.latestPromptTurnId !== turnId) return false
+  if (
+    options?.expectedOpenTurnId !== undefined &&
+    session.openTurnId !== options.expectedOpenTurnId
+  ) {
+    return false
+  }
+  const expectedOpenTurnId = session.openTurnId
+  let released = false
+  useAcpStore.setState((s) => {
+    const current = s.sessions[sessionId]
+    if (
+      !current ||
+      (!current.activeTurn && !current.openTurnId) ||
+      current.latestPromptTurnId !== turnId ||
+      current.openTurnId !== expectedOpenTurnId
+    ) {
+      return {}
+    }
+    released = true
+    return {
+      messages: finalizeStreaming(s.messages, sessionId),
+      sessions: {
+        ...s.sessions,
+        [sessionId]: {
+          ...current,
+          activeTurn: false,
+          openTurnId: null,
+          ...plainLastError(PROMPT_EXPIRED_UNCONFIRMED_MESSAGE)
+        }
+      }
+    }
+  })
+  return released
+}
+
+/**
+ * Revoke the local recovery state for one staged turn (expiry, or a resend
+ * that no longer matches its original project/session/agent). Matching by
+ * turn id means a newer turn on the same session keeps its own command state
+ * and timers. The command-engine drop releases the resend/onResult closures
+ * (and any prompt text they held) for that turn.
+ */
+function revokePromptRecoveryForTurn(sessionId: SessionId, turnId: string): void {
+  // A confirmed (echo-acknowledged) running turn is not touched by an expired
+  // staging record; only a still-unconfirmed local turn may be released.
+  const confirmedEcho = echoedWirePromptTurns.get(sessionId) === turnId
+  if (getDetachedState(sessionId)?.commandId === turnId) {
+    revokeDetachedForCommand(sessionId, turnId)
+  } else if (
+    !getDetachedState(sessionId) &&
+    useAcpStore.getState().promptCommandStates[sessionId]?.commandId === turnId
+  ) {
+    publishState(sessionId, null)
+  }
+  if (confirmedEcho) return
+  if (activeWirePromptTurns.get(sessionId) === turnId) activeWirePromptTurns.delete(sessionId)
+  if (echoedWirePromptTurns.get(sessionId) === turnId) echoedWirePromptTurns.delete(sessionId)
+  releaseExpiredPromptTurn(sessionId, turnId)
+}
+
+// Expiry notifications carry identifiers only; drop that exact turn's recovery
+// state (never a newer turn) so the engine releases the old prompt closures.
+unconfirmedPromptStager.subscribeExpiry((ids) => {
+  revokePromptRecoveryForTurn(ids.sessionId, ids.turnId)
+})
+
+/**
+ * Build a resend closure that captures ONLY the original identifiers. Before
+ * every send it re-reads the current session + staging record, verifying the
+ * original project/session/turn/agent still match and the record is unexpired.
+ * Expiry/clear/agent-switch revokes that exact recovery state and throws
+ * without dispatching; a newer turn on the same session is left untouched.
+ */
+export function createStagedPromptResend(
+  ids: UnconfirmedPromptIds,
+  options?: { singleText?: boolean }
+): () => Promise<PromptDispatchResult> {
+  return () => {
+    const state = useAcpStore.getState()
+    const session = state.sessions[ids.sessionId]
+    if (!session) throw new Error(`unknown session ${ids.sessionId}`)
+    if ((session.projectId ?? '') !== ids.projectId || session.agentId !== ids.agentId) {
+      unconfirmedPromptStager.clearForAbandon(ids)
+      revokePromptRecoveryForTurn(ids.sessionId, ids.turnId)
+      throw new Error(
+        `staged prompt ${ids.turnId} no longer matches its original project/session/agent`
+      )
+    }
+    const record = unconfirmedPromptStager.get(ids)
+    if (!record) {
+      revokePromptRecoveryForTurn(ids.sessionId, ids.turnId)
+      throw new Error(`staged prompt ${ids.turnId} expired or was cleared`)
+    }
+    const guard = readOnlyGuardOf(state, ids.sessionId)
+    const userBlock = { type: 'text' as const, text: record.text }
+    // `undefined` displayText means the original wire had no display override
+    // (display == wire, guard included); `''` means an explicit empty override
+    // (summary-only handoff: no user bubble); non-empty is the display-only text.
+    const displayBlocks =
+      record.displayText === undefined
+        ? null
+        : record.displayText === ''
+          ? []
+          : [{ type: 'text' as const, text: record.displayText }]
+    if (guard) {
+      const guardBlock = { type: 'text' as const, text: guard }
+      return acpApi.sendPromptBlocks(
+        session.agentId,
+        ids.sessionId,
+        [guardBlock, userBlock],
+        ids.turnId,
+        displayBlocks === null ? [guardBlock, userBlock] : [guardBlock, ...displayBlocks]
+      )
+    }
+    const displayOverride =
+      displayBlocks === null || displayBlocks.length === 0 ? undefined : displayBlocks
+    if (options?.singleText === true) {
+      return acpApi.sendPrompt(
+        session.agentId,
+        ids.sessionId,
+        record.text,
+        ids.turnId,
+        displayOverride
+      )
+    }
+    return acpApi.sendPromptBlocks(
+      session.agentId,
+      ids.sessionId,
+      [userBlock],
+      ids.turnId,
+      displayOverride
+    )
+  }
+}
+
 /**
  * Transport recovery (reconnect finished / snapshot installed): resend every
  * pending command now, or just `sessionId`'s. Deduped — a session with a
@@ -125,6 +321,111 @@ export function resendPendingPrompts(sessionId?: SessionId): void {
 /** Manual re-check: resend the SAME turn id now, whatever the command's state. */
 export function recheckPendingPrompt(sessionId: SessionId): boolean {
   return recheckDetached(sessionId)
+}
+
+/**
+ * Same-process history reopen recovery for a staged, unknown-outcome text
+ * prompt. History entries with `turn:<turnId>` are matching evidence: the
+ * staged entry is cleared and nothing is restored/duplicated. Otherwise the
+ * existing pending-reconcile engine is re-armed in the explicit outcomeUnknown
+ * hold (no timers / auto-resend); the notice offers only manual Re-check with
+ * the same turn id or Stop. Attachments are never staged or restored.
+ */
+function beginRestoredUnknownPrompt(ids: UnconfirmedPromptIds): void {
+  const sessionId = ids.sessionId
+  activeWirePromptTurns.set(sessionId, ids.turnId)
+  beginPromptReconcile(sessionId, {
+    turnId: ids.turnId,
+    resend: createStagedPromptResend(ids),
+    onResult: (result) => {
+      settleCommand(ids.turnId, 'accepted')
+      unconfirmedPromptStager.clearForReceipt(ids)
+      void logFrontendError({
+        level: 'info',
+        source: 'acp-store.promptReconcile',
+        message: `Restored prompt turn ${ids.turnId} on session ${sessionId} answered ${
+          isPromptReceipt(result)
+            ? `with a ${result.receipt} receipt`
+            : `with stop reason ${result}`
+        }; awaiting its prompt_complete`
+      })
+      useAcpStore.setState((s) => {
+        const current = s.sessions[sessionId]
+        if (!current) return {}
+        return {
+          sessions: {
+            ...s.sessions,
+            [sessionId]: {
+              ...current,
+              activeTurn: true,
+              openTurnId: `turn:${ids.turnId}`,
+              ...plainLastError(null)
+            }
+          }
+        }
+      })
+    },
+    onDefiniteFailure: (rejection) => {
+      settleCommand(ids.turnId, 'rejected')
+      unconfirmedPromptStager.clearForReceipt(ids)
+      clearPromptReconcile(sessionId)
+      activeWirePromptTurns.delete(sessionId)
+      echoedWirePromptTurns.delete(sessionId)
+      useAcpStore.setState((s) => {
+        const current = s.sessions[sessionId]
+        if (!current) return {}
+        return {
+          sessions: {
+            ...s.sessions,
+            [sessionId]: {
+              ...current,
+              activeTurn: false,
+              openTurnId: null,
+              lastError: String(rejection)
+            }
+          }
+        }
+      })
+    },
+    outcomeUnknown: true
+  })
+}
+
+export function restoreStagedUnknownPrompt(
+  sessionId: SessionId,
+  projectId: string,
+  historyMessages: readonly { id?: string; role?: string }[]
+): boolean {
+  const recoverable = unconfirmedPromptStager.recoverableAgainstHistory(
+    projectId,
+    sessionId,
+    historyMessages
+  )
+  if (recoverable.length === 0) return false
+  const session = useAcpStore.getState().sessions[sessionId]
+  if (!session) return false
+  const matching = recoverable.filter(
+    (entry) => entry.projectId === projectId && entry.agentId === session.agentId
+  )
+  // A staged prompt for another agent (session agent switched) is never
+  // restored on this one; drop that stale scope rather than surfacing it.
+  for (const entry of recoverable) {
+    if (entry.agentId !== session.agentId || entry.projectId !== projectId) {
+      unconfirmedPromptStager.clearForAbandon(entry)
+    }
+  }
+  const chosen = matching[matching.length - 1]
+  if (!chosen) return false
+  // Hand the recovery state only the identifiers: the helpers above capture no
+  // record/recoverable/text reference, and expiry revocation clears the engine
+  // handlers so even an in-flight resend settles without retaining the text.
+  beginRestoredUnknownPrompt({
+    projectId,
+    sessionId,
+    turnId: chosen.turnId,
+    agentId: chosen.agentId
+  })
+  return true
 }
 
 /** Raw snapshot record the recovery path hands over (`WsEvent` shape). */

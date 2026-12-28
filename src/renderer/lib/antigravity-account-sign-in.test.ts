@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAcpStore } from '@/stores/acp-store'
 import { FRESH } from '@/stores/acp-store/testkit'
-import { signInAntigravityAccount } from './antigravity-account-sign-in'
+import {
+  ANTIGRAVITY_SIGN_IN_TIMEOUT_MS,
+  cancelAntigravitySignIn,
+  isAntigravitySignInCancelled,
+  signInAntigravityAccount
+} from './antigravity-account-sign-in'
 
 const { api, authenticateAgent, killAgent, listCatalog } = vi.hoisted(() => ({
   api: { startLogin: vi.fn() },
@@ -127,5 +132,81 @@ describe('signInAntigravityAccount', () => {
     authenticateAgent.mockRejectedValue(new Error('cancelled'))
     await expect(signInAntigravityAccount('ab12', 'oauth-business')).rejects.toThrow('cancelled')
     expect(killAgent).toHaveBeenCalledWith('agent-sign-in')
+  })
+
+  it('cancels before the agent id arrives and kills the late agent without authenticating', async () => {
+    let resolveStart: (value: unknown) => void = () => undefined
+    api.startLogin.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve
+        })
+    )
+    const pending = signInAntigravityAccount('ab12', 'oauth-personal').catch(
+      (error: unknown) => error
+    )
+    await cancelAntigravitySignIn('ab12')
+    const error = await pending
+    expect(isAntigravitySignInCancelled(error)).toBe(true)
+    resolveStart({
+      agentId: 'agent-late',
+      capabilities: {},
+      authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }]
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(authenticateAgent).not.toHaveBeenCalled()
+    expect(killAgent).toHaveBeenCalledWith('agent-late')
+  })
+
+  it('cancels a running authentication, stops only this sign-in agent, and can retry', async () => {
+    authenticateAgent.mockImplementationOnce(() => new Promise(() => {}))
+    const pending = signInAntigravityAccount('ab12', 'oauth-personal').catch(
+      (error: unknown) => error
+    )
+    await vi.waitFor(() =>
+      expect(authenticateAgent).toHaveBeenCalledWith('agent-sign-in', 'oauth-personal')
+    )
+    await cancelAntigravitySignIn('ab12')
+    const error = await pending
+    expect(isAntigravitySignInCancelled(error)).toBe(true)
+    expect(killAgent).toHaveBeenCalledWith('agent-sign-in')
+
+    api.startLogin.mockResolvedValueOnce({
+      agentId: 'agent-retry',
+      capabilities: {},
+      authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }]
+    })
+    authenticateAgent.mockResolvedValueOnce(true)
+    await signInAntigravityAccount('ab12', 'oauth-personal')
+    expect(authenticateAgent).toHaveBeenCalledWith('agent-retry', 'oauth-personal')
+    expect(killAgent).toHaveBeenCalledWith('agent-retry')
+  })
+
+  it('times out a stalled sign-in, kills this agent, and allows retry', async () => {
+    vi.useFakeTimers()
+    try {
+      authenticateAgent.mockImplementationOnce(() => new Promise(() => {}))
+      const pending = signInAntigravityAccount('ab12', 'oauth-personal').catch(
+        (error: unknown) => error
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(ANTIGRAVITY_SIGN_IN_TIMEOUT_MS)
+      const error = await pending
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toBe('The sign-in timed out.')
+      expect(killAgent).toHaveBeenCalledWith('agent-sign-in')
+
+      api.startLogin.mockResolvedValueOnce({
+        agentId: 'agent-retry',
+        capabilities: {},
+        authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }]
+      })
+      authenticateAgent.mockResolvedValueOnce(true)
+      await signInAntigravityAccount('ab12', 'oauth-personal')
+      expect(authenticateAgent).toHaveBeenLastCalledWith('agent-retry', 'oauth-personal')
+      expect(killAgent).toHaveBeenCalledWith('agent-retry')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

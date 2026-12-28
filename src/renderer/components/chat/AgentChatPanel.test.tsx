@@ -50,6 +50,7 @@ const {
   transportReconnectingRef,
   resyncingSessionsRef,
   promptCommandStatesRef,
+  degradedRecoverySessionsRef,
   changedFilesArgsRef,
   changedFilePathsRef,
   discoveredContextRef,
@@ -146,6 +147,7 @@ const {
   transportReconnectingRef: { current: false },
   resyncingSessionsRef: { current: {} as Record<string, true> },
   promptCommandStatesRef: { current: {} as Record<string, unknown> },
+  degradedRecoverySessionsRef: { current: {} as Record<string, true> },
   changedFilesArgsRef: {
     current: [] as Array<{ cwd: string; toolCalls: unknown[]; turnActive: boolean }>
   },
@@ -241,14 +243,27 @@ vi.mock('@/lib/tauri-runtime', async (importActual) => ({
   isTauriContext: () => runtimeState.tauri
 }))
 
-vi.mock('@/stores/workspace-store', () => ({
-  agentChatTabId: (sessionId: string) => `chat-${sessionId}`,
-  findPaneContainingTab: () => ({ id: 'pane-1', activeTabId: 'chat-s1' }),
-  useActiveTab: () => undefined,
-  useWorkspaceStore: {
-    getState: () => ({ removeTab: mockRemoveTab, showAgentLauncher: mockShowAgentLauncher })
+vi.mock('@/stores/workspace-store', () => {
+  const state = {
+    activeProjectId: '',
+    activePaneId: 'pane-1',
+    root: undefined,
+    parkedTrees: {},
+    removeTab: mockRemoveTab,
+    showAgentLauncher: mockShowAgentLauncher
   }
-}))
+  const useWorkspaceStore = (selector?: (snapshot: typeof state) => unknown) =>
+    selector ? selector(state) : state
+  useWorkspaceStore.getState = () => state
+  return {
+    agentChatTabId: (sessionId: string) => `chat-${sessionId}`,
+    findPaneContainingTab: () => ({ id: 'pane-1', activeTabId: 'chat-s1' }),
+    findPaneById: () => null,
+    getAllLeafPanes: () => [],
+    useActiveTab: () => undefined,
+    useWorkspaceStore
+  }
+})
 
 vi.mock('@/stores/acp-store', () => {
   const state = () => ({
@@ -279,6 +294,7 @@ vi.mock('@/stores/acp-store', () => {
     transportReconnecting: transportReconnectingRef.current,
     resyncingSessions: resyncingSessionsRef.current,
     promptCommandStates: promptCommandStatesRef.current,
+    degradedRecoverySessions: degradedRecoverySessionsRef.current,
     recheckPromptCommand: mockRecheckPromptCommand,
     prioritizeResync: mockPrioritizeResync,
     openHistorySession: mockOpen,
@@ -597,9 +613,9 @@ describe('AgentChatPanel restored-tab rehydration', () => {
     const mark = screen.getByRole('img', { name: 'Trellis' })
     expect(mark).toHaveClass('animate-pulse')
     expect(mark).toHaveClass('motion-reduce:animate-none')
-    expect(
-      screen.getByRole('status', { name: 'Restoring chat' }).querySelectorAll('svg')
-    ).toHaveLength(1)
+    const status = screen.getByRole('status', { name: 'Restoring chat' })
+    expect(status.querySelector('img')).toBe(mark)
+    expect(status.querySelectorAll('svg')).toHaveLength(0)
   })
 
   it('marks the live chat pane root as a pane-scoped @container (Story 5.1)', () => {
@@ -915,6 +931,47 @@ describe('AgentChatPanel idle-stopped chat seamless resume', () => {
     expect(mockSendPrompt).toHaveBeenCalledWith('s1', 'continue')
   })
 
+  it('auto-reconnects and sends on a restarted old Bot session (deferred wake)', () => {
+    // After an app restart a Bot chat is restored from disk under the
+    // unassigned project sentinel with deferredWake=true and status closed.
+    // Its first send must wake the agent first and queue the prompt instead of
+    // failing as a legacy read-only chat.
+    indexRef.current = [
+      { id: 's1', projectId: '__unassigned__', botSlug: 'antigravity-bot' } as never
+    ]
+    sessionRef.current = mockAcpSession({
+      id: 's1',
+      cwd: '/w',
+      status: 'closed',
+      projectId: '__unassigned__',
+      botSlug: 'antigravity-bot',
+      deferredWake: true
+    })
+    render(<AgentChatPanel sessionId="s1" isVisible />)
+    act(() => {
+      lastComposerProps()?.onSend?.('wake up')
+    })
+    expect(mockOpen).toHaveBeenCalledWith('s1')
+    expect(mockSendPrompt).toHaveBeenCalledWith('s1', 'wake up')
+    expect(mockOpen.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSendPrompt.mock.invocationCallOrder[0]
+    )
+    expect(toastErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows the real send error in the toast description and logs it', async () => {
+    mockSendPrompt.mockRejectedValueOnce(new Error('This older chat is read-only'))
+    render(<AgentChatPanel sessionId="s1" isVisible />)
+    act(() => {
+      lastComposerProps()?.onSend?.('continue')
+    })
+    await waitFor(() =>
+      expect(toastErrorSpy).toHaveBeenCalledWith('Could not send your message. Try again.', {
+        description: 'This older chat is read-only'
+      })
+    )
+  })
+
   it('keeps the composer mounted through a fast reconnect, then auto-resumes a second stop', () => {
     mockOpen.mockReturnValue(new Promise(() => {}))
     const { rerender } = render(<AgentChatPanel sessionId="s1" isVisible />)
@@ -1211,7 +1268,9 @@ describe('AgentChatPanel idle-stopped chat seamless resume', () => {
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Resume chat' }))
       })
-      expect(toastErrorSpy).toHaveBeenCalledWith('Could not resume this chat. Try again.')
+      expect(toastErrorSpy).toHaveBeenCalledWith('Could not resume this chat. Try again.', {
+        description: 'spawn boom'
+      })
     })
 
     it("does not toast when the stopped dock's Resume chat open rejects with an agent-dead error", async () => {
@@ -1466,6 +1525,7 @@ describe('AgentChatPanel waiting-to-confirm state (AD-6)', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     promptCommandStatesRef.current = {}
+    degradedRecoverySessionsRef.current = {}
     transportReconnectingRef.current = false
     // Cases that ran first can leave this chat marked resyncing (transport
     // overlay) or opening/restoring (the "Restoring chat" screen), each a
@@ -1576,6 +1636,38 @@ describe('AgentChatPanel waiting-to-confirm state (AD-6)', () => {
     render(<AgentChatPanel sessionId="s1" isVisible />)
     advanceTimers(RECONNECT_GRACE_MS)
     expect(screen.queryByText(/Waiting to confirm/)).toBeNull()
+  })
+
+  it('keeps the pending-reconcile pill visible and actionable after degraded recovery cleared activeTurn', () => {
+    sessionRef.current = mockAcpSession({
+      id: 's1',
+      cwd: '/w',
+      activeTurn: false,
+      openTurnId: null
+    })
+    degradedRecoverySessionsRef.current = { s1: true }
+    promptCommandStatesRef.current = { s1: pendingCommand(false) }
+    render(<AgentChatPanel sessionId="s1" isVisible />)
+    advanceTimers(RECONNECT_GRACE_MS)
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting to confirm')
+    fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+    expect(mockRecheckPromptCommand).toHaveBeenCalledWith('s1')
+  })
+
+  it('shows the explicit outcome-unknown pill for a restored staged prompt without activeTurn or degraded recovery', () => {
+    sessionRef.current = mockAcpSession({
+      id: 's1',
+      cwd: '/w',
+      activeTurn: false,
+      openTurnId: null
+    })
+    degradedRecoverySessionsRef.current = {}
+    promptCommandStatesRef.current = { s1: pendingCommand(true) }
+    render(<AgentChatPanel sessionId="s1" isVisible />)
+    advanceTimers(RECONNECT_GRACE_MS)
+    expect(screen.getByRole('status')).toHaveTextContent('Outcome unknown — check')
+    fireEvent.click(screen.getByRole('button', { name: 'Re-check' }))
+    expect(mockRecheckPromptCommand).toHaveBeenCalledWith('s1')
   })
 })
 
@@ -1707,6 +1799,30 @@ describe('AgentChatPanel failed-launch retry (story 5)', () => {
     props?.onRetry?.()
     await waitFor(() => expect(mockRetryCrashed).toHaveBeenCalledWith('s1'))
     expect(mockSendPromptBlocks).not.toHaveBeenCalled()
+  })
+
+  it('re-sends the last prompt after a provider request rejection on a live agent', async () => {
+    mockSendPromptBlocks.mockReset().mockResolvedValue(undefined)
+    agentStatusRef.current = { 'agent-1': 'connected' }
+    sessionRef.current = mockAcpSession({
+      id: 's1',
+      agentId: 'agent-1',
+      cwd: '/w',
+      status: 'active',
+      lastError:
+        'ACP_PROVIDER_REQUEST_REJECTED: Provider request failed with HTTP 404: 404 page not found'
+    })
+    messagesRef.current = [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hello' }] }]
+    render(<AgentChatPanel sessionId="s1" isVisible />)
+    const props = errorNoticePropsRef.current
+    expect(props?.onRetry).toBeDefined()
+    props?.onRetry?.()
+    await waitFor(() => expect(mockSendPromptBlocks).toHaveBeenCalled())
+    const [, wire, options] = mockSendPromptBlocks.mock.calls.at(-1) ?? []
+    expect(wire).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'text' })]))
+    expect(options).toEqual(expect.objectContaining({ displayBlocks: expect.any(Array) }))
+    expect(mockRetryCrashed).not.toHaveBeenCalled()
+    expect(toastErrorSpy).not.toHaveBeenCalled()
   })
 })
 
@@ -3237,5 +3353,55 @@ describe('AgentChatPanel launch and cold-wake phases', () => {
     })
     rerender(<AgentChatPanel sessionId="s1" isVisible />)
     expect(screen.getByTestId('chat-phase-status')).toHaveTextContent('Thinking…')
+  })
+
+  it('omits the persistent deferredWake gray bar and keeps model/mode controls interactive', async () => {
+    sessionRef.current = mockAcpSession({
+      id: 's1',
+      agentId: 'agent-1',
+      cwd: '/w',
+      status: 'closed',
+      deferredWake: true,
+      models: {
+        currentModelId: 'model-a',
+        availableModels: [
+          { modelId: 'model-a', name: 'Model A' },
+          { modelId: 'model-b', name: 'Model B' }
+        ]
+      },
+      modes: {
+        currentModeId: 'ask',
+        availableModes: [
+          { id: 'ask', name: 'Ask' },
+          { id: 'full-access', name: 'Full access' }
+        ]
+      }
+    })
+    indexRef.current = [{ id: 's1' }]
+    messagesRef.current = [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'old' }] }]
+
+    const { rerender } = render(<AgentChatPanel sessionId="s1" isVisible />)
+    expect(screen.queryByText(/History loaded from disk/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Wake agent' })).not.toBeInTheDocument()
+    expect(lastComposerProps()?.disabled).toBe(false)
+    expect(lastComposerProps()?.controlsDisabled).toBe(false)
+
+    act(() => {
+      void lastComposerProps()?.onSetModel?.('model-b')
+      void lastComposerProps()?.onSetMode?.('full-access')
+    })
+    expect(mockOpen).toHaveBeenCalledWith('s1')
+    expect(lastComposerProps()?.session.models?.currentModelId).toBe('model-b')
+    expect(lastComposerProps()?.session.modes?.currentModeId).toBe('full-access')
+
+    sessionRef.current = mockAcpSession({
+      ...sessionRef.current,
+      status: 'active'
+    })
+    rerender(<AgentChatPanel sessionId="s1" isVisible />)
+    await waitFor(() => {
+      expect(mockPickModel).toHaveBeenCalledWith('s1', 'model-b', undefined)
+      expect(mockSetMode).toHaveBeenCalledWith('s1', 'full-access')
+    })
   })
 })

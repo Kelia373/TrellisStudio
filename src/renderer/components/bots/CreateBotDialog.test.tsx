@@ -10,7 +10,8 @@ const { api, acpState } = vi.hoisted(() => ({
     agentConfigs: [
       { id: 'agent-1', name: 'Claude Code', templateId: 'claude-acp', command: 'npx' }
     ],
-    agentOptionsCache: {}
+    agentOptionsCache: {},
+    prewarmAgent: vi.fn(async () => undefined)
   }
 }))
 
@@ -98,7 +99,7 @@ describe('CreateBotDialog', () => {
       defaultWorkingDir: null,
       extraArgs: []
     })
-    expect(api.saveBot.mock.calls[0][0].avatar).toMatch(/^thumbs:[^:]+:[0-9a-f]{6}$/)
+    expect(api.saveBot.mock.calls[0][0].avatar).toMatch(/^bottts:[^:]+:[0-9a-f]{6}$/)
 
     await waitFor(() =>
       expect(api.writeBotFile).toHaveBeenCalledWith(
@@ -119,5 +120,16 @@ describe('CreateBotDialog', () => {
 
     await waitFor(() => expect(api.saveBot).toHaveBeenCalledTimes(1))
     expect(api.writeBotFile).not.toHaveBeenCalled()
+  })
+
+  it('silently prewarms the new bot in the background right after creation', async () => {
+    render(<CreateBotDialog open onClose={vi.fn()} onCreated={vi.fn()} />)
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: '架构Bot' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+
+    await waitFor(() =>
+      expect(acpState.prewarmAgent).toHaveBeenCalledWith('agent-1', CREATED_BOT.folderPath)
+    )
   })
 })

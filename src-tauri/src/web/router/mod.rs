@@ -64,7 +64,10 @@ pub(crate) mod server_config;
 
 use gate::maybe_gate_api;
 pub(crate) use gate::requires_token;
-use host_routes::{agent_idle_window, health_check, set_agent_idle_window};
+use host_routes::{
+    agent_idle_window, focused_session, group_hop_limit, health_check, set_agent_idle_window,
+    set_focused_session, set_group_hop_limit,
+};
 use crate::web::release_notes_api::release_notes;
 use server_config::{server_config_get, server_config_post, server_tunnel_share, server_tunnel_status, server_tunnel_post};
 
@@ -210,6 +213,14 @@ pub fn router(
             "/host/agent-idle-window",
             get(agent_idle_window).post(set_agent_idle_window),
         )
+        .route(
+            "/host/focused-session",
+            get(focused_session).post(set_focused_session),
+        )
+        .route(
+            "/host/bot-group-hop-limit",
+            get(group_hop_limit).post(set_group_hop_limit),
+        )
         .route("/host/release-notes/{version}", get(release_notes))
         .route("/ws", get(ws_upgrade))
         .route("/terminal/ws", get(terminal_ws_upgrade))
@@ -249,8 +260,29 @@ pub fn router(
         .route("/api-providers/delete", post(crate::web::api_providers_api::delete))
         .route("/api-providers/verify", post(crate::web::api_providers_api::verify))
         .route(
+            "/api-providers/check-health",
+            post(crate::web::api_providers_api::check_health),
+        )
+        .route(
             "/api-providers/discover-models",
             post(crate::web::api_providers_api::discover_models),
+        )
+        .route(
+            "/api-providers/quota",
+            post(crate::web::api_providers_api::quota),
+        )
+        // Settings usage monitoring: merged Trellis + local CLI usage slices.
+        .route(
+            "/api/usage-analytics",
+            get(crate::web::usage_analytics_api::get_usage_analytics),
+        )
+        .route(
+            "/api/usage-analytics/preferences",
+            put(crate::web::usage_analytics_api::set_usage_analytics_preference),
+        )
+        .route(
+            "/api/usage-analytics/preferences/batch",
+            put(crate::web::usage_analytics_api::set_usage_analytics_preferences),
         )
         // Bots: the assets a persona runs on, under the app data dir. Writes
         // are host-state writes; reads are open like `/api-providers`.
@@ -260,6 +292,23 @@ pub fn router(
         )
         .route("/bots/delete", post(crate::web::bots_api::delete))
         .route("/bots/duplicate", post(crate::web::bots_api::duplicate))
+        .route(
+            "/bots/connectors/status",
+            get(crate::web::bots_api::connectors_status),
+        )
+        .route(
+            "/bots/composio/status",
+            get(crate::web::bots_api::composio_status),
+        )
+        .route(
+            "/bots/composio/key",
+            post(crate::web::bots_api::save_composio_key)
+                .delete(crate::web::bots_api::delete_composio_key),
+        )
+        .route(
+            "/bots/composio/oauth/start",
+            post(crate::web::bots_api::start_composio_oauth),
+        )
         .route(
             "/bots/profile",
             get(crate::web::bots_api::read_profile).post(crate::web::bots_api::write_profile),
@@ -274,6 +323,37 @@ pub fn router(
             post(crate::web::bots_api::open_folder),
         )
         .route("/bots/{slug}/memory", get(crate::web::bots_api::memory_topics))
+        .route(
+            "/bots/{slug}/memory/entries",
+            get(crate::web::bots_api::memory_entries)
+                .post(crate::web::bots_api::add_memory_entry),
+        )
+        .route(
+            "/bots/{slug}/memory/entries/update",
+            post(crate::web::bots_api::update_memory_entry),
+        )
+        .route(
+            "/bots/{slug}/memory/entries/delete",
+            post(crate::web::bots_api::delete_memory_entry),
+        )
+        .route(
+            "/bots/{slug}/memory/changelog",
+            get(crate::web::bots_api::memory_changelog),
+        )
+        .route(
+            "/bots/{slug}/memory/open-file",
+            post(crate::web::bots_api::open_memory_file),
+        )
+        .route(
+            "/bots/{slug}/private-mcp",
+            get(crate::web::bots_api::read_private_mcp)
+                .post(crate::web::bots_api::write_private_mcp),
+        )
+        .route(
+            "/bots/{slug}/connectors",
+            get(crate::web::bots_api::read_connectors)
+                .post(crate::web::bots_api::write_connectors),
+        )
         .route("/bots/{slug}/skills", get(crate::web::bots_api::skills))
         .route(
             "/bots/{slug}/skill",
@@ -292,6 +372,10 @@ pub fn router(
             post(crate::web::bot_items_api::set_status),
         )
         .route(
+            "/bots/{slug}/items/{id}/snooze",
+            post(crate::web::bot_items_api::snooze),
+        )
+        .route(
             "/bots/{slug}/items/{id}/comment",
             post(crate::web::bot_items_api::comment),
         )
@@ -306,6 +390,14 @@ pub fn router(
         .route(
             "/bots/{slug}/items/{id}/cancel",
             post(crate::web::bot_items_api::cancel),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/link",
+            post(crate::web::bot_items_api::link),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/update",
+            post(crate::web::bot_items_api::update),
         )
         .route(
             "/bots/{slug}/mail",
@@ -332,6 +424,10 @@ pub fn router(
         .route(
             "/bots/groups/{id}/messages",
             post(crate::web::bot_groups_api::send_message),
+        )
+        .route(
+            "/bots/groups/{id}/messages/{messageId}/retry",
+            post(crate::web::bot_groups_api::retry_message),
         )
         .route(
             "/bots/groups/{id}/items",
@@ -460,6 +556,9 @@ pub fn router(
             "/acp/factory-key",
             get(acp_api::factory_key_status).post(acp_api::factory_key_save),
         )
+        .route("/acp/recovery/interrupted", get(acp_api::recovery_interrupted))
+        .route("/acp/recovery/dismiss", post(acp_api::recovery_dismiss))
+        .route("/acp/recovery/consume", post(acp_api::recovery_consume))
         .route("/acp/catalog/opt-in", post(catalog_api::set_opt_in))
         // MCP catalog search (spine AD-1), a read open to every connected
         // client; see `web/mcp_catalog_api.rs`.
@@ -682,6 +781,14 @@ pub fn router_with_static(
             "/host/agent-idle-window",
             get(agent_idle_window).post(set_agent_idle_window),
         )
+        .route(
+            "/host/focused-session",
+            get(focused_session).post(set_focused_session),
+        )
+        .route(
+            "/host/bot-group-hop-limit",
+            get(group_hop_limit).post(set_group_hop_limit),
+        )
         .route("/host/release-notes/{version}", get(release_notes))
         .route("/ws", get(ws_upgrade))
         .route("/terminal/ws", get(terminal_ws_upgrade))
@@ -700,8 +807,29 @@ pub fn router_with_static(
         .route("/api-providers/delete", post(crate::web::api_providers_api::delete))
         .route("/api-providers/verify", post(crate::web::api_providers_api::verify))
         .route(
+            "/api-providers/check-health",
+            post(crate::web::api_providers_api::check_health),
+        )
+        .route(
             "/api-providers/discover-models",
             post(crate::web::api_providers_api::discover_models),
+        )
+        .route(
+            "/api-providers/quota",
+            post(crate::web::api_providers_api::quota),
+        )
+        // Settings usage monitoring: merged Trellis + local CLI usage slices.
+        .route(
+            "/api/usage-analytics",
+            get(crate::web::usage_analytics_api::get_usage_analytics),
+        )
+        .route(
+            "/api/usage-analytics/preferences",
+            put(crate::web::usage_analytics_api::set_usage_analytics_preference),
+        )
+        .route(
+            "/api/usage-analytics/preferences/batch",
+            put(crate::web::usage_analytics_api::set_usage_analytics_preferences),
         )
         // Bots: the assets a persona runs on, under the app data dir. Writes
         // are host-state writes; reads are open like `/api-providers`.
@@ -711,6 +839,23 @@ pub fn router_with_static(
         )
         .route("/bots/delete", post(crate::web::bots_api::delete))
         .route("/bots/duplicate", post(crate::web::bots_api::duplicate))
+        .route(
+            "/bots/connectors/status",
+            get(crate::web::bots_api::connectors_status),
+        )
+        .route(
+            "/bots/composio/status",
+            get(crate::web::bots_api::composio_status),
+        )
+        .route(
+            "/bots/composio/key",
+            post(crate::web::bots_api::save_composio_key)
+                .delete(crate::web::bots_api::delete_composio_key),
+        )
+        .route(
+            "/bots/composio/oauth/start",
+            post(crate::web::bots_api::start_composio_oauth),
+        )
         .route(
             "/bots/profile",
             get(crate::web::bots_api::read_profile).post(crate::web::bots_api::write_profile),
@@ -725,6 +870,37 @@ pub fn router_with_static(
             post(crate::web::bots_api::open_folder),
         )
         .route("/bots/{slug}/memory", get(crate::web::bots_api::memory_topics))
+        .route(
+            "/bots/{slug}/memory/entries",
+            get(crate::web::bots_api::memory_entries)
+                .post(crate::web::bots_api::add_memory_entry),
+        )
+        .route(
+            "/bots/{slug}/memory/entries/update",
+            post(crate::web::bots_api::update_memory_entry),
+        )
+        .route(
+            "/bots/{slug}/memory/entries/delete",
+            post(crate::web::bots_api::delete_memory_entry),
+        )
+        .route(
+            "/bots/{slug}/memory/changelog",
+            get(crate::web::bots_api::memory_changelog),
+        )
+        .route(
+            "/bots/{slug}/memory/open-file",
+            post(crate::web::bots_api::open_memory_file),
+        )
+        .route(
+            "/bots/{slug}/private-mcp",
+            get(crate::web::bots_api::read_private_mcp)
+                .post(crate::web::bots_api::write_private_mcp),
+        )
+        .route(
+            "/bots/{slug}/connectors",
+            get(crate::web::bots_api::read_connectors)
+                .post(crate::web::bots_api::write_connectors),
+        )
         .route("/bots/{slug}/skills", get(crate::web::bots_api::skills))
         .route(
             "/bots/{slug}/skill",
@@ -743,6 +919,10 @@ pub fn router_with_static(
             post(crate::web::bot_items_api::set_status),
         )
         .route(
+            "/bots/{slug}/items/{id}/snooze",
+            post(crate::web::bot_items_api::snooze),
+        )
+        .route(
             "/bots/{slug}/items/{id}/comment",
             post(crate::web::bot_items_api::comment),
         )
@@ -757,6 +937,14 @@ pub fn router_with_static(
         .route(
             "/bots/{slug}/items/{id}/cancel",
             post(crate::web::bot_items_api::cancel),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/link",
+            post(crate::web::bot_items_api::link),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/update",
+            post(crate::web::bot_items_api::update),
         )
         .route(
             "/bots/{slug}/mail",
@@ -783,6 +971,10 @@ pub fn router_with_static(
         .route(
             "/bots/groups/{id}/messages",
             post(crate::web::bot_groups_api::send_message),
+        )
+        .route(
+            "/bots/groups/{id}/messages/{messageId}/retry",
+            post(crate::web::bot_groups_api::retry_message),
         )
         .route(
             "/bots/groups/{id}/items",
@@ -886,7 +1078,10 @@ pub fn router_with_static(
         .route(
             "/acp/factory-key",
             get(acp_api::factory_key_status).post(acp_api::factory_key_save),
-        );
+        )
+        .route("/acp/recovery/interrupted", get(acp_api::recovery_interrupted))
+        .route("/acp/recovery/dismiss", post(acp_api::recovery_dismiss))
+        .route("/acp/recovery/consume", post(acp_api::recovery_consume));
     // Canvas routes parity (test/dev variant): the boundary is wired so
     // open's doc-path validation behavior matches production.
     let mut r = r

@@ -71,6 +71,7 @@ vi.mock(`${lib}/api`, async (importOriginal) => {
       setSessionNewTimeout: push('setSessionNewTimeout'),
       setSessionReopenTimeout: push('setSessionReopenTimeout'),
       setAgentIdleWindow: push('setAgentIdleWindow'),
+      setGroupMaxHops: async (limit: number) => emit({ kind: 'acp', op: 'setGroupMaxHops', limit }),
       getAgentIdleWindow: async () => {
         emit({ kind: 'acp', op: 'getAgentIdleWindow' })
         const reply = idleWindowReplies.shift() as { reject?: string } | undefined

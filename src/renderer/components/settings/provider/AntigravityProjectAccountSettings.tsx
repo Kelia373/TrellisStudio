@@ -4,6 +4,7 @@ import { ExternalLink } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import type { ProjectAntigravityAccountDraft } from '@/hooks/use-project-antigravity-account-draft'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
+import { notifyAntigravityAccountListChanged } from '@/lib/antigravity-account-list'
 import { AccountOptionRow } from './AccountOptionRow'
 import { AntigravitySignInDialog } from './AntigravitySignInDialog'
 import {
@@ -115,10 +116,11 @@ export function AntigravityProjectAccountSettings({
       <AntigravitySignInDialog
         account={signingIn}
         onClose={() => setSigningIn(null)}
-        onSignedIn={async () => {
+        onSignedIn={async (account) => {
           setSigningIn(null)
           await reload()
           await refreshUsage(true)
+          notifyAntigravityAccountListChanged({ reason: 'sign-in', accountId: account.id })
         }}
       />
     </ProviderGroup>

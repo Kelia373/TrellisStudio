@@ -100,6 +100,10 @@ import type {
 import type { SessionPayload } from '@/lib/acp-history-persistence'
 import type { AcpRuntimeAvailability } from '@/lib/agents/supported-acp-agents'
 import { getJson, postJson } from '@/lib/ipc/http'
+import {
+  isLocalWindowsOwnHostContext,
+  LOCAL_DESKTOP_API_KEY_SIGN_IN_UNAVAILABLE
+} from '@/lib/local-desktop-host-context'
 import { logFrontendError } from '@/lib/log-api'
 import { randomUUID } from '@/lib/uuid'
 import { flagWebAuthUnauthorized, getWebAuthGateState } from '@/lib/web-auth-gate'
@@ -248,6 +252,7 @@ interface AcpCatalogFromHost {
       npm?: boolean
       nodeMajor?: number | null
       claudeCli?: boolean
+      codexCli?: boolean
     }
   }
   agents: unknown[]
@@ -304,6 +309,14 @@ export class WsAcpTransport implements AcpTransport {
   private readonly logEpochs = new Map<string, string>()
   /** Per-session `headSeq` of the last subscribe/snapshot reply: seqs up to it are replay. */
   private readonly headSeqs = new Map<string, number>()
+  /**
+   * Live-only degraded recovery's frontier, applied to `lastSeq` only after the
+   * outermost sync releases its held events (those events can legitimately be
+   * <= headSeq in live-only mode, where no snapshot replays them). Without it
+   * `clearCursor` leaves lastSeq implicit 0, so the next reconnect sends a
+   * seq-0 cursor and the host replays the whole in-memory log again (#98 CH-6).
+   */
+  private readonly cursorFrontiers = new Map<string, number>()
   /** Holds events that overtake an in-flight subscribe/snapshot reply. */
   private readonly syncGate = new SyncGate()
   /** Sessions we should re-subscribe after reconnect. */
@@ -592,6 +605,7 @@ export class WsAcpTransport implements AcpTransport {
     this.lastSeq.delete(sessionId)
     this.logEpochs.delete(sessionId)
     this.headSeqs.delete(sessionId)
+    this.cursorFrontiers.delete(sessionId)
     this.pendingCoverage.forget(sessionId)
   }
 
@@ -825,7 +839,10 @@ export class WsAcpTransport implements AcpTransport {
           { sessionId },
           timeoutMs
         )
-        if (typeof reply?.headSeq === 'number') this.headSeqs.set(sessionId, reply.headSeq)
+        if (typeof reply?.headSeq === 'number') {
+          this.headSeqs.set(sessionId, reply.headSeq)
+          this.cursorFrontiers.set(sessionId, reply.headSeq)
+        }
         if (reply?.logEpoch) this.logEpochs.set(sessionId, reply.logEpoch)
         this.installRecoveredPendingPrompts(sessionId, reply, reopenGeneration)
         await this.recoveryHandler?.({ sessionId, degraded: true }, reopenGeneration)
@@ -852,12 +869,24 @@ export class WsAcpTransport implements AcpTransport {
     const result = this.syncGate.end(sessionId)
     if (!result) return
     if (!completed) {
+      this.cursorFrontiers.delete(sessionId)
       // A failed sync drops what it held, but a held `gap` is the host's only
       // word that LOSSY events went missing (nothing may follow to expose it):
       // repair it while the socket is up. A dead socket's reconnect pass
       // resubscribes from the cursor, which replays the hole.
       if (this.isSocketLive() && result.held.some((item) => item.kind === 'gap')) {
-        this.recoverInBackground(sessionId, 'gap frame during a failed sync')
+        const recoveryOwned = this.recoverInBackground(sessionId, 'gap frame during a failed sync')
+        if (recoveryOwned) {
+          // The recovery has no replay boundary from the failed subscribe, and
+          // live-only degraded recovery sends no snapshot: keep the held events
+          // in arrival order for the recovery sync to release against its head
+          // instead of losing them here (#98 CH-6).
+          for (const item of result.held) {
+            if (item.kind === 'event') {
+              this.syncGate.hold(sessionId, { kind: 'event', evt: item.evt })
+            }
+          }
+        }
       }
       return
     }
@@ -872,6 +901,16 @@ export class WsAcpTransport implements AcpTransport {
         continue
       }
       this.applyHeldEvent(sessionId, item.evt, result.floorSeq)
+    }
+    // Live-only recovery has no snapshot watermark to advance lastSeq; apply
+    // its head frontier AFTER the held events were judged against it so the
+    // next reconnect resumes after the head instead of replaying from seq 0.
+    const frontier = this.cursorFrontiers.get(sessionId)
+    if (frontier !== undefined) {
+      this.cursorFrontiers.delete(sessionId)
+      if (frontier > (this.lastSeq.get(sessionId) ?? 0)) {
+        this.lastSeq.set(sessionId, frontier)
+      }
     }
   }
 
@@ -903,11 +942,15 @@ export class WsAcpTransport implements AcpTransport {
    * a snapshot in the background, one in flight per session. A failure hands the
    * session to its own bounded retry, which degrades it to snapshot + live; it
    * never takes the socket down.
+   *
+   * Returns whether a sync owns (or just started owning) the session's held
+   * events. False means no recovery could start (disposed/unsubscribed), so
+   * callers must not hold items expecting an endSync to release them.
    */
-  private recoverInBackground(sessionId: string, reason: string): void {
-    if (this.disposed || !this.subscribed.has(sessionId) || this.syncGate.isSyncing(sessionId)) {
-      return
-    }
+  private recoverInBackground(sessionId: string, reason: string): boolean {
+    if (this.disposed) return false
+    if (this.syncGate.isSyncing(sessionId)) return true
+    if (!this.subscribed.has(sessionId)) return false
     void logFrontendError({
       level: 'info',
       source: 'WsAcpTransport.discontinuity',
@@ -916,6 +959,7 @@ export class WsAcpTransport implements AcpTransport {
     this.recoverSession(sessionId).catch((error) =>
       this.handOffFailedSubscription(sessionId, error)
     )
+    return true
   }
 
   /** A subscribe outside the reconnect pass failed: retry it alone, or drop a session the host no longer knows. */
@@ -1095,6 +1139,23 @@ export class WsAcpTransport implements AcpTransport {
     }
   }
 
+  async setFocusedSession(sessionId: string | null): Promise<void> {
+    const res = await postJson<unknown>('/host/focused-session', { sessionId })
+    if (!res.success) {
+      throw new AcpTransportError(res.code, res.error)
+    }
+  }
+
+  async setGroupMaxHops(limit: number): Promise<void> {
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new AcpTransportError('INVALID_GROUP_HOP_LIMIT', 'group chat limit must be positive')
+    }
+    const res = await postJson<unknown>('/host/bot-group-hop-limit', { limit })
+    if (!res.success) {
+      throw new AcpTransportError(res.code, res.error)
+    }
+  }
+
   async getAgentIdleWindow(): Promise<AgentIdleWindowStatus> {
     const res = await getJson<AgentIdleWindowStatus>('/host/agent-idle-window')
     if (!res.success || res.data == null) {
@@ -1123,6 +1184,11 @@ export class WsAcpTransport implements AcpTransport {
 
   historyMode(): HistoryMode | 'tauri_store' {
     return this.negotiatedHistoryMode
+  }
+
+  /** The WebSocket carrier is never the desktop's in-process IPC channel. */
+  isDesktopIpcCarrier(): boolean {
+    return false
   }
 
   /**
@@ -1380,9 +1446,23 @@ export class WsAcpTransport implements AcpTransport {
     )
   }
 
-  async startCommandCodeLogin(accountId: string): Promise<void> {
+  async startCommandCodeLogin(accountId: string, apiKey?: string): Promise<void> {
+    if (apiKey !== undefined) {
+      // Defence in depth at the wire boundary: only the local Windows desktop
+      // IPC carrier may transmit a key, and only when the local own-host
+      // capability probe is resolved and writable.
+      if (!this.isDesktopIpcCarrier() || !isLocalWindowsOwnHostContext()) {
+        throw new AcpTransportError(
+          WS_ERROR_CODES.FORBIDDEN,
+          LOCAL_DESKTOP_API_KEY_SIGN_IN_UNAVAILABLE
+        )
+      }
+    }
     await this.connect()
-    await this.request('start_commandcode_login', { accountId })
+    await this.request(
+      'start_commandcode_login',
+      apiKey === undefined ? { accountId } : { accountId, apiKey }
+    )
   }
 
   async addCommandCodeAccount(name: string): Promise<CommandCodeAccountView> {
@@ -1955,6 +2035,18 @@ export class WsAcpTransport implements AcpTransport {
 
   async setMode(agentId: AgentId, sessionId: SessionId, modeId: string): Promise<void> {
     await this.request('set_mode', { agentId, sessionId, modeId })
+  }
+
+  async setSessionFullAccess(
+    sessionId: SessionId,
+    enabled: boolean,
+    agentId?: AgentId
+  ): Promise<void> {
+    await this.request('set_session_full_access', {
+      sessionId,
+      enabled,
+      ...(agentId ? { agentId } : {})
+    })
   }
 
   async setModel(agentId: AgentId, sessionId: SessionId, modelId: string): Promise<void> {
@@ -3010,12 +3102,14 @@ export class WsAcpTransport implements AcpTransport {
     const verdict = judgeEvent(last, this.headSeqs.get(sid) ?? last, evt.seq)
     if (verdict === 'duplicate') return
     if (verdict === 'gap') {
-      this.recoverInBackground(
+      // Hold the gap-exposing event only when a sync owns it (recovery started
+      // or an existing sync will release it); otherwise never leave it held
+      // with no endSync owner to release it.
+      const owned = this.recoverInBackground(
         sid,
         `seq ${evt.seq} arrived after ${Math.max(last, this.headSeqs.get(sid) ?? 0)}`
       )
-      // The event that exposed the hole is judged again once the snapshot is in.
-      this.syncGate.hold(sid, { kind: 'event', evt })
+      if (owned) this.syncGate.hold(sid, { kind: 'event', evt })
       return
     }
 

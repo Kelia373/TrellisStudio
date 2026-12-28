@@ -6,19 +6,22 @@ import { SkillsSection } from './skills-section'
 const openFile = vi.fn()
 const addEditorTab = vi.fn()
 const closeSettings = vi.fn()
+const revealInFileManager = vi.fn()
 const skillsRef = { current: [] as AgentSkillSummary[] }
-const projectRef = {
-  current: { id: 'p1', name: 'Cloud Hello', path: '/tmp/termul-hello' } as
-    | { id: string; name: string; path: string }
-    | undefined
-}
+const tauriRef = { current: true }
 
 vi.mock('@/hooks/use-agent-skills', () => ({
   useAgentSkills: () => ({ skills: skillsRef.current, loading: false, reload: () => {} })
 }))
 
-vi.mock('@/stores/project-store', () => ({
-  useActiveProject: () => projectRef.current
+vi.mock('@/lib/api', () => ({
+  openerApi: {
+    revealInFileManager: (path: string) => revealInFileManager(path)
+  }
+}))
+
+vi.mock('@/lib/tauri-runtime', () => ({
+  isTauriContext: () => tauriRef.current
 }))
 
 vi.mock('@/stores/editor-store', () => ({
@@ -49,6 +52,13 @@ const globalSkill: AgentSkillSummary = {
   path: '/home/u/.agents/skills/review/SKILL.md'
 }
 
+const secondGlobalSkill: AgentSkillSummary = {
+  name: 'ui-audit',
+  description: 'Audit visual hierarchy',
+  scope: 'global',
+  path: '/home/u/.agents/skills/ui-audit/SKILL.md'
+}
+
 const projectSkill: AgentSkillSummary = {
   name: 'writing-guidelines',
   description: 'Review docs',
@@ -58,32 +68,34 @@ const projectSkill: AgentSkillSummary = {
 
 describe('SkillsSection', () => {
   beforeEach(() => {
-    skillsRef.current = [globalSkill, projectSkill]
-    projectRef.current = { id: 'p1', name: 'Cloud Hello', path: '/tmp/termul-hello' }
+    skillsRef.current = [globalSkill, secondGlobalSkill, projectSkill]
+    tauriRef.current = true
     openFile.mockReset().mockResolvedValue(undefined)
     addEditorTab.mockReset()
     closeSettings.mockReset()
+    revealInFileManager.mockReset().mockResolvedValue({ success: true })
   })
 
-  it('lists the project skills first, then the global skills', () => {
+  it('renders a single unified global skills list without All/Global/Project switcher or Project group', () => {
     render(<SkillsSection />)
-    const project = screen.getByRole('heading', { name: 'Project' })
-    const global = screen.getByRole('heading', { name: 'Global' })
-    expect(project.compareDocumentPosition(global) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByText('Cloud Hello · 1 skill')).toBeInTheDocument()
-    expect(screen.getByText('Your home folder · 1 skill')).toBeInTheDocument()
+
+    expect(screen.queryByRole('radiogroup', { name: 'Which skills' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Project' })).not.toBeInTheDocument()
+    expect(screen.queryByText('writing-guidelines')).not.toBeInTheDocument()
+
+    expect(screen.getByRole('heading', { name: 'Skills' })).toBeInTheDocument()
+    expect(screen.getByText('Your home folder · 2 skills')).toBeInTheDocument()
     expect(screen.getByText('review')).toBeInTheDocument()
-    expect(screen.getByText('writing-guidelines')).toBeInTheDocument()
+    expect(screen.getByText('ui-audit')).toBeInTheDocument()
   })
 
-  it('filters by name or description and counts what matches', () => {
+  it('filters global skills by name or description', () => {
     render(<SkillsSection />)
-    fireEvent.change(screen.getByLabelText('Filter skills'), { target: { value: 'docs' } })
+    fireEvent.change(screen.getByLabelText('Filter skills'), { target: { value: 'visual' } })
 
     expect(screen.queryByText('review')).not.toBeInTheDocument()
-    expect(screen.getByText('writing-guidelines')).toBeInTheDocument()
-    expect(screen.getByRole('radio', { name: 'All 1' })).toBeInTheDocument()
-    expect(screen.getByRole('radio', { name: 'Global 0' })).toBeInTheDocument()
+    expect(screen.getByText('ui-audit')).toBeInTheDocument()
+    expect(screen.getByText('Your home folder · 1 skill')).toBeInTheDocument()
   })
 
   it('shows a no-match panel with Clear filter', () => {
@@ -92,14 +104,6 @@ describe('SkillsSection', () => {
 
     expect(screen.getByText('No skills match "zzz".')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }))
-    expect(screen.getByText('review')).toBeInTheDocument()
-  })
-
-  it('shows only one scope when the switch says so', () => {
-    render(<SkillsSection />)
-    fireEvent.click(screen.getByRole('radio', { name: /^Global/ }))
-
-    expect(screen.queryByRole('heading', { name: 'Project' })).not.toBeInTheDocument()
     expect(screen.getByText('review')).toBeInTheDocument()
   })
 
@@ -116,7 +120,7 @@ describe('SkillsSection', () => {
     expect(screen.getByText('skill-8')).toBeInTheDocument()
   })
 
-  it('opens the skill file and closes settings', async () => {
+  it('opens SKILL.md and closes settings, and reveals the folder on desktop', async () => {
     render(<SkillsSection />)
     fireEvent.click(screen.getByRole('button', { name: 'Open review' }))
     await vi.waitFor(() => {
@@ -124,13 +128,10 @@ describe('SkillsSection', () => {
     })
     expect(addEditorTab).toHaveBeenCalledWith(globalSkill.path)
     expect(closeSettings).toHaveBeenCalled()
-  })
 
-  it('asks for a project when none is open', () => {
-    projectRef.current = undefined
-    skillsRef.current = [globalSkill]
-    render(<SkillsSection />)
-    expect(screen.getByText('Open a project to see its skills.')).toBeInTheDocument()
-    expect(screen.getByText('review')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Show in .*: review/ }))
+    await vi.waitFor(() => {
+      expect(revealInFileManager).toHaveBeenCalledWith(globalSkill.path)
+    })
   })
 })

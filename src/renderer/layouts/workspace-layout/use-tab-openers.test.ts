@@ -4,6 +4,9 @@ import { dispatchWorktreeEvent, WORKTREE_EVENTS } from '@/hooks/use-worktree-sho
 import { resetReconciledUnresolvedForTests } from '@/lib/active-working-copy'
 import { mockAcpSession } from '@/lib/test-utils/acp'
 import { useAcpStore } from '@/stores/acp-store'
+import { useBotGroupsStore } from '@/stores/bot-groups-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
+import { useGitSheetStore } from '@/stores/git-sheet-store'
 import { useProjectStore } from '@/stores/project-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
 import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspace-store'
@@ -13,6 +16,12 @@ import { useTabOpeners } from './use-tab-openers'
 const { spawnTerminalInPane } = vi.hoisted(() => ({ spawnTerminalInPane: vi.fn() }))
 vi.mock('@/lib/terminal-spawn', () => ({ spawnTerminalInPane }))
 
+const { openProjectCanvas } = vi.hoisted(() => ({ openProjectCanvas: vi.fn() }))
+vi.mock('@/lib/open-project-canvas', () => ({ openProjectCanvas }))
+
+const { launchAgentInPane } = vi.hoisted(() => ({ launchAgentInPane: vi.fn() }))
+vi.mock('@/lib/agent-launch', () => ({ launchAgentInPane }))
+
 const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }))
 vi.mock('sonner', () => ({ toast: { error: toastError, success: vi.fn(), info: vi.fn() } }))
 
@@ -20,9 +29,27 @@ const { reconcile } = vi.hoisted(() => ({ reconcile: vi.fn(async () => 'unchange
 vi.mock('@/lib/worktree-reconciler', () => ({ reconcileProjectWorktrees: reconcile }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(async () => {}) }))
 
+import { workspaceContextKey } from '@/lib/workspace-context'
+import { getWorkspaceContext } from '@/lib/workspace-context-store'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
+
 const ROOT = '/repo'
 const WT = `${ROOT}/.termul/worktrees/a`
 const GONE = `${ROOT}/.termul/worktrees/gone`
+const ROOT_B = '/repo-b'
+const WT_B = `${ROOT_B}/.termul/worktrees/b`
+const BOT = {
+  slug: 'dev',
+  name: 'Dev',
+  folderPath: 'C:/data/bots/dev'
+} as never
+const BOT_PROJECT = {
+  id: 'bot:dev',
+  name: 'Dev',
+  color: 'blue',
+  path: 'C:/data/bots/dev',
+  isGitRepo: false
+} as Project
 
 function wt(id: string, path: string): Worktree {
   return { id, name: id, branch: `b-${id}`, path, createdAt: '2026-01-01T00:00:00.000Z' }
@@ -69,12 +96,18 @@ function mount(project: Project) {
 
 beforeEach(() => {
   spawnTerminalInPane.mockReset().mockResolvedValue({ success: true })
+  launchAgentInPane.mockReset().mockResolvedValue({ success: true })
+  openProjectCanvas.mockReset()
   toastError.mockClear()
   reconcile.mockClear()
   resetReconciledUnresolvedForTests()
   resetShellLayoutStoreForTests()
   useShellLayoutStore.setState({ status: 'unavailable' })
-  useAcpStore.setState({ sessions: {} })
+  useAcpStore.setState({ sessions: {}, sessionIndex: [] })
+  useBotWorkspaceStore.setState({ bots: [] })
+  useBotGroupsStore.setState({ groups: [], selectedProjectByGroup: {} })
+  useWorkspaceStore.setState({ activeProjectId: '' })
+  useGitSheetStore.setState({ open: false, cwd: '', projectId: '', contextKey: '' })
   setActiveTab(null)
 })
 
@@ -117,6 +150,52 @@ describe('useTabOpeners working-copy cwd', () => {
       '/elsewhere',
       expect.anything()
     )
+  })
+
+  it('launches the CLI agent in the picked worktree instead of the project root', async () => {
+    const project = seed()
+    const { result } = mount(project)
+    act(() => useShellLayoutStore.setState({ worktreePickByProject: { p1: WT } }))
+    await act(async () => {
+      await result.current.handleLaunchAgent()
+    })
+    expect(launchAgentInPane).toHaveBeenLastCalledWith(
+      'pane-1',
+      'p1',
+      WT,
+      expect.anything(),
+      undefined,
+      expect.anything()
+    )
+  })
+
+  it('launches the CLI agent in the active chat worktree when the pick is absent', async () => {
+    const project = seed()
+    setChatCwd(`${WT}/src`)
+    const { result } = mount(project)
+    await act(async () => {
+      await result.current.handleLaunchAgent()
+    })
+    expect(launchAgentInPane).toHaveBeenLastCalledWith(
+      'pane-1',
+      'p1',
+      WT,
+      expect.anything(),
+      undefined,
+      expect.anything()
+    )
+  })
+
+  it('does not launch an agent when the working copy is unresolved', async () => {
+    const project = seed()
+    setChatCwd(`${GONE}/src`)
+    const { result } = mount(project)
+    await act(async () => {
+      await result.current.handleLaunchAgent()
+    })
+    expect(launchAgentInPane).not.toHaveBeenCalled()
+    expect(toastError).toHaveBeenCalledTimes(1)
+    expect(reconcile).toHaveBeenCalledTimes(1)
   })
 
   it('toasts, reconciles once and does not spawn when the working copy is unresolved', async () => {
@@ -264,6 +343,18 @@ describe('useTabOpeners handleAddTerminal during a project switch', () => {
     expect(spawnTerminalInPane).not.toHaveBeenCalled()
     useWorkspaceStore.setState({ activeProjectId: '' })
   })
+
+  it("does not launch an agent while the previous project's tree is still on screen", async () => {
+    const project = seed()
+    // p1 is selected, but p0's tree (with pane-1) is still the visible one.
+    useWorkspaceStore.setState({ activeProjectId: 'p0' })
+    const { result } = mount(project)
+    await act(async () => {
+      await result.current.handleLaunchAgent()
+    })
+    expect(launchAgentInPane).not.toHaveBeenCalled()
+    useWorkspaceStore.setState({ activeProjectId: '' })
+  })
 })
 
 describe('useTabOpeners in a Bot workspace', () => {
@@ -286,5 +377,275 @@ describe('useTabOpeners in a Bot workspace', () => {
       expect.anything()
     )
     useWorkspaceStore.setState({ activeProjectId: '' })
+  })
+
+  it('does not open a canvas for a bot workspace and shows a friendly error', () => {
+    useWorkspaceStore.setState({ activeProjectId: 'bot:dev' })
+    const { result } = mount(BOT_PROJECT)
+    act(() => result.current.handleOpenCanvas())
+    expect(openProjectCanvas).not.toHaveBeenCalled()
+    expect(toastError).toHaveBeenCalledTimes(1)
+    useWorkspaceStore.setState({ activeProjectId: '' })
+  })
+})
+
+describe('useTabOpeners associated-project Git tabs (#106)', () => {
+  function botTab(sessionId: string | null, targetId = 'bot:dev', paneId = 'pane-1'): void {
+    useWorkspaceStore.setState({
+      activeProjectId: targetId,
+      root: {
+        type: 'leaf',
+        id: paneId,
+        tabs: sessionId ? [{ type: 'agent-chat', id: `chat-${sessionId}`, sessionId }] : [],
+        activeTabId: sessionId ? `chat-${sessionId}` : null
+      },
+      activePaneId: paneId
+    })
+  }
+
+  it('opens bot Git and History tabs on the real associated worktree/project, never virtual ids', async () => {
+    seed()
+    useBotWorkspaceStore.setState({ bots: [BOT] })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'dev',
+          cwd: `${WT}/src`,
+          worktreePath: WT
+        })
+      }
+    })
+    botTab('s1')
+    const addGitTab = vi.fn()
+    const addGitHistoryTab = vi.fn()
+    useWorkspaceStore.setState({ addGitTab, addGitHistoryTab })
+    const { result } = mount(BOT_PROJECT)
+    act(() => result.current.handleAddGitTab())
+    expect(addGitTab).toHaveBeenCalledWith(WT, 'pane-1')
+    expect(addGitTab).not.toHaveBeenCalledWith('bot:dev', expect.anything())
+    act(() => result.current.handleAddGitHistoryTab())
+    expect(addGitHistoryTab).toHaveBeenCalledWith(ROOT, 'pane-1')
+  })
+
+  it('switches the Git tab cwd when the active bot session switches project/worktree', () => {
+    const p1 = seed()
+    const p2 = { ...p1, id: 'p2', name: 'P2', path: ROOT_B, worktrees: [wt('b', WT_B)] }
+    useProjectStore.setState({ projects: [p1, p2], activeProjectId: 'p1' })
+    useBotWorkspaceStore.setState({ bots: [BOT] })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: `${WT}/src`,
+          worktreePath: WT
+        }),
+        s2: mockAcpSession({
+          id: 's2',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: `${WT_B}/src`,
+          worktreePath: WT_B
+        })
+      }
+    })
+    botTab('s1')
+    const addGitTab = vi.fn()
+    useWorkspaceStore.setState({ addGitTab })
+    const { result } = mount(BOT_PROJECT)
+    act(() => result.current.handleAddGitTab())
+    expect(addGitTab).toHaveBeenLastCalledWith(WT, 'pane-1')
+
+    act(() => botTab('s2'))
+    act(() => result.current.handleAddGitTab())
+    expect(addGitTab).toHaveBeenLastCalledWith(WT_B, 'pane-1')
+  })
+
+  it('refuses Git tabs for a project-less bot and for a session owned by another bot', () => {
+    seed()
+    useBotWorkspaceStore.setState({ bots: [BOT] })
+    botTab(null)
+    const addGitTab = vi.fn()
+    const addGitHistoryTab = vi.fn()
+    useWorkspaceStore.setState({ addGitTab, addGitHistoryTab })
+    const { result } = mount(BOT_PROJECT)
+    act(() => result.current.handleAddGitTab())
+    expect(addGitTab).not.toHaveBeenCalled()
+
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'other',
+          cwd: `${WT}/src`,
+          worktreePath: WT
+        })
+      }
+    })
+    act(() => botTab('s1'))
+    act(() => result.current.handleAddGitTab())
+    act(() => result.current.handleAddGitHistoryTab())
+    expect(addGitTab).not.toHaveBeenCalled()
+    expect(addGitHistoryTab).not.toHaveBeenCalled()
+  })
+
+  it('refuses virtual workspace Git History while the owned session worktree is unresolved', () => {
+    seed()
+    useBotWorkspaceStore.setState({ bots: [BOT] })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: `${GONE}/src`,
+          worktreePath: GONE
+        })
+      }
+    })
+    botTab('s1')
+    const addGitHistoryTab = vi.fn()
+    useWorkspaceStore.setState({ addGitHistoryTab })
+    const { result } = mount(BOT_PROJECT)
+    act(() => result.current.handleAddGitHistoryTab())
+    expect(addGitHistoryTab).not.toHaveBeenCalled()
+    expect(toastError).toHaveBeenCalledWith(
+      'This worktree is no longer available',
+      expect.objectContaining({ description: expect.stringContaining('History') })
+    )
+    expect(reconcile).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps whole-repo History on the project root when the project worktree is unresolved', () => {
+    const project = seed()
+    setChatCwd(`${GONE}/src`)
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({ id: 's1', cwd: `${GONE}/src`, worktreePath: GONE })
+      }
+    })
+    const addGitHistoryTab = vi.fn()
+    useWorkspaceStore.setState({ addGitHistoryTab })
+    const { result } = mount(project)
+    act(() => result.current.handleAddGitHistoryTab())
+    expect(addGitHistoryTab).toHaveBeenCalledWith(ROOT, 'pane-1')
+  })
+
+  it('closes the mobile Git sheet when the bot session context switches worktree', () => {
+    const p1 = seed()
+    const p2 = { ...p1, id: 'p2', name: 'P2', path: ROOT_B, worktrees: [wt('b', WT_B)] }
+    useProjectStore.setState({ projects: [p1, p2], activeProjectId: 'p1' })
+    useBotWorkspaceStore.setState({ bots: [BOT] })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: `${WT}/src`,
+          worktreePath: WT
+        }),
+        s2: mockAcpSession({
+          id: 's2',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: `${WT_B}/src`,
+          worktreePath: WT_B
+        })
+      }
+    })
+    botTab('s1')
+    const target = parseWorkspaceTarget('bot:dev')
+    const contextKey = workspaceContextKey(getWorkspaceContext(target, BOT_PROJECT))
+    useGitSheetStore.setState({ open: true, cwd: WT, projectId: 'p1', contextKey })
+    const closeGitSheet = vi.fn()
+    renderHook(() =>
+      useTabOpeners({
+        activeProject: BOT_PROJECT,
+        activeProjectId: 'bot:dev',
+        pathname: '/',
+        navigate: vi.fn(),
+        setIsCommandPaletteOpen: vi.fn(),
+        gitSheetOpen: true,
+        gitSheetProjectId: 'p1',
+        closeGitSheet
+      })
+    )
+    expect(closeGitSheet).not.toHaveBeenCalled()
+
+    act(() => botTab('s2'))
+    expect(closeGitSheet).toHaveBeenCalled()
+  })
+
+  it('opens a group Git tab only for the explicitly selected mounted project', () => {
+    seed()
+    const projectB = { ...seed(), id: 'p2', name: 'P2', path: ROOT_B, worktrees: [wt('b', WT_B)] }
+    useProjectStore.setState({
+      projects: [useProjectStore.getState().projects[0], projectB],
+      activeProjectId: 'p1'
+    })
+    useBotGroupsStore.setState({
+      groups: [
+        {
+          id: 'g1',
+          slug: 'crew',
+          name: 'Crew',
+          description: '',
+          projectIds: ['p1', 'p2'],
+          createdAt: 1,
+          updatedAt: 1,
+          members: []
+        }
+      ],
+      selectedProjectByGroup: {}
+    })
+    useWorkspaceStore.setState({
+      activeProjectId: 'group:g1',
+      root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null },
+      activePaneId: 'pane-1'
+    })
+    const groupProject = {
+      id: 'group:g1',
+      name: 'Crew',
+      color: 'blue',
+      path: '',
+      isGitRepo: false
+    } as Project
+    const addGitTab = vi.fn()
+    const addGitHistoryTab = vi.fn()
+    useWorkspaceStore.setState({ addGitTab, addGitHistoryTab })
+    const { result } = mount(groupProject)
+
+    // No explicit selection: never falls back to the first mounted project.
+    act(() => result.current.handleAddGitTab())
+    act(() => result.current.handleAddGitHistoryTab())
+    expect(addGitTab).not.toHaveBeenCalled()
+    expect(addGitHistoryTab).not.toHaveBeenCalled()
+
+    act(() =>
+      useBotGroupsStore.setState((state) => ({
+        selectedProjectByGroup: { ...state.selectedProjectByGroup, g1: 'p2' }
+      }))
+    )
+    act(() => useShellLayoutStore.setState({ worktreePickByProject: { p2: WT_B } }))
+    act(() => result.current.handleAddGitTab())
+    expect(addGitTab).toHaveBeenCalledWith(WT_B, 'pane-1')
+    expect(addGitTab).not.toHaveBeenCalledWith('group:g1', expect.anything())
+    act(() => result.current.handleAddGitHistoryTab())
+    expect(addGitHistoryTab).toHaveBeenLastCalledWith(ROOT_B, 'pane-1')
+
+    act(() =>
+      useBotGroupsStore.setState((state) => ({
+        selectedProjectByGroup: { ...state.selectedProjectByGroup, g1: 'not-mounted' }
+      }))
+    )
+    addGitTab.mockClear()
+    addGitHistoryTab.mockClear()
+    act(() => result.current.handleAddGitTab())
+    act(() => result.current.handleAddGitHistoryTab())
+    expect(addGitTab).not.toHaveBeenCalled()
+    expect(addGitHistoryTab).not.toHaveBeenCalled()
   })
 })

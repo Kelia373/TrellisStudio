@@ -302,6 +302,17 @@ impl MockAgent {
             }
             panic!("automation agent tests need `python3` on PATH, or {SKIP_ENV}=1 to skip");
         };
+        // On Windows ACP refreshes PATH from the registry, where the Windows
+        // Store alias may precede the interpreter that passed find_python().
+        #[cfg(windows)]
+        let python = {
+            let output = std::process::Command::new(python)
+                .args(["-c", "import sys; print(sys.executable)"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
         let serial = TIMEOUT_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("agent.py");

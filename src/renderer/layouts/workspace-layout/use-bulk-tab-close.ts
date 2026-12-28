@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { flushEditorPersistence } from '@/hooks/editor-persistence/flush-scheduler'
 import {
   type BulkCloseRequest,
   isEditorTabBusy,
@@ -7,6 +8,7 @@ import {
 } from '@/layouts/workspace-layout/bulk-close'
 import { blockSaveOnDraftConflict } from '@/layouts/workspace-layout/draft-conflict-save-guard'
 import { fileNeedsAttention } from '@/lib/editor-file-attention'
+import { hasPendingEditorContent } from '@/lib/editor-pending-content'
 import { logFrontendError } from '@/lib/log-api'
 import { closeWorkspaceTab } from '@/lib/workspace-tab-close'
 import { useConfirmTerminalClose } from '@/stores/app-settings-store'
@@ -20,7 +22,10 @@ function closeBulkEditorTab(filePath: string, approvedDirty: ReadonlySet<string>
     useWorkspaceStore.getState().removeTab(editorTabId(filePath))
     return
   }
-  if (fileNeedsAttention(fileState) && !approvedDirty.has(filePath)) {
+  if (
+    (fileNeedsAttention(fileState) || hasPendingEditorContent(filePath)) &&
+    !approvedDirty.has(filePath)
+  ) {
     void logFrontendError({
       level: 'warn',
       source: 'WorkspaceLayout.bulkClose',
@@ -122,7 +127,11 @@ export function useBulkTabClose({
       tabs
         .filter((tab): tab is WorkspaceTab & { type: 'editor' } => tab.type === 'editor')
         .map((tab) => tab.filePath)
-        .filter((filePath) => fileNeedsAttention(useEditorStore.getState().openFiles.get(filePath)))
+        .filter(
+          (filePath) =>
+            fileNeedsAttention(useEditorStore.getState().openFiles.get(filePath)) ||
+            hasPendingEditorContent(filePath)
+        )
     )
   }, [])
 
@@ -166,7 +175,11 @@ export function useBulkTabClose({
       const dirtyFilePaths = actionable
         .filter((tab): tab is WorkspaceTab & { type: 'editor' } => tab.type === 'editor')
         .map((tab) => tab.filePath)
-        .filter((filePath) => fileNeedsAttention(useEditorStore.getState().openFiles.get(filePath)))
+        .filter(
+          (filePath) =>
+            fileNeedsAttention(useEditorStore.getState().openFiles.get(filePath)) ||
+            hasPendingEditorContent(filePath)
+        )
       const confirmRequired =
         (confirmTerminalClose && terminalTabs.length > 0) || dirtyFilePaths.length > 0
 
@@ -211,31 +224,64 @@ export function useBulkTabClose({
         setBulkClose(null)
         return
       }
-      for (const filePath of approvedDirty) {
-        const saved = await useEditorStore.getState().saveFile(filePath)
-        if (!saved) {
-          toast.error('Failed to save file. No tabs were closed.')
+      try {
+        for (const filePath of approvedDirty) {
+          const saved = await useEditorStore.getState().saveFile(filePath)
+          if (!saved) {
+            toast.error('Failed to save file. No tabs were closed.')
+            void logFrontendError({
+              level: 'warn',
+              source: 'WorkspaceLayout.bulkClose',
+              message: `bulk close aborted: saveFile failed for ${filePath}`
+            })
+            setBulkClose(null)
+            return
+          }
+        }
+        // A file edited again while its save was awaiting (or while a later
+        // file saved) is dirty/pending after the await. Closing it now would
+        // discard those newer edits, so abort the whole bulk action before
+        // any tab closes and keep every draft/tab open.
+        const stillDirty = Array.from(approvedDirty).filter(
+          (filePath) =>
+            fileNeedsAttention(useEditorStore.getState().openFiles.get(filePath)) ||
+            hasPendingEditorContent(filePath)
+        )
+        if (stillDirty.length > 0) {
+          toast.error('Additional changes were made while saving. No tabs were closed.')
           void logFrontendError({
             level: 'warn',
             source: 'WorkspaceLayout.bulkClose',
-            message: `bulk close aborted: saveFile failed for ${filePath}`
+            message: `bulk close aborted: file changed while saving (${stillDirty.join(', ')})`
           })
           setBulkClose(null)
           return
         }
+        for (const tab of bulkClose.tabs) {
+          closeBulkTabSafely(tab, approvedDirty)
+        }
+      } catch (error) {
+        // Save-phase failure before any tab closes: nothing was closed.
+        toast.error('Bulk close aborted')
+        void logFrontendError({
+          source: 'WorkspaceLayout.bulkClose',
+          message: `bulk close aborted: ${error instanceof Error ? error.message : String(error)}`
+        })
+        setBulkClose(null)
+        return
       }
-      for (const tab of bulkClose.tabs) {
-        closeBulkTabSafely(tab, approvedDirty)
+      try {
+        // The targeted tabs are already closed/saved: persist their removal
+        // even if an unrelated live editor cannot capture its pending buffer
+        // (that editor keeps its pending draft for the app-close/switch guard).
+        await flushEditorPersistence({ persistOnFlushFailure: true })
+      } catch (error) {
+        toast.error('Editor state could not be persisted. Unsaved drafts are still open.')
+        void logFrontendError({
+          source: 'WorkspaceLayout.bulkClose',
+          message: `bulk close persistence failed: ${error instanceof Error ? error.message : String(error)}`
+        })
       }
-      setBulkClose(null)
-    } catch (error) {
-      // The failure may have come from the close phase after some tabs
-      // already closed, so don't claim "no tabs were closed" here.
-      toast.error('Bulk close aborted')
-      void logFrontendError({
-        source: 'WorkspaceLayout.bulkClose',
-        message: `bulk close aborted: ${error instanceof Error ? error.message : String(error)}`
-      })
       setBulkClose(null)
     } finally {
       setBulkCloseLoading(false)
@@ -253,6 +299,16 @@ export function useBulkTabClose({
     for (const tab of bulkClose.tabs) {
       closeBulkTabSafely(tab, approvedDirty)
     }
+    // Discard is final: persist the post-close state now so a stale debounced
+    // draft cannot be restored after a quick app close/crash. Explicit discard
+    // still closes when another live editor cannot capture its pending buffer.
+    void flushEditorPersistence({ persistOnFlushFailure: true }).catch((error) => {
+      toast.error('Editor state could not be persisted. Unsaved drafts are still open.')
+      void logFrontendError({
+        source: 'WorkspaceLayout.bulkClose',
+        message: `bulk close discard persistence failed: ${error instanceof Error ? error.message : String(error)}`
+      })
+    })
     setBulkClose(null)
   }, [bulkClose, bulkApprovedDirtyPaths, closeBulkTabSafely])
 

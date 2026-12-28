@@ -95,13 +95,14 @@ describe('web-protocol.types — event/request type registries (AC2)', () => {
     expect(WS_REQUEST_TYPES).toContain('get_session_payload')
   })
 
-  it('exports exactly 103 request types including chat MCP install approval, per-chat Codex and Antigravity account and resume, the Antigravity usage check, and the agent overlay', () => {
-    expect(WS_REQUEST_TYPES).toHaveLength(139)
+  it('exports exactly 140 request types including chat MCP install approval, per-chat Codex and Antigravity account and resume, the Antigravity usage check, and the agent overlay', () => {
+    expect(WS_REQUEST_TYPES).toHaveLength(140)
     const expected = [
       'send_prompt',
       'cancel_prompt',
       'stop_subagent',
       'set_config_option',
+      'set_session_full_access',
       'set_mode',
       'set_model',
       'respond_permission',

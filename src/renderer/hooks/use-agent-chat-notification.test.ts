@@ -63,7 +63,8 @@ describe('useAgentChatNotification', () => {
 
     expect(sendDesktopNotification).toHaveBeenCalledTimes(1)
     expect(sendDesktopNotification).toHaveBeenCalledWith('My Project', 'Deploy — finished', {
-      onClick: expect.any(Function)
+      onClick: expect.any(Function),
+      target: { kind: 'chat', sessionId: 's1' }
     })
   })
 
@@ -86,7 +87,8 @@ describe('useAgentChatNotification', () => {
 
     expect(sendDesktopNotification).toHaveBeenCalledTimes(1)
     expect(sendDesktopNotification).toHaveBeenCalledWith('My Project', 'Deploy — needs approval', {
-      onClick: expect.any(Function)
+      onClick: expect.any(Function),
+      target: { kind: 'chat', sessionId: 's1' }
     })
   })
 
@@ -165,7 +167,8 @@ describe('useAgentChatNotification', () => {
       })
       expect(sendDesktopNotification).toHaveBeenCalledTimes(1)
       expect(sendDesktopNotification).toHaveBeenCalledWith('My Project', 'Deploy — finished', {
-        onClick: expect.any(Function)
+        onClick: expect.any(Function),
+        target: { kind: 'chat', sessionId: 's1' }
       })
     })
 

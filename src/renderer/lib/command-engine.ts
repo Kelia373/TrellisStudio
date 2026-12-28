@@ -485,6 +485,30 @@ export function dropDetachedForCommand(scope: string, commandId: string): void {
 }
 
 /**
+ * Revoke the detached command of `scope` only when it carries `commandId`
+ * (staged-prompt expiry / scope mismatch). Unlike a normal drop, this cancels
+ * the command and clears its resend/result/failure closures so an in-flight
+ * promise that still holds the command cannot retain the prompt text or run
+ * a callback after revocation. A newer command on the same scope is untouched.
+ */
+export function revokeDetachedForCommand(
+  scope: string,
+  commandId: string,
+  phase: 'accepted' | 'rejected' = 'rejected'
+): boolean {
+  const cmd = detached.get(scope)
+  if (!cmd || cmd.commandId !== commandId) return false
+  cmd.cancelled = true
+  cmd.afterCancelSettled = undefined
+  dropDetached(scope, phase)
+  cmd.resend = () => Promise.reject(new Error(`detached command ${commandId} was revoked`))
+  cmd.onResult = () => {}
+  cmd.onDefiniteFailure = () => {}
+  cmd.onChange = undefined
+  return true
+}
+
+/**
  * Abandon the scope's detached command (Stop): no resend may dispatch it again
  * and its id resolves. A resend already in flight may still have started the
  * command on the host: `afterInFlightSettles` runs once it settles. Returns

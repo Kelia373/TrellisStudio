@@ -2,12 +2,10 @@ import type { Editor } from '@tiptap/core'
 import { motion, useReducedMotion } from 'framer-motion'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { AntigravityAccountChip } from '@/components/chat/antigravity-account/AntigravityAccountChip'
 import { AntigravityLimitWarning } from '@/components/chat/antigravity-account/AntigravityLimitWarning'
-import { ClaudeAccountChip } from '@/components/chat/claude-account/ClaudeAccountChip'
 import { ClaudeLimitWarning } from '@/components/chat/claude-account/ClaudeLimitWarning'
-import { CodexAccountChip } from '@/components/chat/codex-account/CodexAccountChip'
 import { CodexLimitWarning } from '@/components/chat/codex-account/CodexLimitWarning'
+import { UnifiedAccountChip } from '@/components/chat/UnifiedAccountChip'
 import { Paperclip } from '@/components/icons'
 import { useAcpStoreVisible } from '@/hooks/use-acp-visible-store'
 import { useAgentSkills } from '@/hooks/use-agent-skills'
@@ -18,11 +16,14 @@ import type {
   AvailableCommand,
   ContentBlock,
   SessionConfigOption,
-  SessionModeState
+  SessionModeState,
+  ToolCall
 } from '@/lib/acp-api'
 import { registerSessionTempFiles } from '@/lib/attachment-temp-cleanup'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
 import { isComposerOpensOnFocusEnabled } from '@/lib/composer-fold-flag'
+import { errorDetail } from '@/lib/error-detail'
+import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import {
   type AcpSession,
@@ -44,6 +45,7 @@ import {
   filterDuplicateModeConfigOptions,
   partitionConfigOptions,
   resolveModelOption,
+  sessionModelSnapshot,
   splitFastModeOption
 } from './chat-input-bar-config'
 import {
@@ -82,6 +84,10 @@ import { COMPOSER_FOLD_MAX_HEIGHT, useComposerFold } from './composer/use-compos
 import { useMorphLanded } from './composer/use-morph-landed'
 import { useTermulTools } from './composer/use-termul-tools'
 import { buildComposerSend } from './composer-send-blocks'
+import {
+  computeContextTokenBreakdown,
+  resolveEffectiveSessionUsage
+} from './context-usage-estimator'
 import { FileMentionMenu } from './FileMentionMenu'
 import { PermissionPrompt } from './PermissionPrompt'
 import { PromptQueuePanel } from './PromptQueuePanel'
@@ -204,6 +210,7 @@ interface ChatInputBarProps {
 
 const NO_CONFIG_OPTIONS: SessionConfigOption[] = []
 const EMPTY_COMPOSER_MESSAGES: ChatMessage[] = []
+const EMPTY_COMPOSER_TOOL_CALLS: ToolCall[] = []
 
 export function ChatInputBar({
   session,
@@ -279,18 +286,35 @@ export function ChatInputBar({
   )
   // Render gate (multi-project perf): while the host panel is hidden the store
   // does not notify this selector at all, so a background stream costs the
-  // hidden composer no render (the composer only reads `messages` for the
-  // context-usage ring's bootstrap filter).
+  // hidden composer no render (the composer only reads `messages` / tool calls
+  // for the context-usage ring's bootstrap filter and estimation).
   const messages = useAcpStoreVisible(
     (s) => s.messages?.[session.id] ?? EMPTY_COMPOSER_MESSAGES,
     isVisible
   )
-  const {
-    currentAgentConfigId,
-    agentName: modeAgentName,
-    agentTemplateId,
-    agentIcon
-  } = useComposerAgent(session)
+  const toolCalls = useAcpStoreVisible(
+    (s) => s.toolCalls?.[session.id] ?? EMPTY_COMPOSER_TOOL_CALLS,
+    isVisible
+  )
+  const turnTelemetry = useAcpStoreVisible((s) => s.turnTelemetry?.[session.id] ?? null, isVisible)
+  const modelId = sessionModelSnapshot(session)?.modelId ?? null
+  // Effective context usage: real agent report when usable, else a local
+  // transcript estimate once the session has a real user turn.
+  const effectiveUsage = useMemo(
+    () =>
+      resolveEffectiveSessionUsage({
+        reportedUsage: sessionUsage,
+        messages,
+        toolCalls,
+        modelId
+      }),
+    [sessionUsage, messages, toolCalls, modelId]
+  )
+  const tokenBreakdown = useMemo(
+    () => computeContextTokenBreakdown({ usage: effectiveUsage, messages, toolCalls, modelId }),
+    [effectiveUsage, messages, toolCalls, modelId]
+  )
+  const { currentAgentConfigId, agentTemplateId, agentIcon } = useComposerAgent(session)
   const { connectors, host: connectorsHost } = useChatConnectors(session)
   const termulTools = useTermulTools(session.projectId)
   const [value, setValue, draftHydrated] = useComposerDraft({
@@ -487,7 +511,15 @@ export function ChatInputBar({
     }).catch((err: unknown) => {
       // Skill path resolution throws a specific user-facing message — keep it.
       const msg = err instanceof Error ? err.message : ''
-      toast.error(msg.includes('missing a path') ? msg : 'Could not send your message. Try again.')
+      const detail = errorDetail(err)
+      void logFrontendError({
+        level: 'warn',
+        source: 'ChatInputBar.submit',
+        message: `Composer send failed for chat ${session.id}: ${detail}`
+      })
+      const missingSkillPath = msg.includes('missing a path')
+      if (missingSkillPath) toast.error(msg)
+      else toast.error('Could not send your message. Try again.', { description: detail })
     })
   }, [
     value,
@@ -631,6 +663,8 @@ export function ChatInputBar({
         isMobileShell
           ? {
               modes: session.modes,
+              hostPermissionTier: session.hostPermissionTier,
+              hostFullAccess: session.hostFullAccess,
               onSetMode,
               compact: { onCompact, signals: compactSignals }
             }
@@ -644,8 +678,6 @@ export function ChatInputBar({
       session={session}
       disabled={controlsDisabled}
       onSelect={onSetMode}
-      label="Agent"
-      agentName={modeAgentName}
       compact={!fold.expanded}
     />
   )
@@ -859,6 +891,9 @@ export function ChatInputBar({
                     {!isMobileShell && !dockedFold && (
                       <ContextUsageIndicator
                         usage={sessionUsage}
+                        effectiveUsage={effectiveUsage}
+                        tokenBreakdown={tokenBreakdown}
+                        turnTelemetry={turnTelemetry}
                         messages={messages}
                         className="-mr-2 -my-[3px]"
                         onCompact={onCompact}
@@ -890,12 +925,16 @@ export function ChatInputBar({
                           disabled={disabled || sending}
                           termulTools={termulTools}
                           connectorsHost={connectorsHost}
-                          {...connectors}
+                          connectors={connectors}
                         />
                         {modelSelector}
+                        <UnifiedAccountChip sessionId={session.id} projectId={session.projectId} />
                         <div className="flex-1" />
                         <ContextUsageIndicator
                           usage={sessionUsage}
+                          effectiveUsage={effectiveUsage}
+                          tokenBreakdown={tokenBreakdown}
+                          turnTelemetry={turnTelemetry}
                           messages={messages}
                           onCompact={onCompact}
                           compactSignals={compactSignals}
@@ -917,9 +956,10 @@ export function ChatInputBar({
                             termulTools={termulTools}
                           />
                           {agentModeChip}
-                          <ClaudeAccountChip sessionId={session.id} />
-                          <CodexAccountChip sessionId={session.id} />
-                          <AntigravityAccountChip sessionId={session.id} />
+                          <UnifiedAccountChip
+                            sessionId={session.id}
+                            projectId={session.projectId}
+                          />
                         </motion.div>
                         {/* Each control moves on its own (`position`) in the first-send
                         morph: Motion measures a box from its left edge, so a right
@@ -954,6 +994,9 @@ export function ChatInputBar({
                           {dockedFold ? (
                             <ContextUsageIndicator
                               usage={sessionUsage}
+                              effectiveUsage={effectiveUsage}
+                              tokenBreakdown={tokenBreakdown}
+                              turnTelemetry={turnTelemetry}
                               messages={messages}
                               onCompact={onCompact}
                               compactSignals={compactSignals}

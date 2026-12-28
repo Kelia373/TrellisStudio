@@ -19,6 +19,7 @@ import {
 } from '@/lib/agents/agent-aliases'
 import { registryConfigId } from '@/lib/agents/registry-config-id'
 import { acpCatalogApi } from '@/lib/api'
+import { type ApiProviderKind, COMPATIBLE_PROVIDER_AGENT_IDS } from '@/lib/api-provider-compat'
 import { logFrontendError } from '@/lib/log-api'
 
 const REGISTRY_AGENT_IDS = new Set(REGISTRY_AGENTS.map((agent) => agent.id))
@@ -80,9 +81,29 @@ export function filterSupportedAcpAgents(
   )
 }
 
+/**
+ * The single source of truth for "installed agents that can run this API
+ * protocol": entries that are really installed/ready on this host AND whose
+ * agent body speaks `kind`. Used by settings, the API-account agent picker,
+ * and the home model selector so all three agree.
+ */
+export function getInstalledCompatibleAgents(
+  entries: readonly SupportedAcpAgentEntry[],
+  kind: ApiProviderKind
+): SupportedAcpAgentEntry[] {
+  const compatible = new Set(COMPATIBLE_PROVIDER_AGENT_IDS[kind] ?? [])
+  return entries.filter(
+    (entry) => entry.installed && entry.status === 'ready' && compatible.has(entry.id)
+  )
+}
+
 export interface AcpRuntimeAvailability {
   npx: boolean
   uvx: boolean
+  /** Host probe of the vendor Claude Code CLI, separate from its ACP adapter. */
+  claudeCli?: boolean
+  /** Host probe of the vendor Codex CLI, separate from the `codex-acp` adapter. */
+  codexCli?: boolean
 }
 
 export type SupportedAcpAgentStatus =
@@ -117,6 +138,13 @@ export interface SupportedAcpAgentEntry {
   agent: RegistryAgent
   config: StoredAgentConfig | null
   status: SupportedAcpAgentStatus
+  /**
+   * Authoritative "really installed" flag for every surface (settings, API
+   * account agent picker, home model selector). True only for a real local
+   * binary, a Trellis-managed install on disk, or a saved user config. An
+   * npx/uvx registry entry whose runtime merely exists is NOT installed.
+   */
+  installed: boolean
   install: SupportedAcpAgentInstall | SupportedAcpAgentManagedInstall | null
   manualInstall: SupportedAcpAgentManualInstall | null
   runtimeLauncher: 'npx' | 'uvx' | null
@@ -127,6 +155,13 @@ export interface SupportedAcpAgentEntry {
    * detection compares this against the registry version.
    */
   installedVersion?: string
+  /**
+   * Host probe of the vendor CLI (Claude Code CLI): true when installed,
+   * false when the host confirmed it is missing. Absent when the host cannot
+   * tell (e.g. a CLI whose state has no catalog field yet). This is separate
+   * from `status`, which describes whether the ACP adapter can start chats.
+   */
+  cliInstalled?: boolean
   /**
    * Where the row came from: the host catalog's `source` for catalog entries
    * (`native` for Trellis's own agents), or `custom` for a pasted agent. The
@@ -173,6 +208,20 @@ function runtimeUnavailableReason(launcher: 'npx' | 'uvx'): string {
   return launcher === 'npx'
     ? 'Install Node.js so npx is available on your PATH.'
     : 'Install uv so uvx is available on your PATH.'
+}
+
+/** Which agents have a host-probed vendor CLI distinct from the ACP adapter. */
+function hostCliInstalled(
+  agentId: string,
+  runtimes: Pick<AcpRuntimeAvailability, 'claudeCli' | 'codexCli'> | undefined
+): boolean | undefined {
+  if (agentId === 'claude-acp' && typeof runtimes?.claudeCli === 'boolean') {
+    return runtimes.claudeCli
+  }
+  if (agentId === 'codex-acp' && typeof runtimes?.codexCli === 'boolean') {
+    return runtimes.codexCli
+  }
+  return undefined
 }
 
 function manualInstallReason(agent: RegistryAgent, cmd: string, args: string[]): string {
@@ -327,6 +376,7 @@ export function buildSupportedAcpAgents(
         agent,
         config: persisted,
         status: 'ready',
+        installed: true,
         install: null,
         manualInstall: null,
         runtimeLauncher: null,
@@ -349,6 +399,7 @@ export function buildSupportedAcpAgents(
           agent,
           config: null,
           status: 'needs-runtime',
+          installed: false,
           install: null,
           manualInstall: null,
           runtimeLauncher: 'npx',
@@ -364,10 +415,29 @@ export function buildSupportedAcpAgents(
           agent,
           config: null,
           status: 'needs-runtime',
+          installed: false,
           install: null,
           manualInstall: null,
           runtimeLauncher: 'uvx',
           unavailableReason: runtimeUnavailableReason('uvx'),
+          source: 'bundled'
+        })
+        continue
+      }
+      if (launcher !== null) {
+        // The runtime exists, but the registry package has never been
+        // installed, managed, or saved by the user: not ready, not installed.
+        entries.push({
+          id,
+          configId,
+          agent,
+          config: null,
+          status: 'install-required',
+          installed: false,
+          install: null,
+          manualInstall: null,
+          runtimeLauncher: launcher,
+          unavailableReason: null,
           source: 'bundled'
         })
         continue
@@ -378,6 +448,7 @@ export function buildSupportedAcpAgents(
         agent,
         config: toStoredConfig(agent, derived.config),
         status: 'ready',
+        installed: true,
         install: null,
         manualInstall: null,
         runtimeLauncher: null,
@@ -393,6 +464,7 @@ export function buildSupportedAcpAgents(
         agent,
         config: null,
         status: 'install-required',
+        installed: false,
         install: {
           kind: 'archive',
           archiveUrl: derived.archiveUrl,
@@ -414,6 +486,7 @@ export function buildSupportedAcpAgents(
         agent,
         config: null,
         status: 'manual-install',
+        installed: false,
         install: null,
         manualInstall: {
           cmd: derived.cmd,
@@ -432,6 +505,7 @@ export function buildSupportedAcpAgents(
       agent,
       config: null,
       status: 'unavailable',
+      installed: false,
       install: null,
       manualInstall: null,
       runtimeLauncher: null,
@@ -440,7 +514,10 @@ export function buildSupportedAcpAgents(
     })
   }
 
-  return entries
+  return entries.map((entry) => {
+    const cliInstalled = hostCliInstalled(entry.id, runtime ?? undefined)
+    return cliInstalled === undefined ? entry : { ...entry, cliInstalled }
+  })
 }
 
 export function isSupportedAcpConfigId(configId: string): boolean {
@@ -608,6 +685,7 @@ function customAgentEntriesFromPersisted(
       },
       config,
       status: 'ready',
+      installed: true,
       install: null,
       manualInstall: null,
       runtimeLauncher: null,
@@ -704,6 +782,7 @@ export async function resolveSupportedAcpAgents(
         agent: registryAgent,
         config: persisted,
         status: 'ready',
+        installed: true,
         install: null,
         manualInstall: null,
         runtimeLauncher: null,
@@ -733,29 +812,52 @@ export async function resolveSupportedAcpAgents(
     // (which has no renderer persistence) can spawn a host-installed agent
     // without a persisted `StoredAgentConfig`. Desktop `persisted` (handled
     // above) still wins when present.
-    const hostInstalledConfig =
-      agent.status === 'ready' && agent.installed
-        ? installedBinaryConfig(
-            registryAgent,
-            { command: agent.installed.command, args: agent.installed.args },
-            { env: derived.kind === 'needs-install' ? derived.env : {} }
-          )
+    const hostInstalled = agent.status === 'ready' && Boolean(agent.installed)
+    const hostInstalledConfig = hostInstalled
+      ? installedBinaryConfig(
+          registryAgent,
+          { command: agent.installed!.command, args: agent.installed!.args },
+          { env: derived.kind === 'needs-install' ? derived.env : {} }
+        )
+      : null
+
+    // An npx/uvx entry the host called `ready` only because Node.js/uv exists
+    // is NOT installed: no host-installed block, no persisted config. Keep it
+    // as a not-yet-installed row (install-required, or needs-runtime when the
+    // runner is actually missing) so no surface shows a false green dot.
+    const derivedLauncher =
+      derived.kind === 'runnable' &&
+      (derived.config.command === 'npx' || derived.config.command === 'uvx')
+        ? (derived.config.command as 'npx' | 'uvx')
         : null
+    const runnerOnlyReady = agent.status === 'ready' && !hostInstalled && derivedLauncher !== null
+    const runtimeMissing =
+      derivedLauncher === 'npx'
+        ? catalog.host.runtimes.npx === false
+        : derivedLauncher === 'uvx'
+          ? catalog.host.runtimes.uvx === false
+          : false
+    const effectiveStatus: SupportedAcpAgentStatus = runnerOnlyReady
+      ? runtimeMissing
+        ? 'needs-runtime'
+        : 'install-required'
+      : agent.status
+    const installed = effectiveStatus === 'ready'
 
     // Managed-npm agents (S2-TS policy) install through the host's pinned npm
     // cache and never derive an unpinned npx launcher config; their preflight
     // copy lives in the registry policy so the strings stay byte-identical.
     const managedPackage = managedInstall ? (registryAgent.distribution.npx?.package ?? null) : null
     const managedNpmInstall =
-      managedInstall && agent.status === 'install-required' && typeof managedPackage === 'string'
+      managedInstall && effectiveStatus === 'install-required' && typeof managedPackage === 'string'
         ? { kind: 'managed-npm' as const, package: managedPackage }
         : null
     const managedPreflightReason =
-      managedInstall && agent.status === 'needs-runtime'
+      managedInstall && effectiveStatus === 'needs-runtime'
         ? (catalog.host.runtimes.nodeMajor ?? 0) < managedInstall.minNodeMajor
           ? managedInstall.needsRuntimeOldNodeReason
           : managedInstall.needsRuntimeNoNpmReason
-        : managedInstall && agent.status === 'manual-install'
+        : managedInstall && effectiveStatus === 'manual-install'
           ? managedInstall.manualInstallReason
           : null
 
@@ -765,24 +867,25 @@ export async function resolveSupportedAcpAgents(
       agent: registryAgent,
       config:
         hostInstalledConfig ??
-        (managedNpmInstall
+        (runnerOnlyReady || managedNpmInstall
           ? null
           : !managedInstall && derived.kind === 'runnable'
             ? toStoredConfig(registryAgent, derived.config)
             : // A bare command the host found on PATH is ready with no install
               // record, so it needs a launchable config here too (Oh My Pi, #1501).
-              agent.status === 'ready' && derived.kind === 'needs-install'
+              effectiveStatus === 'ready' && derived.kind === 'needs-install'
               ? installedBinaryConfig(
                   registryAgent,
                   { command: derived.cmd, args: derived.args },
                   { env: derived.env }
                 )
               : null),
-      status: agent.status,
+      status: effectiveStatus,
+      installed,
       installedVersion: agent.installed?.version ?? undefined,
       install:
         managedNpmInstall ??
-        (agent.status === 'install-required' &&
+        (effectiveStatus === 'install-required' &&
         derived.kind === 'needs-install' &&
         derived.archiveUrl
           ? {
@@ -794,27 +897,23 @@ export async function resolveSupportedAcpAgents(
             }
           : null),
       manualInstall:
-        agent.status === 'manual-install' && derived.kind === 'needs-install'
+        effectiveStatus === 'manual-install' && derived.kind === 'needs-install'
           ? { cmd: derived.cmd, args: derived.args, env: derived.env }
           : null,
-      runtimeLauncher:
-        derived.kind === 'runnable' &&
-        (derived.config.command === 'npx' || derived.config.command === 'uvx')
-          ? (derived.config.command as 'npx' | 'uvx')
-          : null,
+      runtimeLauncher: derivedLauncher,
       // Finding 8: the host may know the exact blocker for a managed install —
       // when it reports one, render it verbatim instead of the renderer-derived
       // copy (the derivation stays as the fallback for an absent field).
       unavailableReason:
         catalog.host.runtimes.unavailableReason ??
         managedPreflightReason ??
-        (agent.status === 'unavailable'
+        (effectiveStatus === 'unavailable'
           ? 'This agent is not available for your platform.'
-          : agent.status === 'needs-runtime'
+          : effectiveStatus === 'needs-runtime'
             ? runtimeUnavailableReason(
                 derived.kind === 'runnable' && derived.config.command === 'uvx' ? 'uvx' : 'npx'
               )
-            : agent.status === 'manual-install' && derived.kind === 'needs-install'
+            : effectiveStatus === 'manual-install' && derived.kind === 'needs-install'
               ? manualInstallReason(registryAgent, derived.cmd, derived.args)
               : null),
       source: agent.source
@@ -828,5 +927,8 @@ export async function resolveSupportedAcpAgents(
   // double-appended here.
   entries.push(...customAgentEntriesFromPersisted(persistedConfigs, seenConfigIds))
 
-  return entries
+  return entries.map((entry) => {
+    const cliInstalled = hostCliInstalled(entry.id, catalog.host.runtimes)
+    return cliInstalled === undefined ? entry : { ...entry, cliInstalled }
+  })
 }

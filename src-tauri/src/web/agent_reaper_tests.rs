@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::{AcpManager, AgentId};
+use crate::acp::session_persistence::{SessionPersistence, SessionRegistration};
+use crate::acp::{AcpManager, AgentId, SessionId};
 use crate::web::agent_reaper::{
     install_agent_idle_baseline, reap_idle_agents, reset_agent_idle_window_for_tests,
     resolved_agent_idle_window, run_agent_idle_reaper, set_agent_idle_window_override,
-    DEFAULT_SWEEP_INTERVAL, IDLE_WINDOW_TEST_LOCK,
+    DEFAULT_SWEEP_INTERVAL, IDLE_WINDOW_TEST_LOCK, PRIMARY_BOT_IDLE_WINDOW_SECS,
 };
 use crate::web::sink::WsRelaySink;
 
@@ -304,4 +305,231 @@ async fn agent_idle_window_precedence_setting_then_env_lock_then_operator() {
 
     reset_agent_idle_window_for_tests();
     assert_eq!(resolved_agent_idle_window().source, "default");
+}
+
+async fn manager_with_primary_bot_bot_sessions() -> (tempfile::TempDir, Arc<AcpManager>) {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let persistence = SessionPersistence::open(dir.path().join("sessions"))
+        .await
+        .unwrap();
+    let registration = |session_id: &str, slug: &str| SessionRegistration {
+        session_id: session_id.to_string(),
+        bot_slug: Some(slug.to_string()),
+        cwd: work.clone(),
+        ..SessionRegistration::default()
+    };
+    persistence
+        .register_session(registration("s-other", "other-bot"))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    persistence
+        .register_session(registration("s-main", "main-bot"))
+        .await
+        .unwrap();
+    let manager = Arc::new(AcpManager::with_persistence(vec![], persistence));
+    (dir, manager)
+}
+
+/// The most recently active bot's ACP agent keeps a 2-hour default window,
+/// while another bot's agent still uses the 30-minute default. An explicit env
+/// override wins even when it is shorter than 2 hours.
+#[tokio::test]
+async fn primary_bot_agent_keeps_two_hour_idle_window_and_env_override_still_wins() {
+    let _guard = IDLE_WINDOW_TEST_LOCK.lock().await;
+    reset_agent_idle_window_for_tests();
+    assert_eq!(PRIMARY_BOT_IDLE_WINDOW_SECS, 7200);
+
+    let (_first_dir, manager) = manager_with_primary_bot_bot_sessions().await;
+    let (main_agent, main_record) = quiet_agent(&manager, "agent-main-bot", &["s-main"], false);
+    let (other_agent, _other_record) =
+        quiet_agent(&manager, "agent-other-bot", &["s-other"], false);
+    main_record.activity.lock().last_active_at = ago(60);
+
+    let reaped = reap_idle_agents(&manager, Instant::now(), WINDOW).await;
+    assert_eq!(
+        reaped,
+        vec![other_agent],
+        "the idle non-primary bot is reaped at 30 minutes"
+    );
+    assert_eq!(
+        manager.list_agents(),
+        vec![main_agent.clone()],
+        "the primary bot's agent is kept for its 2-hour window"
+    );
+
+    let reaped_later =
+        reap_idle_agents(&manager, Instant::now() + Duration::from_secs(7200), WINDOW).await;
+    assert_eq!(
+        reaped_later,
+        vec![main_agent],
+        "the primary bot's agent is reaped once 2 hours pass"
+    );
+
+    // Explicit env baseline (45s) overrides the implicit 2h keep-alive.
+    reset_agent_idle_window_for_tests();
+    install_agent_idle_baseline(45, Some("env"));
+    let (_override_dir, override_manager) = manager_with_primary_bot_bot_sessions().await;
+    let (override_main, override_record) =
+        quiet_agent(&override_manager, "agent-main-override", &["s-main"], false);
+    override_record.activity.lock().last_active_at = ago(60);
+    let reaped_override =
+        reap_idle_agents(&override_manager, Instant::now(), Duration::from_secs(45)).await;
+    assert_eq!(
+        reaped_override,
+        vec![override_main],
+        "env override must win over the 2h primary-bot window"
+    );
+
+    reset_agent_idle_window_for_tests();
+}
+
+/// A newly created bot's ACP agent keeps the 2-hour keep-alive window for two
+/// hours even while another bot is primary; after that expiry it is reaped
+/// under the ordinary 30-minute window.
+#[tokio::test]
+async fn created_bot_keeps_two_hour_keep_alive_until_created_expiry() {
+    let _guard = IDLE_WINDOW_TEST_LOCK.lock().await;
+    reset_agent_idle_window_for_tests();
+
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let persistence = SessionPersistence::open(dir.path().join("sessions"))
+        .await
+        .unwrap();
+    let registration = |session_id: &str, slug: &str| SessionRegistration {
+        session_id: session_id.to_string(),
+        bot_slug: Some(slug.to_string()),
+        cwd: work.clone(),
+        ..SessionRegistration::default()
+    };
+    persistence
+        .register_session(registration("s-fresh", "fresh-bot"))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    persistence
+        .register_session(registration("s-main", "main-bot"))
+        .await
+        .unwrap();
+    let manager = Arc::new(AcpManager::with_persistence(vec![], persistence));
+    let (fresh_agent, fresh_record) = quiet_agent(&manager, "agent-fresh-bot", &["s-fresh"], false);
+    fresh_record.activity.lock().last_active_at = ago(60);
+
+    manager.mark_new_bot_keep_alive("fresh-bot");
+    assert!(manager.created_bot_keep_alive_until("fresh-bot").is_some());
+
+    let reaped_now = reap_idle_agents(&manager, Instant::now(), WINDOW).await;
+    assert!(
+        reaped_now.is_empty(),
+        "the freshly created bot's agent keeps its 2-hour window"
+    );
+    assert_eq!(manager.list_agents(), vec![fresh_agent.clone()]);
+
+    let reaped_after = reap_idle_agents(
+        &manager,
+        Instant::now() + Duration::from_secs(7_201),
+        WINDOW,
+    )
+    .await;
+    assert_eq!(
+        reaped_after,
+        vec![fresh_agent],
+        "once the created keep-alive expires the ordinary 30-minute window applies"
+    );
+    assert!(manager.created_bot_keep_alive_until("fresh-bot").is_none());
+
+    reset_agent_idle_window_for_tests();
+}
+
+/// Three focus tiers: the focused session's agent is never reaped, the
+/// previous focused agent keeps the 2-hour window, and an older idle agent is
+/// reaped at the default 30-minute window.
+#[tokio::test]
+async fn focused_agent_never_reaped_previous_keeps_two_hours_other_reaped_at_default() {
+    let _guard = IDLE_WINDOW_TEST_LOCK.lock().await;
+    reset_agent_idle_window_for_tests();
+
+    let manager = Arc::new(AcpManager::new(vec![]));
+    let (focused, focused_record) = quiet_agent(&manager, "agent-focused", &["s-focus"], false);
+    let (previous, previous_record) =
+        quiet_agent(&manager, "agent-previous", &["s-previous"], false);
+    let (other, other_record) = quiet_agent(&manager, "agent-other", &["s-other"], false);
+    focused_record.activity.lock().last_active_at = ago(60);
+    previous_record.activity.lock().last_active_at = ago(60);
+    other_record.activity.lock().last_active_at = ago(60);
+
+    // Focus moves from the previous agent to the focused one.
+    manager.set_focused_session(Some(SessionId("s-previous".to_string())));
+    manager.set_focused_session(Some(SessionId("s-focus".to_string())));
+    assert_eq!(manager.focused_session_id(), Some(SessionId("s-focus".to_string())));
+    assert_eq!(
+        manager.previous_focused_agent_id(),
+        Some(previous.clone()),
+        "the old focus is remembered as the second-tier agent"
+    );
+
+    let reaped = reap_idle_agents(&manager, Instant::now(), WINDOW).await;
+    assert_eq!(
+        reaped,
+        vec![other.clone()],
+        "the older idle agent is reaped at 30 minutes"
+    );
+    assert_eq!(
+        manager.list_agents().len(),
+        2,
+        "the focused and previous focused agents stay live"
+    );
+
+    let reaped_later =
+        reap_idle_agents(&manager, Instant::now() + Duration::from_secs(10_800), WINDOW).await;
+    assert_eq!(
+        reaped_later,
+        vec![previous.clone()],
+        "the previous focused agent is reaped once its 2-hour window elapses"
+    );
+
+    let reaped_much_later =
+        reap_idle_agents(&manager, Instant::now() + Duration::from_secs(360_000), WINDOW).await;
+    assert!(
+        reaped_much_later.is_empty(),
+        "the focused agent is never reaped, even after days"
+    );
+    assert_eq!(manager.list_agents(), vec![focused]);
+    assert_eq!(manager.previous_focused_agent_id(), Some(previous));
+
+    reset_agent_idle_window_for_tests();
+}
+
+/// An explicit env window override wins for the previous focused agent instead
+/// of the implicit 2-hour keep-alive.
+#[tokio::test]
+async fn previous_focused_agent_still_respects_explicit_env_window_override() {
+    let _guard = IDLE_WINDOW_TEST_LOCK.lock().await;
+    reset_agent_idle_window_for_tests();
+    install_agent_idle_baseline(45, Some("env"));
+
+    let manager = Arc::new(AcpManager::new(vec![]));
+    let (focused, focused_record) = quiet_agent(&manager, "agent-focus-env", &["s-focus"], false);
+    let (previous, previous_record) =
+        quiet_agent(&manager, "agent-prev-env", &["s-prev"], false);
+    focused_record.activity.lock().last_active_at = ago(60);
+    previous_record.activity.lock().last_active_at = ago(60);
+
+    manager.set_focused_session(Some(SessionId("s-prev".to_string())));
+    manager.set_focused_session(Some(SessionId("s-focus".to_string())));
+
+    let reaped =
+        reap_idle_agents(&manager, Instant::now(), Duration::from_secs(45)).await;
+    assert_eq!(
+        reaped,
+        vec![previous],
+        "the explicit env override wins over the implicit 2h previous-focus window"
+    );
+    assert_eq!(manager.list_agents(), vec![focused]);
+
+    reset_agent_idle_window_for_tests();
 }

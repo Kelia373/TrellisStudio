@@ -6,9 +6,10 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use uuid::Uuid;
 
+use super::mentions::contains_mention;
 use super::types::{
-    BotGroup, BotGroupHome, BotGroupMember, BotGroupMessage, CreateGroupRequest, GroupError,
-    GroupSenderKind, UpdateGroupRequest,
+    BotGroup, BotGroupFailedDelivery, BotGroupHome, BotGroupMember, BotGroupMessage,
+    CreateGroupRequest, GroupError, GroupSenderKind, UpdateGroupRequest,
 };
 use crate::bots::items::{open_shared_db, open_shared_in_memory, BotItems};
 use crate::bots::{BotSlug, Bots};
@@ -78,25 +79,53 @@ impl Groups {
 
     fn unique_slug(conn: &Connection, requested: &str, name: &str) -> Result<String, GroupError> {
         let base = if requested.trim().is_empty() {
-            BotSlug::from_name(name)
-                .map_err(|error| GroupError::InvalidInput(error.to_string()))?
-                .to_string()
+            match BotSlug::from_name(name) {
+                Ok(slug) => slug,
+                // A name with no usable ASCII (pure Chinese, for example) still
+                // gets a legal slug: the next free `group-<n>`, while the
+                // display name stays exactly as the owner wrote it.
+                Err(_) => return Self::free_numbered_slug(conn, "group"),
+            }
         } else {
             BotSlug::parse(requested.trim())
                 .map_err(|error| GroupError::InvalidInput(error.to_string()))?
-                .to_string()
         };
-        if !Self::slug_taken(conn, &base)? {
-            return Ok(base);
+        let base_text = base.to_string();
+        if !Self::slug_taken(conn, &base_text)? {
+            return Ok(base_text);
         }
-        for number in 2..1000 {
-            let candidate = format!("{base}-{number}");
+        for number in 2..=9_999u32 {
+            let suffix = format!("-{number}");
+            let room = BotSlug::MAX_LEN.saturating_sub(suffix.len());
+            let head = base_text
+                .chars()
+                .take(room)
+                .collect::<String>()
+                .trim_end_matches('-')
+                .to_string();
+            if head.is_empty() {
+                break;
+            }
+            let candidate = format!("{head}{suffix}");
             if BotSlug::parse(&candidate).is_ok() && !Self::slug_taken(conn, &candidate)? {
                 return Ok(candidate);
             }
         }
         Err(GroupError::Exists(format!(
-            "a group with slug {base} already exists"
+            "a group with slug {base_text} already exists"
+        )))
+    }
+
+    /// Lowest free `<prefix>-<n>` slug for a name with no ASCII letters or digits.
+    fn free_numbered_slug(conn: &Connection, prefix: &str) -> Result<String, GroupError> {
+        for number in 1..=9_999u32 {
+            let candidate = format!("{prefix}-{number}");
+            if BotSlug::parse(&candidate).is_ok() && !Self::slug_taken(conn, &candidate)? {
+                return Ok(candidate);
+            }
+        }
+        Err(GroupError::Exists(format!(
+            "no free group slug for prefix {prefix}"
         )))
     }
 
@@ -368,27 +397,19 @@ impl Groups {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string);
-        let id = Uuid::new_v4().to_string();
-        let mentions_json = serde_json::to_string(&mentions)?;
         let conn = self.conn()?;
-        conn.execute(
-            "INSERT INTO bot_group_message (id, group_id, sender_kind, sender_slug, body,
-                mentions_json, item_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                id,
-                group.id,
-                sender_kind.as_str(),
-                sender_slug,
-                body,
-                mentions_json,
-                item_id,
-                now_ms,
-            ],
+        let message = insert_message_raw(
+            &conn,
+            &group.id,
+            sender_kind,
+            sender_slug,
+            body,
+            &mentions,
+            item_id.as_deref(),
+            now_ms,
         )?;
         drop(conn);
-        self.message(&id)?
-            .ok_or_else(|| GroupError::Db("inserted group message disappeared".to_string()))
+        Ok(message)
     }
 
     pub fn message(&self, id: &str) -> Result<Option<BotGroupMessage>, GroupError> {
@@ -484,30 +505,98 @@ impl Groups {
             .ok_or_else(|| GroupError::NotFound(format!("no group {id_or_slug}")))?;
         let items = BotItems::open(&self.app_data)?.list_by_group(&group.id)?;
         let messages = self.messages(&group.id, None)?;
+        let conn = self.conn()?;
+        let failed_deliveries = failed_group_deliveries(&conn, &group.id)?;
+        drop(conn);
         Ok(BotGroupHome {
             group,
             items,
             messages,
+            failed_deliveries,
         })
     }
 }
 
-fn contains_mention(lower_body: &str, needle: &str) -> bool {
-    let needle = needle.trim().trim_start_matches('@');
-    if needle.is_empty() {
-        return false;
-    }
-    let pattern = format!("@{}", needle.to_lowercase());
-    let mut offset = 0;
-    while let Some(index) = lower_body[offset..].find(&pattern) {
-        let end = offset + index + pattern.len();
-        let after = lower_body[end..].chars().next();
-        if after.is_none_or(|ch| !ch.is_alphanumeric() && ch != '_' && ch != '-') {
-            return true;
+/// Group the persistent failed group queue rows by their original message.
+/// The queue table is authoritative: a queued/claimed retry no longer appears
+/// here, and a failed retry appears again after it is marked failed.
+fn failed_group_deliveries(
+    conn: &Connection,
+    group_id: &str,
+) -> Result<Vec<BotGroupFailedDelivery>, GroupError> {
+    let mut stmt = conn.prepare(
+        "SELECT q.mail_id, q.target_bot_slug
+         FROM bot_dispatch_queue q
+         JOIN bot_group_message m ON m.id = q.mail_id
+         WHERE m.group_id = ?1
+           AND q.status = 'failed'
+           AND q.kind IN ('group', 'group_retry')
+         ORDER BY q.created_at ASC, q.rowid ASC",
+    )?;
+    let rows = stmt.query_map(params![group_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut deliveries: Vec<BotGroupFailedDelivery> = Vec::new();
+    for row in rows {
+        let (source_message_id, target) = row?;
+        if let Some(existing) = deliveries
+            .iter_mut()
+            .find(|delivery| delivery.source_message_id == source_message_id)
+        {
+            if !existing.target_bot_slugs.contains(&target) {
+                existing.target_bot_slugs.push(target);
+            }
+        } else {
+            deliveries.push(BotGroupFailedDelivery {
+                source_message_id,
+                target_bot_slugs: vec![target],
+            });
         }
-        offset = end;
     }
-    false
+    Ok(deliveries)
+}
+
+/// Insert one already-validated group message inside the caller's database
+/// transaction. Used by escalation answers so the answer event, the group
+/// note and the queued wakes share one commit boundary.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn insert_message_raw(
+    conn: &Connection,
+    group_id: &str,
+    sender_kind: GroupSenderKind,
+    sender_slug: Option<&str>,
+    body: &str,
+    mentions: &[String],
+    item_id: Option<&str>,
+    now_ms: i64,
+) -> Result<BotGroupMessage, GroupError> {
+    let id = Uuid::new_v4().to_string();
+    let mentions_json = serde_json::to_string(mentions)?;
+    conn.execute(
+        "INSERT INTO bot_group_message (id, group_id, sender_kind, sender_slug, body,
+            mentions_json, item_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            id,
+            group_id,
+            sender_kind.as_str(),
+            sender_slug,
+            body,
+            mentions_json,
+            item_id,
+            now_ms,
+        ],
+    )?;
+    Ok(BotGroupMessage {
+        id,
+        group_id: group_id.to_string(),
+        sender_kind,
+        sender_slug: sender_slug.map(str::to_string),
+        body: body.to_string(),
+        mentions: mentions.to_vec(),
+        item_id: item_id.map(str::to_string),
+        created_at: now_ms,
+    })
 }
 
 fn members_for(conn: &Connection, group_id: &str) -> Result<Vec<BotGroupMember>, GroupError> {

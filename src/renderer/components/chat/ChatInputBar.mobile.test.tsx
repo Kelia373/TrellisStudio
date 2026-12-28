@@ -8,10 +8,27 @@ import type { Editor } from '@tiptap/core'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+
+// Mobile composer mechanics suite: keep every catalogue agent selectable;
+// account activation filtering is covered by its own selector suite.
+vi.mock('@/components/chat/agent-model-selector/use-activated-agents', () => ({
+  useActivatedAgents: () => ({
+    loaded: false,
+    oauthActiveAgentIds: new Set<string>(),
+    apiActiveAgentIds: new Set<string>()
+  }),
+  filterActivatedAgentEntries: (entries: readonly unknown[]) => [...entries]
+}))
+
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type { SessionConfigOption, SessionUsage } from '@/lib/acp-api'
 import type { AcpSession } from '@/stores/acp-store'
+import {
+  resetBotConnectorsStoreForTests,
+  useBotConnectorsStore
+} from '@/stores/bot-connectors-store'
 import { useOverlayStackStore } from '@/stores/overlay-stack-store'
+import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
 import { ChatInputBar } from './ChatInputBar'
 import {
   getComposerValue,
@@ -242,7 +259,7 @@ const CURSOR_CONFIG: StoredAgentConfig = {
   templateId: 'cursor'
 }
 
-/** 50K of 200K shown (25%); the conversation fill (21%) is above the 1% display floor. */
+/** 50K of 200K shown (25%); the conversation fill is 21%. */
 const USAGE: SessionUsage = {
   used: 50_000,
   size: 200_000,
@@ -259,6 +276,9 @@ beforeEach(() => {
   mockMessages.current = [{ id: 'm1', role: 'user', blocks: [] }]
   mockMcp.servers = []
   mockMcp.probeStatus = {}
+  resetBotConnectorsStoreForTests()
+  resetShellLayoutStoreForTests()
+  useShellLayoutStore.setState({ status: 'ready' })
   mockAgentConfigs.current = [CLAUDE_CONFIG, CURSOR_CONFIG]
   mockConfigToLiveAgent.current = { 'acp-registry:claude-acp\0/work': 'agent-1' }
   mockSwitching.current = null
@@ -389,6 +409,11 @@ function nameOf(el: Element): string {
   return el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''
 }
 
+const compactCount = new Intl.NumberFormat(undefined, {
+  notation: 'compact',
+  maximumFractionDigits: 1
+})
+const contextLabel = `Context 25%, ${compactCount.format(50000)} of ${compactCount.format(200000)} tokens`
 /** The combined model, effort and agent pill that opens the selector sheet. */
 const PILL_NAME = 'Opus 5.5. Switch agent. Currently Claude Code'
 
@@ -428,7 +453,7 @@ describe('mobile composer: one-row toolbar', () => {
     expect(within(row).getAllByRole('button').map(nameOf)).toEqual([
       'Add to chat',
       PILL_NAME,
-      'Context 25%, 50K of 200K tokens',
+      contextLabel,
       'Send message'
     ])
     for (const stale of ['1', '2', 'single']) {
@@ -498,9 +523,11 @@ describe('mobile composer: one-row toolbar', () => {
 
     fireEvent.click(screen.getByRole('button', { name: PILL_NAME }))
     const sheet = await screen.findByRole('dialog', { name: 'Select model' })
-    fireEvent.click(within(sheet).getByRole('button', { name: 'Mode Agent' }))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Permission mode Accept edits' }))
     fireEvent.click(
-      within(screen.getByRole('dialog', { name: 'Mode' })).getByRole('radio', { name: 'Plan' })
+      within(screen.getByRole('dialog', { name: 'Permission mode' })).getByRole('radio', {
+        name: 'Plan mode'
+      })
     )
 
     expect(mockSetMode).toHaveBeenCalledWith('plan')
@@ -538,11 +565,11 @@ describe('mobile composer: one-row toolbar', () => {
     expect(pill.querySelectorAll('svg')).toHaveLength(3)
   })
 
-  it('hides the context ring when usage is missing, bootstrap-only or under 1%', () => {
+  it('hides the context ring when usage is missing on an empty chat or has no user turn', () => {
     for (const [usage, messages] of [
-      [null, [{ id: 'm1', role: 'user', blocks: [] }]],
+      [null, []],
       [{ ...USAGE }, [{ id: 'm1', role: 'assistant', blocks: [] }]],
-      [{ ...USAGE, used: 10_100 }, [{ id: 'm1', role: 'user', blocks: [] }]]
+      [{ ...USAGE, used: 10_000 }, [{ id: 'm1', role: 'assistant', blocks: [] }]]
     ] as const) {
       mockUsage.current = usage as Record<string, unknown> | null
       mockMessages.current = [...messages]
@@ -556,10 +583,28 @@ describe('mobile composer: one-row toolbar', () => {
     }
   })
 
+  it('shows an estimated ring when usage is missing after a real user message', () => {
+    mockUsage.current = null
+    mockMessages.current = [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hello' }] }]
+    renderBar()
+    expect(screen.getByRole('button', { name: /^Context \d+%/ })).toHaveAttribute(
+      'data-estimated',
+      'true'
+    )
+  })
+
+  it('shows a reported ring even when the conversation fill is under 1%', () => {
+    mockUsage.current = { ...USAGE, used: 10_100 }
+    mockMessages.current = [{ id: 'm1', role: 'user', blocks: [] }]
+    renderBar()
+    const ring = screen.getByRole('button', { name: /^Context \d+%/ })
+    expect(ring).not.toHaveAttribute('data-estimated')
+  })
+
   it('opens the context details sheet from the ring', async () => {
     renderBar()
 
-    const ring = screen.getByRole('button', { name: 'Context 25%, 50K of 200K tokens' })
+    const ring = screen.getByRole('button', { name: contextLabel })
     fireEvent.click(ring)
     const sheet = screen.getByRole('dialog', { name: 'Context window' })
     expect(within(sheet).getByText('25% used')).toBeInTheDocument()
@@ -591,7 +636,10 @@ describe('mobile composer: one-row toolbar', () => {
 })
 
 function stableMarkup(html: string): string {
-  return html.replace(/:r[0-9a-z]+:/g, ':id:').replace(/radix-[:\w-]+/g, 'radix-id')
+  return html
+    .replace(/(id="|url\(#)r[0-9a-z]+-([a-z])\b/g, '$1generated-$2')
+    .replace(/:r[0-9a-z]+:/g, ':id:')
+    .replace(/radix-[:\w-]+/g, 'radix-id')
 }
 
 describe('Composer V2 phone compact (Paper 2.6b)', () => {
@@ -629,13 +677,57 @@ describe('Composer V2 phone compact (Paper 2.6b)', () => {
 })
 
 describe('desktop composer markup', () => {
-  it('keeps the desktop composer card unchanged', () => {
-    mockShell.current = false
-    mockMcp.servers = [{ id: 'github', type: 'stdio', name: 'github', enabled: true }]
-    const { container } = renderBar({ configOptions: [THOUGHT] })
+  function withCompactLocale(locale: 'en-US' | 'zh-CN', run: () => void): void {
+    const descriptor = Object.getOwnPropertyDescriptor(Intl.NumberFormat.prototype, 'format')
+    const originalGet = descriptor?.get
+    if (!descriptor || !originalGet) {
+      throw new Error('Intl.NumberFormat.prototype.format getter missing')
+    }
+    const OriginalNumberFormat = Intl.NumberFormat
+    // formatTokenCount caches its compact formatter at module load. Redirect
+    // compact formatting for this test only, then restore the exact descriptor.
+    Object.defineProperty(Intl.NumberFormat.prototype, 'format', {
+      configurable: true,
+      get(this: Intl.NumberFormat) {
+        const resolved = this.resolvedOptions()
+        if (resolved.notation !== 'compact') return originalGet.call(this)
+        const formatter = new OriginalNumberFormat(locale, {
+          notation: 'compact',
+          maximumFractionDigits: resolved.maximumFractionDigits
+        })
+        return originalGet.call(formatter)
+      }
+    })
+    try {
+      run()
+    } finally {
+      Object.defineProperty(Intl.NumberFormat.prototype, 'format', descriptor)
+    }
+  }
 
-    const card = container.querySelector('[data-chat-composer="true"]')
-    expect(stableMarkup(card?.outerHTML ?? '')).toMatchSnapshot()
+  it('keeps the desktop composer card unchanged', () => {
+    withCompactLocale('en-US', () => {
+      mockShell.current = false
+      mockMcp.servers = [{ id: 'github', type: 'stdio', name: 'github', enabled: true }]
+      const { container } = renderBar({ configOptions: [THOUGHT] })
+
+      const card = container.querySelector('[data-chat-composer="true"]')
+      expect(stableMarkup(card?.outerHTML ?? '')).toMatchSnapshot()
+    })
+  })
+
+  it('formats the zh-CN context ring counts and accessible name', () => {
+    withCompactLocale('zh-CN', () => {
+      mockShell.current = false
+      mockMcp.servers = [{ id: 'github', type: 'stdio', name: 'github', enabled: true }]
+      renderBar({ configOptions: [THOUGHT] })
+
+      const ring = screen.getByRole('button', {
+        name: 'Context 25%, 5万 of 20万 tokens'
+      })
+      expect(ring).toHaveAccessibleName('Context 25%, 5万 of 20万 tokens')
+      expect(ring).toHaveAttribute('aria-label', 'Context 25%, 5万 of 20万 tokens')
+    })
   })
 })
 
@@ -1004,8 +1096,28 @@ describe('mobile composer: Camera, Photos and Files', () => {
 
 describe('mobile composer: closed session', () => {
   it('keeps + enabled, disables the tiles, Mention, Commands and the selector pill, keeps connector switches usable', () => {
-    mockMcp.servers = [{ id: 'github', type: 'stdio', name: 'github', enabled: true }]
-    renderBar({ disabled: true, imageCapable: true, configOptions: [THOUGHT] })
+    useBotConnectorsStore.setState({
+      statuses: [
+        {
+          id: 'github',
+          name: 'GitHub',
+          description: 'GitHub via gh',
+          state: 'connected',
+          connected: true,
+          available: true,
+          account: 'octo'
+        }
+      ],
+      configs: {
+        dev: { github: { enabled: true, repos: [] }, google: { enabled: false, account: null } }
+      }
+    })
+    renderBar({
+      session: session({ botSlug: 'dev' }),
+      disabled: true,
+      imageCapable: true,
+      configOptions: [THOUGHT]
+    })
 
     expect(plusButton()).toBeEnabled()
     expect(screen.getByTestId('agent-model-selector-trigger')).toBeDisabled()
@@ -1022,71 +1134,95 @@ describe('mobile composer: closed session', () => {
       expect(within(sheet).getByRole('button', { name })).toBeDisabled()
     }
     fireEvent.click(within(sheet).getByRole('button', { name: 'Connectors' }))
-    expect(within(sheet).getByRole('switch', { name: 'github' })).toBeEnabled()
+    expect(within(sheet).getByTestId('connector-switch-github')).toBeEnabled()
   })
 })
 
 describe('mobile composer: Connectors in the sheet', () => {
-  function openMcp(): HTMLElement {
+  const botStatuses = [
+    {
+      id: 'github' as const,
+      name: 'GitHub',
+      description: 'GitHub via gh',
+      state: 'connected' as const,
+      connected: true,
+      available: true,
+      account: 'octo'
+    },
+    {
+      id: 'google' as const,
+      name: 'Google (Gmail)',
+      description: 'Google via gog',
+      state: 'not_connected' as const,
+      connected: false,
+      available: true,
+      guidance: '运行 gog auth login'
+    },
+    {
+      id: 'slack' as const,
+      name: 'Slack',
+      description: 'Slack',
+      state: 'coming_soon' as const,
+      connected: false,
+      available: false
+    }
+  ]
+  function openConnectors(): HTMLElement {
     const sheet = openSheet()
     fireEvent.click(within(sheet).getByRole('button', { name: 'Connectors' }))
     return screen.getByRole('dialog', { name: 'Connectors' })
   }
 
-  it('groups servers: Needs attention with an action and no switch, then On and Off (Paper 2.6n)', () => {
-    mockMcp.servers = [
-      { id: 'github', type: 'stdio', name: 'github', enabled: true },
-      { id: 'playwright', type: 'stdio', name: 'playwright', enabled: false },
-      { id: 'cua', type: 'stdio', name: 'cua', enabled: true },
-      { id: 'linear', type: 'stdio', name: 'linear', enabled: true }
-    ]
-    mockMcp.probeStatus = { github: 'connected', cua: 'disconnected', linear: 'authRequired' }
-    renderBar()
+  it('shows the real connector list and statuses for the current Bot, not MCP servers', () => {
+    useBotConnectorsStore.setState({
+      statuses: botStatuses,
+      configs: {
+        dev: { github: { enabled: true, repos: [] }, google: { enabled: false, account: null } }
+      }
+    })
+    renderBar({ session: session({ botSlug: 'dev' }) })
     expect(
       within(openSheet()).getByRole('button', { name: 'Connectors' })
-    ).toHaveAccessibleDescription('3 of 4 on · 2 need attention')
+    ).toHaveAccessibleDescription('1 of 2 on')
     fireEvent.click(screen.getByRole('button', { name: 'Connectors' }))
     const sheet = screen.getByRole('dialog', { name: 'Connectors' })
 
-    expect(within(sheet).getByText('3 of 4 on. Fix a connector to turn it on.')).toBeInTheDocument()
-    const attention = within(sheet).getByRole('group', { name: 'Needs attention' })
-    expect(within(attention).getByRole('button', { name: 'Reconnect cua' })).toBeInTheDocument()
-    expect(within(attention).getByRole('button', { name: 'Sign in to linear' })).toBeInTheDocument()
-    expect(within(attention).queryByRole('switch')).toBeNull()
-    expect(
-      within(within(sheet).getByRole('group', { name: 'On' })).getByRole('switch', {
-        name: 'github'
-      })
-    ).toBeChecked()
-    expect(
-      within(within(sheet).getByRole('group', { name: 'Off' })).getByRole('switch', {
-        name: 'playwright'
-      })
-    ).not.toBeChecked()
+    expect(within(sheet).getByText('1 of 2 on.')).toBeInTheDocument()
+    expect(within(sheet).getByTestId('connector-switch-github')).toHaveAttribute(
+      'data-state',
+      'checked'
+    )
+    expect(within(sheet).getByTestId('connector-switch-google')).toHaveAttribute(
+      'data-state',
+      'unchecked'
+    )
+    expect(within(sheet).getByText('Slack')).toBeInTheDocument()
+    expect(within(sheet).getByText('即将支持')).toBeInTheDocument()
+    expect(within(sheet).queryByText(/MCP servers/)).toBeNull()
   })
 
-  it('Reconnect probes the server again', () => {
-    mockMcp.servers = [{ id: 'cua', type: 'stdio', name: 'cua', enabled: true }]
-    mockMcp.probeStatus = { cua: 'disconnected' }
-    renderBar()
-    const sheet = openMcp()
-    fireEvent.click(within(sheet).getByRole('button', { name: 'Reconnect cua' }))
-    expect(mockLoadMcpTools).toHaveBeenCalledWith('cua')
+  it('links to the Bot settings connectors page from the sheet', () => {
+    useBotConnectorsStore.setState({ statuses: botStatuses, configs: {} })
+    renderBar({ session: session({ botSlug: 'dev' }) })
+    const sheet = openConnectors()
+    fireEvent.click(within(sheet).getByTestId('connectors-sheet-manage'))
+    expect(useShellLayoutStore.getState().lastColumnTabByProject['bot:dev']).toBe('settings')
+    expect(useShellLayoutStore.getState().botSettingsPageByProject['bot:dev']).toBe('connectors')
   })
 
-  it('says none are added when the project has no servers', () => {
-    mockMcp.servers = []
+  it('says none are probed when the host has no connector statuses yet', () => {
+    resetBotConnectorsStoreForTests()
     renderBar()
     expect(
       within(openSheet()).getByRole('button', { name: 'Connectors' })
     ).toHaveAccessibleDescription('None added')
     fireEvent.click(screen.getByRole('button', { name: 'Connectors' }))
     const sheet = screen.getByRole('dialog', { name: 'Connectors' })
-    expect(
-      within(sheet).getByText('No connectors yet. Add one in the MCP settings.')
-    ).toBeInTheDocument()
-    expect(within(sheet).queryByRole('switch')).toBeNull()
-    expect(within(sheet).getByRole('button', { name: 'Manage MCP servers' })).toBeInTheDocument()
+    expect(within(sheet).getByText(/尚未探测到连接器/)).toBeInTheDocument()
+    expect(within(sheet).getByTestId('connectors-sheet-manage')).toHaveTextContent(
+      '在 Bot 设置 → 连接器中按 Bot 启用'
+    )
+    expect(within(sheet).queryByText(/MCP/)).toBeNull()
   })
 
   it('Back, Escape and system back return to Add to chat with focus on the Connectors row', async () => {
@@ -1100,7 +1236,7 @@ describe('mobile composer: Connectors in the sheet', () => {
         })
       }
     ]) {
-      const sheet = openMcp()
+      const sheet = openConnectors()
       expect(overlayIds()).toEqual(['composer-add-sheet', 'composer-add-sheet:subview:1'])
 
       leave(sheet)
@@ -1114,42 +1250,24 @@ describe('mobile composer: Connectors in the sheet', () => {
     }
   })
 
-  it('toggles a server through the store action', () => {
-    mockMcp.servers = [{ id: 'github', type: 'stdio', name: 'github', enabled: true }]
-    renderBar()
-    const sheet = openMcp()
-
-    fireEvent.click(within(sheet).getByRole('switch', { name: 'github' }))
-
-    expect(mockSetMcpServerEnabled).toHaveBeenCalledWith('github', false)
-  })
-
-  it('shows the existing toast when a toggle is rejected', async () => {
-    mockMcp.servers = [{ id: 'github', type: 'stdio', name: 'github', enabled: true }]
-    mockSetMcpServerEnabled.mockRejectedValueOnce(new Error('nope'))
-    renderBar()
-    const sheet = openMcp()
-
-    fireEvent.click(within(sheet).getByRole('switch', { name: 'github' }))
-
-    await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith(
-        'Could not update the MCP server. Your previous setting was restored.'
-      )
-    )
-  })
-
-  it('keeps Reload for a stale chat with no servers left, and no next-chat note', () => {
-    renderBar()
-    const sheet = openMcp()
-
-    expect(within(sheet).getByRole('heading', { name: 'Connectors' })).toBeInTheDocument()
-    expect(
-      within(sheet).getByText('No connectors yet. Add one in the MCP settings.')
-    ).toBeInTheDocument()
-    expect(within(sheet).queryByRole('switch')).toBeNull()
-    expect(within(sheet).getByRole('button', { name: /Reload this chat/ })).toBeInTheDocument()
-    expect(within(sheet).queryByText(/Changes apply to the next chat/)).not.toBeInTheDocument()
+  it('toggles a Bot connector binding through the shared store', () => {
+    const saveConfig = vi.fn(async (_slug: string, config: unknown) => ({ ok: true, config }))
+    useBotConnectorsStore.setState({
+      statuses: botStatuses,
+      configs: {
+        dev: { github: { enabled: true, repos: [] }, google: { enabled: false, account: null } }
+      },
+      saveConfig
+    })
+    renderBar({ session: session({ botSlug: 'dev' }) })
+    const sheet = openConnectors()
+    fireEvent.click(within(sheet).getByTestId('connector-switch-github'))
+    expect(saveConfig).toHaveBeenCalledWith('dev', expect.any(Function))
+    const update = saveConfig.mock.calls[0]![1] as (current: unknown) => unknown
+    expect(update(useBotConnectorsStore.getState().configs.dev)).toEqual({
+      github: { enabled: false, repos: [] },
+      google: { enabled: false, account: null }
+    })
   })
 })
 

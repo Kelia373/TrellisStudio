@@ -26,26 +26,30 @@ describe('useAgentChatStatusSignals', () => {
     expect(result.current).toMatchObject({ needsAttention: false, turnBusy: false, unread: false })
   })
 
-  it('reads Working, Needs you and New activity from the host, opened here or not', () => {
+  it('reads Working, Needs you and New activity from the host for remote chats, and lets a live session own its own turn', () => {
     seedOptionsSession('s1', 'agent-1', { title: 'Chat' })
     const { result } = renderHook(() => ({
       opened: useAgentChatStatusSignals('s1'),
-      remote: useAgentChatStatusSignals('remote')
+      remote: useAgentChatStatusSignals('remote'),
+      remoteBusy: useAgentChatStatusSignals('remote-busy')
     }))
 
     act(() =>
       seedChatActivity({
+        // A trailing host busy flag must not keep an idle live session spinning.
         s1: { busy: true },
-        remote: { needsYou: true, unread: true, turnEnd: { seq: 5, logEpoch: 'e1' } }
+        remote: { needsYou: true, unread: true, turnEnd: { seq: 5, logEpoch: 'e1' } },
+        'remote-busy': { busy: true }
       })
     )
-    expect(result.current.opened).toMatchObject({ turnBusy: true, needsAttention: false })
+    expect(result.current.opened).toMatchObject({ turnBusy: false, needsAttention: false })
     expect(result.current.remote).toEqual({
       session: undefined,
       needsAttention: true,
       turnBusy: false,
       unread: true
     })
+    expect(result.current.remoteBusy).toMatchObject({ turnBusy: true })
   })
 
   it('shows Working from the moment this renderer submits, before the host echoes the turn', () => {

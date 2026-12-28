@@ -17,6 +17,7 @@ import { PersistenceKeys } from '@shared/types/persistence.types'
 import { create } from 'zustand'
 import { editorStateKey } from '@/hooks/editor-persistence/types'
 import { persistenceApi } from '@/lib/api'
+import { type BotSettingsPage, isBotSettingsPage } from '@/lib/bot-settings-pages'
 import { logFrontendError } from '@/lib/log-api'
 import {
   buildMigratedShellLayout,
@@ -61,8 +62,17 @@ interface ShellLayoutState extends ShellLayoutRecord {
   hydrate: () => Promise<void>
   setRailExpanded: (expanded: boolean) => void
   setRailWidth: (width: number) => void
-  setSidePanelVisible: (visible: boolean) => void
+  /**
+   * Sets the right panel open state. With a workspace id the choice belongs to
+   * that workspace only (the global `sidePanelVisible` default stays intact);
+   * without one it updates the default used by workspaces without an override.
+   */
+  setSidePanelVisible: (visible: boolean, workspaceId?: string) => void
+  /** Reset both the default and every per-workspace right-panel choice. */
+  resetSidePanelVisibility: () => void
   setSidePanelWidth: (width: number) => void
+  /** Remembers the active Bot Settings subpage inside one Bot workspace. */
+  setBotSettingsPage: (workspaceId: string, page: BotSettingsPage) => void
   setSshSectionVisible: (visible: boolean) => void
   setSshSectionHeight: (height: number) => void
   setGitHistoryDetailWidth: (width: number) => void
@@ -99,6 +109,8 @@ function snapshotOf(state: ShellLayoutRecord): ShellLayoutRecord {
     gitHistoryDetailWidth: state.gitHistoryDetailWidth,
     chatColumnWidth: state.chatColumnWidth,
     lastColumnTabByProject: { ...state.lastColumnTabByProject },
+    sidePanelVisibleByProject: { ...state.sidePanelVisibleByProject },
+    botSettingsPageByProject: { ...state.botSettingsPageByProject },
     worktreePickByProject: { ...state.worktreePickByProject },
     chatsHiddenByProject: { ...state.chatsHiddenByProject }
   }
@@ -145,25 +157,43 @@ const pendingRemovedProjects = new Set<string>()
 function withoutPendingRemovals(record: ShellLayoutRecord): ShellLayoutRecord {
   if (pendingRemovedProjects.size === 0) return record
   const lastColumnTabByProject = { ...record.lastColumnTabByProject }
+  const sidePanelVisibleByProject = { ...record.sidePanelVisibleByProject }
+  const botSettingsPageByProject = { ...record.botSettingsPageByProject }
   const worktreePickByProject = { ...record.worktreePickByProject }
   const chatsHiddenByProject = { ...record.chatsHiddenByProject }
   for (const projectId of pendingRemovedProjects) {
     delete lastColumnTabByProject[projectId]
+    delete sidePanelVisibleByProject[projectId]
+    delete botSettingsPageByProject[projectId]
     delete worktreePickByProject[projectId]
     delete chatsHiddenByProject[projectId]
   }
-  return { ...record, lastColumnTabByProject, worktreePickByProject, chatsHiddenByProject }
+  return {
+    ...record,
+    lastColumnTabByProject,
+    sidePanelVisibleByProject,
+    botSettingsPageByProject,
+    worktreePickByProject,
+    chatsHiddenByProject
+  }
 }
 
 /** Applies queued removals to the live state once hydration has settled;
  * `true` when it saved the result. */
 function flushPendingRemovals(): boolean {
   if (pendingRemovedProjects.size === 0) return false
-  const { lastColumnTabByProject, worktreePickByProject, chatsHiddenByProject } =
-    withoutPendingRemovals(snapshotOf(useShellLayoutStore.getState()))
+  const {
+    lastColumnTabByProject,
+    sidePanelVisibleByProject,
+    botSettingsPageByProject,
+    worktreePickByProject,
+    chatsHiddenByProject
+  } = withoutPendingRemovals(snapshotOf(useShellLayoutStore.getState()))
   pendingRemovedProjects.clear()
   useShellLayoutStore.setState({
     lastColumnTabByProject,
+    sidePanelVisibleByProject,
+    botSettingsPageByProject,
     worktreePickByProject,
     chatsHiddenByProject
   })
@@ -257,14 +287,38 @@ export const useShellLayoutStore = create<ShellLayoutState>((_set, get) => ({
     mutate('setRailWidth', () => ({
       railWidth: clampToBounds(width, SHELL_LAYOUT_BOUNDS.railWidth)
     })),
-  setSidePanelVisible: (visible) => {
+  setSidePanelVisible: (visible, workspaceId) => {
     if (typeof visible !== 'boolean') return
+    if (workspaceId) {
+      if (workspaceId === '__proto__') return
+      mutate('setSidePanelVisible', (state) => ({
+        sidePanelVisibleByProject: {
+          ...state.sidePanelVisibleByProject,
+          [workspaceId]: visible
+        }
+      }))
+      return
+    }
     mutate('setSidePanelVisible', () => ({ sidePanelVisible: visible }))
   },
+  resetSidePanelVisibility: () =>
+    mutate('resetSidePanelVisibility', () => ({
+      sidePanelVisible: false,
+      sidePanelVisibleByProject: {}
+    })),
   setSidePanelWidth: (width) =>
     mutate('setSidePanelWidth', () => ({
       sidePanelWidth: clampToBounds(width, SHELL_LAYOUT_BOUNDS.sidePanelWidth)
     })),
+  setBotSettingsPage: (workspaceId, page) => {
+    if (!workspaceId || workspaceId === '__proto__' || !isBotSettingsPage(page)) return
+    mutate('setBotSettingsPage', (state) => ({
+      botSettingsPageByProject: {
+        ...state.botSettingsPageByProject,
+        [workspaceId]: page
+      }
+    }))
+  },
   setSshSectionVisible: (visible) => {
     if (typeof visible !== 'boolean') return
     mutate('setSshSectionVisible', () => ({ sshSectionVisible: visible }))
@@ -325,11 +379,15 @@ export const useShellLayoutStore = create<ShellLayoutState>((_set, get) => ({
       pendingRemovedProjects.add(projectId)
     } else if (
       projectId in state.lastColumnTabByProject ||
+      projectId in state.sidePanelVisibleByProject ||
+      projectId in state.botSettingsPageByProject ||
       projectId in state.worktreePickByProject ||
       projectId in state.chatsHiddenByProject
     ) {
       mutate('removeProject', (current) => ({
         lastColumnTabByProject: withoutKey(current.lastColumnTabByProject, projectId),
+        sidePanelVisibleByProject: withoutKey(current.sidePanelVisibleByProject, projectId),
+        botSettingsPageByProject: withoutKey(current.botSettingsPageByProject, projectId),
         worktreePickByProject: withoutKey(current.worktreePickByProject, projectId),
         chatsHiddenByProject: withoutKey(current.chatsHiddenByProject, projectId)
       }))
@@ -363,8 +421,17 @@ export const useShellLayoutStatus = (): ShellLayoutStatus =>
   useShellLayoutStore((state) => state.status)
 export const useRailExpanded = (): boolean => useShellLayoutStore((state) => state.railExpanded)
 export const useRailWidth = (): number => useShellLayoutStore((state) => state.railWidth)
-export const useSidePanelVisible = (): boolean =>
-  useShellLayoutStore((state) => state.sidePanelVisible)
+/** Whether the right panel is open for `workspaceId` (its choice, else the default). */
+export function sidePanelVisibleForWorkspace(
+  state: Pick<ShellLayoutRecord, 'sidePanelVisible' | 'sidePanelVisibleByProject'>,
+  workspaceId: string
+): boolean {
+  if (!workspaceId) return state.sidePanelVisible
+  return state.sidePanelVisibleByProject[workspaceId] ?? state.sidePanelVisible
+}
+
+export const useSidePanelVisible = (workspaceId?: string): boolean =>
+  useShellLayoutStore((state) => sidePanelVisibleForWorkspace(state, workspaceId ?? ''))
 export const useSidePanelWidth = (): number => useShellLayoutStore((state) => state.sidePanelWidth)
 export const useSshSectionVisible = (): boolean =>
   useShellLayoutStore((state) => state.sshSectionVisible)
@@ -381,6 +448,9 @@ export const useColumnTab = (workspaceId: string): ShellLastColumnTab =>
   useShellLayoutStore((state) =>
     resolveColumnTab(workspaceId, state.lastColumnTabByProject[workspaceId])
   )
+/** The Bot Settings subpage last shown in this workspace (defaults to General). */
+export const useBotSettingsPage = (workspaceId: string): BotSettingsPage =>
+  useShellLayoutStore((state) => state.botSettingsPageByProject[workspaceId] ?? 'general')
 export const useWorktreePick = (projectId: string): string | undefined =>
   useShellLayoutStore((state) => state.worktreePickByProject[projectId])
 export const useProjectChatsHidden = (projectId: string): boolean =>

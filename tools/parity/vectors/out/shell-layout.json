@@ -13,6 +13,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -38,6 +40,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "idle"
@@ -63,6 +67,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "idle"
@@ -97,6 +103,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "idle"
@@ -124,6 +132,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -147,6 +157,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -174,6 +186,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -191,6 +205,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -218,6 +234,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -235,6 +253,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -262,6 +282,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -279,6 +301,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -306,6 +330,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -323,6 +349,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -350,6 +378,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -367,6 +397,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -392,6 +424,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -419,6 +453,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -436,6 +472,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -457,6 +495,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -515,6 +555,8 @@
      "lastColumnTabByProject": {
       "p1": "changes"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {
       "p1": "/x"
      },
@@ -548,6 +590,8 @@
        "lastColumnTabByProject": {
         "p1": "changes"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {
         "p1": "/x"
        },
@@ -571,6 +615,8 @@
      "lastColumnTabByProject": {
       "p1": "changes"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {
       "p1": "/x"
      },
@@ -596,6 +642,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -630,6 +678,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -653,6 +703,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -674,6 +726,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -714,6 +768,8 @@
         "p1": "explorer",
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -740,6 +796,8 @@
       "p1": "explorer",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -761,6 +819,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -790,6 +850,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -813,6 +875,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -834,6 +898,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -868,6 +934,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "unavailable"
@@ -893,6 +961,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "unavailable"
@@ -918,6 +988,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "unavailable"
@@ -939,6 +1011,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -976,6 +1050,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "unavailable"
@@ -1001,6 +1077,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "unavailable"
@@ -1022,6 +1100,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -1049,6 +1129,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -1072,6 +1154,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -1102,6 +1186,8 @@
        "lastColumnTabByProject": {
         "p1": "changes"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -1121,6 +1207,8 @@
      "lastColumnTabByProject": {
       "p1": "changes"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -1149,6 +1237,8 @@
      "lastColumnTabByProject": {
       "p1": "changes"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -1177,6 +1267,8 @@
      "lastColumnTabByProject": {
       "p1": "changes"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -1205,6 +1297,8 @@
      "lastColumnTabByProject": {
       "p1": "changes"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -1236,6 +1330,8 @@
         "p1": "changes",
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -1256,6 +1352,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -1287,6 +1385,8 @@
         "p1": "changes",
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {
         "p1": "/repo/wt"
        },
@@ -1309,6 +1409,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {
       "p1": "/repo/wt"
      },
@@ -1340,6 +1442,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {
       "p1": "/repo/wt"
      },
@@ -1373,6 +1477,8 @@
         "p1": "changes",
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -1393,6 +1499,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -1422,6 +1530,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -1453,6 +1563,8 @@
         "p1": "changes",
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {
         "p1": true
@@ -1475,6 +1587,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {
       "p1": true
@@ -1508,6 +1622,8 @@
         "p1": "changes",
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {
         "p1": true,
@@ -1531,6 +1647,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {
       "p1": true,
@@ -1565,6 +1683,8 @@
         "p1": "changes",
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {
         "p2": true
@@ -1587,6 +1707,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {
       "p2": true
@@ -1619,6 +1741,8 @@
         "p1": "changes",
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {
         "p2": true
@@ -1641,6 +1765,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {
       "p2": true
@@ -1671,6 +1797,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {
       "p2": true
@@ -1703,6 +1831,8 @@
         "p1": "changes",
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {
         "p2": true
@@ -1725,6 +1855,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {
       "p2": true
@@ -1757,6 +1889,8 @@
         "p1": "changes",
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {
         "p2": true
@@ -1779,6 +1913,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {
       "p2": true
@@ -1802,6 +1938,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -1858,6 +1996,8 @@
       "p1": "changes",
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {
       "p1": "/repo/wt"
      },
@@ -1891,6 +2031,8 @@
        "lastColumnTabByProject": {
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -1918,6 +2060,8 @@
      "lastColumnTabByProject": {
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -1954,6 +2098,8 @@
      "lastColumnTabByProject": {
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -1975,6 +2121,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -2009,6 +2157,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "idle"
@@ -2059,6 +2209,8 @@
        "lastColumnTabByProject": {
         "p2": "github"
        },
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -2084,6 +2236,8 @@
      "lastColumnTabByProject": {
       "p2": "github"
      },
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -2105,6 +2259,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -2139,6 +2295,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "idle"
@@ -2166,6 +2324,8 @@
        "gitHistoryDetailWidth": 400,
        "chatColumnWidth": 768,
        "lastColumnTabByProject": {},
+       "sidePanelVisibleByProject": {},
+       "botSettingsPageByProject": {},
        "worktreePickByProject": {},
        "chatsHiddenByProject": {}
       },
@@ -2189,6 +2349,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "ready"
@@ -2210,6 +2372,8 @@
    "gitHistoryDetailWidth": 400,
    "chatColumnWidth": 768,
    "lastColumnTabByProject": {},
+   "sidePanelVisibleByProject": {},
+   "botSettingsPageByProject": {},
    "worktreePickByProject": {},
    "chatsHiddenByProject": {},
    "status": "idle"
@@ -2244,6 +2408,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "idle"
@@ -2278,6 +2444,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "unavailable"
@@ -2312,6 +2480,8 @@
      "gitHistoryDetailWidth": 400,
      "chatColumnWidth": 768,
      "lastColumnTabByProject": {},
+     "sidePanelVisibleByProject": {},
+     "botSettingsPageByProject": {},
      "worktreePickByProject": {},
      "chatsHiddenByProject": {},
      "status": "unavailable"

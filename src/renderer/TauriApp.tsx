@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MotionConfig } from 'framer-motion'
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { createHashRouter, RouterProvider } from 'react-router-dom'
 import { BrowserAuthDialogHost } from '@/components/agents/BrowserAuthDialog'
 import { BrowserConsentCardHost } from '@/components/agents/BrowserConsentCardHost'
@@ -16,6 +16,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { ExternalLinkConfirmHost } from '@/components/external-link/ExternalLinkConfirm'
 import { GlobalContextMenu } from '@/components/GlobalContextMenu'
 import { McpOAuthPasteDialogHost } from '@/components/settings/McpOAuthPasteDialog'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAcpUpdateChecks } from '@/hooks/use-acp-update-checks'
@@ -47,11 +48,13 @@ import { useGitStatusRefresh } from './hooks/use-git-status-refresh'
 import { useKeyboardShortcutsLoader } from './hooks/use-keyboard-shortcuts'
 import { useAppliedLanguageSync } from './hooks/use-language'
 import { useMenuUpdaterListener } from './hooks/use-menu-updater-listener'
+import { useNotificationClickRouter } from './hooks/use-notification-click-router'
 import { usePersistenceErrorToasts } from './hooks/use-persistence-error-toasts'
 import { usePreventFileDropNavigation } from './hooks/use-prevent-file-drop-navigation'
 import { useProjectGitBranch } from './hooks/use-project-git-branch'
 import { useProjectIcon } from './hooks/use-project-icon'
 import { useProjectRegistry } from './hooks/use-project-registry'
+import { useQuotaProbeScheduler } from './hooks/use-quota-probe-scheduler'
 import { useRemoteProjects } from './hooks/use-remote-projects'
 import { useRenameNotice } from './hooks/use-rename-notice'
 import { useShellLayoutHydration } from './hooks/use-shell-layout-hydration'
@@ -69,10 +72,16 @@ import { useWhatsNew } from './hooks/use-whats-new'
 import { useWorktreeBranchRenamed } from './hooks/use-worktree-branch-renamed'
 import { useTerminalAutoSave } from './hooks/useTerminalAutoSave'
 import WorkspaceLayout from './layouts/WorkspaceLayout'
+import { logFrontendError } from './lib/log-api'
 import { initNotificationPermissions } from './lib/tauri-notification-api'
-import NotFound from './pages/NotFound'
-import WorkspaceDashboard from './pages/WorkspaceDashboard'
-import WorkspaceSnapshots from './pages/WorkspaceSnapshots'
+
+const WorkspaceDashboard = lazy(() => import('./pages/WorkspaceDashboard'))
+const WorkspaceSnapshots = lazy(() => import('./pages/WorkspaceSnapshots'))
+const NotFound = lazy(() => import('./pages/NotFound'))
+
+function RouteFallback(): React.JSX.Element {
+  return <Skeleton className="h-full w-full" />
+}
 
 const queryClient = new QueryClient()
 
@@ -101,6 +110,7 @@ function AppEffects(): null {
   useGitStatus()
   useExitCode()
   useAppSettingsLoader()
+  useQuotaProbeScheduler()
   useAppliedLanguageSync()
   useAppliedColorThemeSync()
   useAppliedUiZoomSync()
@@ -116,6 +126,8 @@ function AppEffects(): null {
   useTerminalExitNotification()
   useTerminalIdleNotification()
   useAgentChatNotification()
+  // Windows desktop: resolve notification-clicked targets against live stores.
+  useNotificationClickRouter()
   useRemoteProjects()
   useAcpListeners()
   useAcpAgents()
@@ -181,12 +193,33 @@ const router = createHashRouter(
       path: '/',
       element: <WorkspaceLayout />,
       children: [
-        { index: true, element: <WorkspaceDashboard /> },
+        {
+          index: true,
+          element: (
+            <Suspense fallback={<RouteFallback />}>
+              <WorkspaceDashboard />
+            </Suspense>
+          )
+        },
         { path: 'c/:sessionId', element: <ChatRoute /> },
-        { path: 'snapshots', element: <WorkspaceSnapshots /> }
+        {
+          path: 'snapshots',
+          element: (
+            <Suspense fallback={<RouteFallback />}>
+              <WorkspaceSnapshots />
+            </Suspense>
+          )
+        }
       ]
     },
-    { path: '*', element: <NotFound /> }
+    {
+      path: '*',
+      element: (
+        <Suspense fallback={<RouteFallback />}>
+          <NotFound />
+        </Suspense>
+      )
+    }
   ],
   {
     future: {
@@ -197,6 +230,11 @@ const router = createHashRouter(
 
 export default function TauriApp(): React.JSX.Element {
   const isWindowStateReady = useWindowState()
+  // Mount the heavy AppEffects subtree (40+ hooks that fire IPC) only after the
+  // hidden window has actually been shown. Child effects run before the
+  // parent's effect, so mounting them alongside the hidden window would queue
+  // their IPC ahead of `show()` and keep the window invisible for seconds.
+  const [appEffectsReady, setAppEffectsReady] = useState(false)
   const whatsNew = useWhatsNew()
   // Background Update Check: advisory only, never auto-applies (Q8/Q10).
   useAcpUpdateChecks()
@@ -205,19 +243,35 @@ export default function TauriApp(): React.JSX.Element {
 
   useEffect(() => {
     if (!isWindowStateReady) return
+    let cancelled = false
 
-    // Show window immediately after mount (only in Tauri context)
+    // Show window immediately after the geometry restore is ready (only in
+    // Tauri context), then release AppEffects.
     const showWindow = async () => {
-      if (typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ === 'undefined')
+      if (
+        typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ === 'undefined'
+      ) {
+        if (!cancelled) setAppEffectsReady(true)
         return
+      }
       try {
         await getCurrentWindow().show()
       } catch (err) {
         console.error('Failed to show window:', err)
+        void logFrontendError({
+          level: 'error',
+          source: 'TauriApp.showWindow',
+          message: `Failed to show window: ${err instanceof Error ? err.message : String(err)}`
+        })
+      } finally {
+        if (!cancelled) setAppEffectsReady(true)
       }
     }
 
-    showWindow()
+    void showWindow()
+    return () => {
+      cancelled = true
+    }
   }, [isWindowStateReady])
 
   return (
@@ -228,7 +282,7 @@ export default function TauriApp(): React.JSX.Element {
         <TooltipProvider delayDuration={80} skipDelayDuration={300}>
           <GlobalContextMenu>
             <ErrorBoundary context="App Root">
-              <AppEffects />
+              {appEffectsReady ? <AppEffects /> : null}
               <Toaster />
               <ExternalLinkConfirmHost />
               {/* Headless ACP auth: global host for the browser-open paste-back

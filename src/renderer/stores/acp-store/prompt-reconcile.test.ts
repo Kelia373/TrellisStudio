@@ -100,6 +100,10 @@ import { __detachedCommandCountForTesting, COMMAND_RESEND_DELAYS_MS } from '@/li
 import { listUnresolvedCommands } from '@/lib/command-journal'
 import { logFrontendError } from '@/lib/log-api'
 import {
+  UNCONFIRMED_PROMPT_TTL_MS,
+  unconfirmedPromptStager
+} from '@/lib/unconfirmed-prompt-staging'
+import {
   _flushCoalescedForTesting,
   _installTransportRecoveryForTesting,
   _resetAcpAuthForTesting,
@@ -117,7 +121,11 @@ import {
   historySeqWatermarks,
   inFlightPromotions
 } from './shared-state'
-import { resendPendingPrompts } from './slices/prompt-reconcile'
+import {
+  PROMPT_EXPIRED_UNCONFIRMED_MESSAGE,
+  resendPendingPrompts,
+  restoreStagedUnknownPrompt
+} from './slices/prompt-reconcile'
 import { FRESH, flushTurnEnd, seedSession } from './testkit'
 
 type SendPromptFn = (
@@ -143,6 +151,32 @@ const drop = (): AcpTransportError => new AcpTransportError('closed', 'WebSocket
 /** Wire turn id the store minted for the dispatch (3rd arg of sendPrompt). */
 function sentTurnIds(spy: ReturnType<typeof vi.fn>): string[] {
   return spy.mock.calls.map((call) => String(call[3]))
+}
+
+/**
+ * First dispatch stays pending (controllable settle), subsequent dispatches
+ * answer with a receipt. `calls()` counts every transport invocation.
+ */
+function installDeferredPromptTransport() {
+  let calls = 0
+  let resolveFirst!: (value: unknown) => void
+  let rejectFirst!: (error: unknown) => void
+  const send = installTransport(() => {
+    calls += 1
+    if (calls === 1) {
+      return new Promise((resolve, reject) => {
+        resolveFirst = resolve
+        rejectFirst = reject
+      })
+    }
+    return Promise.resolve({ receipt: 'in_progress' })
+  })
+  return {
+    send,
+    calls: () => calls,
+    resolveFirst: (value: unknown) => resolveFirst(value),
+    rejectFirst: (error: unknown) => rejectFirst(error)
+  }
 }
 
 describe('prompt pending-reconcile (AD-6)', () => {
@@ -988,6 +1022,1020 @@ describe('prompt pending-reconcile (AD-6)', () => {
     expect(sentTurnIds(send)[1]).toBe(sentTurnIds(send)[0])
   })
 
+  it('snapshot recovery without this turn’s echo/terminator keeps the unconfirmed prompt bubble and pending command', async () => {
+    vi.useFakeTimers()
+    try {
+      seedSession('s1', 'agent-1', false)
+      const send = installTransport(async () => {
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+
+      await _installTransportRecoveryForTesting({
+        sessionId: 's1',
+        watermark: 2,
+        logEpoch: 'e1',
+        events: [
+          {
+            sid: 's1',
+            seq: 1,
+            type: 'user_prompt',
+            payload: {
+              turnId: 'old-turn',
+              content: [{ type: 'text', text: 'older message' }]
+            }
+          },
+          {
+            sid: 's1',
+            seq: 2,
+            type: 'prompt_complete',
+            payload: { turnId: 'old-turn', stopReason: 'end_turn' }
+          }
+        ]
+      } as never)
+      await vi.advanceTimersByTimeAsync(0)
+
+      const state = useAcpStore.getState()
+      expect(state.messages.s1?.filter((m) => m.id === `turn:${turnId}`)).toHaveLength(1)
+      expect(state.messages.s1?.find((m) => m.id === `turn:${turnId}`)?.blocks).toEqual([
+        { type: 'text', text: 'deploy' }
+      ])
+      expect(state.messages.s1?.some((m) => m.id === 'turn:old-turn')).toBe(true)
+      expect(state.promptCommandStates.s1).toMatchObject({
+        commandId: turnId,
+        phase: 'pending-reconcile'
+      })
+      expect(new Set(sentTurnIds(send))).toEqual(new Set([turnId]))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('snapshot recovery with the matching echo keeps one bubble and clears that prompt command', async () => {
+    seedSession('s1', 'agent-1', false)
+    const send = installTransport(async () => {
+      throw drop()
+    })
+    await useAcpStore.getState().sendPrompt('s1', 'deploy')
+    const turnId = sentTurnIds(send)[0]
+    await _installTransportRecoveryForTesting({
+      sessionId: 's1',
+      watermark: 5,
+      events: [
+        {
+          sid: 's1',
+          seq: 5,
+          type: 'user_prompt',
+          payload: { turnId, content: [{ type: 'text', text: 'deploy' }] }
+        }
+      ]
+    } as never)
+    await flushTurnEnd()
+    const state = useAcpStore.getState()
+    expect(state.messages.s1?.filter((m) => m.id === `turn:${turnId}`)).toHaveLength(1)
+    expect(state.promptCommandStates.s1).toBeUndefined()
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('a terminator for another turn clears no different pending prompt command', async () => {
+    vi.useFakeTimers()
+    try {
+      seedSession('s1', 'agent-1', false)
+      const send = installTransport(async () => {
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+      // The matching wire-turn tracking is gone (observer/degraded path), but
+      // the pending prompt command still names its own turn id.
+      activeWirePromptTurns.delete('s1')
+
+      useAcpStore.getState()._onPromptComplete({
+        agentId: 'agent-1',
+        sessionId: 's1',
+        stopReason: 'end_turn',
+        turnId: 'other-turn'
+      })
+      await vi.advanceTimersByTimeAsync(0)
+
+      const state = useAcpStore.getState()
+      expect(state.promptCommandStates.s1).toMatchObject({
+        commandId: turnId,
+        phase: 'pending-reconcile'
+      })
+      expect(state.messages.s1?.filter((m) => m.id === `turn:${turnId}`)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('snapshot recovery with an outcome-unknown prompt keeps its explicit hold, never auto-resends, and allows manual same-id re-check', async () => {
+    vi.useFakeTimers()
+    try {
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      const send = installTransport(async () => {
+        calls += 1
+        if (calls === 1) throw drop()
+        if (calls === 2) throw new AcpTransportError('outcome_unknown', 'no longer known')
+        return { receipt: 'accepted' }
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+      await vi.advanceTimersByTimeAsync(COMMAND_RESEND_DELAYS_MS[0])
+      expect(useAcpStore.getState().promptCommandStates.s1).toMatchObject({
+        phase: 'pending-reconcile',
+        outcomeUnknown: true
+      })
+
+      await _installTransportRecoveryForTesting({
+        sessionId: 's1',
+        watermark: 2,
+        logEpoch: 'e1',
+        events: [
+          {
+            sid: 's1',
+            seq: 1,
+            type: 'user_prompt',
+            payload: { turnId: 'old-turn', content: [{ type: 'text', text: 'older' }] }
+          },
+          {
+            sid: 's1',
+            seq: 2,
+            type: 'prompt_complete',
+            payload: { turnId: 'old-turn', stopReason: 'end_turn' }
+          }
+        ]
+      } as never)
+      await vi.advanceTimersByTimeAsync(0)
+
+      let state = useAcpStore.getState()
+      expect(state.promptCommandStates.s1).toMatchObject({
+        commandId: turnId,
+        phase: 'pending-reconcile',
+        outcomeUnknown: true
+      })
+      expect(state.messages.s1?.filter((m) => m.id === `turn:${turnId}`)).toHaveLength(1)
+      // Automatic resends stay held after the snapshot (timer + recovery).
+      await vi.advanceTimersByTimeAsync(10 * COMMAND_RESEND_DELAYS_MS[3])
+      resendPendingPrompts()
+      expect(calls).toBe(2)
+
+      // Manual re-check asks with the SAME turn id and clears only on its receipt.
+      useAcpStore.getState().recheckPromptCommand('s1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(3)
+      expect(new Set(sentTurnIds(send))).toEqual(new Set([turnId]))
+      state = useAcpStore.getState()
+      expect(state.promptCommandStates.s1).toBeUndefined()
+      expect(state.messages.s1?.filter((m) => m.id === `turn:${turnId}`)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stages a text-only unconfirmed prompt in memory and clears only on the matching session receipt', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = 50_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      const send = installTransport(async () => {
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+      const ids = { projectId: 'p1', sessionId: 's1', turnId, agentId: 'agent-1' }
+      expect(unconfirmedPromptStager.get(ids, base)).toMatchObject({
+        text: 'deploy',
+        createdAt: base,
+        expiresAt: base + UNCONFIRMED_PROMPT_TTL_MS
+      })
+
+      // Another session's echo with the same turn id cannot clear this scope.
+      useAcpStore.getState()._onUserPrompt({
+        agentId: 'agent-1',
+        sessionId: 's2',
+        turnId,
+        content: [{ type: 'text', text: 'other' }]
+      })
+      expect(unconfirmedPromptStager.get(ids, base)).toBeDefined()
+
+      useAcpStore.getState()._onUserPrompt({
+        agentId: 'agent-1',
+        sessionId: 's1',
+        turnId,
+        content: [{ type: 'text', text: 'deploy' }]
+      })
+      expect(unconfirmedPromptStager.get(ids, base)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not stage prompts carrying attachments/non-text blocks', async () => {
+    seedSession('s1', 'agent-1', false)
+    const send = installTransport(async () => {
+      throw drop()
+    })
+    await useAcpStore.getState().sendPromptBlocks('s1', [
+      { type: 'text', text: 'look' },
+      { type: 'image', data: 'abc', mimeType: 'image/png' }
+    ])
+    const turnId = sentTurnIds(send)[0]
+    expect(unconfirmedPromptStager.listForSession('p1', 's1')).toEqual([])
+    expect(
+      unconfirmedPromptStager.get({ projectId: 'p1', sessionId: 's1', turnId, agentId: 'agent-1' })
+    ).toBeUndefined()
+  })
+
+  it('restores a staged text prompt on history reopen only as manual unknown hold, without auto-resend', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(70_000)
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      const send = installTransport(async () => {
+        calls += 1
+        if (calls === 1) throw drop()
+        return { receipt: 'in_progress' }
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+      const ids = { projectId: 'p1', sessionId: 's1', turnId, agentId: 'agent-1' }
+      expect(unconfirmedPromptStager.get(ids, 70_000)).toBeDefined()
+
+      // Session close drops the live command state, but the staged unknown
+      // prompt remains within its 10-minute window for same-process reopen.
+      useAcpStore.getState()._onSessionClosed({ agentId: 'agent-1', sessionId: 's1' } as never)
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(unconfirmedPromptStager.get(ids, 70_000)).toBeDefined()
+      seedSession('s1', 'agent-1', false)
+
+      expect(restoreStagedUnknownPrompt('s1', 'p1', [])).toBe(true)
+      expect(useAcpStore.getState().promptCommandStates.s1).toMatchObject({
+        commandId: turnId,
+        phase: 'pending-reconcile',
+        outcomeUnknown: true
+      })
+      // No automatic resend while unknown: neither timer nor recovery resends.
+      await vi.advanceTimersByTimeAsync(10 * COMMAND_RESEND_DELAYS_MS[3])
+      resendPendingPrompts('s1')
+      expect(calls).toBe(1)
+
+      // Manual Re-check uses the same turn id and the stored text only.
+      useAcpStore.getState().recheckPromptCommand('s1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(2)
+      expect(send.mock.calls[1].slice(0, 4)).toEqual([
+        'agent-1',
+        's1',
+        [{ type: 'text', text: 'deploy' }],
+        turnId
+      ])
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(unconfirmedPromptStager.get(ids, 70_000)).toBeUndefined()
+      expect(useAcpStore.getState().sessions.s1.openTurnId).toBe(`turn:${turnId}`)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('revokes a restored unknown prompt at the 10-minute boundary: 9:59 restore cannot resend at 10:01', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = 100_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      const send = installTransport(async () => {
+        calls += 1
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+      const ids = { projectId: 'p1', sessionId: 's1', turnId, agentId: 'agent-1' }
+      useAcpStore.getState()._onSessionClosed({ agentId: 'agent-1', sessionId: 's1' } as never)
+      await vi.advanceTimersByTimeAsync(UNCONFIRMED_PROMPT_TTL_MS - 1_000)
+      seedSession('s1', 'agent-1', false)
+      expect(restoreStagedUnknownPrompt('s1', 'p1', [])).toBe(true)
+      expect(useAcpStore.getState().promptCommandStates.s1).toMatchObject({
+        commandId: turnId,
+        phase: 'pending-reconcile',
+        outcomeUnknown: true
+      })
+      expect(__detachedCommandCountForTesting()).toBe(1)
+      expect(unconfirmedPromptStager.get(ids)).toBeDefined()
+
+      // Cross the exact 10-minute boundary (to 10:01): the expiry listener
+      // revokes the restored recovery state and its resend closure.
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(__detachedCommandCountForTesting()).toBe(0)
+      expect(unconfirmedPromptStager.get(ids)).toBeUndefined()
+
+      resendPendingPrompts('s1')
+      useAcpStore.getState().recheckPromptCommand('s1')
+      await vi.advanceTimersByTimeAsync(COMMAND_RESEND_DELAYS_MS[0])
+      expect(calls).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('revokes an in-flight restored recheck at expiry and ignores its late result', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = 150_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      let resolveLate: ((value: { receipt: string }) => void) | undefined
+      const send = installTransport(async () => {
+        calls += 1
+        if (calls === 1) throw drop()
+        return new Promise<{ receipt: string }>((resolve) => {
+          resolveLate = resolve
+        })
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+      useAcpStore.getState()._onSessionClosed({ agentId: 'agent-1', sessionId: 's1' } as never)
+      seedSession('s1', 'agent-1', false)
+      expect(restoreStagedUnknownPrompt('s1', 'p1', [])).toBe(true)
+
+      useAcpStore.getState().recheckPromptCommand('s1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(2)
+      expect(resolveLate).toBeTypeOf('function')
+
+      // Expiry fires while the resend is still in flight: revoke the recovery
+      // state and clear its handlers; the late answer must be ignored.
+      await vi.advanceTimersByTimeAsync(UNCONFIRMED_PROMPT_TTL_MS + 1_000)
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(__detachedCommandCountForTesting()).toBe(0)
+      resolveLate?.({ receipt: 'in_progress' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(useAcpStore.getState().sessions.s1?.activeTurn).toBe(false)
+      expect(calls).toBe(2)
+      expect(
+        unconfirmedPromptStager.get({
+          projectId: 'p1',
+          sessionId: 's1',
+          turnId,
+          agentId: 'agent-1'
+        })
+      ).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops an original unconfirmed send at the 10-minute boundary and releases its recovery state', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = 200_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      const send = installTransport(async () => {
+        calls += 1
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+      const ids = { projectId: 'p1', sessionId: 's1', turnId, agentId: 'agent-1' }
+      expect(__detachedCommandCountForTesting()).toBe(1)
+      await vi.advanceTimersByTimeAsync(UNCONFIRMED_PROMPT_TTL_MS - 1_000)
+      expect(useAcpStore.getState().promptCommandStates.s1?.commandId).toBe(turnId)
+      expect(unconfirmedPromptStager.get(ids)).toBeDefined()
+      const beforeBoundary = calls
+
+      // At the exact boundary neither transport recovery nor manual re-check
+      // may dispatch the stored prompt again; the matching recovery state is
+      // revoked as the stager sweeps against the clock.
+      vi.setSystemTime(base + UNCONFIRMED_PROMPT_TTL_MS)
+      resendPendingPrompts('s1')
+      useAcpStore.getState().recheckPromptCommand('s1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(beforeBoundary)
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(__detachedCommandCountForTesting()).toBe(0)
+      expect(unconfirmedPromptStager.get(ids)).toBeUndefined()
+      // Expiry also releases the local optimistic busy turn (without claiming
+      // delivery) so the user can send a fresh prompt.
+      expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(false)
+      expect(useAcpStore.getState().sessions.s1.openTurnId).toBeNull()
+      expect(useAcpStore.getState().sessions.s1.lastError).toBe(PROMPT_EXPIRED_UNCONFIRMED_MESSAGE)
+      expect(
+        unconfirmedPromptStager.stage(
+          { ...ids, text: 'late deploy' },
+          base + UNCONFIRMED_PROMPT_TTL_MS
+        )
+      ).toBe(false)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(calls).toBe(beforeBoundary)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases a late first transport error after expiry without rehanging the notice, and keeps a fresh turn intact', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = 210_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      let rejectFirst!: (error: unknown) => void
+      const send = installTransport(() => {
+        calls += 1
+        if (calls === 1) {
+          return new Promise((_, reject) => {
+            rejectFirst = reject
+          })
+        }
+        return Promise.resolve({ receipt: 'in_progress' })
+      })
+      const running = useAcpStore.getState().sendPrompt('s1', 'stale')
+      await vi.advanceTimersByTimeAsync(0)
+      const oldTurnId = sentTurnIds(send)[0]
+      const oldIds = { projectId: 'p1', sessionId: 's1', turnId: oldTurnId, agentId: 'agent-1' }
+      expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(true)
+      expect(useAcpStore.getState().sessions.s1.openTurnId).toBeTruthy()
+
+      // The first reply arrives only after the 10-minute staging window: the
+      // expiry sweep releases the local turn before the transport error lands.
+      await vi.advanceTimersByTimeAsync(UNCONFIRMED_PROMPT_TTL_MS + 1_000)
+      let state = useAcpStore.getState()
+      expect(state.sessions.s1.activeTurn).toBe(false)
+      expect(state.sessions.s1.openTurnId).toBeNull()
+      expect(state.sessions.s1.lastError).toBe(PROMPT_EXPIRED_UNCONFIRMED_MESSAGE)
+      expect(state.promptCommandStates.s1).toBeUndefined()
+      expect(unconfirmedPromptStager.get(oldIds)).toBeUndefined()
+      expect(calls).toBe(1)
+      // No synthetic echo/terminator and no auto-resend of the expired prompt.
+      expect(state.messages.s1).toHaveLength(1)
+      expect(state.messages.s1[0].id).toBe(`turn:${oldTurnId}`)
+
+      // Input/send becomes usable immediately after expiry, before the stale
+      // reply even returns. Its new turn must survive the late old error.
+      await useAcpStore.getState().sendPrompt('s1', 'fresh')
+      await vi.advanceTimersByTimeAsync(0)
+      const turnIds = sentTurnIds(send)
+      expect(turnIds).toHaveLength(2)
+      const newTurnId = turnIds[1]
+      expect(newTurnId).not.toBe(oldTurnId)
+      state = useAcpStore.getState()
+      const newOpenTurnId = state.sessions.s1.openTurnId
+      expect(state.sessions.s1.activeTurn).toBe(true)
+      expect(newOpenTurnId).toBeTruthy()
+      expect(state.sessions.s1.latestPromptTurnId).toBe(newTurnId)
+      expect(activeWirePromptTurns.get('s1')).toBe(newTurnId)
+
+      rejectFirst(drop())
+      await running
+      await vi.advanceTimersByTimeAsync(0)
+      state = useAcpStore.getState()
+      expect(state.promptCommandStates.s1).toBeUndefined()
+      expect(state.sessions.s1.activeTurn).toBe(true)
+      expect(state.sessions.s1.openTurnId).toBe(newOpenTurnId)
+      expect(state.sessions.s1.latestPromptTurnId).toBe(newTurnId)
+      expect(state.sessions.s1.lastError).toBeNull()
+      expect(calls).toBe(2)
+      resendPendingPrompts('s1')
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(calls).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a late first error racing ahead of the expiry timer still releases locally without rehanging a notice', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = 225_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      let rejectFirst!: (error: unknown) => void
+      const send = installTransport(() => {
+        calls += 1
+        return new Promise((_, reject) => {
+          rejectFirst = reject
+        })
+      })
+      const running = useAcpStore.getState().sendPrompt('s1', 'stale')
+      await vi.advanceTimersByTimeAsync(0)
+      const turnId = sentTurnIds(send)[0]
+      // Move the wall clock past the TTL without letting the timer callback run,
+      // then deliver the first error: the resend path itself must sweep/release
+      // before any beginPromptReconcile can publish an expired notice.
+      vi.setSystemTime(base + UNCONFIRMED_PROMPT_TTL_MS + 5_000)
+      rejectFirst(drop())
+      await running
+      await vi.advanceTimersByTimeAsync(0)
+      const state = useAcpStore.getState()
+      expect(state.promptCommandStates.s1).toBeUndefined()
+      expect(__detachedCommandCountForTesting()).toBe(0)
+      expect(state.sessions.s1.activeTurn).toBe(false)
+      expect(state.sessions.s1.openTurnId).toBeNull()
+      expect(state.sessions.s1.lastError).toBe(PROMPT_EXPIRED_UNCONFIRMED_MESSAGE)
+      expect(calls).toBe(1)
+      resendPendingPrompts('s1')
+      useAcpStore.getState().recheckPromptCommand('s1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(1)
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(
+        unconfirmedPromptStager.get({
+          projectId: 'p1',
+          sessionId: 's1',
+          turnId,
+          agentId: 'agent-1'
+        })
+      ).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each<{
+    name: string
+    settle: (t: ReturnType<typeof installDeferredPromptTransport>) => void
+  }>([
+    { name: 'late success', settle: (t) => t.resolveFirst({ receipt: 'in_progress' }) },
+    {
+      name: 'late busy',
+      settle: (t) =>
+        t.rejectFirst(new AcpTransportError('rate_limited', 'a prompt turn is already in progress'))
+    },
+    { name: 'late definite failure', settle: (t) => t.rejectFirst(new Error('prompt rejected')) },
+    {
+      name: 'late auth error',
+      settle: (t) =>
+        t.rejectFirst(
+          new AcpTransportError('agent_auth_required', 'session call rejected: not authenticated')
+        )
+    }
+  ])('$name from an expired original turn never touches the fresh turn', async ({ settle }) => {
+    vi.useFakeTimers()
+    try {
+      const base = 285_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      const transport = installDeferredPromptTransport()
+      const running = useAcpStore.getState().sendPrompt('s1', 'stale')
+      await vi.advanceTimersByTimeAsync(0)
+      const oldTurnId = sentTurnIds(transport.send)[0]
+      await vi.advanceTimersByTimeAsync(UNCONFIRMED_PROMPT_TTL_MS + 1_000)
+      expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(false)
+
+      await useAcpStore.getState().sendPrompt('s1', 'fresh')
+      await vi.advanceTimersByTimeAsync(0)
+      const turnIds = sentTurnIds(transport.send)
+      expect(turnIds).toHaveLength(2)
+      const newTurnId = turnIds[1]
+      expect(newTurnId).not.toBe(oldTurnId)
+      let state = useAcpStore.getState()
+      const newOpenTurnId = state.sessions.s1.openTurnId
+      expect(state.sessions.s1.activeTurn).toBe(true)
+      expect(newOpenTurnId).toBeTruthy()
+      expect(state.sessions.s1.latestPromptTurnId).toBe(newTurnId)
+      expect(activeWirePromptTurns.get('s1')).toBe(newTurnId)
+      expect(state.sessions.s1.lastError).toBeNull()
+      expect(state.promptQueues.s1 ?? []).toHaveLength(0)
+
+      vi.mocked(logFrontendError).mockClear()
+      settle(transport)
+      await running
+      await vi.advanceTimersByTimeAsync(0)
+      state = useAcpStore.getState()
+      expect(state.promptCommandStates.s1).toBeUndefined()
+      expect(state.sessions.s1.activeTurn).toBe(true)
+      expect(state.sessions.s1.openTurnId).toBe(newOpenTurnId)
+      expect(state.sessions.s1.latestPromptTurnId).toBe(newTurnId)
+      expect(activeWirePromptTurns.get('s1')).toBe(newTurnId)
+      expect(state.sessions.s1.lastError).toBeNull()
+      expect(state.promptQueues.s1 ?? []).toHaveLength(0)
+      expect(state.messages.s1).toHaveLength(2)
+      expect(state.messages.s1.filter((m) => m.id === `turn:${oldTurnId}`)).toHaveLength(1)
+      expect(state.messages.s1.filter((m) => m.id === `turn:${newTurnId}`)).toHaveLength(1)
+      expect(transport.calls()).toBe(2)
+      expect(
+        vi
+          .mocked(logFrontendError)
+          .mock.calls.some(([entry]) => JSON.stringify(entry).includes(oldTurnId))
+      ).toBe(false)
+      expect(
+        vi
+          .mocked(logFrontendError)
+          .mock.calls.some(([entry]) => String(entry.source).includes('withAuthRetry'))
+      ).toBe(false)
+      resendPendingPrompts('s1')
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(transport.calls()).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each<{
+    name: string
+    settle: (t: ReturnType<typeof installDeferredPromptTransport>) => void
+  }>([
+    { name: 'late success', settle: (t) => t.resolveFirst({ receipt: 'in_progress' }) },
+    {
+      name: 'late busy',
+      settle: (t) =>
+        t.rejectFirst(new AcpTransportError('rate_limited', 'a prompt turn is already in progress'))
+    },
+    { name: 'late definite failure', settle: (t) => t.rejectFirst(new Error('prompt rejected')) },
+    {
+      name: 'late auth error',
+      settle: (t) =>
+        t.rejectFirst(
+          new AcpTransportError('agent_auth_required', 'session call rejected: not authenticated')
+        )
+    }
+  ])('$name with an over-boundary clock but no timer sweep releases locally and never rehangs', async ({
+    settle
+  }) => {
+    vi.useFakeTimers()
+    try {
+      const base = 315_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      const transport = installDeferredPromptTransport()
+      const running = useAcpStore.getState().sendPrompt('s1', 'stale')
+      await vi.advanceTimersByTimeAsync(0)
+      const oldTurnId = sentTurnIds(transport.send)[0]
+      vi.mocked(logFrontendError).mockClear()
+      // Move wall time beyond the TTL without firing the stager timer.
+      vi.setSystemTime(base + UNCONFIRMED_PROMPT_TTL_MS + 5_000)
+      settle(transport)
+      await running
+      await vi.advanceTimersByTimeAsync(0)
+      let state = useAcpStore.getState()
+      expect(state.promptCommandStates.s1).toBeUndefined()
+      expect(__detachedCommandCountForTesting()).toBe(0)
+      expect(state.sessions.s1.activeTurn).toBe(false)
+      expect(state.sessions.s1.openTurnId).toBeNull()
+      expect(state.sessions.s1.lastError).toBe(PROMPT_EXPIRED_UNCONFIRMED_MESSAGE)
+      expect(transport.calls()).toBe(1)
+      expect(state.messages.s1).toHaveLength(1)
+      expect(
+        vi
+          .mocked(logFrontendError)
+          .mock.calls.some(([entry]) => JSON.stringify(entry).includes(oldTurnId))
+      ).toBe(false)
+      expect(
+        vi
+          .mocked(logFrontendError)
+          .mock.calls.some(([entry]) => String(entry.source).includes('withAuthRetry'))
+      ).toBe(false)
+
+      // After the local release the composer can still send a fresh turn.
+      await useAcpStore.getState().sendPrompt('s1', 'fresh')
+      await vi.advanceTimersByTimeAsync(0)
+      state = useAcpStore.getState()
+      const turnIds = sentTurnIds(transport.send)
+      expect(turnIds).toHaveLength(2)
+      expect(turnIds[1]).not.toBe(oldTurnId)
+      expect(state.sessions.s1.activeTurn).toBe(true)
+      expect(state.sessions.s1.latestPromptTurnId).toBe(turnIds[1])
+      expect(state.sessions.s1.lastError).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases an already pending unconfirmed prompt at expiry with no receipt and allows a fresh send', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = 240_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      let acceptFresh = false
+      const send = installTransport(async () => {
+        calls += 1
+        if (acceptFresh) return { receipt: 'in_progress' }
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'stale')
+      const oldTurnId = sentTurnIds(send)[0]
+      const oldIds = { projectId: 'p1', sessionId: 's1', turnId: oldTurnId, agentId: 'agent-1' }
+      expect(useAcpStore.getState().promptCommandStates.s1?.commandId).toBe(oldTurnId)
+      expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(true)
+      expect(useAcpStore.getState().sessions.s1.openTurnId).toBeTruthy()
+
+      await vi.advanceTimersByTimeAsync(UNCONFIRMED_PROMPT_TTL_MS - 1_000)
+      expect(useAcpStore.getState().promptCommandStates.s1?.phase).toBe('pending-reconcile')
+      expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(true)
+      await vi.advanceTimersByTimeAsync(2_000)
+      const afterExpiryCalls = calls
+      let state = useAcpStore.getState()
+      expect(state.promptCommandStates.s1).toBeUndefined()
+      expect(__detachedCommandCountForTesting()).toBe(0)
+      expect(activeWirePromptTurns.get('s1')).toBeUndefined()
+      expect(unconfirmedPromptStager.get(oldIds)).toBeUndefined()
+      expect(state.sessions.s1.activeTurn).toBe(false)
+      expect(state.sessions.s1.openTurnId).toBeNull()
+      expect(state.sessions.s1.lastError).toBe(PROMPT_EXPIRED_UNCONFIRMED_MESSAGE)
+      expect(state.messages.s1).toHaveLength(1)
+      expect(state.messages.s1[0].id).toBe(`turn:${oldTurnId}`)
+      // No further automatic/manual resend after the boundary.
+      await vi.advanceTimersByTimeAsync(120_000)
+      resendPendingPrompts('s1')
+      useAcpStore.getState().recheckPromptCommand('s1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(afterExpiryCalls)
+
+      acceptFresh = true
+      await useAcpStore.getState().sendPrompt('s1', 'fresh')
+      await vi.advanceTimersByTimeAsync(0)
+      const turnIds = sentTurnIds(send)
+      expect(turnIds).toHaveLength(afterExpiryCalls + 1)
+      const newTurnId = turnIds[turnIds.length - 1]
+      expect(newTurnId).not.toBe(oldTurnId)
+      state = useAcpStore.getState()
+      expect(state.sessions.s1.activeTurn).toBe(true)
+      expect(state.sessions.s1.openTurnId).toBeTruthy()
+      expect(state.sessions.s1.latestPromptTurnId).toBe(newTurnId)
+      expect(state.sessions.s1.lastError).toBeNull()
+      expect(activeWirePromptTurns.get('s1')).toBe(newTurnId)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('expiry does not clear an echo-confirmed running turn', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(270_000)
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      const send = installTransport(async () => {
+        calls += 1
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'confirmed')
+      const turnId = sentTurnIds(send)[0]
+      useAcpStore.getState()._onUserPrompt({
+        agentId: 'agent-1',
+        sessionId: 's1',
+        turnId,
+        content: [{ type: 'text', text: 'confirmed' }]
+      })
+      expect(echoedWirePromptTurns.get('s1')).toBe(turnId)
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(true)
+      const openTurnId = useAcpStore.getState().sessions.s1.openTurnId
+
+      await vi.advanceTimersByTimeAsync(UNCONFIRMED_PROMPT_TTL_MS + 1_000)
+      const state = useAcpStore.getState()
+      expect(calls).toBe(1)
+      expect(state.sessions.s1.activeTurn).toBe(true)
+      expect(state.sessions.s1.openTurnId).toBe(openTurnId)
+      expect(state.sessions.s1.latestPromptTurnId).toBe(turnId)
+      expect(state.sessions.s1.lastError).toBeNull()
+      expect(echoedWirePromptTurns.get('s1')).toBe(turnId)
+      expect(activeWirePromptTurns.get('s1')).toBe(turnId)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('expiring an older staged turn revokes only its recovery state and never clears a newer turn', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = 300_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      const send = installTransport(async () => {
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'older')
+      const oldTurnId = sentTurnIds(send)[0]
+      const oldIds = { projectId: 'p1', sessionId: 's1', turnId: oldTurnId, agentId: 'agent-1' }
+      useAcpStore.getState()._onSessionClosed({ agentId: 'agent-1', sessionId: 's1' } as never)
+      await vi.advanceTimersByTimeAsync(UNCONFIRMED_PROMPT_TTL_MS - 1_000)
+      seedSession('s1', 'agent-1', false)
+      expect(restoreStagedUnknownPrompt('s1', 'p1', [])).toBe(true)
+      expect(useAcpStore.getState().promptCommandStates.s1?.commandId).toBe(oldTurnId)
+
+      // A newer turn starts before the old restored turn expires.
+      await vi.advanceTimersByTimeAsync(500)
+      await useAcpStore.getState().sendPrompt('s1', 'newer')
+      const newTurnId = sentTurnIds(send)[sentTurnIds(send).length - 1]
+      const newIds = { projectId: 'p1', sessionId: 's1', turnId: newTurnId, agentId: 'agent-1' }
+      expect(newTurnId).not.toBe(oldTurnId)
+      expect(useAcpStore.getState().promptCommandStates.s1?.commandId).toBe(newTurnId)
+      expect(activeWirePromptTurns.get('s1')).toBe(newTurnId)
+      expect(__detachedCommandCountForTesting()).toBe(1)
+      expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(true)
+      const newOpenTurnId = useAcpStore.getState().sessions.s1.openTurnId
+      expect(newOpenTurnId).toBeTruthy()
+
+      // Crossing the old expiry must leave the newer turn's state untouched.
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(unconfirmedPromptStager.get(oldIds)).toBeUndefined()
+      expect(useAcpStore.getState().promptCommandStates.s1?.commandId).toBe(newTurnId)
+      expect(activeWirePromptTurns.get('s1')).toBe(newTurnId)
+      expect(__detachedCommandCountForTesting()).toBe(1)
+      expect(unconfirmedPromptStager.get(newIds)?.text).toBe('newer')
+      expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(true)
+      expect(useAcpStore.getState().sessions.s1.openTurnId).toBe(newOpenTurnId)
+      expect(useAcpStore.getState().sessions.s1.latestPromptTurnId).toBe(newTurnId)
+      expect(useAcpStore.getState().sessions.s1.lastError).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('restored resend is revoked after an agent switch and never sends to the new agent', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = 400_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      const send = installTransport(async () => {
+        calls += 1
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+      const ids = { projectId: 'p1', sessionId: 's1', turnId, agentId: 'agent-1' }
+      useAcpStore.getState()._onSessionClosed({ agentId: 'agent-1', sessionId: 's1' } as never)
+      seedSession('s1', 'agent-1', false)
+      expect(restoreStagedUnknownPrompt('s1', 'p1', [])).toBe(true)
+      expect(useAcpStore.getState().promptCommandStates.s1?.commandId).toBe(turnId)
+
+      // The session now runs on another agent; the staged record belongs to
+      // the original agent only and must not be resent from this scope.
+      useAcpStore.setState((s) => ({
+        sessions: { ...s.sessions, s1: { ...s.sessions.s1, agentId: 'agent-2' } }
+      }))
+      useAcpStore.getState().recheckPromptCommand('s1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(1)
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(__detachedCommandCountForTesting()).toBe(0)
+      expect(unconfirmedPromptStager.get(ids)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not restore a staged prompt when the reopened session runs on another agent', async () => {
+    const base = 450_000
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      const send = installTransport(async () => {
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+      const ids = { projectId: 'p1', sessionId: 's1', turnId, agentId: 'agent-1' }
+      useAcpStore.getState()._onSessionClosed({ agentId: 'agent-1', sessionId: 's1' } as never)
+      seedSession('s1', 'agent-2', false)
+      expect(restoreStagedUnknownPrompt('s1', 'p1', [])).toBe(false)
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(__detachedCommandCountForTesting()).toBe(0)
+      expect(unconfirmedPromptStager.get(ids)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves leading/trailing whitespace through staging and restored manual re-check resend', async () => {
+    vi.useFakeTimers()
+    try {
+      const base = 500_000
+      vi.setSystemTime(base)
+      seedSession('s1', 'agent-1', false)
+      let calls = 0
+      const original = '  deploy\twith margins\n  '
+      const send = installTransport(async () => {
+        calls += 1
+        if (calls === 1) throw drop()
+        return { receipt: 'in_progress' }
+      })
+      await useAcpStore.getState().sendPrompt('s1', original)
+      const turnId = sentTurnIds(send)[0]
+      const ids = { projectId: 'p1', sessionId: 's1', turnId, agentId: 'agent-1' }
+      expect(send.mock.calls[0][2]).toBe(original)
+      expect(unconfirmedPromptStager.get(ids)?.text).toBe(original)
+
+      useAcpStore.getState()._onSessionClosed({ agentId: 'agent-1', sessionId: 's1' } as never)
+      seedSession('s1', 'agent-1', false)
+      expect(restoreStagedUnknownPrompt('s1', 'p1', [])).toBe(true)
+      useAcpStore.getState().recheckPromptCommand('s1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(2)
+      expect(send.mock.calls[1][2]).toEqual([{ type: 'text', text: original }])
+      expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+      expect(unconfirmedPromptStager.get(ids)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('history turn:<turnId> clears a staged prompt on reopen and never duplicates or restores it', async () => {
+    seedSession('s1', 'agent-1', false)
+    const send = installTransport(async () => {
+      throw drop()
+    })
+    await useAcpStore.getState().sendPrompt('s1', 'deploy')
+    const turnId = sentTurnIds(send)[0]
+    const ids = { projectId: 'p1', sessionId: 's1', turnId, agentId: 'agent-1' }
+    useAcpStore.getState()._onSessionClosed({ agentId: 'agent-1', sessionId: 's1' } as never)
+    seedSession('s1', 'agent-1', false)
+
+    const history = [{ id: `turn:${turnId}`, role: 'user' }]
+    expect(restoreStagedUnknownPrompt('s1', 'p1', history)).toBe(false)
+    expect(unconfirmedPromptStager.get(ids)).toBeUndefined()
+    expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
+    expect(useAcpStore.getState().messages.s1).toHaveLength(0)
+  })
+
+  it('clears the staged prompt on explicit abandon and session removal', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(60_000)
+      seedSession('s1', 'agent-1', false)
+      const send = installTransport(async () => {
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'deploy')
+      const turnId = sentTurnIds(send)[0]
+      const ids = { projectId: 'p1', sessionId: 's1', turnId, agentId: 'agent-1' }
+      expect(unconfirmedPromptStager.get(ids, 60_000)).toBeDefined()
+      await useAcpStore.getState().cancelPrompt('s1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(unconfirmedPromptStager.get(ids, 60_000)).toBeUndefined()
+      // A late retry write for the abandoned turn cannot resurrect it.
+      expect(unconfirmedPromptStager.stage({ ...ids, text: 'late deploy' }, 60_000)).toBe(false)
+
+      const send2 = installTransport(async () => {
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'again')
+      const turn2 = sentTurnIds(send2)[0]
+      expect(
+        unconfirmedPromptStager.get(
+          { projectId: 'p1', sessionId: 's1', turnId: turn2, agentId: 'agent-1' },
+          60_000
+        )
+      ).toBeDefined()
+      await useAcpStore.getState().deleteHistorySession('s1')
+      expect(unconfirmedPromptStager.listForSession('p1', 's1')).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a receipt for another session leaves this session’s pending prompt command and bubble intact', async () => {
+    vi.useFakeTimers()
+    try {
+      seedSession('s1', 'agent-1', false)
+      useAcpStore.setState((s) => ({
+        sessions: { ...s.sessions, s2: { ...s.sessions.s1, id: 's2' } },
+        messages: { ...s.messages, s2: [] }
+      }))
+      const send = installTransport(async () => {
+        throw drop()
+      })
+      await useAcpStore.getState().sendPrompt('s1', 'one')
+      await useAcpStore.getState().sendPrompt('s2', 'two')
+      const [s1TurnId, s2TurnId] = sentTurnIds(send)
+
+      useAcpStore.getState()._onUserPrompt({
+        agentId: 'agent-1',
+        sessionId: 's2',
+        turnId: s2TurnId,
+        content: [{ type: 'text', text: 'two' }]
+      })
+      await vi.advanceTimersByTimeAsync(0)
+
+      const state = useAcpStore.getState()
+      expect(state.promptCommandStates.s2).toBeUndefined()
+      expect(state.promptCommandStates.s1).toMatchObject({
+        commandId: s1TurnId,
+        phase: 'pending-reconcile'
+      })
+      expect(state.messages.s1?.filter((m) => m.id === `turn:${s1TurnId}`)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([
     ['_onAgentError' as const],
     ['_onAgentCrashed' as const]
@@ -1244,6 +2292,121 @@ describe('command state surfaced to the chat (AD-6)', () => {
     expect(optionsSeen[1]?.commandId).toBe(optionsSeen[0]?.commandId)
     expect(openHistorySession).toHaveBeenCalledWith('s-late')
     expect(useAcpStore.getState().sessions['s-late']).toBeUndefined()
+    vi.useRealTimers()
+  })
+})
+
+describe('prompt pending-reconcile under degraded recovery (#98 CH-2)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useRealTimers()
+    _resetAcpTransportForTests(null)
+    _resetAcpAuthForTesting()
+    _resetCoalesceForTesting()
+    _resetEphemeralSessionIdsForTesting()
+    _resetSessionIndexLoadGenerationForTesting()
+    _resetHistorySeqWatermarksForTesting()
+    _resetPromptReconcileForTesting()
+    useAcpStore.setState(FRESH)
+  })
+
+  it('keeps a pending-reconcile prompt same-id and paused while degraded; manual recheck resolves it and drains the queue once', async () => {
+    vi.useFakeTimers()
+    seedSession('s1', 'agent-1', false)
+    let calls = 0
+    const send = installTransport(async () => {
+      calls += 1
+      if (calls === 1) throw drop()
+      return { receipt: 'in_progress' }
+    })
+    await useAcpStore.getState().sendPrompt('s1', 'deploy')
+    const turnId = sentTurnIds(send)[0]
+    expect(calls).toBe(1)
+    // A follow-up queues behind the open turn; it must wait for the pending
+    // prompt to resolve rather than overtake (or duplicate) it.
+    await useAcpStore.getState().sendPrompt('s1', 'follow up')
+    expect(useAcpStore.getState().promptQueues.s1).toHaveLength(1)
+    expect(calls).toBe(1)
+
+    await _installTransportRecoveryForTesting({ sessionId: 's1', degraded: true } as never)
+    let state = useAcpStore.getState()
+    expect(state.sessions.s1.activeTurn).toBe(false)
+    expect(state.sessions.s1.openTurnId).toBeNull()
+    expect(state.degradedRecoverySessions.s1).toBe(true)
+    expect(state.promptCommandStates.s1?.phase).toBe('pending-reconcile')
+    expect(state.messages.s1).toHaveLength(1)
+    expect(state.promptQueues.s1).toHaveLength(1)
+
+    // Automatic resends are held while degraded: no blind duplicate dispatch,
+    // and the prompt is neither dropped nor silently re-queued as a new turn.
+    await vi.advanceTimersByTimeAsync(10 * COMMAND_RESEND_DELAYS_MS[3])
+    expect(calls).toBe(1)
+    expect(useAcpStore.getState().messages.s1).toHaveLength(1)
+    expect(useAcpStore.getState().promptCommandStates.s1?.phase).toBe('pending-reconcile')
+
+    // Manual same-id re-check is the visible recovery action.
+    useAcpStore.getState().recheckPromptCommand('s1')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toBe(3)
+    const ids = sentTurnIds(send)
+    expect(ids[0]).toBe(turnId)
+    expect(ids[1]).toBe(turnId)
+    expect(ids[2]).not.toBe(turnId)
+    state = useAcpStore.getState()
+    expect(state.promptCommandStates.s1).toBeUndefined()
+    expect(state.degradedRecoverySessions.s1).toBeUndefined()
+    expect(state.messages.s1.filter((m) => m.id === `turn:${turnId}`)).toHaveLength(1)
+    expect(state.promptQueues.s1 ?? []).toHaveLength(0)
+    expect(
+      state.messages.s1.some(
+        (m) => m.role === 'user' && m.blocks[0]?.type === 'text' && m.blocks[0].text === 'follow up'
+      )
+    ).toBe(true)
+    vi.useRealTimers()
+  })
+
+  it('degraded recovery drains a queued prompt when no earlier prompt command is pending', async () => {
+    vi.useFakeTimers()
+    const send = installTransport(async () => ({ receipt: 'in_progress' }))
+    seedSession('s1', 'agent-1', true)
+    useAcpStore.setState({
+      promptQueues: {
+        s1: [
+          {
+            id: 'q1',
+            blocks: [{ type: 'text', text: 'follow up' }],
+            createdAt: 1
+          }
+        ]
+      }
+    })
+
+    await _installTransportRecoveryForTesting({ sessionId: 's1', degraded: true } as never)
+    await vi.advanceTimersByTimeAsync(0)
+
+    const state = useAcpStore.getState()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(state.promptQueues.s1 ?? []).toHaveLength(0)
+    // A successful dispatch after degraded recovery clears the marker.
+    expect(state.degradedRecoverySessions.s1).toBeUndefined()
+    expect(state.messages.s1).toHaveLength(1)
+    expect(state.messages.s1[0].blocks).toEqual([{ type: 'text', text: 'follow up' }])
+    vi.useRealTimers()
+  })
+
+  it('degraded recovery lets Stop abandon a pending prompt even after clearing activeTurn', async () => {
+    vi.useFakeTimers()
+    seedSession('s1', 'agent-1', false)
+    installTransport(async () => {
+      throw drop()
+    })
+    await useAcpStore.getState().sendPrompt('s1', 'deploy')
+    await _installTransportRecoveryForTesting({ sessionId: 's1', degraded: true } as never)
+    expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(false)
+    expect(useAcpStore.getState().promptCommandStates.s1).toBeDefined()
+    await useAcpStore.getState().cancelPrompt('s1')
+    expect(useAcpStore.getState().promptCommandStates.s1).toBeUndefined()
     vi.useRealTimers()
   })
 })

@@ -558,9 +558,13 @@ async fn connect_stdio(
     // still wins and the probed stdio server resolves host libraries (#1435).
     crate::process_util::clean_appimage_env(&mut cmd);
     for pair in &server.env {
-        // Already resolved by `connect` — vault first, then host env.
-        cmd.env(&pair.name, &pair.value);
+        // Already resolved by `connect` — vault first, then host env. Never
+        // pass the launcher's real-profile bookkeeping to a probed CLI.
+        if !crate::process_util::is_profile_env_source(&pair.name) {
+            cmd.env(&pair.name, &pair.value);
+        }
     }
+    crate::process_util::strip_profile_env_from_command(&mut cmd);
     // Windows: suppress the console window a GUI-launched probe would flash.
     // CREATE_NO_WINDOW = 0x0800_0000 (mirrors the vendored ACP patch). tokio's
     // `Command` exposes `creation_flags` natively on Windows.

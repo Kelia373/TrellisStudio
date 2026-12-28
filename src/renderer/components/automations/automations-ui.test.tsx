@@ -9,7 +9,7 @@ import type {
   RunId
 } from '@shared/types/automation.types'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseSuggestionList } from '@/lib/automation-wire'
 import {
   automationWith,
@@ -21,6 +21,27 @@ import {
 } from '@/lib/test-utils/automation-fixtures'
 import { expectNotWriteGated, expectWriteGated } from '@/lib/test-utils/write-gate'
 import { READ_ONLY_SERVER_REASON } from '@/lib/write-gate'
+
+// This desktop suite pins its English date assertions to en-US independent of
+// the Windows host locale. The real zh-CN cross-year expectations are covered
+// in the companion zh-CN test file.
+const restoreIntl = vi.hoisted(() => {
+  const OriginalNumberFormat = Intl.NumberFormat
+  const OriginalDateTimeFormat = Intl.DateTimeFormat
+  function LocaleNumberFormat(locales?: string | string[], options?: Intl.NumberFormatOptions) {
+    return new OriginalNumberFormat(locales === undefined ? 'en-US' : locales, options)
+  }
+  function LocaleDateTimeFormat(locales?: string | string[], options?: Intl.DateTimeFormatOptions) {
+    return new OriginalDateTimeFormat(locales === undefined ? 'en-US' : locales, options)
+  }
+  Intl.NumberFormat = LocaleNumberFormat as unknown as typeof Intl.NumberFormat
+  Intl.DateTimeFormat = LocaleDateTimeFormat as unknown as typeof Intl.DateTimeFormat
+  return () => {
+    Intl.NumberFormat = OriginalNumberFormat
+    Intl.DateTimeFormat = OriginalDateTimeFormat
+  }
+})
+afterAll(() => restoreIntl())
 
 const api = vi.hoisted(() => ({
   approveAutomation: vi.fn(),
@@ -104,6 +125,21 @@ describe('AutomationList', () => {
 
     expect(screen.getByText('No automations yet')).toBeInTheDocument()
     expect(screen.getByText(new RegExp(EMPTY_EXAMPLE))).toBeInTheDocument()
+  })
+
+  it('offers a Create in chat action that opens a chat for the empty state', () => {
+    const onCreateInChat = vi.fn()
+    render(
+      <AutomationList
+        automations={[]}
+        selectedId={null}
+        onSelect={() => {}}
+        onCreateInChat={onCreateInChat}
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create in chat' }))
+    expect(onCreateInChat).toHaveBeenCalledTimes(1)
   })
 })
 

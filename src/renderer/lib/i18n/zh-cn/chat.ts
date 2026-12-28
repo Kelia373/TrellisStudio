@@ -3,6 +3,10 @@
  * Permissions, Models/Providers picker, Accounts, Attachments, and Subagents.
  */
 export const ZH_CN_CHAT: Record<string, string> = {
+  // Computer Use consent cards
+  Target: '目标',
+  Identifier: '标识符',
+  'Always allow in this project': '在此项目中始终允许',
   // Chat composer & messaging
   'Agent Chat': '智能体对话',
   'Agent Chats': '智能体对话',
@@ -47,7 +51,30 @@ export const ZH_CN_CHAT: Record<string, string> = {
   Selection: '选区',
   Context: '上下文',
   'Context window': '上下文窗口',
+  'Nearing the limit': '接近上限',
   'Reported cost': '报告费用',
+  Estimated: '估算',
+  'This agent did not report exact usage; shown values are locally estimated.':
+    '该智能体未上报精确用量，当前为本地估算。',
+  'Token breakdown': 'Token 模块分项占比',
+  Total: '总用量',
+  'System & tools': '系统与工具定义',
+  'Injected context': '注入内容',
+  'Skill injection': '技能注入',
+  'User messages': '用户消息',
+  'Tool calls': '工具调用',
+  'Model thinking': '模型思考',
+  'Assistant reply': '模型回复',
+  'Turn performance': '轮次性能',
+  'Latest turn': '最近一轮性能',
+  'Current turn': '本轮性能',
+  'First token (TTFT)': '首 Token 耗时',
+  'Generation speed': '模型生成 TPS',
+  'End-to-end speed': '端到端吞吐',
+  'Total duration': '端到端耗时',
+  'Cache hit rate': '缓存命中率',
+  'Output tokens': '输出 Token',
+  'Runtime distribution': '运行时间分布',
   Usage: '用量',
   'No usage yet': '暂无用量',
   'Check usage': '查看用量',
@@ -57,6 +84,10 @@ export const ZH_CN_CHAT: Record<string, string> = {
   'Resets soon': '即将重置',
   'It resets soon.': '即将重置。',
   'Continue when it resets': '重置后继续',
+  'This task was interrupted by a restart or power loss.': '上次因重启或断电中断了此任务',
+  'Continue task': '继续完成',
+  'Could not continue this task. Try again.': '无法继续此任务，请重试。',
+  'Could not dismiss this notice. Try again.': '无法忽略此提示，请重试。',
 
   // Model, agent, mode, effort pickers
   Agent: '智能体',
@@ -229,6 +260,8 @@ export const ZH_CN_CHAT: Record<string, string> = {
   'Not available': '不可用',
   'Not available here': '此处不可用',
   'Not installed': '未安装',
+  'CLI not installed': '未找到 CLI',
+  'ACP not ready': 'ACP 未就绪',
   Ready: '就绪',
   Idle: '空闲',
   Closed: '已关闭',
@@ -248,9 +281,9 @@ export const ZH_CN_CHAT: Record<string, string> = {
   'Install Node.js': '安装 Node.js',
   'Install uv': '安装 uv',
   Install: '安装',
-  'Installing…': '正在安装…',
+  'Installing…': '安装中…',
   'Install failed': '安装失败',
-  'How to install': '安装说明',
+  'How to install': '安装指引',
   'Open Agent Chat and choose Install before first use.': '首次使用前请打开智能体对话并选择安装。',
 
   // Permissions, questions, & consent
@@ -258,6 +291,11 @@ export const ZH_CN_CHAT: Record<string, string> = {
   'Default permission prompt flow': '默认权限询问流程',
   'Auto Edit': '自动编辑',
   'Auto-approve file edit tools': '自动批准文件编辑工具',
+  'Accept edits': '接受编辑',
+  'Ask before edits and commands, per your permission settings.':
+    '按权限设置，在编辑和运行命令前先询问。',
+  'Plan carefully before executing a task.': '执行任务前先仔细规划。',
+  'Approve file edits in the workspace without asking.': '自动批准工作区内的文件编辑，不再询问。',
   YOLO: '完全放行（YOLO）',
   'Auto-approve all tools': '自动批准所有工具',
   'Permission options': '权限选项',
@@ -436,7 +474,7 @@ export const ZH_CN_CHAT: Record<string, string> = {
   Back: '返回',
   Edit: '编辑',
   Remove: '移除',
-  Dismiss: '关闭',
+  Dismiss: '忽略',
   'Dismiss error': '关闭错误提示',
   Retry: '重试',
   'Try again': '重试',
@@ -519,5 +557,35 @@ export const ZH_CN_CHAT: Record<string, string> = {
   "This agent can't accept images in the browser": '此智能体在浏览器中不支持接收图片',
   "This agent can't embed files — use the attach button to link by path":
     '此智能体无法嵌入文件——请使用附加按钮按路径链接',
-  'Drag, or press the up and down arrow keys': '拖动，或按上下方向键调整顺序'
+  'Drag, or press the up and down arrow keys': '拖动，或按上下方向键调整顺序',
+
+  // Wave 2-B: prompt queue and permission modes
+  Steer: '立即插队发送',
+  'Stop the turn and send this now': '中断当前轮次并立即发送',
+  '(queued message)': '（排队消息）',
+  'Remove from queue': '从队列移除',
+  'Permission mode': '权限模式',
+  'Plan mode': '方案模式',
+  'Ask for approval': '请求批准',
+  'Full access': '完全访问',
+  'This engine does not support this permission tier': '当前引擎不支持此权限档位',
+  'Ask before editing files or running commands.': '修改文件或运行命令前先询问。',
+  'Auto-accept file edits; running commands and risky actions still ask.':
+    '自动接受文件编辑；运行命令和危险操作仍会询问。',
+  'Run without asking (use with care).': '无需询问即可运行（请谨慎使用）。',
+
+  // Chat link action popover (local file/directory + HTTP(S) links)
+  'Open in system browser': '在系统浏览器中打开',
+  'Open in File Explorer': '在文件资源管理器中打开',
+  'Failed to open URL in system browser': '无法在系统浏览器中打开链接',
+  'Open a project pane first, then try again.': '请先打开一个项目窗格，然后重试。',
+  'Set a project or working directory to open this path.': '请设置项目或工作目录以打开此路径。',
+  'Path not found': '未找到路径',
+  'Path unavailable': '路径不可用',
+  'Checking path…': '正在检查路径…',
+  'Could not open in file manager': '无法在文件管理器中打开',
+  Copied: '已复制',
+
+  // Bot avatar picker accessibility labels
+  'Avatar style': '头像风格'
 }

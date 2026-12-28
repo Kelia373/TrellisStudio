@@ -811,60 +811,61 @@ pub async fn read(State(_state): State<AppState>, Query(q): Query<PathQuery>) ->
             );
         }
     };
-    let result =
-        tokio::task::spawn_blocking(move || -> Result<FileContentDto, (String, &'static str)> {
-            let metadata = fs::metadata(&path).map_err(|e| (format!("{e}"), "READ_ERROR"))?;
-            if metadata.is_dir() {
-                return Err((
-                    "cannot read a directory as a file".to_string(),
-                    "READ_ERROR",
-                ));
-            }
-            let size = metadata.len();
-            if size > MAX_FILE_SIZE {
-                return Err((
-                    format!("File too large ({size} bytes, max {MAX_FILE_SIZE})"),
-                    "FILE_TOO_LARGE",
-                ));
-            }
-            let modified_at = metadata
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            let bytes = fs::read(&path).map_err(|e| (format!("{e}"), "READ_ERROR"))?;
-            // Binary detection: control bytes (0x00-0x08) in the first 512
-            // bytes — mirrors the renderer's `isBinaryFile` regex `/[\x00-\x08]/`
-            // so the web path rejects binaries exactly like desktop.
-            let sample_end = bytes.len().min(512);
-            if bytes[..sample_end].iter().any(|&b| b <= 0x08) {
-                return Err(("Binary file cannot be displayed".to_string(), "BINARY_FILE"));
-            }
-            // Reject non-UTF-8 text instead of lossy-decoding: `from_utf8_lossy`
-            // would replace invalid bytes with U+FFFD and let the editor save the
-            // corrupted content back over the original file. Desktop's
-            // `readTextFile` fails on invalid UTF-8 (→ READ_ERROR); match that
-            // contract so the web path never silently corrupts a file.
-            let content_hash = sha256_hex(&bytes);
-            let content = String::from_utf8(bytes)
-                .map_err(|_| ("file is not valid UTF-8 text".to_string(), "READ_ERROR"))?;
-            Ok(FileContentDto {
-                content,
-                encoding: "utf-8".to_string(),
-                size,
-                modified_at,
-                content_hash,
-            })
-        })
-        .await
-        .map_err(|e| format!("read task failed: {e}"));
+    let result = tokio::task::spawn_blocking(move || read_text_file_dto(&path)).await;
     let body = match result {
         Ok(Ok(fc)) => IpcBody::ok(fc),
         Ok(Err((msg, code))) => IpcBody::<FileContentDto>::err(msg, code),
         Err(e) => IpcBody::<FileContentDto>::err(format!("read task failed: {e}"), "READ_ERROR"),
     };
     (StatusCode::OK, Json(body))
+}
+
+/// Read a UTF-8 text file into the shared `FileContentDto` contract.
+///
+/// Shared by `GET /fs/read` and the desktop `fs_read_file` Tauri command so
+/// desktop and web produce the same `content`/`contentHash` values: the sha256
+/// is over the file's raw bytes (the `expected` precondition value a later
+/// write sends back), with the same 1 MiB cap and binary/UTF-8 checks.
+pub(crate) fn read_text_file_dto(path: &Path) -> Result<FileContentDto, (String, &'static str)> {
+    let metadata = fs::metadata(path).map_err(|e| (format!("{e}"), "READ_ERROR"))?;
+    if metadata.is_dir() {
+        return Err((
+            "cannot read a directory as a file".to_string(),
+            "READ_ERROR",
+        ));
+    }
+    let size = metadata.len();
+    if size > MAX_FILE_SIZE {
+        return Err((
+            format!("File too large ({size} bytes, max {MAX_FILE_SIZE})"),
+            "FILE_TOO_LARGE",
+        ));
+    }
+    let modified_at = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let bytes = fs::read(path).map_err(|e| (format!("{e}"), "READ_ERROR"))?;
+    // Binary detection: control bytes (0x00-0x08) in the first 512 bytes
+    // (mirrors the renderer's `isBinaryFile` regex /[\x00-\x08]/).
+    let sample_end = bytes.len().min(512);
+    if bytes[..sample_end].iter().any(|&b| b <= 0x08) {
+        return Err(("Binary file cannot be displayed".to_string(), "BINARY_FILE"));
+    }
+    // Reject non-UTF-8 text instead of lossy-decoding so a save can never
+    // silently replace invalid bytes with U+FFFD.
+    let content_hash = sha256_hex(&bytes);
+    let content = String::from_utf8(bytes)
+        .map_err(|_| ("file is not valid UTF-8 text".to_string(), "READ_ERROR"))?;
+    Ok(FileContentDto {
+        content,
+        encoding: "utf-8".to_string(),
+        size,
+        modified_at,
+        content_hash,
+    })
 }
 
 /// `GET /fs/info?path=...` — return filesystem metadata for a file or

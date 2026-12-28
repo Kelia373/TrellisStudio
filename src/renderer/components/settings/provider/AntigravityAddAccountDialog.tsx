@@ -28,8 +28,8 @@ interface AntigravityAddAccountDialogProps {
 
 /**
  * "Add account" for Antigravity: the Sign in step picks a Google account or
- * Gemini Enterprise. A running sign-in cannot be stopped from here, so the
- * dialog stays open until it ends (the sign-in window has its own Cancel).
+ * Gemini Enterprise. Cancel, X and Escape stop the running sign-in agent; a
+ * failed sign-in keeps the account in the list and offers Try again.
  */
 export function AntigravityAddAccountDialog({
   usage,
@@ -52,10 +52,10 @@ export function AntigravityAddAccountDialog({
         usageValue: primary ? `${Math.round(primary.percent)}% used` : 'not checked yet'
       }
     },
-    renderSignIn: ({ account, onSignedIn, onFailed, onCancel, setLocked }) => (
+    renderSignIn: ({ account, onSignedIn, onFailed, onCancel }) => (
       <AntigravitySignInRun
         account={account}
-        onRunningChange={setLocked}
+        onRunningChange={() => undefined}
         onSignedIn={onSignedIn}
         onFailed={onFailed}
         onCancel={onCancel}

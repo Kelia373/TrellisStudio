@@ -1,5 +1,5 @@
 import type { ShellInfo } from '@shared/types/ipc.types'
-import { useEffect } from 'react'
+import { Fragment, useEffect, useMemo } from 'react'
 import { ConnectionStatusIndicator } from '@/components/ConnectionStatusIndicator'
 import {
   Chat,
@@ -9,7 +9,7 @@ import {
   Globe,
   Home,
   Note,
-  Plug,
+  Settings,
   type TermulIcon
 } from '@/components/icons'
 import { useActiveNotesChat } from '@/components/notes/note-sources'
@@ -17,13 +17,17 @@ import { RemoteAccessPopover } from '@/components/RemoteAccessPopover'
 import { ServerQrPopover } from '@/components/ServerQrPopover'
 import { toolStripButtonId } from '@/components/shell/column-tab-focus'
 import { logShellEvent } from '@/components/shell/shell-log'
+import { suppressSidebarContextMenu } from '@/components/shell/sidebar-context-menu-guard'
 import { useTopRowPlatform } from '@/components/shell/top-row-context'
-import { useColumnWorkingCopy } from '@/components/shell/use-column-working-copy'
 import { useShortcutLabel } from '@/components/shell/use-shortcut-label'
 import { CountBadge, NeutralCountBadge } from '@/components/ui/count-badge'
-import { useUpdatePanelVisibility } from '@/hooks/use-app-settings'
+import { needsYouCount } from '@/lib/bot-items-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import { useWorkspaceContext } from '@/lib/workspace-context-store'
 import { parseWorkspaceTarget, resolveWorkspaceCapabilities } from '@/lib/workspace-target'
+import { useBotGroupsStore } from '@/stores/bot-groups-store'
+import { useBotItemsStore } from '@/stores/bot-items-store'
+import { useBotSettingsDraftStore } from '@/stores/bot-settings-draft-store'
 import { useFileExplorerVisible } from '@/stores/file-explorer-store'
 import { selectChangedFileCount, useGitStatusStore } from '@/stores/git-status-store'
 import { useQuickChatOpen } from '@/stores/quick-chat-store'
@@ -43,22 +47,18 @@ interface StripView {
   Icon: TermulIcon
 }
 
-/** Project view, in strip order: files, notes, Git, GitHub. */
-const PROJECT_VIEWS: ReadonlyArray<StripView> = [
-  { id: 'explorer', label: 'Explorer', Icon: Folder2 },
-  { id: 'notes', label: 'Notes', Icon: Note },
-  { id: 'changes', label: 'Changes', Icon: GitBranch },
-  { id: 'github', label: 'GitHub', Icon: Github }
-]
+/** Every view in strip order; each workspace's capability list selects its own subset. */
+const STRIP_VIEWS: Record<ShellLastColumnTab, StripView> = {
+  explorer: { id: 'explorer', label: 'Explorer', Icon: Folder2 },
+  notes: { id: 'notes', label: 'Notes', Icon: Note },
+  changes: { id: 'changes', label: 'Changes', Icon: GitBranch },
+  github: { id: 'github', label: 'GitHub', Icon: Github },
+  home: { id: 'home', label: 'Items', Icon: Home },
+  chats: { id: 'chats', label: 'Chats', Icon: Chat },
+  settings: { id: 'settings', label: 'Settings', Icon: Settings }
+}
 
-/** Bot view: files (the bot folder), notes, Home, Connectors, Chats — no Git/GitHub. */
-const BOT_VIEWS: ReadonlyArray<StripView> = [
-  { id: 'explorer', label: 'Explorer', Icon: Folder2 },
-  { id: 'notes', label: 'Notes', Icon: Note },
-  { id: 'home', label: 'Home', Icon: Home },
-  { id: 'connectors', label: 'Connectors', Icon: Plug },
-  { id: 'chats', label: 'Chats', Icon: Chat }
-]
+const BOT_SECTION_START: ShellLastColumnTab = 'home'
 
 interface ShellToolStripProps {
   activeProject: Project | undefined
@@ -71,13 +71,13 @@ interface ShellToolStripProps {
 }
 
 /**
- * The shell's right edge strip (Paper "Tool strip"). Top: Explorer, Changes
- * (with the changed-file count), GitHub and Notes (with the shown chat's
- * note count, neutral: notes are not work waiting on the user), each showing the right panel on
- * that view, or hiding it when that view is already open; the open view is
- * raised. Bottom: a new Terminal tab (right-click: pick the shell) and a new
- * Browser tab on every click, and Remote access (desktop only; the web
- * client shows its connection lamp there instead).
+ * The shell's right edge strip (Paper "Tool strip"). Single unified navigation
+ * for all right-panel views across project, Bot and group workspaces. Top:
+ * workspace views (Explorer, Notes, Changes, GitHub) and, for Bot/group
+ * workspaces, a crisp hairline divider followed by Bot views (Items, Chats,
+ * Settings) with live status badges. Connectors and tools live inside Bot
+ * Settings, not as a separate strip shortcut. Bottom: new Terminal, Browser tab
+ * and Remote access / server QR.
  */
 export function ShellToolStrip({
   activeProject,
@@ -91,47 +91,87 @@ export function ShellToolStrip({
   const dragRegion = platform.dragRegions ? true : undefined
   const projectId = activeProject?.id ?? ''
   const target = parseWorkspaceTarget(projectId)
+  const botSlug = target.kind === 'bot' ? target.slug : null
+  const groupId = target.kind === 'group' ? target.groupId : null
   const capabilities = resolveWorkspaceCapabilities(target, { project: activeProject })
-  const views = (capabilities.persistEditorState ? PROJECT_VIEWS : BOT_VIEWS).filter((view) =>
-    capabilities.sideViews.includes(view.id)
-  )
-  const panelVisible = useFileExplorerVisible()
-  const updatePanelVisibility = useUpdatePanelVisibility()
-  const selected = useColumnTab(projectId)
-  const { cwd } = useColumnWorkingCopy(activeProject)
-  const changedCount = useGitStatusStore(
-    selectChangedFileCount(capabilities.persistEditorState ? cwd : '')
-  )
+  const context = useWorkspaceContext(target, activeProject ?? null)
+  const views = capabilities.sideViews
+    .map((id) => STRIP_VIEWS[id])
+    .filter((view): view is StripView => {
+      if (!view) return false
+      // Bot/group Changes only exists when an associated project/worktree resolves.
+      if (view.id === 'changes' && target.kind !== 'project' && !context.canViewChanges)
+        return false
+      return true
+    })
+  const panelVisible = useFileExplorerVisible(projectId)
+  const rawSelected = useColumnTab(projectId)
+  const changesAvailable =
+    context.state === 'resolved' && context.canViewChanges && Boolean(context.directory)
+  const selected = rawSelected === 'changes' && !changesAvailable ? 'explorer' : rawSelected
+  const changesCwd = changesAvailable ? (context.directory ?? '') : ''
+  const changedCount = useGitStatusStore(selectChangedFileCount(changesCwd))
   const terminalShortcut = useShortcutLabel('worktreeOpenTerminal')
   const browserShortcut = useShortcutLabel('newBrowserTab')
   const notesCount = useThreadNotes(useActiveNotesChat(projectId)).length
+  const botItems = useBotItemsStore((state) => (botSlug ? state.itemsBySlug[botSlug] : undefined))
+  const groupItems = useBotGroupsStore((state) =>
+    groupId ? state.homesByGroup[groupId]?.items : undefined
+  )
+  const draftScope = useBotSettingsDraftStore((state) =>
+    botSlug ? state.scopes[projectId] : undefined
+  )
+  const pendingAttention = useMemo(() => {
+    if (botSlug) return needsYouCount(botItems)
+    if (groupId) return needsYouCount(groupItems)
+    return 0
+  }, [botSlug, botItems, groupId, groupItems])
+  const hasUnsavedSettings = Boolean(
+    botSlug &&
+      draftScope &&
+      draftScope.botSlug === botSlug &&
+      (draftScope.hasManifestChanges ||
+        draftScope.soulDirty ||
+        draftScope.userDirty ||
+        draftScope.memoryDirty ||
+        draftScope.topicDirty ||
+        draftScope.skillDirty)
+  )
 
   // The Changes count needs the working copy tracked even while the panel is hidden.
   const trackedPath =
-    !capabilities.persistEditorState || activeProject?.isGitRepo === false || sshOpen ? '' : cwd
+    sshOpen || !changesCwd
+      ? ''
+      : target.kind === 'project'
+        ? activeProject?.isGitRepo === false
+          ? ''
+          : changesCwd
+        : context.project?.isGitRepo === false
+          ? ''
+          : changesCwd
   useEffect(() => {
     if (trackedPath) void useGitStatusStore.getState().refreshWorkingCopy(trackedPath)
   }, [trackedPath])
 
   const hasRoot = Boolean(capabilities.cwd)
   // In SSH mode only Explorer works: it shows the remote file browser.
-  const viewEnabled = (view: ShellLastColumnTab): boolean =>
-    sshOpen
-      ? view === 'explorer'
-      : (view === 'home' || hasRoot) && capabilities.sideViews.includes(view)
+  const viewEnabled = (view: ShellLastColumnTab): boolean => {
+    if (sshOpen) return view === 'explorer'
+    if (!capabilities.sideViews.includes(view)) return false
+    if (view === 'home' || view === 'settings') return true
+    if (view === 'explorer') return hasRoot || target.kind === 'group'
+    if (view === 'changes') return changesAvailable
+    return hasRoot
+  }
   const viewOpen = (view: ShellLastColumnTab): boolean =>
     panelVisible && (sshOpen ? view === 'explorer' : selected === view)
 
   const handleView = (view: ShellLastColumnTab): void => {
     const hide = viewOpen(view)
-    if (!hide && !sshOpen) useShellLayoutStore.getState().setLastColumnTab(projectId, view)
+    const layout = useShellLayoutStore.getState()
+    if (!hide && !sshOpen) layout.setLastColumnTab(projectId, view)
     if (hide || !panelVisible) {
-      void updatePanelVisibility('fileExplorerVisible', !hide).catch((error: unknown) => {
-        logShellEvent(
-          `right panel toggle failed: ${error instanceof Error ? error.message : String(error)}`,
-          'error'
-        )
-      })
+      layout.setSidePanelVisible(!hide, projectId || undefined)
     }
     logShellEvent(`right panel ${hide ? 'hidden' : `shows ${view}`} via strip`)
   }
@@ -143,6 +183,7 @@ export function ShellToolStrip({
     <ToolStrip
       aria-label="Tools"
       data-testid="tool-strip"
+      onContextMenu={suppressSidebarContextMenu}
       data-tauri-drag-region={dragRegion}
       // Windows/Linux: the strip starts below the window controls (44px row).
       className={platform.windowControls ? 'pt-[50px]' : undefined}
@@ -151,36 +192,54 @@ export function ShellToolStrip({
           New browser tab stay; they close the quick chat first. */}
       {!quickChatOpen && (
         <ToolStrip.Group>
-          {views.map(({ id, label, Icon }) => {
+          {views.map(({ id, label, Icon }, index) => {
             const open = viewOpen(id)
+            const showDivider = index > 0 && id === BOT_SECTION_START
             return (
-              <ToolStrip.Button
-                key={id}
-                id={toolStripButtonId(id)}
-                label={label}
-                active={open}
-                aria-pressed={open}
-                disabled={!viewEnabled(id)}
-                onClick={() => handleView(id)}
-                icon={<Icon size={14} aria-hidden />}
-                badge={
-                  id === 'changes' && changedCount > 0 && !sshOpen ? (
-                    <CountBadge
-                      count={changedCount}
-                      max={99}
-                      data-testid="tool-strip-changes-badge"
-                      className="absolute -top-[3px] -right-1 h-4 min-w-4 text-4xs"
-                    />
-                  ) : id === 'notes' && notesCount > 0 && !sshOpen ? (
-                    <NeutralCountBadge
-                      count={notesCount}
-                      max={99}
-                      data-testid="tool-strip-notes-badge"
-                      className="absolute -top-[3px] -right-1 h-4 min-w-4 text-4xs"
-                    />
-                  ) : undefined
-                }
-              />
+              <Fragment key={id}>
+                {showDivider ? (
+                  <div aria-hidden="true" className="my-1 h-[0.5px] w-4 self-center bg-border" />
+                ) : null}
+                <ToolStrip.Button
+                  id={toolStripButtonId(id)}
+                  label={label}
+                  active={open}
+                  aria-pressed={open}
+                  disabled={!viewEnabled(id)}
+                  onClick={() => handleView(id)}
+                  icon={<Icon size={14} aria-hidden />}
+                  badge={
+                    id === 'changes' && changedCount > 0 && !sshOpen ? (
+                      <CountBadge
+                        count={changedCount}
+                        max={99}
+                        data-testid="tool-strip-changes-badge"
+                        className="absolute -top-[3px] -right-1 h-4 min-w-4 text-4xs"
+                      />
+                    ) : id === 'notes' && notesCount > 0 && !sshOpen ? (
+                      <NeutralCountBadge
+                        count={notesCount}
+                        max={99}
+                        data-testid="tool-strip-notes-badge"
+                        className="absolute -top-[3px] -right-1 h-4 min-w-4 text-4xs"
+                      />
+                    ) : id === 'home' && pendingAttention > 0 && !sshOpen ? (
+                      <CountBadge
+                        count={pendingAttention}
+                        max={99}
+                        data-testid="tool-strip-needs-you-badge"
+                        className="absolute -top-[3px] -right-1 h-4 min-w-4 text-4xs"
+                      />
+                    ) : id === 'settings' && hasUnsavedSettings && !sshOpen ? (
+                      <span
+                        data-testid="tool-strip-settings-dirty-dot"
+                        aria-hidden="true"
+                        className="absolute top-1 right-1 size-1.5 rounded-full bg-warning"
+                      />
+                    ) : undefined
+                  }
+                />
+              </Fragment>
             )
           })}
         </ToolStrip.Group>

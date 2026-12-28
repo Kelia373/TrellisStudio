@@ -18,6 +18,7 @@
 //! of", which is what the panel, the preview and the delivery all read.
 
 mod allow;
+pub mod connectors;
 mod files;
 mod instructions;
 pub mod dispatch;
@@ -25,8 +26,11 @@ pub mod groups;
 pub mod items;
 pub mod mail;
 pub mod mcp;
+pub mod private_mcp;
 pub mod worktree_lifecycle;
 pub mod memory;
+pub mod memory_changelog;
+pub mod memory_entries;
 mod slug;
 mod types;
 
@@ -50,8 +54,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use allow::is_within_a_bot_dir;
+pub use connectors::{
+    BotComposioBinding, BotConnectorBinding, BotConnectorsConfig, ConnectorId, ConnectorState,
+    ConnectorStatus,
+};
+pub use connectors::composio::{
+    ComposioConnectedAccount, ComposioOAuthLink, ComposioStatus, SaveComposioKeyRequest,
+    StartComposioOAuthRequest,
+};
 pub use files::{BotFile, FileTarget, MemoryTopic, SkillEntry, SkillFile};
 pub use instructions::{InjectionPreview, PreviewSource, SkillRef};
+pub use memory_changelog::{
+    BotMemoryChangelogEntry, MemoryActor as MemoryChangelogActor,
+    MemoryOp as MemoryChangelogOp,
+};
+pub use memory_entries::{BotMemoryDeleted, BotMemoryEntry, BotMemoryFile};
+pub use private_mcp::{PrivateMcpConfig, PrivateMcpServer, PrivateMcpTransport};
 pub use slug::BotSlug;
 pub use types::{
     BotMeta, BotView, DeleteBotRequest, DuplicateBotRequest, EngineBinding, EngineKind,
@@ -97,6 +115,15 @@ pub struct SessionPackage {
     pub permission_bias: PermissionBias,
     /// The workspace a chat starts in when the caller names none.
     pub default_working_dir: Option<String>,
+    /// Content digest of the compiled instructions and resolved skill files.
+    /// Included in the live process reuse key so editing instructions, memory,
+    /// skills or connectors starts a fresh process for the next chat instead
+    /// of reusing one that carries stale text.
+    pub fingerprint: String,
+    /// The bot's resolved, allowed skills (private + selected shared/project).
+    /// Used to build a unique overlay `skills/` directory with private skills
+    /// taking precedence over same-named shared ones.
+    pub skills: Vec<SkillRef>,
 }
 
 /// A refused bot request. The variant is the code a transport returns.
@@ -167,6 +194,45 @@ impl fmt::Display for BotError {
     }
 }
 
+/// How many times a transient Windows directory lock is retried while a
+/// just-stopped process releases its handle, and how long each wait is.
+const DELETE_RETRY_LIMIT: u32 = 5;
+const DELETE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Windows reports a directory still held by a dying process as
+/// `PermissionDenied` / raw OS error 32 (`ERROR_SHARING_VIOLATION`).
+fn transient_directory_lock(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(32)
+}
+
+/// Remove a directory, waiting briefly and retrying while the OS still reports
+/// a transient sharing violation from a process that is releasing it.
+fn remove_dir_all_retrying(dir: &Path) -> std::io::Result<()> {
+    remove_dir_all_retrying_with(dir, |path| fs::remove_dir_all(path), std::thread::sleep)
+}
+
+fn remove_dir_all_retrying_with(
+    dir: &Path,
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+    sleep: impl Fn(std::time::Duration),
+) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        match remove(dir) {
+            Ok(()) => return Ok(()),
+            Err(error) if transient_directory_lock(&error) && attempt < DELETE_RETRY_LIMIT => {
+                attempt += 1;
+                log::debug!(
+                    "[bots] directory {} is still locked (attempt {attempt}/{DELETE_RETRY_LIMIT}): {error}",
+                    dir.display()
+                );
+                sleep(DELETE_RETRY_DELAY);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 impl std::error::Error for BotError {}
 
 impl From<std::io::Error> for BotError {
@@ -176,6 +242,7 @@ impl From<std::io::Error> for BotError {
 }
 
 /// The bot directories of one app data dir.
+#[derive(Debug, Clone)]
 pub struct Bots {
     root: PathBuf,
 }
@@ -284,9 +351,16 @@ impl Bots {
         if !dir.is_dir() {
             return Ok(false);
         }
-        fs::remove_dir_all(&dir)?;
+        remove_dir_all_retrying(&dir)?;
         log::info!("[bots] deleted bot {slug}");
         Ok(true)
+    }
+
+    /// The folder a slug owns, validated without requiring it to exist yet.
+    /// Delete resolves this first so it can stop live agents before removing it.
+    pub fn bot_dir(&self, slug: &str) -> Result<PathBuf, BotError> {
+        let slug = BotSlug::parse(slug.trim())?;
+        Ok(self.dir(&slug))
     }
 
     /// Copy a bot's authored files into a new bot. The copy's manifest is
@@ -343,6 +417,9 @@ impl Bots {
         if !dir.is_dir() {
             return Err(BotError::NotFound(slug.to_string()));
         }
+        if matches!(target, FileTarget::Memory) {
+            memory::guard(&dir);
+        }
         files::read(&dir, &target)
     }
 
@@ -372,6 +449,17 @@ impl Bots {
             return Err(BotError::NotFound(slug.to_string()));
         }
         let written = files::write_checked(&dir, &target, content, expected_revision)?;
+        if matches!(target, FileTarget::Memory) {
+            // An explicit save (the panel editor) is the user's authority to
+            // rewrite memory: move the guard's snapshot to what was written so
+            // a line the user removed here is never restored.
+            if let Err(error) = memory::sync_snapshot(&dir, &written.content) {
+                log::warn!(
+                    "[bots] could not sync memory snapshot for {slug}: {}",
+                    error.code()
+                );
+            }
+        }
         log::info!(
             "[bots] wrote {} ({} bytes) for {slug}",
             written.target,
@@ -460,6 +548,97 @@ impl Bots {
         files::memory_topics(&self.folder_of(slug)?)
     }
 
+    /// Structured facts parsed from `MEMORY.md`.
+    pub fn memory_entries(&self, slug: &str) -> Result<Vec<BotMemoryEntry>, BotError> {
+        memory_entries::list(&self.folder_of(slug)?)
+    }
+
+    /// Append one fact through the unified memory writer.
+    pub fn add_memory_entry(&self, slug: &str, content: &str) -> Result<BotMemoryEntry, BotError> {
+        let dir = self.folder_of(slug)?;
+        memory_entries::add(
+            &dir,
+            content,
+            memory_changelog::MemoryActor::Owner,
+            &chrono::Local::now().format("%Y-%m-%d").to_string(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+    }
+
+    /// Edit one structured fact by id through the unified memory writer.
+    pub fn update_memory_entry(
+        &self,
+        slug: &str,
+        id: &str,
+        content: &str,
+    ) -> Result<BotMemoryEntry, BotError> {
+        let dir = self.folder_of(slug)?;
+        memory_entries::update(
+            &dir,
+            id,
+            content,
+            memory_changelog::MemoryActor::Owner,
+            &chrono::Local::now().format("%Y-%m-%d").to_string(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+    }
+
+    /// Delete one structured fact by id through the unified memory writer.
+    pub fn delete_memory_entry(&self, slug: &str, id: &str) -> Result<bool, BotError> {
+        let dir = self.folder_of(slug)?;
+        memory_entries::delete(
+            &dir,
+            id,
+            memory_changelog::MemoryActor::Owner,
+            &chrono::Local::now().format("%Y-%m-%d").to_string(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+    }
+
+    /// The `MEMORY.md` change log, newest first.
+    pub fn memory_changelog(&self, slug: &str) -> Result<Vec<BotMemoryChangelogEntry>, BotError> {
+        memory_changelog::list(&self.folder_of(slug)?)
+    }
+
+    /// Absolute path of the bot's `MEMORY.md`.
+    pub fn memory_file_path(&self, slug: &str) -> Result<PathBuf, BotError> {
+        Ok(memory_entries::file_path(&self.folder_of(slug)?))
+    }
+
+    /// The bot's own private MCP servers (`.trellis/bot-tools.json`). A
+    /// missing file reads as an empty list.
+    pub fn read_private_mcp(&self, slug: &str) -> Result<PrivateMcpConfig, BotError> {
+        private_mcp::load(&self.folder_of(slug)?)
+    }
+
+    /// Save the bot's private MCP servers atomically, creating `.trellis/` on
+    /// the first save. The global MCP registry is never touched.
+    pub fn save_private_mcp(
+        &self,
+        slug: &str,
+        config: PrivateMcpConfig,
+    ) -> Result<PrivateMcpConfig, BotError> {
+        let dir = self.folder_of(slug)?;
+        private_mcp::save(&dir, config)
+    }
+
+    /// The bot's own connector bindings (`.trellis/connectors.json`). A
+    /// missing file reads as every connector off.
+    pub fn read_connectors(&self, slug: &str) -> Result<BotConnectorsConfig, BotError> {
+        connectors::load(&self.folder_of(slug)?)
+    }
+
+    /// Save the bot's connector bindings atomically, creating `.trellis/` on
+    /// the first save. The global host probe state is never touched.
+    pub fn save_connectors(
+        &self,
+        slug: &str,
+        config: BotConnectorsConfig,
+    ) -> Result<BotConnectorsConfig, BotError> {
+        let dir = self.folder_of(slug)?;
+        connectors::save(&dir, config)
+    }
+
     /// The skills the bot owns.
     pub fn skills(&self, slug: &str) -> Result<Vec<SkillEntry>, BotError> {
         files::skills(&self.folder_of(slug)?)
@@ -508,6 +687,7 @@ impl Bots {
         let meta = read_meta(&dir).ok_or_else(|| BotError::NotFound(slug.to_string()))?;
         let user_md = files::read(&self.root, &FileTarget::User)?.content;
         let preview = instructions::compile(&dir, &meta, Some(&user_md), project_root)?;
+        let fingerprint = session_fingerprint(&preview.instructions, &preview.skills);
         Ok(SessionPackage {
             slug: slug.to_string(),
             name: meta.name.clone(),
@@ -520,12 +700,39 @@ impl Bots {
             extra_args: meta.extra_args.clone(),
             permission_bias: meta.permission_bias,
             default_working_dir: meta.default_working_dir.clone(),
+            fingerprint,
+            skills: preview.skills,
         })
     }
 
     fn dir(&self, slug: &BotSlug) -> PathBuf {
         self.root.join(slug.as_str())
     }
+}
+
+/// Content digest of a compiled bot session: the standing instructions plus
+/// every resolved skill file's path and bytes. Any instruction, memory, skill
+/// or connector status change alters the digest.
+fn session_fingerprint(instructions: &str, skills: &[SkillRef]) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"instructions\0");
+    hasher.update(instructions.as_bytes());
+    for skill in skills {
+        hasher.update(b"\0skill\0");
+        hasher.update(skill.name.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(skill.path.as_bytes());
+        hasher.update(b"\0");
+        if let Err(error) = fs::File::open(&skill.path)
+            .and_then(|mut file| std::io::copy(&mut file, &mut hasher))
+        {
+            hasher.update(b"<unreadable>");
+            log::debug!("[bots] skill unreadable for session digest: {error}");
+        }
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 /// Whether saving a bot changed the identity of its OpenCode runtime: the
@@ -572,6 +779,7 @@ fn view(dir: &Path, meta: BotMeta) -> Result<BotView, BotError> {
     let soul_bytes = fs::metadata(dir.join(SOUL_MD))
         .map(|metadata| usize::try_from(metadata.len()).unwrap_or(usize::MAX))
         .unwrap_or(0);
+    memory::guard(dir);
     let memory = fs::read_to_string(dir.join(MEMORY_MD)).unwrap_or_default();
     let mut skills = Vec::new();
     if let Ok(entries) = fs::read_dir(dir.join("skills")) {
@@ -594,6 +802,7 @@ fn view(dir: &Path, meta: BotMeta) -> Result<BotView, BotError> {
             })
             .count(),
         skills,
+        private_mcp_count: private_mcp::count(dir),
     })
 }
 
@@ -663,30 +872,130 @@ fn write_entry_files(dir: &Path, name: &str, refresh: bool) -> Result<(), BotErr
 const MEMORY_TEMPLATE: &str =
     "<!-- One fact per line, starting with the date. Longer notes go in memory/<topic>.md. -->\n";
 
-/// Open `path` in this computer's file manager. The command is spawned, not
-/// waited on: the file manager outlives this call.
+/// Open `path` in this computer's file manager. Directories open themselves;
+/// files open their parent folder with the file selected. The command is
+/// spawned, not waited on: the file manager outlives this call.
+///
+/// This is the native desktop path used instead of `plugin-opener`, whose
+/// capability scope only allows a short list of roots and rejects real project
+/// paths on other drives (for example `F:/…`).
 pub fn reveal_in_file_manager(path: &Path) -> Result<(), BotError> {
     use std::process::Command;
-    #[cfg(windows)]
-    let mut command = {
-        let mut command = Command::new("explorer");
-        command.arg(path);
-        command
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = Command::new("open");
-        command.arg(path);
-        command
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut command = Command::new("xdg-open");
-        command.arg(path);
-        command
-    };
-    command
+
+    let resolved = validate_file_manager_path(path)?;
+    let invocation = reveal_invocation_for(current_reveal_os(), &resolved);
+    let mut command = Command::new(invocation.program);
+    command.args(&invocation.args);
+    let child = command
         .spawn()
-        .map(|_| ())
-        .map_err(|error| BotError::Io(error.to_string()))
+        .map_err(|error| BotError::Io(error.to_string()))?;
+    // Unix launchers (`open` / `xdg-open`) exit after handing off to the file
+    // manager; reap them on a background thread so the foreground returns
+    // immediately and no zombie child is left behind.
+    #[cfg(unix)]
+    {
+        std::thread::spawn(move || {
+            let mut child = child;
+            let _ = child.wait();
+        });
+    }
+    #[cfg(not(unix))]
+    drop(child);
+    Ok(())
 }
+
+/// A file manager launcher invocation, kept separate from spawning so every OS
+/// branch (and both file vs directory targets) can be unit tested anywhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RevealInvocation {
+    program: &'static str,
+    args: Vec<std::ffi::OsString>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // every variant is exercised by reveal_tests on every host
+enum RevealOs {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+fn current_reveal_os() -> RevealOs {
+    #[cfg(windows)]
+    {
+        RevealOs::Windows
+    }
+    #[cfg(target_os = "macos")]
+    {
+        RevealOs::MacOs
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        RevealOs::Linux
+    }
+}
+
+fn reveal_invocation_for(os: RevealOs, path: &Path) -> RevealInvocation {
+    let is_dir = path.is_dir();
+    match os {
+        RevealOs::Windows => {
+            if is_dir {
+                RevealInvocation {
+                    program: "explorer",
+                    args: vec![path.as_os_str().to_os_string()],
+                }
+            } else {
+                let mut select = std::ffi::OsString::from("/select,");
+                select.push(path.as_os_str());
+                RevealInvocation {
+                    program: "explorer",
+                    args: vec![select],
+                }
+            }
+        }
+        RevealOs::MacOs => {
+            let mut args = Vec::new();
+            if !is_dir {
+                args.push(std::ffi::OsString::from("-R"));
+            }
+            args.push(path.as_os_str().to_os_string());
+            RevealInvocation {
+                program: "open",
+                args,
+            }
+        }
+        RevealOs::Linux => {
+            let target = if is_dir {
+                path
+            } else {
+                path.parent().unwrap_or(path)
+            };
+            RevealInvocation {
+                program: "xdg-open",
+                args: vec![target.as_os_str().to_os_string()],
+            }
+        }
+    }
+}
+
+/// Resolve `path` to an existing, plain local path before handing it to the
+/// OS file manager. Relative paths and paths that do not exist are rejected.
+fn validate_file_manager_path(path: &Path) -> Result<PathBuf, BotError> {
+    if path.as_os_str().is_empty() || !path.is_absolute() {
+        return Err(BotError::InvalidInput(format!(
+            "{} is not an absolute local path",
+            path.display()
+        )));
+    }
+    let canonical = path.canonicalize().map_err(|error| {
+        BotError::InvalidInput(format!(
+            "{} is not an accessible local path: {error}",
+            path.display()
+        ))
+    })?;
+    Ok(crate::path_validation::strip_verbatim_path(canonical))
+}
+
+#[cfg(test)]
+#[path = "reveal_tests.rs"]
+mod reveal_tests;

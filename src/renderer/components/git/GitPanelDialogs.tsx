@@ -34,6 +34,10 @@ export function GitPanelDialogs({ actions }: GitPanelDialogsProps) {
     confirmAmendOpen,
     setConfirmAmendOpen,
     confirmDiscard,
+    confirmDropStash,
+    cancelDropStash,
+    confirmDropStashOpen,
+    dropStashIndex,
     runCommit,
     handleExecuteSwitchBranch,
     handleCreateBranch,
@@ -89,6 +93,24 @@ export function GitPanelDialogs({ actions }: GitPanelDialogsProps) {
         isMutating={isMutating}
         isGenerating={isGenerating}
         onSave={handleStashSave}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmDropStashOpen}
+        variant="danger"
+        title="Drop stash"
+        message={
+          dropStashIndex !== null
+            ? `Drop stash@{${dropStashIndex}}? This permanently removes the stash and cannot be undone.`
+            : ''
+        }
+        confirmLabel="Drop"
+        cancelLabel="Cancel"
+        isLoading={isMutating}
+        onConfirm={() => {
+          void confirmDropStash()
+        }}
+        onCancel={cancelDropStash}
       />
 
       <BranchSwitchDialog

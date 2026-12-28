@@ -2,14 +2,19 @@ import {
   ANTIGRAVITY_GOOGLE_METHOD,
   type AntigravityAccountView
 } from '@shared/types/antigravity-accounts.types'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { Globe } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
 import {
   ANTIGRAVITY_SIGN_IN_METHODS,
+  cancelAntigravitySignIn,
+  isAntigravitySignInCancelled,
   signInAntigravityAccount
 } from '@/lib/antigravity-account-sign-in'
+import { openerApi } from '@/lib/api'
+import { useAcpStore } from '@/stores/acp-store'
 import { AccountSignInWaiting, AccountStepHeader } from './account-dialog-parts'
 import { accountErrorText } from './account-error'
 
@@ -24,7 +29,8 @@ export function AntigravitySignInStep({
   starting = false,
   error,
   onPick,
-  onCancel
+  onCancel,
+  onReopen = null
 }: {
   accountName: string
   /** The method that is running, or null while the user picks one. */
@@ -34,6 +40,8 @@ export function AntigravitySignInStep({
   error: string | null
   onPick: (methodId: string) => void
   onCancel: () => void
+  /** Reopen the browser authorization page without displaying its URL. */
+  onReopen?: (() => void) | null
 }): React.JSX.Element {
   const description =
     method === null
@@ -77,10 +85,14 @@ export function AntigravitySignInStep({
       )}
       {error && <p className="text-xs text-destructive">{error}</p>}
       <DialogFooter>
-        {/* A running sign-in cannot be stopped here: the host window has its own Cancel. */}
-        <Button variant="ghost" size="sm" onClick={onCancel} disabled={method !== null}>
+        <Button variant="ghost" size="sm" onClick={onCancel}>
           Cancel
         </Button>
+        {onReopen ? (
+          <Button variant="outline" size="sm" onClick={onReopen}>
+            Open sign-in page
+          </Button>
+        ) : null}
       </DialogFooter>
     </>
   )
@@ -88,8 +100,8 @@ export function AntigravitySignInStep({
 
 /**
  * Runs an Antigravity sign-in: the method pick, then the wait. `onRunningChange`
- * reports a running sign-in, so the dialog can stay open until it ends.
- * Without `onFailed` a failure shows its reason here and the pick comes back.
+ * reports a running sign-in, so the dialog can react to it. Without `onFailed`
+ * a failure shows its reason here and the pick comes back.
  */
 export function AntigravitySignInRun({
   account,
@@ -107,18 +119,64 @@ export function AntigravitySignInRun({
   const [method, setMethod] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [agentId, setAgentId] = useState<string | null>(null)
+  const [authUrl, setAuthUrl] = useState<string | null>(null)
+  const activeRef = useRef(false)
+  const attemptRef = useRef(0)
+  const mountedRef = useRef(true)
+  const pendingSignIn = useAcpStore((s) => (agentId ? s.pendingSignIn[agentId] : undefined))
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      attemptRef.current += 1
+      if (activeRef.current) {
+        activeRef.current = false
+        void cancelAntigravitySignIn(account.id)
+      }
+    }
+  }, [account.id])
+
+  useEffect(() => {
+    if (pendingSignIn?.kind !== 'browser') return
+    if (!/^https?:\/\//i.test(pendingSignIn.url)) return
+    // Keep the URL only in memory for a safe re-open button. Never render or
+    // log it: it carries OAuth state/code.
+    setAuthUrl(pendingSignIn.url)
+  }, [pendingSignIn])
 
   const start = async (methodId: string): Promise<void> => {
+    const attempt = ++attemptRef.current
+    activeRef.current = true
     setMethod(methodId)
     setStarting(true)
     setError(null)
+    setAgentId(null)
+    setAuthUrl(null)
     onRunningChange(true)
     try {
-      await signInAntigravityAccount(account.id, methodId, () => setStarting(false))
+      await signInAntigravityAccount(account.id, methodId, (startedAgentId) => {
+        if (attemptRef.current !== attempt || !mountedRef.current) return
+        setStarting(false)
+        setAgentId(startedAgentId)
+      })
+      if (attemptRef.current !== attempt || !mountedRef.current) return
+      activeRef.current = false
       onRunningChange(false)
       onSignedIn()
     } catch (err) {
+      if (attemptRef.current !== attempt || !mountedRef.current) return
+      activeRef.current = false
       onRunningChange(false)
+      setStarting(false)
+      setAgentId(null)
+      setAuthUrl(null)
+      if (isAntigravitySignInCancelled(err)) {
+        setMethod(null)
+        setError(null)
+        return
+      }
       if (onFailed) {
         onFailed(accountErrorText(err))
         return
@@ -128,6 +186,30 @@ export function AntigravitySignInRun({
     }
   }
 
+  const handleCancel = (): void => {
+    attemptRef.current += 1
+    if (activeRef.current) {
+      activeRef.current = false
+      void cancelAntigravitySignIn(account.id)
+    }
+    setMethod(null)
+    setStarting(false)
+    setError(null)
+    setAgentId(null)
+    setAuthUrl(null)
+    onRunningChange(false)
+    onCancel()
+  }
+
+  const handleReopen = (): void => {
+    if (!authUrl) return
+    // Web: the facade opens the window inside this click gesture. Never log or
+    // render the URL.
+    void openerApi.openUrlWithSystemBrowser(authUrl).then((result) => {
+      if (!result.success) toast.error('Could not open the sign-in page.')
+    })
+  }
+
   return (
     <AntigravitySignInStep
       accountName={account.name}
@@ -135,7 +217,8 @@ export function AntigravitySignInRun({
       starting={starting}
       error={error}
       onPick={(methodId) => void start(methodId)}
-      onCancel={onCancel}
+      onCancel={handleCancel}
+      onReopen={method !== null && authUrl ? handleReopen : null}
     />
   )
 }

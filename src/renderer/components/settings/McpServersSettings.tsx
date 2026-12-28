@@ -11,9 +11,11 @@ import { Button } from '@/components/ui/button'
 import { isMcpServerAutoProbed } from '@/hooks/use-acp-mcp'
 import { MCP_UNSAFE_URL, McpOAuthError } from '@/lib/acp-api'
 import type { StoredMcpServer } from '@/lib/acp-mcp-persistence'
+import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
+import { useAppLanguage } from '@/stores/app-settings-store'
 import { useProjectStore } from '@/stores/project-store'
 import { mcpServerIsRemote, mcpServerStatus, mcpToolCount } from './mcp-server-view'
 
@@ -54,6 +56,8 @@ export function McpServersSettings({
   detailId: detailIdProp,
   onDetailChange: onDetailChangeProp
 }: McpServersSettingsProps): React.JSX.Element {
+  const t = useT()
+  const language = useAppLanguage()
   const [ownDetailId, setOwnDetailId] = useState<string | null>(null)
   const detailId = detailIdProp === undefined ? ownDetailId : detailIdProp
   const onDetailChange = onDetailChangeProp ?? setOwnDetailId
@@ -194,24 +198,26 @@ export function McpServersSettings({
   }
 
   const enabledCount = servers.filter((server) => server.enabled !== false).length
+  const addedMeta =
+    servers.length > 0
+      ? language === 'zh-CN'
+        ? `${servers.length} 个服务器 · 已启用 ${enabledCount} 个`
+        : `${servers.length} server${servers.length === 1 ? '' : 's'} · ${enabledCount} on`
+      : undefined
   return (
     <>
       <SettingsGroup
-        title="Added"
+        title={t('Added')}
         layout="stacked"
-        meta={
-          servers.length > 0
-            ? `${servers.length} server${servers.length === 1 ? '' : 's'} · ${enabledCount} on`
-            : undefined
-        }
+        meta={addedMeta}
         actions={
           servers.length > 0 ? (
             <>
               <Button type="button" size="xs" variant="ghost" onClick={importDialog.open}>
-                Import from another app
+                {t('Import from another app')}
               </Button>
               <Button type="button" size="xs" variant="secondary" onClick={mcpDialog.openAdd}>
-                <Plus size={12} /> Add server
+                <Plus size={12} /> {t('Add server')}
               </Button>
             </>
           ) : null
@@ -225,17 +231,18 @@ export function McpServersSettings({
             )}
           >
             <Server size={18} className="mb-1 text-muted-foreground" />
-            <p className="text-sm font-medium text-foreground">No MCP servers yet</p>
+            <p className="text-sm font-medium text-foreground">{t('No MCP servers yet')}</p>
             <p className="max-w-sm text-xs text-muted-foreground">
-              Add a stdio, HTTP, or SSE server, or install one from the catalog below. New agent
-              chats can then use its tools.
+              {t(
+                'Add a stdio, HTTP, or SSE server, or install one from the catalog below. New agent chats can then use its tools.'
+              )}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
               <Button type="button" size="xs" variant="secondary" onClick={mcpDialog.openAdd}>
-                <Plus size={12} /> Add server
+                <Plus size={12} /> {t('Add server')}
               </Button>
               <Button type="button" size="xs" variant="ghost" onClick={importDialog.open}>
-                Import from another app
+                {t('Import from another app')}
               </Button>
             </div>
           </div>

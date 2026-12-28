@@ -44,6 +44,28 @@ describe('appPrefSearchIndex runtime rows', () => {
     expect(anchors).not.toContain(rowId('release-channel'))
   })
 
+  it('shows Experimental on desktop by default now that Turbo Comu lives there', () => {
+    tauriRef.current = true
+    expect(appPrefCategories().some((category) => category.id === 'experimental')).toBe(true)
+    expect(appPrefSearchIndex().some((entry) => entry.categoryId === 'experimental')).toBe(true)
+
+    expect(
+      appPrefCategories('en', { showExperimental: true }).some(
+        (category) => category.id === 'experimental'
+      )
+    ).toBe(true)
+    expect(
+      appPrefCategories('en', { showExperimental: false }).some(
+        (category) => category.id === 'experimental'
+      )
+    ).toBe(false)
+    expect(
+      appPrefSearchIndex('en', { showExperimental: false }).some(
+        (entry) => entry.categoryId === 'experimental'
+      )
+    ).toBe(false)
+  })
+
   it('searches the updater rows and not the server rows on the desktop runtime', () => {
     const anchors = anchorsOn(true)
 

@@ -58,12 +58,14 @@ export function formatUsageReset(
   return `resets in ${Math.round(hours / 24)}d`
 }
 
-/** "Updated just now", "Updated 4m ago". */
+/** "Updated just now", "Updated 4m ago", "Updated 2h ago", "Updated 1d ago". */
 export function formatUsageChecked(checkedAt: number, now = Date.now()): string {
   const minutes = Math.floor(Math.max(0, now - checkedAt) / 60_000)
   if (minutes < 1) return 'Updated just now'
   if (minutes < 60) return `Updated ${minutes}m ago`
-  return `Updated ${Math.floor(minutes / 60)}h ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `Updated ${hours}h ago`
+  return `Updated ${Math.floor(hours / 24)}d ago`
 }
 
 const mostUsed = (windows: ClaudeUsageWindow[]): ClaudeUsageWindow | null =>

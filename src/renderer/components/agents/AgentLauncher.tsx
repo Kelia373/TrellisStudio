@@ -3,15 +3,7 @@ import type { Editor } from '@tiptap/core'
 import { useIsPresent, useReducedMotion } from 'framer-motion'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { useSelectedAgentUpdate } from '@/components/agents/launcher/AgentUpdateCta'
-import {
-  EMPTY_COMMANDS,
-  EMPTY_MCP_SERVERS,
-  EMPTY_MCP_TOOLS,
-  EMPTY_PROBE_ERROR,
-  EMPTY_PROBE_STATUS,
-  EMPTY_WORKTREES
-} from '@/components/agents/launcher/constants'
+import { EMPTY_COMMANDS, EMPTY_WORKTREES } from '@/components/agents/launcher/constants'
 import { LauncherContextStrip } from '@/components/agents/launcher/context-strip'
 import { type LaunchCheckout, launchChat } from '@/components/agents/launcher/launch-chat'
 import { PHONE_CONTEXT_ROW_CLASS } from '@/components/agents/launcher/launcher-classes'
@@ -28,7 +20,7 @@ import {
   prepareLaunchWorktree
 } from '@/components/agents/launcher/prepare-launch-worktree'
 import { LauncherStatusBanners } from '@/components/agents/launcher/status-banners'
-import { LauncherToolbar, launcherMcpListProps } from '@/components/agents/launcher/toolbar'
+import { LauncherToolbar } from '@/components/agents/launcher/toolbar'
 import { useAgentSignIn } from '@/components/agents/launcher/use-agent-sign-in'
 import { useBaseBranchChoices } from '@/components/agents/launcher/use-base-branch-choices'
 import { useLaunchWorkspace } from '@/components/agents/launcher/use-launch-workspace'
@@ -85,6 +77,7 @@ import {
   insertComposerTrigger
 } from '@/components/chat/composer/insert-composer-trigger'
 import { insertComposerTool } from '@/components/chat/composer/insert-pill'
+import { useComposerConnectors } from '@/components/chat/composer/use-chat-connectors'
 import { textWithAttachmentBlocks } from '@/components/chat/composer-send-blocks'
 import { FileMentionMenu } from '@/components/chat/FileMentionMenu'
 import { openNewChat } from '@/components/chat/new-chat/open-new-chat'
@@ -136,6 +129,7 @@ import {
 import { dialogApi, persistenceApi } from '@/lib/api'
 import { registerSessionTempFiles } from '@/lib/attachment-temp-cleanup'
 import { agentForBot } from '@/lib/bot-agent'
+import { demoteOtherBotHomesInState } from '@/lib/bot-chats'
 import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
 import { type BotView, type EngineBinding, listBots } from '@/lib/bots-api'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
@@ -144,6 +138,7 @@ import { platform as osPlatform } from '@/lib/tauri-os'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { READ_ONLY_SERVER_REASON } from '@/lib/write-gate'
+import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
 import {
   type AcpSession,
   hasModelRelevantOptionsCache,
@@ -343,13 +338,6 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
       : botBoundConfigId
     : selectedConfigId
   const saveAgentConfig = useAcpStore((s) => s.saveAgentConfig)
-  const mcpServers = useAcpStore((s) => s.mcpServers) ?? EMPTY_MCP_SERVERS
-  const mcpCount = mcpServers.length
-  const setMcpServerEnabled = useAcpStore((s) => s.setMcpServerEnabled)
-  const mcpProbeStatus = useAcpStore((s) => s.mcpProbeStatus) ?? EMPTY_PROBE_STATUS
-  const mcpProbeError = useAcpStore((s) => s.mcpProbeError) ?? EMPTY_PROBE_ERROR
-  const mcpTools = useAcpStore((s) => s.mcpTools) ?? EMPTY_MCP_TOOLS
-  const loadMcpTools = useAcpStore((s) => s.loadMcpTools)
   const { projectId: activeProjectId, project: activeProject, projectRoot } = place
   const projectLabel = activeProject?.name ?? 'this folder'
   const projectIsGitRepo = Boolean(activeProject?.isGitRepo)
@@ -426,11 +414,10 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   const skillsRoot = place.skillsRoot
   const launcherBotSlug = place.bot?.slug ?? (botSlug || undefined)
   const launcherSkillsRoot = place.bot ? undefined : skillsRoot
+  const connectors = useComposerConnectors(launcherBotSlug ?? null)
   const { skills } = useAgentSkills(launcherSkillsRoot, launcherBotSlug)
   const supportedAgents = useResolvedSupportedAcpAgents(acpConfigs)
-  const { usingRemoteRegistry, activeRegistry, remoteRegistry, applyRemoteRegistry } =
-    useAcpRegistryCatalog()
-  const applyAgentUpdate = useAcpStore((s) => s.applyAgentUpdate)
+  const { usingRemoteRegistry, activeRegistry, remoteRegistry } = useAcpRegistryCatalog()
 
   // Per-agent Update Check (see CONTEXT.md): drift between each agent's spawn
   // version and the target registry — the applied registry when opted in,
@@ -450,9 +437,6 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
     [agentUpdates]
   )
 
-  // Single-update CTA for the CURRENTLY SELECTED agent (no batch): the
-  // registry agent behind the selected entry's drift, when one exists.
-  const targetRegistry = usingRemoteRegistry ? activeRegistry : remoteRegistry
   const selectedEntry = useMemo(
     () =>
       (effectiveSelectedConfigId
@@ -463,133 +447,6 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
       null,
     [supportedAgents, effectiveSelectedConfigId]
   )
-  const {
-    selectedUpdateAgent,
-    updating: updatingSelected,
-    handleUpdate: handleSelectedAgentUpdate
-  } = useSelectedAgentUpdate(selectedEntry, agentUpdates, {
-    usingRemoteRegistry,
-    targetRegistry,
-    applyRemoteRegistry,
-    applyAgentUpdate
-  })
-  // Restart opens a new chat in the pane. A quick launcher has none: its next
-  // Send starts the updated agent anyway.
-  const pendingRestartVersion = useAcpStore((s) =>
-    selectedEntry && !place.quick
-      ? (s.pendingRestartVersions[selectedEntry.configId] ?? null)
-      : null
-  )
-  const [restartingUpdatedAgent, setRestartingUpdatedAgent] = useState(false)
-  const handleRestartUpdatedAgent = useCallback(() => {
-    if (
-      !selectedEntry ||
-      !pendingRestartVersion ||
-      !projectRoot ||
-      !activeProjectId ||
-      restartingUpdatedAgent
-    ) {
-      return
-    }
-    const configId = selectedEntry.configId
-    const agentName = selectedEntry.config?.name ?? selectedEntry.agent.name
-    const version = pendingRestartVersion
-    setRestartingUpdatedAgent(true)
-    void (async () => {
-      try {
-        // Honor the same isolation mode as a normal launch. Restart must not
-        // silently start the updated agent at the project root when New
-        // worktree is selected. Same sequence as `launch`: the chat tab opens
-        // first so worktree progress streams into the timeline card. A fresh
-        // session starts against the updated config; Update Application
-        // detaches any process with live chats, so those chats keep running
-        // the old version while this new chat uses the applied version.
-        if (isolationMode === 'worktree' && canUseWorktree) {
-          // Own the worktree flag for this restart only. A newer launch bumps
-          // launchGenerationRef and must not inherit this restart's progress or
-          // failure recovery.
-          const restartGeneration = launchGenerationRef.current
-          const isCurrentRestart = (): boolean => launchGenerationRef.current === restartGeneration
-          await launchChat({
-            configId,
-            projectId: activeProjectId,
-            surface: place.surface,
-            checkout: { launchCwd: projectRoot },
-            newWorktree: { projectRoot, baseBranch },
-            onOpened: () => useWorkspaceStore.getState().hideAgentLauncher(),
-            onWorktreeCreating: (creating) => {
-              if (isCurrentRestart()) setWorktreeCreating(creating)
-            },
-            onWorktreeFailed: () => {
-              if (isCurrentRestart()) {
-                void openNewChat({ paneId, projectId: activeProjectId, reason: 'worktree-failed' })
-              }
-            }
-          }).started
-        } else {
-          let launchCwd = projectRoot
-          let worktreePath: string | undefined
-          let worktreeBranch: string | undefined
-          if (isolationMode === 'existing') {
-            // A read: resolve the listed worktree (throws when it is gone).
-            ;({ launchCwd, worktreePath, worktreeBranch } = await prepareLaunchWorktree({
-              isolationMode,
-              projectRoot,
-              projectId: activeProjectId,
-              existingWorktreeId
-            }))
-          }
-          const sessionId = await useAcpStore
-            .getState()
-            .startChat(
-              configId,
-              launchCwd,
-              undefined,
-              activeProjectId,
-              worktreePath || worktreeBranch ? { worktreePath, worktreeBranch } : undefined
-            )
-          useWorkspaceStore.getState().addAgentChatTab(sessionId, paneId)
-          useWorkspaceStore.getState().hideAgentLauncher()
-        }
-        void logFrontendError({
-          level: 'info',
-          source: 'agentLauncher.restartUpdatedAgent',
-          message: `Started a new ${agentName} chat on version ${version}`
-        })
-      } catch (err) {
-        // spawnAgent can clear the pending marker before createSession
-        // finishes. Restore it so Restart stays available after a failed
-        // attempt that never opened a chat.
-        useAcpStore.setState((s) => ({
-          pendingRestartVersions: {
-            ...s.pendingRestartVersions,
-            [configId]: version
-          }
-        }))
-        const message = err instanceof Error ? err.message : String(err)
-        toast.error(`Could not restart ${agentName}: ${message}`)
-        void logFrontendError({
-          level: 'error',
-          source: 'agentLauncher.restartUpdatedAgent',
-          message: `Could not start a new ${agentName} chat on version ${version}: ${message}`
-        })
-      } finally {
-        setRestartingUpdatedAgent(false)
-      }
-    })()
-  }, [
-    selectedEntry,
-    pendingRestartVersion,
-    projectRoot,
-    activeProjectId,
-    paneId,
-    place.surface,
-    restartingUpdatedAgent,
-    isolationMode,
-    canUseWorktree,
-    baseBranch,
-    existingWorktreeId
-  ])
 
   const manualInstallContext =
     selectedEntry?.manualInstall ??
@@ -597,11 +454,13 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   const selectedConfig = selectedEntry?.config ?? null
   const selectedInstall = selectedEntry?.install ?? null
   const activeConfigId = selectedConfig?.id ?? ''
-  // A bot workspace launcher never uses the warm pool/prepared sessions: a
-  // warm session carries no bot instructions.
+  // A bot workspace launcher uses its own bot-scoped warm-pool key (the bot's
+  // instructions live on the session, never on a shared project pool). A quick
+  // chat prepares a quick draft under its fixed non-project key.
+  const prepareCwd = place.quick ? QUICK_CHAT_AGENT_CWD : projectRoot
   const preparedKey =
-    !place.bot && activeConfigId && projectRoot
-      ? prepareChatKey(activeConfigId, projectRoot, undefined)
+    activeConfigId && prepareCwd
+      ? prepareChatKey(activeConfigId, prepareCwd, undefined, place.bot?.slug)
       : null
   const preparedSessionId = useAcpStore((s) =>
     preparedKey ? (s.preparedSessions[preparedKey] ?? null) : null
@@ -1199,9 +1058,11 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
     })
   }, [activeConfigId, isolationMode, baseBranch, canUseWorktree])
 
-  // Configs whose persist failed here. A failed save rolls `agentConfigs` back
-  // to a new array, which re-runs the prewarm effect, so without this record a
-  // save that keeps failing retries in a tight loop until the renderer dies.
+  // Configs whose persist was started here. A failed save rolls `agentConfigs`
+  // back to a new array, which re-runs the prewarm effect, so without this
+  // record a save that keeps failing retries in a tight loop until the renderer
+  // dies. Recorded before awaiting so a concurrent re-render cannot start a
+  // second save while the first one is still in flight.
   const failedPersistRef = useRef(new Set<string>())
 
   // A legacy saved id resolves to the canonical entry. An empty selection
@@ -1241,10 +1102,10 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
         // the old launch args while the store already has the new pin. Never
         // let that stale snapshot overwrite the user's persisted config.
         if (!hasPersistedConfig) {
+          failedPersistRef.current.add(selectedConfig.id)
           try {
             await saveAgentConfig(selectedConfig)
           } catch (err) {
-            failedPersistRef.current.add(selectedConfig.id)
             void logFrontendError({
               level: 'warn',
               source: 'agentLauncher.prewarm',
@@ -1252,11 +1113,13 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
             })
             return
           }
+          failedPersistRef.current.delete(selectedConfig.id)
           if (cancelled) return
         }
         // A pane retargets the warm pool (a prepared session); a quick chat
-        // starts the agent process only (`useLauncherPlace`). Nothing is
-        // cancelled on close: warm work stays ready for the next chat.
+        // prepares its quick draft session so its real models load before Send.
+        // A quick launcher cancels its draft on close/agent switch below. A
+        // pane keeps warm work ready for the next chat.
         warm(activeConfigId)
       } catch (err) {
         console.warn('[acp] failed to warm', activeConfigId, err)
@@ -1275,6 +1138,24 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
     selectedEntry?.status,
     userPickedConfigId
   ])
+
+  // A quick launcher owns its temporary quick draft: selecting another agent
+  // or leaving the launcher drops it. A launch handoff keeps it for Send to
+  // claim (see `startQuickChat`), so the cleanup must not fire mid-handoff.
+  useEffect(() => {
+    if (!place.quick || !preparedKey) return
+    return () => {
+      if (launchHandedOffRef.current) return
+      const store = useAcpStore.getState()
+      if (
+        store.preparedSessions?.[preparedKey] ||
+        store.preparingChatKeys?.[preparedKey] ||
+        store.prepareChatErrors?.[preparedKey]
+      ) {
+        store.cancelPreparedChat(preparedKey)
+      }
+    }
+  }, [place.quick, preparedKey])
 
   const handleInstallAgent = useCallback(
     async (entry: SupportedAcpAgentEntry) => {
@@ -1341,11 +1222,20 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   )
 
   const handleRetryPrepare = useCallback(() => {
-    if (!activeConfigId || !projectRoot || !preparedKey) return
+    if (!activeConfigId || !prepareCwd || !preparedKey) return
     const store = useAcpStore.getState()
     store.cancelPreparedChat(preparedKey)
-    store.prepareChat(activeConfigId, projectRoot, undefined, activeProjectId)
-  }, [activeConfigId, preparedKey, projectRoot, activeProjectId])
+    if (place.quick) {
+      store.prepareChat(activeConfigId, prepareCwd, undefined, '', { quick: true })
+    } else if (place.bot) {
+      store.prepareChat(activeConfigId, prepareCwd, undefined, '', {
+        botSlug: place.bot.slug,
+        botHome: place.bot.home
+      })
+    } else {
+      store.prepareChat(activeConfigId, prepareCwd, undefined, activeProjectId)
+    }
+  }, [activeConfigId, preparedKey, prepareCwd, place.quick, place.bot, activeProjectId])
 
   // Factory inline-key auth (AgentAuthPolicy.inlineKeyFormMethodId): the key
   // is stored on the host and the chat re-prepares on save. The special case
@@ -1641,7 +1531,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
     // continue in the chat view.
     const launchBotSlug = place.bot?.slug ?? (botSlug || undefined)
     const claimedId =
-      !launchBotSlug && preparedKeySnapshot != null && isolationMode === 'current'
+      !place.quick && !launchBotSlug && preparedKeySnapshot != null && isolationMode === 'current'
         ? useAcpStore.getState().claimPreparedChat(preparedKeySnapshot, projectIdSnapshot)
         : null
 
@@ -1680,6 +1570,11 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
         },
         ...(launchBotSlug ? { botSlug: launchBotSlug } : {}),
         ...(place.bot?.home ? { botHome: true } : {}),
+        onAdopt: (_from, to) => {
+          if (launchBotSlug && place.bot?.home) {
+            useAcpStore.setState((state) => demoteOtherBotHomesInState(state, launchBotSlug, to))
+          }
+        },
         ...(place.bot?.binding.thoughtLevel
           ? { botThoughtLevel: place.bot.binding.thoughtLevel }
           : {}),
@@ -1830,8 +1725,9 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
     agentConfigs: acpConfigs,
     selectedEntry,
     installingConfigId,
-    cwd: projectRoot ?? '',
+    cwd: prepareCwd ?? '',
     projectId: activeProjectId ?? '',
+    quick: place.quick,
     onSelectAgent: handleSelectAgent,
     onSelectAgentWithModel: handleSelectAgentWithModel,
     onInstall: handleInstallFromSelector,
@@ -2110,24 +2006,10 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
                 <LauncherToolbar
                   addHandle={addHandle}
                   isMobileShell={isMobileShell}
-                  mcpCount={mcpCount}
-                  mcpServers={mcpServers}
-                  setMcpServerEnabled={setMcpServerEnabled}
-                  preparedKey={preparedKey}
+                  connectors={connectors}
                   activeConfigId={activeConfigId}
-                  projectRoot={projectRoot}
                   activeProjectId={activeProjectId}
-                  mcpProbeStatus={mcpProbeStatus}
-                  mcpProbeError={mcpProbeError}
-                  mcpTools={mcpTools}
-                  loadMcpTools={loadMcpTools}
                   selectedEntry={selectedEntry}
-                  selectedUpdateAgent={selectedUpdateAgent}
-                  pendingRestartVersion={pendingRestartVersion}
-                  updatingSelected={updatingSelected}
-                  restartingUpdatedAgent={restartingUpdatedAgent}
-                  handleSelectedAgentUpdate={handleSelectedAgentUpdate}
-                  handleRestartUpdatedAgent={handleRestartUpdatedAgent}
                   selectedConfig={selectedConfig}
                   installingConfigId={installingConfigId}
                   savingManualPath={savingManualPath}
@@ -2179,19 +2061,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
                   }
                   end={
                     <ComposerConnectorsButton
-                      connectors={launcherMcpListProps({
-                        mcpCount,
-                        mcpServers,
-                        setMcpServerEnabled,
-                        preparedKey,
-                        activeConfigId,
-                        projectRoot,
-                        activeProjectId,
-                        mcpProbeStatus,
-                        mcpProbeError,
-                        mcpTools,
-                        loadMcpTools
-                      })}
+                      connectors={connectors}
                       connectorsHost="launcher"
                       onClosed={addHandle.focusEditor}
                     />
