@@ -15,7 +15,7 @@
 //! thread, so the lock is uncontended.
 
 use agent_client_protocol::schema::v1::{
-    AvailableCommand, CreateElicitationResponse, RequestPermissionResponse,
+    AvailableCommand, CreateElicitationResponse, RequestPermissionResponse, ToolCallUpdate, ToolKind,
 };
 use agent_client_protocol::Responder;
 use parking_lot::Mutex;
@@ -44,7 +44,7 @@ pub(crate) use background_commands::{BackgroundCommands, TurnEnd};
 pub(crate) use sign_in::{RequestElicitationRoute, SignInPrompt, SignInSlot};
 pub(crate) use subagents::ChildRoute;
 pub use tool_policy::ToolAllowlist;
-pub(crate) use tool_policy::{ToolDecision, PROTECTED_DIRS, PROTECTED_FILES};
+pub(crate) use tool_policy::{auto_allow_outcome, ToolDecision, PROTECTED_DIRS, PROTECTED_FILES};
 pub(crate) use unprompted::UnpromptedWork;
 #[cfg(test)]
 pub(crate) use unprompted::UNPROMPTED_QUIET;
@@ -97,6 +97,153 @@ pub(crate) struct PendingElicitation {
     pub responder: Responder<CreateElicitationResponse>,
 }
 
+/// True when an engine-native permission/approval mode grants unrestricted
+/// access (native bypass / YOLO / skip-all / dontAsk). The host treats these
+/// sessions as full access so every embedded host gate (including Comu) agrees
+/// with the engine's own approval policy.
+#[must_use]
+pub fn is_full_access_mode(mode_id: &str) -> bool {
+    let normalized: String = mode_id
+        .trim()
+        .chars()
+        .filter(|c| *c != '-' && *c != '_' && !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        normalized.as_str(),
+        "bypasspermissions"
+            | "bypasspermission"
+            | "bypass"
+            | "dontask"
+            | "fullaccess"
+            | "yolo"
+            | "auto"
+            | "agentfullaccess"
+            | "dangerfullaccess"
+            | "fullauto"
+            | "unrestricted"
+            | "autoapproveall"
+            | "approveall"
+            | "acceptall"
+            | "allowall"
+            | "alldangerous"
+            | "skipall"
+            | "skippermissions"
+            | "neverask"
+            | "dangerouslyskippermissions"
+            | "dangerouslybypasspermissions"
+            | "skipapprovals"
+    )
+}
+
+/// Host-managed permission tier mode ids. Engines that advertise no native
+/// mode for a tier (OpenCode reports no permission modes at all) get these
+/// synthetic ids through `session/set_mode`; the host intercepts them instead
+/// of forwarding to the agent and applies the unified Trellis tier itself.
+pub const HOST_ASK_MODE_ID: &str = "__host_permission_ask__";
+pub const HOST_ACCEPT_EDITS_MODE_ID: &str = "__host_permission_accept_edits__";
+pub const HOST_FULL_ACCESS_MODE_ID: &str = "__host_full_access__";
+
+/// The unified three Trellis permission tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostPermissionTier {
+    Ask,
+    AcceptEdits,
+    FullAccess,
+}
+
+impl HostPermissionTier {
+    /// Parse one of the synthetic host permission mode ids.
+    #[must_use]
+    pub fn from_mode_id(mode_id: &str) -> Option<Self> {
+        match mode_id.trim() {
+            HOST_ASK_MODE_ID => Some(Self::Ask),
+            HOST_ACCEPT_EDITS_MODE_ID => Some(Self::AcceptEdits),
+            HOST_FULL_ACCESS_MODE_ID => Some(Self::FullAccess),
+            _ => None,
+        }
+    }
+
+    /// The synthetic id this tier is selected by.
+    #[must_use]
+    #[allow(dead_code)]
+    pub fn as_mode_id(self) -> &'static str {
+        match self {
+            Self::Ask => HOST_ASK_MODE_ID,
+            Self::AcceptEdits => HOST_ACCEPT_EDITS_MODE_ID,
+            Self::FullAccess => HOST_FULL_ACCESS_MODE_ID,
+        }
+    }
+
+    /// Whether this tier auto-approves file-edit tool requests.
+    #[must_use]
+    #[allow(dead_code)]
+    pub fn allows_edits(self) -> bool {
+        matches!(self, Self::AcceptEdits | Self::FullAccess)
+    }
+
+    /// Whether this tier auto-approves every permission request.
+    #[must_use]
+    pub fn is_full_access(self) -> bool {
+        matches!(self, Self::FullAccess)
+    }
+}
+
+/// Lock-protected synchronous snapshot of session access state shared between
+/// an agent's driver state and the host (`AcpManager`), so the Comu host can
+/// check full access without blocking on the driver command channel.
+#[derive(Default)]
+pub struct SessionAccessRegistry {
+    inner: Mutex<SessionAccessInner>,
+}
+
+#[derive(Default)]
+struct SessionAccessInner {
+    full_access: HashSet<String>,
+    modes: HashMap<String, String>,
+}
+
+impl SessionAccessRegistry {
+    pub(crate) fn set_full_access(&self, session_id: &str, enabled: bool) {
+        let mut inner = self.inner.lock();
+        if enabled {
+            inner.full_access.insert(session_id.to_string());
+        } else {
+            inner.full_access.remove(session_id);
+        }
+    }
+
+    pub(crate) fn set_mode(&self, session_id: &str, mode_id: Option<&str>) {
+        let mut inner = self.inner.lock();
+        match mode_id.map(str::trim).filter(|mode| !mode.is_empty()) {
+            Some(mode) => {
+                inner.modes.insert(session_id.to_string(), mode.to_string());
+            }
+            None => {
+                inner.modes.remove(session_id);
+            }
+        }
+    }
+
+    pub(crate) fn forget(&self, session_id: &str) {
+        let mut inner = self.inner.lock();
+        inner.full_access.remove(session_id);
+        inner.modes.remove(session_id);
+    }
+
+    /// True when `session_id` has the host-level full-access switch on or its
+    /// current engine-native mode is a bypass/unrestricted mode.
+    #[must_use]
+    pub fn has_full_access(&self, session_id: &str) -> bool {
+        let inner = self.inner.lock();
+        inner.full_access.contains(session_id)
+            || inner
+                .modes
+                .get(session_id)
+                .is_some_and(|mode| is_full_access_mode(mode))
+    }
+}
+
 /// Mutable state shared across a single agent's driver thread.
 #[derive(Default)]
 pub(crate) struct DriverState {
@@ -113,6 +260,21 @@ pub(crate) struct DriverState {
     bot_preambles: HashMap<String, String>,
     /// Authoritative set of non-durable sessions created by the manager.
     ephemeral_sessions: HashSet<String>,
+    /// Sessions whose host-injected bot tools (`bot_*`) may be auto-approved
+    /// without a user card. Marked for every session bound to a bot.
+    bot_sessions: HashSet<String>,
+    /// Sessions with the host-level "full access" auto-approval switch on:
+    /// every `session/request_permission` is answered with an allow option
+    /// instead of surfacing a card. Works even for engines without a native
+    /// bypass mode (e.g. Antigravity).
+    full_access_sessions: HashSet<String>,
+    /// Host-managed permission tier for sessions whose engine does not expose
+    /// matching native modes (e.g. OpenCode). Absent means the default Ask
+    /// tier (engine-native modes still govern when present).
+    permission_tiers: HashMap<String, HostPermissionTier>,
+    /// Synchronous access snapshot shared with the host (Comu permission
+    /// inheritance) and updated whenever full access or the session mode changes.
+    access: Arc<SessionAccessRegistry>,
     /// Sessions with an in-flight prompt turn. The value holds the cancel
     /// signal sender; it is taken (set to `None`) once a cancel has been
     /// signalled, but the key remains until the turn task finishes so a
@@ -326,8 +488,17 @@ pub(crate) struct TurnHandles {
 }
 
 impl DriverState {
+    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Driver state backed by the manager-shared access registry.
+    pub(crate) fn new_with_access(access: Arc<SessionAccessRegistry>) -> Self {
+        Self {
+            access,
+            ..Self::default()
+        }
     }
 
     pub(crate) fn sign_in(&mut self) -> &mut SignInSlot {
@@ -530,6 +701,167 @@ impl DriverState {
         self.ephemeral_sessions.insert(session_id);
     }
 
+    /// Mark a session as running as a bot: its host-injected collaboration
+    /// tools are auto-approved by the host.
+    pub(crate) fn mark_bot_session(&mut self, session_id: String) {
+        self.bot_sessions.insert(session_id);
+    }
+
+    /// Whether `session_id` is bound to a bot (a native subagent inherits its
+    /// chat's mark).
+    #[must_use]
+    pub(crate) fn is_bot_session(&self, session_id: &str) -> bool {
+        self.bot_sessions.contains(session_id)
+            || self
+                .bot_sessions
+                .contains(self.subagents.root_of(session_id))
+    }
+
+    /// Turn the host-level full-access auto-approval switch on or off for a
+    /// session. Enabled: every permission request gets an allow answer from
+    /// the host; disabled: requests surface to the user as usual.
+    pub(crate) fn set_session_full_access(&mut self, session_id: &str, enabled: bool) {
+        self.last_active.touch();
+        if enabled {
+            self.full_access_sessions.insert(session_id.to_string());
+            self.permission_tiers
+                .insert(session_id.to_string(), HostPermissionTier::FullAccess);
+        } else {
+            self.full_access_sessions.remove(session_id);
+            if self.permission_tiers.get(session_id) == Some(&HostPermissionTier::FullAccess) {
+                self.permission_tiers.remove(session_id);
+            }
+        }
+        self.access.set_full_access(session_id, enabled);
+        let root = self.subagents.root_of(session_id).to_string();
+        if root != session_id {
+            self.access.set_full_access(&root, enabled);
+        }
+    }
+
+    /// Apply the host-managed unified permission tier for sessions whose
+    /// engine advertises no native mode for it (e.g. OpenCode).
+    pub(crate) fn set_session_permission_tier(
+        &mut self,
+        session_id: &str,
+        tier: HostPermissionTier,
+    ) {
+        self.last_active.touch();
+        match tier {
+            HostPermissionTier::Ask => {
+                self.full_access_sessions.remove(session_id);
+                self.permission_tiers.remove(session_id);
+            }
+            HostPermissionTier::AcceptEdits => {
+                self.full_access_sessions.remove(session_id);
+                self.permission_tiers
+                    .insert(session_id.to_string(), HostPermissionTier::AcceptEdits);
+            }
+            HostPermissionTier::FullAccess => {
+                self.full_access_sessions.insert(session_id.to_string());
+                self.permission_tiers
+                    .insert(session_id.to_string(), HostPermissionTier::FullAccess);
+            }
+        }
+        self.access
+            .set_full_access(session_id, tier.is_full_access());
+        let root = self.subagents.root_of(session_id).to_string();
+        if root != session_id {
+            match tier {
+                HostPermissionTier::Ask => {
+                    self.full_access_sessions.remove(&root);
+                    self.permission_tiers.remove(&root);
+                }
+                HostPermissionTier::AcceptEdits => {
+                    self.full_access_sessions.remove(&root);
+                    self.permission_tiers
+                        .insert(root.clone(), HostPermissionTier::AcceptEdits);
+                }
+                HostPermissionTier::FullAccess => {
+                    self.full_access_sessions.insert(root.clone());
+                    self.permission_tiers
+                        .insert(root.clone(), HostPermissionTier::FullAccess);
+                }
+            }
+            self.access.set_full_access(&root, tier.is_full_access());
+        }
+    }
+
+    /// Clear host-managed permission overrides when a native engine mode takes
+    /// over the session.
+    pub(crate) fn clear_host_permission_tier(&mut self, session_id: &str) {
+        self.full_access_sessions.remove(session_id);
+        self.permission_tiers.remove(session_id);
+        self.access.set_full_access(session_id, false);
+        let root = self.subagents.root_of(session_id).to_string();
+        if root != session_id {
+            self.full_access_sessions.remove(&root);
+            self.permission_tiers.remove(&root);
+            self.access.set_full_access(&root, false);
+        }
+    }
+
+    /// The effective host-managed permission tier for a session (inherits its
+    /// root chat's tier for native subagents).
+    #[must_use]
+    pub(crate) fn host_permission_tier(&self, session_id: &str) -> HostPermissionTier {
+        if self.is_full_access(session_id) {
+            return HostPermissionTier::FullAccess;
+        }
+        let root = self.subagents.root_of(session_id).to_string();
+        self.permission_tiers
+            .get(session_id)
+            .or_else(|| self.permission_tiers.get(&root))
+            .copied()
+            .unwrap_or(HostPermissionTier::Ask)
+    }
+
+    /// The tool kind a permission request names, falling back to the kind the
+    /// preceding `tool_call` update reported.
+    #[must_use]
+    pub(crate) fn permission_tool_kind(
+        &self,
+        session_id: &str,
+        tool_call: &ToolCallUpdate,
+    ) -> Option<ToolKind> {
+        self.tool_policies.permission_tool_kind(session_id, tool_call)
+    }
+
+    /// Track the session's current engine-native permission/mode id (e.g.
+    /// `bypassPermissions`) in both driver state and the shared access snapshot.
+    pub(crate) fn set_session_mode(&mut self, session_id: &str, mode_id: &str) {
+        self.access.set_mode(session_id, Some(mode_id));
+        let root = self.subagents.root_of(session_id).to_string();
+        if root != session_id {
+            self.access.set_mode(&root, Some(mode_id));
+        }
+    }
+
+    /// Whether the session has the host-level full-access switch on (a native
+    /// subagent inherits its chat's switch).
+    #[must_use]
+    pub(crate) fn is_full_access(&self, session_id: &str) -> bool {
+        self.full_access_sessions.contains(session_id)
+            || self
+                .full_access_sessions
+                .contains(self.subagents.root_of(session_id))
+            || self.access.has_full_access(session_id)
+            || self
+                .access
+                .has_full_access(self.subagents.root_of(session_id))
+    }
+
+    /// Whether this bot-session permission request names a host-injected
+    /// collaboration tool (`bot_reply`, `bot_send`, `bot_item_*`, ...): those
+    /// are answered by the host itself and must never wait for a human.
+    pub(crate) fn is_host_collab_tool_call(
+        &self,
+        session_id: &str,
+        tool_call: &agent_client_protocol::schema::v1::ToolCallUpdate,
+    ) -> bool {
+        self.tool_policies.is_host_collab_tool(session_id, tool_call)
+    }
+
     /// A native subagent session takes the mark of the chat it belongs to;
     /// an orchestrated child, whose chat lives on another connection, keeps
     /// its own.
@@ -597,12 +929,14 @@ impl DriverState {
         tool_call_id: &str,
         kind: Option<agent_client_protocol::schema::v1::ToolKind>,
         paths: Option<Vec<PathBuf>>,
+        title: Option<String>,
+        raw_input: Option<Value>,
     ) {
         self.tool_policies
             .note_auto_call(session_id, tool_call_id, kind);
         let root = self.subagents.root_of(session_id).to_string();
         self.tool_policies
-            .note_call(&root, tool_call_id, kind, paths);
+            .note_call(&root, tool_call_id, kind, paths, title, raw_input);
     }
 
     /// The host's answer to a permission request, or `None` when the session
@@ -666,6 +1000,10 @@ impl DriverState {
     pub(crate) fn remove_session_root(&mut self, session_id: &str) {
         self.session_roots.remove(session_id);
         self.ephemeral_sessions.remove(session_id);
+        self.bot_sessions.remove(session_id);
+        self.full_access_sessions.remove(session_id);
+        self.permission_tiers.remove(session_id);
+        self.access.forget(session_id);
         self.model_config_ids.remove(session_id);
         self.legacy_models.remove(session_id);
         self.promotable_sessions.remove(session_id);

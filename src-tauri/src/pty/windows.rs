@@ -237,6 +237,10 @@ pub fn spawn_conpty(
         use winapi::um::winbase::{EXTENDED_STARTUPINFO_PRESENT, HANDLE_FLAG_INHERIT};
         use winapi::um::wincontypes::HPCON;
 
+        // Validate the requested size before creating any pipe handles so an
+        // invalid width/height returns without leaking raw handles.
+        let size = validate_conpty_size(cols, rows)?;
+
         // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE value from Windows SDK
         const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: DWORD = 0x00020016;
 
@@ -291,7 +295,6 @@ pub fn spawn_conpty(
 
         // 2. Create the pseudo console
         let mut hpcon: HPCON = std::ptr::null_mut();
-        let size = validate_conpty_size(cols, rows)?;
         let result = CreatePseudoConsole(size, input_read, output_write, 0, &mut hpcon);
 
         if result != 0 {
@@ -348,9 +351,22 @@ pub fn spawn_conpty(
             return Err(std::io::Error::last_os_error());
         }
 
-        // 5. Create STARTUPINFOEXW with pseudo-console attribute
+        // 5. Create STARTUPINFOEXW with pseudo-console attribute.
+        //
+        // Explicitly mark stdio handles as invalid via STARTF_USESTDHANDLES.
+        // Without this flag CreateProcessW leaves the child's std handles
+        // unspecified and it can inherit the parent's redirected stdio (a
+        // console, pipe, or log file): the shell then reads/writes those
+        // handles instead of the ConPTY pipes, so the prompt never reaches
+        // the PTY output and typed commands are never executed by the shell
+        // (only ConPTY's cooked-mode echo is seen — "notepad" symptom, #179).
+        // portable-pty does the same in its ConPTY spawn path.
         let mut si: winapi::um::winbase::STARTUPINFOEXW = std::mem::zeroed();
         si.StartupInfo.cb = std::mem::size_of::<winapi::um::winbase::STARTUPINFOEXW>() as u32;
+        si.StartupInfo.dwFlags = winapi::um::winbase::STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = winapi::um::handleapi::INVALID_HANDLE_VALUE;
+        si.StartupInfo.hStdOutput = winapi::um::handleapi::INVALID_HANDLE_VALUE;
+        si.StartupInfo.hStdError = winapi::um::handleapi::INVALID_HANDLE_VALUE;
         si.lpAttributeList = attr_list;
 
         // 6. Prepare command line and environment

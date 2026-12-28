@@ -65,6 +65,7 @@ impl Harness {
                     agent_id,
                     bot_memory: false,
                     bot_items: false,
+                    bot_composio: false,
                 }
             })
             .collect();

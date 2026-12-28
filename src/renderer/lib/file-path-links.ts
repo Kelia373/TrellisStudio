@@ -205,7 +205,7 @@ function normalizeAbsolutePath(value: string): string {
   return normalized.replace(/\/+/g, '/')
 }
 
-function isAbsolutePath(value: string): boolean {
+export function isAbsolutePath(value: string): boolean {
   const normalized = normalizePathSeparators(value)
   return (
     normalized.startsWith('//') || normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized)
@@ -218,7 +218,7 @@ function joinPath(base: string, candidate: string): string {
   return normalizeAbsolutePath(`${normalizedBase}/${normalizedCandidate}`)
 }
 
-function canonicalizeAbsolutePath(value: string): string | null {
+export function canonicalizeAbsolutePath(value: string): string | null {
   const normalized = normalizeAbsolutePath(value)
 
   let root = '/'
@@ -293,7 +293,7 @@ function isPathWithinRoot(path: string, root: string): boolean {
   return comparablePath.startsWith(`${comparableRoot}/`)
 }
 
-function getAllowedRoots(context: FilePathResolutionContext): string[] {
+export function getAllowedRoots(context: FilePathResolutionContext): string[] {
   const roots = [context.cwd, context.projectRoot]
     .map((value) => (value ? canonicalizeAbsolutePath(value) : null))
     .filter((value): value is string => Boolean(value))
@@ -301,7 +301,7 @@ function getAllowedRoots(context: FilePathResolutionContext): string[] {
   return [...new Set(roots)]
 }
 
-function buildResolutionCandidates(candidate: string, roots: string[]): string[] {
+export function buildResolutionCandidates(candidate: string, roots: string[]): string[] {
   if (isAbsolutePath(candidate)) {
     const absoluteCandidate = canonicalizeAbsolutePath(candidate)
     if (!absoluteCandidate) {
@@ -350,7 +350,7 @@ export function stripLinePosition(value: string): string {
   return value.replace(LINE_POSITION_SUFFIX_REGEX, '')
 }
 
-function parseLinePosition(value: string): { line?: number; column?: number } {
+export function parseLinePosition(value: string): { line?: number; column?: number } {
   const match = value.match(LINE_POSITION_SUFFIX_REGEX)
   if (!match) {
     return {}
@@ -488,6 +488,50 @@ function revealEditorLine(filePath: string, lineNumber: number): void {
   window.dispatchEvent(new CustomEvent('termul:reveal-line', { detail }))
 }
 
+/**
+ * Opens an already-resolved file in the editor workspace, moving the cursor
+ * to `position.line` when the file opens as text. `displayPath` is only the
+ * label used in failure messages, so callers can keep the text the user
+ * clicked instead of the resolved absolute path.
+ */
+export async function openResolvedFilePath(
+  filePath: string,
+  position: { line?: number; column?: number } = {},
+  displayPath: string = filePath
+): Promise<OpenFilePathResult> {
+  try {
+    await useEditorStore.getState().openFile(filePath)
+
+    // openFile can return without storing when the tab limit is hit and no
+    // tab is evictable — verify the file actually landed before reporting
+    // success or adding a workspace tab.
+    const opened = useEditorStore.getState().openFiles.get(filePath)
+    if (!opened) {
+      return {
+        ok: false,
+        reason: 'open-failed',
+        message: `Failed to open file: ${extractPathCandidate(displayPath)} (editor tab limit reached)`
+      }
+    }
+
+    const line = opened.kind === 'text' ? position.line : undefined
+    if (line) {
+      useEditorStore.getState().updateCursorPosition(filePath, line, position.column ?? 1)
+    }
+
+    useWorkspaceStore.getState().addEditorTab(filePath)
+    if (line) revealEditorLine(filePath, line)
+    return { ok: true }
+  } catch (error) {
+    const details = error instanceof Error ? error.message : String(error)
+    return {
+      ok: false,
+      reason: 'open-failed',
+      message: getErrorMessage(displayPath, 'open-failed', details)
+    }
+  }
+}
+
 /** Opens a resolved file path from terminal output and adds it to the editor workspace. */
 export async function openFilePathFromTerminal(
   rawCandidate: string,
@@ -505,36 +549,5 @@ export async function openFilePathFromTerminal(
 
   const wrappedCandidate = trimWrappedPath(rawCandidate)
   const position = parseLinePosition(wrappedCandidate)
-
-  try {
-    await useEditorStore.getState().openFile(resolution.path)
-
-    // openFile can return without storing when the tab limit is hit and no
-    // tab is evictable — verify the file actually landed before reporting
-    // success or adding a workspace tab.
-    const opened = useEditorStore.getState().openFiles.get(resolution.path)
-    if (!opened) {
-      return {
-        ok: false,
-        reason: 'open-failed',
-        message: `Failed to open file: ${extractPathCandidate(rawCandidate)} (editor tab limit reached)`
-      }
-    }
-
-    const line = opened.kind === 'text' ? position.line : undefined
-    if (line) {
-      useEditorStore.getState().updateCursorPosition(resolution.path, line, position.column ?? 1)
-    }
-
-    useWorkspaceStore.getState().addEditorTab(resolution.path)
-    if (line) revealEditorLine(resolution.path, line)
-    return { ok: true }
-  } catch (error) {
-    const details = error instanceof Error ? error.message : String(error)
-    return {
-      ok: false,
-      reason: 'open-failed',
-      message: getErrorMessage(rawCandidate, 'open-failed', details)
-    }
-  }
+  return openResolvedFilePath(resolution.path, position, rawCandidate)
 }

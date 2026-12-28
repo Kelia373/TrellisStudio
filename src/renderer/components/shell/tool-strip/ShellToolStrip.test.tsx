@@ -1,9 +1,15 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as appSettingsHooks from '@/hooks/use-app-settings'
+import { mockAcpSession } from '@/lib/test-utils/acp'
+import { useAcpStore } from '@/stores/acp-store'
+import { useBotGroupsStore } from '@/stores/bot-groups-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useGitStatusStore } from '@/stores/git-status-store'
+import { useProjectStore } from '@/stores/project-store'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 import type { Project } from '@/types/project'
 import { ShellToolStrip } from './ShellToolStrip'
 
@@ -71,6 +77,15 @@ beforeEach(() => {
   resetShellLayoutStoreForTests()
   useShellLayoutStore.setState({ status: 'ready' })
   useGitStatusStore.setState({ statuses: {}, refreshWorkingCopy } as never)
+  useAcpStore.setState({ sessions: {}, sessionIndex: [] })
+  useBotWorkspaceStore.setState({ bots: [] })
+  useBotGroupsStore.setState({ groups: [], selectedProjectByGroup: {} })
+  useProjectStore.setState({ projects: [project], activeProjectId: 'p1' })
+  useWorkspaceStore.setState({
+    activeProjectId: '',
+    root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null },
+    activePaneId: 'pane-1'
+  })
   vi.spyOn(appSettingsHooks, 'useUpdatePanelVisibility').mockReturnValue(updatePanelVisibility)
 })
 
@@ -134,7 +149,8 @@ describe('ShellToolStrip', () => {
       within(top)
         .getAllByRole('button')
         .map((b) => b.getAttribute('aria-label'))
-    ).toEqual(['Explorer', 'Notes', 'Home', 'Connectors', 'Chats'])
+    ).toEqual(['Explorer', 'Notes', 'Items', 'Chats', 'Settings'])
+    expect(within(strip()).queryByRole('button', { name: 'Tools' })).toBeNull()
     expect(within(strip()).queryByRole('button', { name: 'Changes' })).toBeNull()
     expect(within(strip()).queryByRole('button', { name: 'GitHub' })).toBeNull()
     expect(button('Explorer')).toHaveClass('keycap')
@@ -161,19 +177,20 @@ describe('ShellToolStrip', () => {
     expect(within(strip()).queryByRole('button', { name: 'GitHub' })).toBeNull()
   })
 
-  it('opens the right panel on a view and raises its button; the same click closes it', () => {
+  it('opens the right panel on a view for this workspace and the same click closes it', () => {
     renderStrip()
     expect(button('Changes')).not.toHaveClass('keycap')
 
     fireEvent.click(button('Changes'))
-    expect(updatePanelVisibility).toHaveBeenCalledWith('fileExplorerVisible', true)
     expect(layout().lastColumnTabByProject).toEqual({ p1: 'changes' })
+    expect(layout().sidePanelVisibleByProject.p1).toBe(true)
+    expect(layout().sidePanelVisible).toBe(false)
     expect(button('Changes')).toHaveClass('keycap')
     expect(button('Changes')).toHaveAttribute('aria-pressed', 'true')
     expect(button('Explorer')).not.toHaveClass('keycap')
 
     fireEvent.click(button('Changes'))
-    expect(updatePanelVisibility).toHaveBeenLastCalledWith('fileExplorerVisible', false)
+    expect(layout().sidePanelVisibleByProject.p1).toBe(false)
     expect(button('Changes')).not.toHaveClass('keycap')
   })
 
@@ -185,8 +202,44 @@ describe('ShellToolStrip', () => {
     fireEvent.click(button('GitHub'))
     expect(layout().lastColumnTabByProject).toEqual({ p1: 'github' })
     expect(layout().sidePanelVisible).toBe(true)
-    expect(updatePanelVisibility).not.toHaveBeenCalled()
     expect(button('GitHub')).toHaveClass('keycap')
+  })
+
+  it('restores each workspace view and open state independently without touching the global default', () => {
+    const archProject = {
+      id: 'bot:arch',
+      name: 'Arch Bot',
+      path: 'C:/data/bots/arch',
+      isGitRepo: false
+    } as Project
+    const uiProject = {
+      id: 'bot:ui',
+      name: 'UI Bot',
+      path: 'C:/data/bots/ui',
+      isGitRepo: false
+    } as Project
+    useShellLayoutStore.setState({ sidePanelVisible: false })
+    renderStrip({ activeProject: archProject })
+    fireEvent.click(button('Settings'))
+    expect(layout().lastColumnTabByProject['bot:arch']).toBe('settings')
+    expect(layout().sidePanelVisibleByProject['bot:arch']).toBe(true)
+    expect(button('Settings')).toHaveClass('keycap')
+    cleanup()
+
+    renderStrip({ activeProject: uiProject })
+    expect(button('Settings')).not.toHaveClass('keycap')
+    fireEvent.click(button('Settings'))
+    expect(layout().lastColumnTabByProject['bot:ui']).toBe('settings')
+    expect(layout().sidePanelVisibleByProject['bot:ui']).toBe(true)
+    fireEvent.click(button('Explorer'))
+    expect(layout().lastColumnTabByProject['bot:ui']).toBe('explorer')
+    cleanup()
+
+    renderStrip({ activeProject: archProject })
+    expect(button('Settings')).toHaveClass('keycap')
+    expect(layout().sidePanelVisibleByProject['bot:arch']).toBe(true)
+    expect(layout().sidePanelVisibleByProject['bot:ui']).toBe(true)
+    expect(layout().sidePanelVisible).toBe(false)
   })
 
   it('logs the panel toggle under the Shell source', () => {
@@ -252,7 +305,7 @@ describe('ShellToolStrip', () => {
       expect(button(name)).toBeDisabled()
     }
     fireEvent.click(button('Explorer'))
-    expect(updatePanelVisibility).toHaveBeenCalledWith('fileExplorerVisible', true)
+    expect(layout().sidePanelVisibleByProject.p1).toBe(true)
     expect(layout().lastColumnTabByProject).toEqual({})
     expect(button('Explorer')).toHaveClass('keycap')
   })
@@ -262,5 +315,128 @@ describe('ShellToolStrip', () => {
     for (const name of ['Explorer', 'Changes', 'GitHub', 'New terminal', 'New browser tab']) {
       expect(button(name)).toBeDisabled()
     }
+  })
+
+  describe('associated project contexts (#106)', () => {
+    const WT = '/repo/.termul/worktrees/feature'
+    const botProject = {
+      id: 'bot:dev',
+      name: 'Dev',
+      path: 'C:/data/bots/dev',
+      isGitRepo: false
+    } as Project
+
+    function seedBotSession(botSlug: string, cwd = `${WT}/src`): void {
+      useProjectStore.setState({
+        projects: [
+          {
+            ...project,
+            worktrees: [
+              {
+                id: 'w1',
+                name: 'feature',
+                branch: 'feat/x',
+                path: WT,
+                createdAt: '2026-01-01T00:00:00.000Z'
+              }
+            ]
+          }
+        ],
+        activeProjectId: 'p1'
+      })
+      useBotWorkspaceStore.setState({
+        bots: [{ slug: 'dev', name: 'Dev', folderPath: 'C:/data/bots/dev' } as never]
+      })
+      useAcpStore.setState({
+        sessions: { s1: mockAcpSession({ id: 's1', botSlug, cwd, worktreePath: WT }) },
+        sessionIndex: []
+      })
+      useWorkspaceStore.setState({
+        activeProjectId: 'bot:dev',
+        root: {
+          type: 'leaf',
+          id: 'pane-bot',
+          tabs: [{ type: 'agent-chat', id: 'chat-s1', sessionId: 's1' }],
+          activeTabId: 'chat-s1'
+        },
+        activePaneId: 'pane-bot'
+      })
+      useShellLayoutStore.setState({ sidePanelVisible: true })
+    }
+
+    it('shows Changes with the actual worktree count for a bot-owned session', () => {
+      seedBotSession('dev')
+      useGitStatusStore.setState({
+        statuses: {
+          [WT]: [{ path: 'a.ts', status: 'modified', staged: false }]
+        },
+        refreshWorkingCopy
+      } as never)
+      renderStrip({ activeProject: botProject })
+      const changes = button('Changes')
+      expect(changes).toBeEnabled()
+      expect(within(changes).getByTestId('tool-strip-changes-badge')).toHaveTextContent('1')
+      expect(refreshWorkingCopy).toHaveBeenCalledWith(WT)
+      expect(refreshWorkingCopy).not.toHaveBeenCalledWith('/repo')
+      fireEvent.click(changes)
+      expect(layout().lastColumnTabByProject).toEqual({ 'bot:dev': 'changes' })
+    })
+
+    it('hides Changes for a project-less bot and for an unowned session', () => {
+      renderStrip({ activeProject: botProject })
+      expect(within(strip()).queryByRole('button', { name: 'Changes' })).toBeNull()
+      cleanup()
+
+      seedBotSession('someone-else')
+      refreshWorkingCopy.mockClear()
+      renderStrip({ activeProject: botProject })
+      expect(within(strip()).queryByRole('button', { name: 'Changes' })).toBeNull()
+      expect(refreshWorkingCopy).not.toHaveBeenCalledWith(WT)
+      expect(refreshWorkingCopy).not.toHaveBeenCalledWith('/repo')
+    })
+
+    it('shows Changes for a group only with an explicitly selected mounted project', () => {
+      const p2 = {
+        id: 'p2',
+        name: 'Two',
+        path: '/repo-b',
+        isGitRepo: true,
+        gitBranch: 'main'
+      } as Project
+      useProjectStore.setState({ projects: [project, p2], activeProjectId: 'p1' })
+      useBotGroupsStore.setState({
+        groups: [
+          {
+            id: 'g1',
+            slug: 'crew',
+            name: 'Crew',
+            description: '',
+            projectIds: ['p1', 'p2'],
+            createdAt: 1,
+            updatedAt: 1,
+            members: []
+          }
+        ],
+        selectedProjectByGroup: {}
+      })
+      useWorkspaceStore.setState({ activeProjectId: 'group:g1' })
+      const groupProject = {
+        id: 'group:g1',
+        name: 'Crew',
+        path: '',
+        isGitRepo: false
+      } as Project
+      refreshWorkingCopy.mockClear()
+      renderStrip({ activeProject: groupProject })
+      expect(within(strip()).queryByRole('button', { name: 'Changes' })).toBeNull()
+      expect(refreshWorkingCopy).not.toHaveBeenCalledWith('/repo')
+      cleanup()
+
+      useBotGroupsStore.setState({ selectedProjectByGroup: { g1: 'p2' } })
+      renderStrip({ activeProject: groupProject })
+      expect(button('Changes')).toBeEnabled()
+      expect(refreshWorkingCopy).toHaveBeenCalledWith('/repo-b')
+      expect(refreshWorkingCopy).not.toHaveBeenCalledWith('/repo')
+    })
   })
 })

@@ -1,7 +1,7 @@
 import { chatNeedsYou } from '@/lib/agent-chat-attention'
 import { type AcpSession, isEphemeralAcpSession, useAcpStore } from '@/stores/acp-store'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
-import { sessionTurnBusy } from '@/stores/prompt-queue-orchestration'
+import { resolveChatTurnBusy } from '@/stores/prompt-queue-orchestration'
 
 /**
  * Per-session status signals shared by the desktop `AgentChatTabInline`, the
@@ -45,13 +45,13 @@ export function useAgentChatStatusSignals(sessionId: string): AgentChatStatusSig
     return { session, needsAttention: false, turnBusy: false, unread: false }
   }
   // A live chat this renderer drives knows its turn before the host echoes it
-  // back, so the row starts Working with the composer. A record that is not
-  // live keeps whatever turn flags it last had, so only the host counts then.
-  const localBusy = session?.status === 'active' && sessionTurnBusy(session)
+  // back, and its own settled idle state is authoritative after a turn ends.
+  // Only a chat without a local session record falls back to the host record.
+  const turnBusy = resolveChatTurnBusy(session, activity?.busy)
   return {
     session,
     needsAttention: chatNeedsYou(activity, session, agentStatus),
-    turnBusy: Boolean(activity?.busy) || localBusy,
+    turnBusy,
     unread: Boolean(activity?.unread) && !viewing
   }
 }

@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import type { AuthenticateInput, AuthMethod } from '@/lib/acp-api'
 import type { PrepareChatError } from '@/lib/agents/acp-spawn-errors'
+import { agentInstallProbe } from '@/lib/agents/agent-probe'
 import { RUNTIME_HELP_URLS } from '@/lib/agents/agent-setup'
 import type {
   SupportedAcpAgentEntry,
@@ -213,15 +214,17 @@ export function InstallRequiredBanner({
   onInstall: () => void
   onUseCustomPath?: () => void
 }): React.JSX.Element {
+  const probe = agentInstallProbe(entry)
   return (
     <div className="flex items-center justify-between gap-3 border-b border-border/60 px-5 py-3">
       <div className="min-w-0">
-        <div className="text-xs font-medium text-foreground">Install required</div>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          {entry.install?.kind === 'managed-npm'
-            ? `Trellis will install the pinned ${entry.install.package} package in its host cache.`
-            : `${entry.agent.name} needs a local ACP binary before it can start chats.`}
-        </p>
+        <div className="flex items-center gap-2">
+          <div className="text-xs font-medium text-foreground">Install required</div>
+          {probe.label !== 'Install required' && (
+            <span className="text-2xs text-muted-foreground">{probe.label}</span>
+          )}
+        </div>
+        <p className="mt-0.5 text-xs text-muted-foreground">{probe.detail}</p>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {onUseCustomPath && (
@@ -293,11 +296,17 @@ export function ManualInstallBanner({
   onSave: () => void
 }): React.JSX.Element {
   const expectedCommand = `${manual.cmd}${manual.args.length > 0 ? ` ${manual.args.join(' ')}` : ''}`
+  const probe = agentInstallProbe(entry)
 
   return (
     <div className="space-y-3 border-b border-border/60 px-5 py-3">
       <div>
-        <div className="text-xs font-medium text-foreground">Manual install</div>
+        <div className="flex items-center gap-2">
+          <div className="text-xs font-medium text-foreground">Manual install</div>
+          {probe.label !== 'Manual install' && (
+            <span className="text-2xs text-muted-foreground">{probe.label}</span>
+          )}
+        </div>
         <p className="mt-0.5 text-xs text-muted-foreground">
           {entry.unavailableReason ??
             `Install ${entry.agent.name} from the vendor, then point Trellis at the binary.`}

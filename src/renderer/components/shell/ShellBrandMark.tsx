@@ -13,7 +13,7 @@ export function ShellBrandMark({ dragRegion }: { dragRegion: boolean }): React.J
       data-tauri-drag-region={dragRegion ? true : undefined}
       className="inline-flex size-7 shrink-0 items-center justify-center text-foreground"
     >
-      <TermulMark size={18} className="pointer-events-none" />
+      <TermulMark size={22} className="pointer-events-none" />
     </span>
   )
 }

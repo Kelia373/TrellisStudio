@@ -1,5 +1,4 @@
 import { useCallback, useEffect } from 'react'
-import { toast } from 'sonner'
 import { openNewChat } from '@/components/chat/new-chat/open-new-chat'
 import { toggleRailVisibility } from '@/components/shell/use-rail-toggle'
 import { useUpdateAppSetting, useUpdatePanelVisibility } from '@/hooks/use-app-settings'
@@ -15,6 +14,7 @@ import { useCanvasStore } from '@/stores/canvas-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { useFileExplorerVisible } from '@/stores/file-explorer-store'
 import { matchesShortcut } from '@/stores/keyboard-shortcuts-store'
+import { useShellLayoutStore } from '@/stores/shell-layout-store'
 import { useSidebarVisible } from '@/stores/sidebar-store'
 import { SSH_HOSTS_TAB, useSSHStore } from '@/stores/ssh-store'
 import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspace-store'
@@ -55,7 +55,7 @@ export function useWorkspaceKeyboard({
   setIsCommandHistoryOpen,
   setIsNewProjectModalOpen
 }: UseWorkspaceKeyboardOptions): void {
-  const isExplorerVisible = useFileExplorerVisible()
+  const isExplorerVisible = useFileExplorerVisible(activeProjectId)
   const isSidebarVisible = useSidebarVisible()
   const uiZoomLevel = useUiZoomLevel()
   const updateAppSetting = useUpdateAppSetting()
@@ -182,11 +182,9 @@ export function useWorkspaceKeyboard({
       if (matchesShortcut(e, getActiveKey('toggleFileExplorer'))) {
         if (!isInEditor && !isInInput && !isInTerminal) {
           e.preventDefault()
-          void updatePanelVisibility('fileExplorerVisible', !isExplorerVisible).catch((error) => {
-            toast.error(
-              error instanceof Error ? error.message : 'Failed to update file explorer visibility'
-            )
-          })
+          useShellLayoutStore
+            .getState()
+            .setSidePanelVisible(!isExplorerVisible, activeProjectId || undefined)
         }
         return
       }
@@ -222,7 +220,8 @@ export function useWorkspaceKeyboard({
         return
       }
 
-      // Command history (Ctrl+R)
+      // Command history (Ctrl+R) — available in every workspace target; with
+      // no project the modal still offers explicit global ("All Projects") search.
       if (matchesShortcut(e, getActiveKey('commandHistory'))) {
         e.preventDefault()
         e.stopPropagation()

@@ -25,6 +25,7 @@ vi.mock('@/lib/api', () => {
       setSessionNewTimeout: vi.fn(async () => {}),
       setSessionReopenTimeout: vi.fn(async () => {}),
       setAgentIdleWindow: vi.fn(async () => {}),
+      setGroupMaxHops: vi.fn(async () => {}),
       getAgentIdleWindow: vi.fn(async () => ({ secs: 1800, source: 'default' }))
     },
     persistenceApi: {

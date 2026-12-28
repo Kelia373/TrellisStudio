@@ -19,6 +19,29 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/tauri-runtime', () => ({ isTauriContext: () => true }))
 
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    if (command === 'fs_read_file') {
+      const filePath = args?.path as string
+      const content = mocks.disk.get(filePath)
+      if (content === undefined) {
+        return { success: false, error: 'file not found', code: 'READ_ERROR' }
+      }
+      return {
+        success: true,
+        data: {
+          content,
+          encoding: 'utf-8',
+          size: content.length,
+          modifiedAt: 0,
+          contentHash: 'a'.repeat(64)
+        }
+      }
+    }
+    return undefined
+  })
+}))
+
 vi.mock('@tauri-apps/plugin-fs', () => {
   const missing = (path: string) => new Error(`No such file or directory: ${path}`)
   return {

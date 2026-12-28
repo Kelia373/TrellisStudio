@@ -31,6 +31,7 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { defaultBotAvatar, encodeBotAvatar, randomAvatarSeed } from '@/lib/bot-avatar'
+import { prewarmBotSilently } from '@/lib/bot-prewarm'
 import {
   BOT_FILE_TARGETS,
   type BotView,
@@ -113,6 +114,9 @@ export function CreateBotDialog({
       return
     }
     const created = outcome.data
+    // Warm the new bot's agent in the background immediately; the optional
+    // SOUL.md write and dialog close never wait for it.
+    prewarmBotSilently(created, 'CreateBotDialog.prewarm')
     const trimmedSoul = soulIntro.trim()
     if (trimmedSoul) {
       const wrote = await writeBotFile(created.slug, BOT_FILE_TARGETS.soul, `${trimmedSoul}\n`)
@@ -163,7 +167,12 @@ export function CreateBotDialog({
 
           <div className="space-y-1.5">
             <Label className="text-xs">Model</Label>
-            <BotModelPicker value={engineBinding} disabled={busy} onChange={setEngineBinding} />
+            <BotModelPicker
+              value={engineBinding}
+              disabled={busy}
+              keepInactiveSelection={false}
+              onChange={setEngineBinding}
+            />
           </div>
 
           <div className="space-y-1.5">

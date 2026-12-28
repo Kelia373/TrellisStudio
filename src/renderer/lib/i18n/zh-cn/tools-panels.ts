@@ -688,5 +688,31 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Computer Use': '桌面操作',
   'Agent edits files in your project folder directly': '智能体直接编辑你项目文件夹中的文件',
   'Browse and open chats, terminals, editors and GitHub issues':
-    '浏览并打开对话、终端、编辑器和 GitHub 议题'
+    '浏览并打开对话、终端、编辑器和 GitHub 议题',
+
+  // Wave 2-B: onboarding steps
+  'Check the agents on this computer': '检查这台电脑上的智能体',
+  'Pick a project folder': '选择项目文件夹',
+  'Send your first message': '发送你的第一条消息',
+  'Run Claude Code, Codex and other coding agents side by side, in your own projects. Setup takes about a minute.':
+    '在自己的项目中同时使用 Claude Code、Codex 等编程智能体。设置大约需要一分钟。',
+  'Trellis runs the coding agents you already use. Pick the one new chats start with. You can add more later.':
+    'Trellis 会使用你已经安装的编程智能体。选择新对话默认使用的智能体，之后还可以添加更多。',
+  'Pick a folder. Agents start in it, and every chat shows what changed.':
+    '选择一个文件夹。智能体会在其中启动，每次对话都会显示有哪些更改。',
+  Change: '更改',
+
+  // Wave 2-B: bug report dialog
+  'Describe what went wrong. The preview below is the exact markdown sent to GitHub — nothing is filed silently.':
+    '描述出了什么问题。下方预览就是发送到 GitHub 的完整 Markdown 内容——不会静默提交。',
+  Title: '标题',
+  'Screenshots stay on this device — nothing is uploaded. Copy each image and paste it into the GitHub issue.':
+    '截图仅保存在此设备上——不会上传。请复制每张图片并粘贴到 GitHub 议题中。',
+  'Give the report a short title.': '请为报告填写一个简短的标题。',
+  'Host diagnostics could not be collected — environment fields show as "unavailable". The report still works.':
+    '无法收集主机诊断信息——环境字段将显示为“不可用”。报告仍可正常提交。',
+  'The report could not reach the host submit command (renderer transport failure).':
+    '报告无法送达主机提交命令（渲染进程传输失败）。',
+  'gh issue create failed.': 'gh issue create 执行失败。',
+  'GitHub CLI is unavailable.': 'GitHub CLI 不可用。'
 }

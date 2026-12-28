@@ -286,6 +286,7 @@ fn view_only_may_read_but_not_mutate() {
         "send_prompt",
         "cancel_prompt",
         "set_mode",
+        "set_session_full_access",
         "set_model",
         "set_config_option",
         "respond_permission",
@@ -448,4 +449,71 @@ fn only_a_host_local_connection_may_watch_ssh() {
     let projects = json!({ "watch": "projects", "scope": "" });
     assert!(ws_request_permitted("watch", &projects, VIEW_ONLY, Some(&id)));
     assert!(ws_request_permitted("unwatch", &ssh, VIEW_ONLY, Some(&id)));
+}
+
+#[test]
+fn commandcode_api_key_branch_is_local_desktop_only_while_oauth_keeps_write() {
+    let oauth = json!({ "accountId": "default" });
+    let key = json!({ "accountId": "default", "apiKey": "synthetic-key-marker" });
+    let null_key = json!({ "accountId": "default", "apiKey": null });
+    let empty_key = json!({ "accountId": "default", "apiKey": "" });
+
+    assert_eq!(
+        ws_request_requirement("start_commandcode_login", &oauth),
+        Requirement::Write,
+        "the existing OAuth request keeps its old write requirement"
+    );
+    for payload in [&key, &null_key, &empty_key] {
+        assert_eq!(
+            ws_request_requirement("start_commandcode_login", payload),
+            Requirement::HostLocal,
+            "a present apiKey field never uses the ordinary OAuth branch"
+        );
+        assert!(!ws_request_permitted(
+            "start_commandcode_login",
+            payload,
+            WRITER,
+            None
+        ));
+    }
+    assert!(ws_request_permitted(
+        "start_commandcode_login",
+        &oauth,
+        WRITER,
+        None
+    ));
+    let host_local_ws = Capabilities {
+        host_local: true,
+        ..WRITER
+    };
+    assert!(
+        !ws_request_permitted("start_commandcode_login", &key, host_local_ws, None),
+        "a writable host-local /ws connection is still refused: only the desktop IPC carrier may send a key"
+    );
+    let ipc = Capabilities {
+        carrier: Carrier::Ipc,
+        write: true,
+        host_local: false,
+    };
+    assert_eq!(
+        ws_request_permitted(
+            "start_commandcode_login",
+            &key,
+            ipc,
+            None
+        ),
+        cfg!(target_os = "windows"),
+        "only the trusted Windows desktop IPC carrier may send a key"
+    );
+    let view_only_ipc = Capabilities {
+        carrier: Carrier::Ipc,
+        write: false,
+        host_local: false,
+    };
+    assert!(!ws_request_permitted(
+        "start_commandcode_login",
+        &key,
+        view_only_ipc,
+        None
+    ));
 }

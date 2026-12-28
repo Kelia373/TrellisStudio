@@ -16,6 +16,8 @@ const SSHFileExplorer = lazy(() =>
 
 interface ExplorerColumnProps {
   activeProject: Project | undefined
+  /** Workspace id for its right-panel open state (defaults to the active project's id). */
+  activeProjectId?: string
   ssh: SSHWorkspaceState
   /**
    * The project's panel body (`SidePanelColumn`). Not rendered while the SSH
@@ -32,11 +34,12 @@ interface ExplorerColumnProps {
  */
 export function ExplorerColumn({
   activeProject,
+  activeProjectId,
   ssh,
   sidePanel
 }: ExplorerColumnProps): React.JSX.Element {
   const reducedMotion = useReducedMotion() ?? false
-  const isExplorerVisible = useFileExplorerVisible()
+  const isExplorerVisible = useFileExplorerVisible(activeProjectId ?? activeProject?.id ?? '')
   const { width, min, max, onResizeMouseDown, onResizeKeyDown } = useSidePanelResize()
   const { activeSSHProfile } = ssh
   // Windows/Linux: the remote file browser has no top row header of its own,

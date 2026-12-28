@@ -1,9 +1,32 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
+
+// This desktop suite pins English expectations to the en-US locale it asserts,
+// instead of depending on the Windows host language. Scoped to this file and
+// restored after the suite.
+const restoreIntl = vi.hoisted(() => {
+  const OriginalNumberFormat = Intl.NumberFormat
+  const OriginalDateTimeFormat = Intl.DateTimeFormat
+  function LocaleNumberFormat(locales?: string | string[], options?: Intl.NumberFormatOptions) {
+    return new OriginalNumberFormat(locales === undefined ? 'en-US' : locales, options)
+  }
+  function LocaleDateTimeFormat(locales?: string | string[], options?: Intl.DateTimeFormatOptions) {
+    return new OriginalDateTimeFormat(locales === undefined ? 'en-US' : locales, options)
+  }
+  Intl.NumberFormat = LocaleNumberFormat as unknown as typeof Intl.NumberFormat
+  Intl.DateTimeFormat = LocaleDateTimeFormat as unknown as typeof Intl.DateTimeFormat
+  return () => {
+    Intl.NumberFormat = OriginalNumberFormat
+    Intl.DateTimeFormat = OriginalDateTimeFormat
+  }
+})
+afterAll(() => restoreIntl())
+
 import {
   contextUsageBreakdown,
   contextUsagePercent,
   conversationUsageMetrics,
   displayedUsagePercent,
+  formatReportedCost,
   formatTokenCount,
   isDisplayableSessionUsage,
   nextContextWarning,
@@ -22,6 +45,12 @@ describe('context-usage-utils', () => {
   it('formats compact token counts', () => {
     expect(formatTokenCount(842)).toBe('842')
     expect(formatTokenCount(31_400)).toMatch(/31[.,]4K/)
+    expect(formatTokenCount(31_400)).toBe('31.4K')
+    expect(formatTokenCount(1_200_000)).toBe('1.2M')
+  })
+
+  it('formats reported cost in USD for the en-US desktop expectations', () => {
+    expect(formatReportedCost(0.42, 'USD')).toBe('$0.42')
   })
 
   it('computes capped percentage', () => {
@@ -39,13 +68,27 @@ describe('context-usage-utils', () => {
     expect(metrics.percent).toBeLessThan(1)
   })
 
-  it('hides OpenCode-style bootstrap-only short chats', () => {
+  it('hides OpenCode-style bootstrap-only empty chats', () => {
     expect(shouldShowSessionUsage(bootstrapUsage, [])).toBeNull()
-    expect(
-      shouldShowSessionUsage({ ...bootstrapUsage, used: 22_280 }, [
-        { role: 'user', blocks: [{ type: 'text', text: 'hi' }], timestamp: 1 }
-      ])
-    ).toBeNull()
+    expect(shouldShowSessionUsage(bootstrapUsage, [{ role: 'assistant', blocks: [] }])).toBeNull()
+  })
+
+  it('shows any conversation growth above the baseline, even below 1%', () => {
+    // Command Code reports its first usage after turn one (baseline 0), and a
+    // small first conversation on a large window is still real usage.
+    const commandCode = {
+      used: 600,
+      size: 1_000_000,
+      baselineUsed: 0,
+      updatedAt: 1,
+      source: 'reported' as const
+    }
+    const messages = [{ role: 'user', blocks: [{ type: 'text', text: 'hi' }], timestamp: 1 }]
+    expect(shouldShowSessionUsage(commandCode, messages)).toEqual(commandCode)
+
+    // A bootstrap baseline that grew by any positive delta is also shown now.
+    const grown = { ...bootstrapUsage, used: 22_280 }
+    expect(shouldShowSessionUsage(grown, messages)).toEqual(grown)
   })
 
   it('shows when conversation fill reaches 1%', () => {

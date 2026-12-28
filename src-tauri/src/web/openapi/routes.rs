@@ -38,7 +38,7 @@ use crate::skills::{AgentSkillContent, AgentSkillSummary};
 use crate::trackers::git_tracker::{
     GitCommit, GitCommitContext, GitCommitDetail, GitCommitFileDiff, GitDiffStat, GitStatusDetail,
 };
-use crate::web::acp_api::{FactoryKeySave, FactoryKeyStatus};
+use crate::web::acp_api::{FactoryKeySave, FactoryKeyStatus, RecoverySessionRequest};
 use crate::web::agent_reaper::AgentIdleWindowStatus;
 use crate::web::automation_api as automation;
 use crate::web::browser_policy_api::{self as browser_policy, ApplyAppBody, ApplyProjectBody};
@@ -81,7 +81,10 @@ use crate::web::release_notes_api::ReleaseNotes;
 use crate::web::projects_api::{
     RemoveProjectQuery, SetDefaultProjectRequest, UpdateProjectRequest, UpsertProjectRequest,
 };
-use crate::web::router::host_routes::{HealthBody, SetAgentIdleWindowRequest};
+use crate::web::router::host_routes::{
+    FocusedSessionStatus, GroupHopLimitStatus, HealthBody, SetAgentIdleWindowRequest,
+    SetFocusedSessionRequest, SetGroupHopLimitRequest,
+};
 use crate::web::router::server_config::{
     ServerConfigFieldErrors, ServerConfigResponse, SetupApplyResponse,
 };
@@ -148,6 +151,19 @@ pub static ROUTES: &[ApiRoute] = &[
         .json::<SetAgentIdleWindowRequest>()
         .ipc::<AgentIdleWindowStatus>()
         .describe("`secs: null` clears the override. `0` is refused with `INVALID_IDLE_WINDOW`."),
+    ApiRoute::get("/host/focused-session", Tag::Host, "Session the main canvas last reported as focused")
+        .ipc::<FocusedSessionStatus>()
+        .describe("`data.sessionId` is null when no session is focused."),
+    ApiRoute::post("/host/focused-session", Tag::Host, "Report the active main-canvas session")
+        .json::<SetFocusedSessionRequest>()
+        .ipc::<FocusedSessionStatus>()
+        .describe("`sessionId: null` clears the focused session. View-only peers are refused with `FORBIDDEN`."),
+    ApiRoute::get("/host/bot-group-hop-limit", Tag::Host, "Current group-chat hop ceiling")
+        .ipc::<GroupHopLimitStatus>(),
+    ApiRoute::post("/host/bot-group-hop-limit", Tag::Host, "Save the group-chat hop ceiling")
+        .json::<SetGroupHopLimitRequest>()
+        .ipc::<GroupHopLimitStatus>()
+        .describe("View-only peers are refused with `FORBIDDEN`; an out-of-range limit is refused with `INVALID_GROUP_HOP_LIMIT`."),
     ApiRoute::get("/host/release-notes/{version}", Tag::Host, "GitHub release notes for one app version")
         .ipc::<Option<ReleaseNotes>>()
         .describe("Best-effort: `data` is null when the release is missing or GitHub cannot be reached."),
@@ -404,6 +420,26 @@ pub static ROUTES: &[ApiRoute] = &[
             ("403", "The host has no auth token configured, or the peer may not write (`code` says why)."),
         ])
         .describe("Needs a verified bearer token even on loopback."),
+    ApiRoute::get(
+        "/acp/recovery/interrupted",
+        Tag::Acp,
+        "List foreground turns interrupted by a restart or power loss",
+    )
+    .ipc::<Vec<crate::acp::session_recovery::InFlightTurnRecord>>(),
+    ApiRoute::post(
+        "/acp/recovery/dismiss",
+        Tag::Acp,
+        "Permanently dismiss an interrupted turn",
+    )
+    .json::<RecoverySessionRequest>()
+    .ipc::<()>(),
+    ApiRoute::post(
+        "/acp/recovery/consume",
+        Tag::Acp,
+        "Mark an interrupted turn as continued",
+    )
+    .json::<RecoverySessionRequest>()
+    .ipc::<()>(),
     // MCP servers
     ApiRoute::post("/mcp-servers/probe", Tag::McpServers, "Connect to an MCP server and list its tools")
         .json::<McpServerConfig>()
@@ -454,12 +490,49 @@ pub static ROUTES: &[ApiRoute] = &[
     .json::<crate::web::api_providers_api::VerifyApiProviderRequest>()
     .ipc::<crate::web::api_providers_api::ChannelReadiness>(),
     ApiRoute::post(
+        "/api-providers/check-health",
+        Tag::Host,
+        "Run a lightweight API liveness handshake against a provider",
+    )
+    .json::<crate::acp::api_providers::CheckApiProviderHealthRequest>()
+    .ipc::<crate::acp::api_providers::ApiProviderHealth>(),
+    ApiRoute::post(
         "/api-providers/discover-models",
         Tag::Host,
         "Ask a provider which models it serves",
     )
     .json::<crate::acp::api_providers::DiscoverModelsRequest>()
     .ipc::<crate::acp::api_providers::DiscoveredModels>(),
+    ApiRoute::post(
+        "/api-providers/quota",
+        Tag::Host,
+        "Read a provider's plan windows or account balance",
+    )
+    .json::<crate::api_providers::quota::FetchApiProviderQuotaRequest>()
+    .ipc::<crate::api_providers::quota::ApiProviderQuota>(),
+    // Settings usage monitoring: Trellis sessions + local CLI logs, one
+    // per-account slice per row.
+    ApiRoute::get(
+        "/api/usage-analytics",
+        Tag::Host,
+        "Aggregate usage per account from Trellis sessions and local CLI logs",
+    )
+    .query::<crate::web::usage_analytics_api::UsageAnalyticsQuery>()
+    .ipc::<crate::usage_analytics::UsageAnalyticsResponse>(),
+    ApiRoute::put(
+        "/api/usage-analytics/preferences",
+        Tag::Host,
+        "Persist whether an account counts toward the usage overview",
+    )
+    .json::<crate::usage_analytics::UsageAnalyticsPreference>()
+    .ipc::<crate::usage_analytics::UsageAnalyticsPreference>(),
+    ApiRoute::put(
+        "/api/usage-analytics/preferences/batch",
+        Tag::Host,
+        "Persist several accounts' overview inclusion atomically",
+    )
+    .json::<crate::usage_analytics::UsageAnalyticsPreferencesBatch>()
+    .ipc::<Vec<crate::usage_analytics::UsageAnalyticsPreference>>(),
     // Bots: the files a persona runs on. A read answers with text; a write is
     // a host-state write and needs a local peer.
     ApiRoute::get("/bots", Tag::Host, "List bots with the state of their files")
@@ -495,6 +568,96 @@ pub static ROUTES: &[ApiRoute] = &[
         .ipc::<String>(),
     ApiRoute::get("/bots/{slug}/memory", Tag::Host, "List a bot's memory topic files")
         .ipc::<Vec<crate::bots::MemoryTopic>>(),
+    ApiRoute::get(
+        "/bots/{slug}/memory/entries",
+        Tag::Host,
+        "List structured facts from a bot's MEMORY.md",
+    )
+    .ipc::<Vec<crate::bots::BotMemoryEntry>>(),
+    ApiRoute::post(
+        "/bots/{slug}/memory/entries",
+        Tag::Host,
+        "Add one structured fact to a bot's MEMORY.md",
+    )
+    .json::<crate::web::bots_api::AddBotMemoryEntryRequest>()
+    .ipc::<crate::bots::BotMemoryEntry>(),
+    ApiRoute::post(
+        "/bots/{slug}/memory/entries/update",
+        Tag::Host,
+        "Edit one structured fact in a bot's MEMORY.md",
+    )
+    .json::<crate::web::bots_api::UpdateBotMemoryEntryRequest>()
+    .ipc::<crate::bots::BotMemoryEntry>(),
+    ApiRoute::post(
+        "/bots/{slug}/memory/entries/delete",
+        Tag::Host,
+        "Delete one structured fact from a bot's MEMORY.md",
+    )
+    .json::<crate::web::bots_api::DeleteBotMemoryEntryRequest>()
+    .ipc::<crate::bots::BotMemoryDeleted>(),
+    ApiRoute::get(
+        "/bots/{slug}/memory/changelog",
+        Tag::Host,
+        "List a bot's persisted MEMORY.md change log",
+    )
+    .ipc::<Vec<crate::bots::BotMemoryChangelogEntry>>(),
+    ApiRoute::post(
+        "/bots/{slug}/memory/open-file",
+        Tag::Host,
+        "Open a bot's MEMORY.md in the default app and return its path",
+    )
+    .ipc::<crate::bots::BotMemoryFile>(),
+    ApiRoute::get(
+        "/bots/{slug}/private-mcp",
+        Tag::Host,
+        "Read a bot's private MCP servers from .trellis/bot-tools.json",
+    )
+    .ipc::<crate::bots::PrivateMcpConfig>(),
+    ApiRoute::post("/bots/{slug}/private-mcp", Tag::Host, "Save a bot's private MCP servers")
+        .json::<crate::bots::PrivateMcpConfig>()
+        .ipc::<crate::bots::PrivateMcpConfig>(),
+    ApiRoute::get(
+        "/bots/connectors/status",
+        Tag::Host,
+        "Probe the host's external connector statuses (GitHub, Google / Gmail)",
+    )
+    .query::<crate::web::bots_api::ConnectorsStatusQuery>()
+    .ipc::<Vec<crate::bots::ConnectorStatus>>(),
+    ApiRoute::get(
+        "/bots/{slug}/connectors",
+        Tag::Host,
+        "Read a bot's connector bindings",
+    )
+    .ipc::<crate::bots::BotConnectorsConfig>(),
+    ApiRoute::post(
+        "/bots/{slug}/connectors",
+        Tag::Host,
+        "Save a bot's connector bindings",
+    )
+    .json::<crate::bots::BotConnectorsConfig>()
+    .ipc::<crate::bots::BotConnectorsConfig>(),
+    ApiRoute::get(
+        "/bots/composio/status",
+        Tag::Host,
+        "Read the host's Composio key status and connected accounts",
+    )
+    .ipc::<crate::bots::ComposioStatus>(),
+    ApiRoute::post(
+        "/bots/composio/key",
+        Tag::Host,
+        "Validate and store the host's Composio API key in the encrypted vault",
+    )
+    .json::<crate::bots::SaveComposioKeyRequest>()
+    .ipc::<crate::bots::ComposioStatus>(),
+    ApiRoute::delete("/bots/composio/key", Tag::Host, "Clear the stored Composio API key")
+        .ipc::<crate::bots::ComposioStatus>(),
+    ApiRoute::post(
+        "/bots/composio/oauth/start",
+        Tag::Host,
+        "Create a Composio browser OAuth link for one app",
+    )
+    .json::<crate::bots::StartComposioOAuthRequest>()
+    .ipc::<crate::bots::ComposioOAuthLink>(),
     ApiRoute::get("/bots/{slug}/skills", Tag::Host, "List a bot's skills")
         .ipc::<Vec<crate::bots::SkillEntry>>(),
     ApiRoute::get("/bots/{slug}/skill", Tag::Host, "Read one of a bot's skill files")
@@ -517,6 +680,9 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::post("/bots/{slug}/items/{id}/status", Tag::Host, "Change a bot item's status")
         .json::<crate::bots::items::SetStatusRequest>()
         .ipc::<crate::bots::items::BotItemDetail>(),
+    ApiRoute::post("/bots/{slug}/items/{id}/snooze", Tag::Host, "Snooze a bot item until a future timestamp")
+        .json::<crate::web::bot_items_api::SnoozeRequest>()
+        .ipc::<crate::bots::items::BotItemDetail>(),
     ApiRoute::post("/bots/{slug}/items/{id}/comment", Tag::Host, "Comment on a bot item")
         .json::<crate::web::bot_items_api::CommentRequest>()
         .ipc::<crate::bots::items::BotItemDetail>(),
@@ -527,6 +693,12 @@ pub static ROUTES: &[ApiRoute] = &[
         .ipc::<crate::bots::items::BotItemDetail>(),
     ApiRoute::post("/bots/{slug}/items/{id}/cancel", Tag::Host, "Cancel a bot item")
         .json::<crate::web::bot_items_api::CancelRequest>()
+        .ipc::<crate::bots::items::BotItemDetail>(),
+    ApiRoute::post("/bots/{slug}/items/{id}/link", Tag::Host, "Link resources to a bot item")
+        .json::<crate::web::bot_items_api::LinkRequest>()
+        .ipc::<crate::bots::items::BotItemDetail>(),
+    ApiRoute::post("/bots/{slug}/items/{id}/update", Tag::Host, "Edit an open bot item")
+        .json::<crate::bots::items::UpdateItemRequest>()
         .ipc::<crate::bots::items::BotItemDetail>(),
     ApiRoute::get("/bots/{slug}/mail", Tag::Host, "List a bot peer mail")
         .query::<crate::web::bot_mail_api::MailListQuery>()
@@ -549,6 +721,9 @@ pub static ROUTES: &[ApiRoute] = &[
         .ipc::<bool>(),
     ApiRoute::post("/bots/groups/{id}/messages", Tag::Host, "Send an owner group message and wake mentioned members")
         .json::<crate::bots::groups::SendGroupMessageRequest>()
+        .ipc::<crate::bots::groups::BotGroupMessage>(),
+    ApiRoute::post("/bots/groups/{id}/messages/{messageId}/retry", Tag::Host, "Requeue the expected still-failed member deliveries for one group message")
+        .json::<crate::bots::groups::RetryGroupMessageRequest>()
         .ipc::<crate::bots::groups::BotGroupMessage>(),
     ApiRoute::get("/bots/groups/{id}/items", Tag::Host, "Aggregate items across a group's member bots")
         .ipc::<Vec<crate::bots::items::BotItem>>(),

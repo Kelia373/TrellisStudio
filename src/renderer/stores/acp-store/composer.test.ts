@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { HOST_ACCEPT_EDITS_MODE_ID, HOST_ASK_MODE_ID } from '@/lib/agents/permission-tiers'
 
 const { toastError, toastWarning } = vi.hoisted(() => ({
   toastError: vi.fn(),
@@ -376,6 +377,112 @@ describe('acp-store: composer-selection persistence', () => {
         expect.objectContaining({ modeId: 'plan' })
       )
     )
+  })
+
+  it('uses the host full-access switch for engines without a native bypass mode', async () => {
+    await useAcpStore.getState().saveAgentConfig({
+      id: 'cfg-1',
+      name: 'Antigravity',
+      command: 'antigravity',
+      args: [],
+      env: {}
+    })
+    seedSession('sess-antigravity', 'agent-9', false)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        'sess-antigravity': {
+          ...s.sessions['sess-antigravity'],
+          modes: {
+            currentModeId: 'default',
+            availableModes: [
+              { id: 'default', name: 'Default' },
+              { id: 'plan', name: 'Plan' },
+              { id: 'acceptEdits', name: 'Accept edits' }
+            ]
+          }
+        }
+      },
+      configToLiveAgent: { ...s.configToLiveAgent, [agentReuseKey('cfg-1', '/work')]: 'agent-9' }
+    }))
+    const calls: string[] = []
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+      calls.push(command)
+      return undefined
+    })
+
+    await useAcpStore.getState().setMode('sess-antigravity', '__host_full_access__')
+    expect(calls).toEqual(['acp_set_session_full_access'])
+    expect(useAcpStore.getState().sessions['sess-antigravity'].hostFullAccess).toBe(true)
+    expect(useAcpStore.getState().sessions['sess-antigravity'].modes?.currentModeId).toBe('default')
+
+    calls.length = 0
+    vi.mocked(invoke).mockClear()
+    await useAcpStore.getState().setMode('sess-antigravity', 'acceptEdits')
+    expect(calls).toEqual(['acp_set_session_full_access', 'acp_set_mode'])
+    const hostCall = vi.mocked(invoke).mock.calls[0]
+    expect(hostCall?.[1]).toEqual({ sessionId: 'sess-antigravity', enabled: false })
+    expect(useAcpStore.getState().sessions['sess-antigravity'].hostFullAccess).toBe(false)
+    expect(useAcpStore.getState().sessions['sess-antigravity'].modes?.currentModeId).toBe(
+      'acceptEdits'
+    )
+
+    calls.length = 0
+    await useAcpStore.getState().setSessionFullAccess('sess-antigravity', true, 'agent-9')
+    expect(calls).toEqual(['acp_set_session_full_access'])
+    expect(useAcpStore.getState().sessions['sess-antigravity'].hostFullAccess).toBe(true)
+  })
+
+  it('routes host-managed ask/accept tiers through set_mode and records the host tier (OpenCode)', async () => {
+    seedSession('sess-opencode', 'agent-9', false)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        'sess-opencode': { ...s.sessions['sess-opencode'], modes: null }
+      }
+    }))
+    const calls: string[] = []
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+      calls.push(command)
+      return undefined
+    })
+
+    await useAcpStore.getState().setMode('sess-opencode', HOST_ACCEPT_EDITS_MODE_ID)
+    expect(calls).toEqual(['acp_set_mode'])
+    expect(useAcpStore.getState().sessions['sess-opencode'].hostPermissionTier).toBe('accept-edits')
+    expect(useAcpStore.getState().sessions['sess-opencode'].hostFullAccess).toBe(false)
+
+    calls.length = 0
+    await useAcpStore.getState().setMode('sess-opencode', HOST_ASK_MODE_ID)
+    expect(calls).toEqual(['acp_set_mode'])
+    expect(useAcpStore.getState().sessions['sess-opencode'].hostPermissionTier).toBe('ask')
+  })
+
+  it('keeps a native bypass mode on the raw set_mode path', async () => {
+    seedSession('sess-native', 'agent-9', false)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        'sess-native': {
+          ...s.sessions['sess-native'],
+          modes: {
+            currentModeId: 'default',
+            availableModes: [
+              { id: 'default', name: 'Default' },
+              { id: 'bypassPermissions', name: 'Bypass permissions' }
+            ]
+          }
+        }
+      }
+    }))
+    const calls: string[] = []
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+      calls.push(command)
+      return undefined
+    })
+    await useAcpStore.getState().setMode('sess-native', 'bypassPermissions')
+    expect(calls).toEqual(['acp_set_mode'])
+    expect(useAcpStore.getState().sessions['sess-native'].hostFullAccess).toBe(false)
   })
 
   it('setConfigOption persists the config value to persistenceApi (debounced)', async () => {

@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useProjectStore } from '@/stores/project-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 import type { Project } from '@/types/project'
 import { ProjectSettingsModal } from './ProjectSettings'
 import {
@@ -630,5 +631,30 @@ describe('ProjectSettings when the edited project disappears', () => {
 
     expect(useSettingsModalStore.getState().view).toBe('project')
     expect(info).not.toHaveBeenCalled()
+  })
+})
+
+describe('ProjectSettings virtual workspace guard', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    apiMocks.getAvailableShells.mockResolvedValue({ success: true, data: null })
+    apiMocks.parseGitignore.mockResolvedValue({ success: true, data: [] })
+  })
+
+  it('closes instead of falling back to the previous project when the workspace becomes bot or group', async () => {
+    for (const target of ['bot:dev', 'group:g1']) {
+      useWorkspaceStore.setState({ activeProjectId: '' } as never)
+      try {
+        const view = renderSettings()
+        expect(await screen.findByLabelText('Name')).toHaveValue('First Project')
+
+        act(() => useWorkspaceStore.setState({ activeProjectId: target } as never))
+
+        await waitFor(() => expect(useSettingsModalStore.getState().view).toBeNull())
+        view.unmount()
+      } finally {
+        useWorkspaceStore.setState({ activeProjectId: '' } as never)
+      }
+    }
   })
 })

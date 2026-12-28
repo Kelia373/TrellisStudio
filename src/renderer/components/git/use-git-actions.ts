@@ -10,6 +10,11 @@ import { useProjectStore } from '@/stores/project-store'
 
 const MAX_COMMIT_MESSAGE_DIFF_CHARS = 120_000
 
+/** A catch value's message without the redundant `Error:` prefix. */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 interface UseGitActionsOptions {
   cwd: string
   /** Syncs which side (staged vs unstaged) of the selected path is shown in the
@@ -69,6 +74,8 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
   const [isStashOpen, setIsStashOpen] = useState(false)
   const [stashMessage, setStashMessage] = useState('')
   const [stashIncludeUntracked, setStashIncludeUntracked] = useState(false)
+  // Drop is destructive and cannot be undone: confirm through the app dialog.
+  const [pendingDropStashIndex, setPendingDropStashIndex] = useState<number | null>(null)
 
   // Branch switch confirmation modal state
   const [confirmBranchSwitchOpen, setConfirmBranchSwitchOpen] = useState(false)
@@ -127,7 +134,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
           setSelectedStaged(true)
         }
       } catch (error) {
-        toast.error(`Failed to stage: ${String(error)}`)
+        toast.error(`Failed to stage: ${errorText(error)}`)
       } finally {
         setIsMutating(false)
       }
@@ -146,7 +153,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
           setSelectedStaged(false)
         }
       } catch (error) {
-        toast.error(`Failed to unstage: ${String(error)}`)
+        toast.error(`Failed to unstage: ${errorText(error)}`)
       } finally {
         setIsMutating(false)
       }
@@ -179,7 +186,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
           source: 'GitPanel.runStageHunk',
           message: 'failed: git apply rejected the patch (details surfaced via UI toast only)'
         })
-        toast.error(`Failed to stage hunk: ${String(error)}`)
+        toast.error(`Failed to stage hunk: ${errorText(error)}`)
       } finally {
         setIsMutating(false)
         hunkInFlight.current = false
@@ -207,7 +214,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
           source: 'GitPanel.runUnstageHunk',
           message: 'failed: git apply rejected the patch (details surfaced via UI toast only)'
         })
-        toast.error(`Failed to unstage hunk: ${String(error)}`)
+        toast.error(`Failed to unstage hunk: ${errorText(error)}`)
       } finally {
         setIsMutating(false)
         hunkInFlight.current = false
@@ -235,7 +242,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
       }
       clearSelection()
     } catch (error) {
-      toast.error(`Failed to discard changes: ${String(error)}`)
+      toast.error(`Failed to discard changes: ${errorText(error)}`)
     } finally {
       setIsMutating(false)
       setConfirmDiscardOpen(false)
@@ -367,7 +374,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
       setDescription(generated.description)
       toast.success('Commit message generated')
     } catch (error) {
-      toast.error(String(error instanceof Error ? error.message : error))
+      toast.error(errorText(error))
     } finally {
       setIsGenerating(false)
       generationInFlight.current = false
@@ -385,7 +392,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
       setAmend(false)
       toast.success(amend ? 'Commit amended' : 'Changes committed')
     } catch (error) {
-      toast.error(`Failed to commit: ${String(error)}`)
+      toast.error(`Failed to commit: ${errorText(error)}`)
     } finally {
       setIsCommitting(false)
       setConfirmAmendOpen(false)
@@ -411,7 +418,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
       await push(cwd)
       toast.success('Pushed to remote')
     } catch (error) {
-      toast.error(`Failed to push: ${String(error)}`)
+      toast.error(`Failed to push: ${errorText(error)}`)
     } finally {
       setIsPushing(false)
     }
@@ -432,7 +439,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
         await branchSwitch(cwd, name)
         toast.success(`Switched to branch ${name}`)
       } catch (error) {
-        toast.error(`Failed to switch branch: ${String(error)}`)
+        toast.error(`Failed to switch branch: ${errorText(error)}`)
       } finally {
         setIsMutating(false)
       }
@@ -466,7 +473,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
           toast.success(`Switched to branch ${name} (changes carried over)`)
         }
       } catch (error) {
-        toast.error(`Failed to switch branch: ${String(error)}`)
+        toast.error(`Failed to switch branch: ${errorText(error)}`)
       } finally {
         setIsMutating(false)
         setPendingBranchName('')
@@ -486,7 +493,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
       setIsCreateBranchOpen(false)
       setBranchNameInput('')
     } catch (error) {
-      toast.error(`Failed to create branch: ${String(error)}`)
+      toast.error(`Failed to create branch: ${errorText(error)}`)
     } finally {
       setIsMutating(false)
     }
@@ -503,7 +510,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
       setStashMessage('')
       setStashIncludeUntracked(false)
     } catch (error) {
-      toast.error(`Failed to stash changes: ${String(error)}`)
+      toast.error(`Failed to stash changes: ${errorText(error)}`)
     } finally {
       setIsMutating(false)
     }
@@ -517,7 +524,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
         await stashApply(cwd, index)
         toast.success(`Stash@{${index}} applied`)
       } catch (error) {
-        toast.error(`Failed to apply stash: ${String(error)}`)
+        toast.error(`Failed to apply stash: ${errorText(error)}`)
       } finally {
         setIsMutating(false)
       }
@@ -533,7 +540,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
         await stashPop(cwd, index)
         toast.success(`Stash@{${index}} popped`)
       } catch (error) {
-        toast.error(`Failed to pop stash: ${String(error)}`)
+        toast.error(`Failed to pop stash: ${errorText(error)}`)
       } finally {
         setIsMutating(false)
       }
@@ -541,21 +548,29 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
     [cwd, stashPop]
   )
 
-  const handleDropStash = useCallback(
-    async (index: number) => {
-      if (generationInFlight.current) return
-      setIsMutating(true)
-      try {
-        await stashDrop(cwd, index)
-        toast.success(`Stash@{${index}} dropped`)
-      } catch (error) {
-        toast.error(`Failed to drop stash: ${String(error)}`)
-      } finally {
-        setIsMutating(false)
-      }
-    },
-    [cwd, stashDrop]
-  )
+  const handleDropStash = useCallback((index: number) => {
+    if (generationInFlight.current) return
+    setPendingDropStashIndex(index)
+  }, [])
+
+  const confirmDropStash = useCallback(async () => {
+    if (pendingDropStashIndex === null || generationInFlight.current) return
+    const index = pendingDropStashIndex
+    setIsMutating(true)
+    try {
+      await stashDrop(cwd, index)
+      toast.success(`Stash@{${index}} dropped`)
+    } catch (error) {
+      toast.error(`Failed to drop stash: ${errorText(error)}`)
+    } finally {
+      setIsMutating(false)
+      setPendingDropStashIndex(null)
+    }
+  }, [cwd, pendingDropStashIndex, stashDrop])
+
+  const cancelDropStash = useCallback(() => {
+    setPendingDropStashIndex(null)
+  }, [])
 
   return {
     isMutating,
@@ -573,6 +588,9 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
     setStashMessage,
     stashIncludeUntracked,
     setStashIncludeUntracked,
+    pendingDropStashIndex,
+    confirmDropStashOpen: pendingDropStashIndex !== null,
+    dropStashIndex: pendingDropStashIndex,
     confirmBranchSwitchOpen,
     setConfirmBranchSwitchOpen,
     pendingBranchName,
@@ -598,6 +616,7 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
     runUnstageHunk,
     requestDiscard,
     confirmDiscard,
+    requestDropStash: handleDropStash,
     handleToggleAmend,
     handleGenerateMessage,
     runCommit,
@@ -609,7 +628,9 @@ export function useGitActions({ cwd, setSelectedStaged, clearSelection }: UseGit
     handleStashSave,
     handleApplyStash,
     handlePopStash,
-    handleDropStash
+    handleDropStash,
+    confirmDropStash,
+    cancelDropStash
   }
 }
 

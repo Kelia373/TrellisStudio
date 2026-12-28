@@ -19,20 +19,49 @@ export function useRemoteProjects(): void {
     if (!isTauriContext()) return
 
     let disposed = false
+    let inFlight = false
+    let statusTimer: ReturnType<typeof setInterval> | undefined
+
+    const isPageVisible = () =>
+      typeof document === 'undefined' || document.visibilityState === 'visible'
 
     const pollStatus = async (): Promise<void> => {
-      if (disposed) return
-      const result = await remoteServerApi.status()
-      if (!disposed && result.success) {
-        useRemoteStatusStore.getState().setStatus(result.data)
+      if (disposed || inFlight || !isPageVisible()) return
+      inFlight = true
+      try {
+        const result = await remoteServerApi.status()
+        if (!disposed && result.success) {
+          useRemoteStatusStore.getState().setStatus(result.data)
+        }
+      } finally {
+        inFlight = false
       }
     }
-    void pollStatus()
-    const statusTimer = setInterval(() => void pollStatus(), 3000)
+
+    const stopPolling = () => {
+      if (statusTimer === undefined) return
+      clearInterval(statusTimer)
+      statusTimer = undefined
+    }
+
+    const startPolling = () => {
+      if (disposed || statusTimer !== undefined || !isPageVisible()) return
+      void pollStatus()
+      statusTimer = setInterval(() => void pollStatus(), 3000)
+    }
+
+    const onVisibilityChange = () => {
+      if (isPageVisible()) startPolling()
+      else stopPolling()
+    }
+
+    startPolling()
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     return () => {
       disposed = true
-      clearInterval(statusTimer)
+      stopPolling()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [])
 }

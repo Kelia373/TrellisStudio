@@ -308,6 +308,66 @@ async fn a_bot_session_records_its_bot_and_which_chat_is_the_home_one() {
 }
 
 #[tokio::test]
+async fn registering_a_new_bot_home_chat_demotes_only_the_previous_home() {
+    let root = temp_dir("bot-home-unique");
+    let cwd = root.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let store = root.join("store");
+    let persistence = SessionPersistence::open(store.clone()).await.unwrap();
+    let mut old_home = registration("s-old-home", None, &cwd);
+    old_home.bot_slug = Some("dev".to_string());
+    old_home.bot_home = Some(true);
+    persistence.register_session(old_home).await.unwrap();
+    let mut side = registration("s-side", None, &cwd);
+    side.bot_slug = Some("dev".to_string());
+    side.bot_home = Some(false);
+    persistence.register_session(side).await.unwrap();
+    let mut other_home = registration("s-other-home", None, &cwd);
+    other_home.bot_slug = Some("writer".to_string());
+    other_home.bot_home = Some(true);
+    persistence.register_session(other_home).await.unwrap();
+
+    let mut new_home = registration("s-new-home", None, &cwd);
+    new_home.bot_slug = Some("dev".to_string());
+    new_home.bot_home = Some(true);
+    persistence.register_session(new_home).await.unwrap();
+
+    let demoted = persistence.metadata("s-old-home").unwrap();
+    assert_eq!(demoted.bot_home, None);
+    assert_eq!(demoted.bot_slug.as_deref(), Some("dev"));
+    assert_eq!(
+        persistence.metadata("s-new-home").unwrap().bot_home,
+        Some(true)
+    );
+    assert_eq!(
+        persistence.metadata("s-side").unwrap().bot_home,
+        Some(false)
+    );
+    assert_eq!(
+        persistence.metadata("s-other-home").unwrap().bot_home,
+        Some(true)
+    );
+    let listed = persistence.list_sessions();
+    let indexed_old = listed
+        .iter()
+        .find(|entry| entry.session_id == "s-old-home")
+        .expect("the demoted home stays in the index");
+    assert_eq!(indexed_old.bot_home, None);
+    assert_eq!(indexed_old.bot_slug.as_deref(), Some("dev"));
+
+    persistence.shutdown().await.unwrap();
+    drop(persistence);
+    let reopened = SessionPersistence::open(store).await.unwrap();
+    assert_eq!(reopened.metadata("s-old-home").unwrap().bot_home, None);
+    assert_eq!(
+        reopened.metadata("s-new-home").unwrap().bot_home,
+        Some(true)
+    );
+    reopened.shutdown().await.unwrap();
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn clearing_a_deleted_bots_slug_unbinds_only_its_sessions() {
     let root = temp_dir("bot-clear");
     let cwd = root.join("cwd");
@@ -382,6 +442,25 @@ async fn archiving_an_item_marks_only_its_task_sessions_read_only() {
     other.ref_id = Some("item:item-8".to_string());
     persistence.register_session(other).await.unwrap();
 
+    let mut main_chat = registration("s-main", None, &cwd);
+    main_chat.bot_slug = Some("dev".to_string());
+    main_chat.bot_home = Some(true);
+    main_chat.bot_session_kind = Some(BotSessionKind::Task);
+    main_chat.ref_id = Some("item:item-7".to_string());
+    persistence.register_session(main_chat).await.unwrap();
+
+    let mut ordinary = registration("s-ordinary", None, &cwd);
+    ordinary.bot_slug = Some("dev".to_string());
+    ordinary.bot_session_kind = Some(BotSessionKind::Chat);
+    ordinary.ref_id = Some("item:item-7".to_string());
+    persistence.register_session(ordinary).await.unwrap();
+
+    let mut foreign = registration("s-foreign", None, &cwd);
+    foreign.bot_slug = Some("reviewer".to_string());
+    foreign.bot_session_kind = Some(BotSessionKind::Task);
+    foreign.ref_id = Some("item:item-7".to_string());
+    persistence.register_session(foreign).await.unwrap();
+
     let archived = persistence
         .archive_task_sessions("dev", "item-7", 9_000)
         .await
@@ -392,6 +471,21 @@ async fn archiving_an_item_marks_only_its_task_sessions_read_only() {
     assert_eq!(
         persistence.metadata("s-other").unwrap().archived_at,
         None
+    );
+    assert_eq!(
+        persistence.metadata("s-main").unwrap().archived_at,
+        None,
+        "a bot's main chat is never archived by closing an item"
+    );
+    assert_eq!(
+        persistence.metadata("s-ordinary").unwrap().archived_at,
+        None,
+        "an ordinary chat is never archived by closing an item"
+    );
+    assert_eq!(
+        persistence.metadata("s-foreign").unwrap().archived_at,
+        None,
+        "another bot's task session with the same item ref is untouched"
     );
     let listed = persistence.list_sessions();
     let recorded = listed

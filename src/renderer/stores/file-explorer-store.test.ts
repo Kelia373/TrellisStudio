@@ -69,13 +69,27 @@ beforeEach(() => {
 
   useFileExplorerStore.setState({
     rootPath: null,
+    scopeRoot: null,
+    worktreeRoot: null,
     expandedDirs: new Set<string>(),
     directoryContents: new Map<string, DirectoryEntry[]>(),
     selectedPaths: new Set<string>(),
     lastClickedPath: null,
     clipboard: null,
     loadingDirs: new Set<string>(),
-    rootLoadError: null
+    rootLoadError: null,
+    pendingCollapses: new Map(),
+    searchQuery: '',
+    searchResults: [],
+    searchFileNameMatches: null,
+    searchLoading: false,
+    searchError: null,
+    searchErrorCode: null,
+    searchTruncated: false,
+    searchScannedFiles: 0,
+    searchFailedFiles: 0,
+    searchRequestId: 0,
+    searchLastCompletedQuery: ''
   })
   resetShellLayoutStoreForTests()
   useShellLayoutStore.setState({ status: 'ready' })
@@ -783,6 +797,419 @@ describe('file-explorer-store', () => {
       await useFileExplorerStore.getState().retryRootLoad()
 
       expect(mockLogFrontendError).not.toHaveBeenCalled()
+    })
+  })
+
+  // #134: a directory read started under an older root identity must never
+  // write the new root's contents, error, loading markers or watchers.
+  describe('stale root-generation reads (#134)', () => {
+    const oldEntries: DirectoryEntry[] = [
+      {
+        name: 'old.ts',
+        path: '/old/old.ts',
+        type: 'file',
+        extension: '.ts',
+        size: 1,
+        modifiedAt: 1
+      }
+    ]
+    const newEntries: DirectoryEntry[] = [
+      {
+        name: 'new.ts',
+        path: '/new/new.ts',
+        type: 'file',
+        extension: '.ts',
+        size: 1,
+        modifiedAt: 2
+      }
+    ]
+
+    function pendingToken(path: string): number | undefined {
+      return (
+        useFileExplorerStore.getState().pendingCollapses.get(path) as { token?: number } | undefined
+      )?.token
+    }
+
+    it('ignores a late success after switching roots: no contents, watch, unwatch or loading cleanup', async () => {
+      const readOld = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      const readNew = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      mockApi.filesystem.readDirectory.mockImplementation((path: string) =>
+        path === '/old' ? readOld.promise : readNew.promise
+      )
+      useFileExplorerStore.getState().setRootPath('/old')
+      const oldToggle = useFileExplorerStore.getState().toggleDirectory('/old')
+
+      useFileExplorerStore.getState().setRootPath('/new')
+      const newToggle = useFileExplorerStore.getState().toggleDirectory('/new')
+      expect(useFileExplorerStore.getState().loadingDirs.has('/new')).toBe(true)
+
+      readOld.resolve({ success: true, data: oldEntries })
+      await oldToggle
+
+      expect(useFileExplorerStore.getState().loadingDirs.has('/new')).toBe(true)
+      expect(useFileExplorerStore.getState().rootLoadError).toBeNull()
+      expect(useFileExplorerStore.getState().directoryContents.has('/old')).toBe(false)
+      expect(useFileExplorerStore.getState().expandedDirs.has('/old')).toBe(false)
+      expect(mockApi.filesystem.watchDirectory).not.toHaveBeenCalledWith('/old')
+      expect(mockApi.filesystem.unwatchDirectory).not.toHaveBeenCalledWith('/old')
+
+      readNew.resolve({ success: true, data: newEntries })
+      await newToggle
+      expect(useFileExplorerStore.getState().directoryContents.get('/new')).toEqual(newEntries)
+      expect(useFileExplorerStore.getState().loadingDirs.has('/new')).toBe(false)
+      expect(mockApi.filesystem.watchDirectory).toHaveBeenCalledWith('/new')
+      expect(mockApi.filesystem.watchDirectory).not.toHaveBeenCalledWith('/old')
+    })
+
+    it('ignores late failure and thrown reads after the root was cleared', async () => {
+      const readFail = Promise.withResolvers<{ success: false; error: string; code: string }>()
+      const readThrow = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      mockApi.filesystem.readDirectory
+        .mockReturnValueOnce(readFail.promise)
+        .mockReturnValueOnce(readThrow.promise)
+      useFileExplorerStore.getState().setRootPath('/old')
+      const failToggle = useFileExplorerStore.getState().toggleDirectory('/old')
+      useFileExplorerStore.getState().setRootPath('')
+      readFail.resolve({ success: false, error: 'old denied', code: 'PATH_INVALID' })
+      await failToggle
+      expect(useFileExplorerStore.getState().rootLoadError).toBeNull()
+      expect(useFileExplorerStore.getState().loadingDirs.size).toBe(0)
+
+      useFileExplorerStore.getState().setRootPath('/old')
+      const throwToggle = useFileExplorerStore.getState().toggleDirectory('/old')
+      useFileExplorerStore.getState().setRootPath('')
+      readThrow.reject(new Error('stale boom'))
+      await throwToggle
+      expect(useFileExplorerStore.getState().rootLoadError).toBeNull()
+      expect(useFileExplorerStore.getState().loadingDirs.size).toBe(0)
+      expect(mockApi.filesystem.watchDirectory).not.toHaveBeenCalledWith('/old')
+      expect(mockApi.filesystem.unwatchDirectory).not.toHaveBeenCalledWith('/old')
+    })
+
+    it('ignores a read from the previous worktree after switching worktrees', async () => {
+      const readOld = Promise.withResolvers<{ success: false; error: string; code: string }>()
+      mockApi.filesystem.readDirectory.mockReturnValueOnce(readOld.promise)
+      useFileExplorerStore.getState().setRootPath('/project')
+      const oldToggle = useFileExplorerStore.getState().toggleDirectory('/project')
+      useFileExplorerStore.getState().setWorktreeRoot('/project-worktree-b')
+      readOld.resolve({ success: false, error: 'old worktree failed', code: 'PATH_INVALID' })
+      await oldToggle
+
+      const state = useFileExplorerStore.getState()
+      expect(state.rootPath).toBe('/project-worktree-b')
+      expect(state.rootLoadError).toBeNull()
+      expect(state.directoryContents.has('/project')).toBe(false)
+      expect(state.expandedDirs.has('/project')).toBe(false)
+      expect(state.loadingDirs.size).toBe(0)
+      expect(mockApi.filesystem.watchDirectory).not.toHaveBeenCalledWith('/project')
+      expect(mockApi.filesystem.unwatchDirectory).not.toHaveBeenCalledWith('/project')
+    })
+
+    it('A→B→A: stale failure keeps the newer A loading marker and does not unwatch A', async () => {
+      const readOld = Promise.withResolvers<{ success: false; error: string; code: string }>()
+      const readNew = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      let aReads = 0
+      mockApi.filesystem.readDirectory.mockImplementation((path: string) => {
+        if (path !== '/project') return Promise.resolve({ success: true, data: [] })
+        aReads += 1
+        return aReads === 1 ? readOld.promise : readNew.promise
+      })
+      useFileExplorerStore.getState().setRootPath('/project')
+      const oldToggle = useFileExplorerStore.getState().toggleDirectory('/project')
+      useFileExplorerStore.getState().setRootPath('/other')
+      useFileExplorerStore.getState().setRootPath('/project')
+      const newToggle = useFileExplorerStore.getState().toggleDirectory('/project')
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project')).toBe(true)
+
+      readOld.resolve({ success: false, error: 'stale failure', code: 'PATH_INVALID' })
+      await oldToggle
+
+      expect(useFileExplorerStore.getState().rootLoadError).toBeNull()
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project')).toBe(true)
+      expect(useFileExplorerStore.getState().directoryContents.has('/project')).toBe(false)
+      expect(mockApi.filesystem.unwatchDirectory).not.toHaveBeenCalledWith('/project')
+
+      readNew.resolve({ success: true, data: newEntries })
+      await newToggle
+      expect(useFileExplorerStore.getState().directoryContents.get('/project')).toEqual(newEntries)
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project')).toBe(false)
+      expect(
+        mockApi.filesystem.watchDirectory.mock.calls.filter(([path]) => path === '/project')
+      ).toHaveLength(1)
+    })
+
+    it('A/sub slow read→B→A new sub slow read: stale success keeps the newer sub loading marker', async () => {
+      const oldSub = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      const newSub = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      let subReads = 0
+      mockApi.filesystem.readDirectory.mockImplementation((path: string) => {
+        if (path !== '/project/sub') return Promise.resolve({ success: true, data: [] })
+        subReads += 1
+        return subReads === 1 ? oldSub.promise : newSub.promise
+      })
+      useFileExplorerStore.getState().setRootPath('/project')
+      const oldToggle = useFileExplorerStore.getState().toggleDirectory('/project/sub')
+      useFileExplorerStore.getState().setRootPath('/other')
+      useFileExplorerStore.getState().setRootPath('/project')
+      const newToggle = useFileExplorerStore.getState().toggleDirectory('/project/sub')
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project/sub')).toBe(true)
+
+      oldSub.resolve({ success: true, data: oldEntries })
+      await oldToggle
+
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project/sub')).toBe(true)
+      expect(useFileExplorerStore.getState().directoryContents.has('/project/sub')).toBe(false)
+      expect(mockApi.filesystem.watchDirectory).not.toHaveBeenCalledWith('/project/sub')
+
+      newSub.resolve({ success: true, data: newEntries })
+      await newToggle
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project/sub')).toBe(false)
+      expect(useFileExplorerStore.getState().directoryContents.get('/project/sub')).toEqual(
+        newEntries
+      )
+      expect(
+        mockApi.filesystem.watchDirectory.mock.calls.filter(([path]) => path === '/project/sub')
+      ).toHaveLength(1)
+    })
+
+    it('A/sub slow read→B→A new sub slow read: stale failure/throw keeps the newer sub loading marker', async () => {
+      const oldFail = Promise.withResolvers<{ success: false; error: string; code: string }>()
+      const newSub = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      const oldThrow = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      const newerSub = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      let subReads = 0
+      mockApi.filesystem.readDirectory.mockImplementation((path: string) => {
+        if (path !== '/project/sub') return Promise.resolve({ success: true, data: [] })
+        subReads += 1
+        if (subReads === 1) return oldFail.promise
+        if (subReads === 2) return newSub.promise
+        if (subReads === 3) return oldThrow.promise
+        return newerSub.promise
+      })
+      useFileExplorerStore.getState().setRootPath('/project')
+      const oldFailToggle = useFileExplorerStore.getState().toggleDirectory('/project/sub')
+      useFileExplorerStore.getState().setRootPath('/other')
+      useFileExplorerStore.getState().setRootPath('/project')
+      const newSubToggle = useFileExplorerStore.getState().toggleDirectory('/project/sub')
+      oldFail.resolve({ success: false, error: 'stale sub failure', code: 'PATH_INVALID' })
+      await oldFailToggle
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project/sub')).toBe(true)
+      expect(useFileExplorerStore.getState().rootLoadError).toBeNull()
+
+      // Finish the newer success, then do another A→B→A cycle whose old read throws.
+      newSub.resolve({ success: true, data: newEntries })
+      await newSubToggle
+      useFileExplorerStore.getState().setRootPath('/other')
+      useFileExplorerStore.getState().setRootPath('/project')
+      const oldThrowToggle = useFileExplorerStore.getState().toggleDirectory('/project/sub')
+      useFileExplorerStore.getState().setRootPath('/other')
+      useFileExplorerStore.getState().setRootPath('/project')
+      const newerToggle = useFileExplorerStore.getState().toggleDirectory('/project/sub')
+      oldThrow.reject(new Error('stale sub throw'))
+      await oldThrowToggle
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project/sub')).toBe(true)
+      expect(useFileExplorerStore.getState().rootLoadError).toBeNull()
+
+      newerSub.resolve({ success: true, data: oldEntries })
+      await newerToggle
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project/sub')).toBe(false)
+      expect(useFileExplorerStore.getState().directoryContents.get('/project/sub')).toEqual(
+        oldEntries
+      )
+    })
+
+    it('root and worktree switches reset loadingDirs; stale retry cannot clear a newer marker', async () => {
+      const oldRetry = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      const newRead = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      let rootReads = 0
+      mockApi.filesystem.readDirectory.mockImplementation((path: string) => {
+        if (path !== '/project') return Promise.resolve({ success: true, data: [] })
+        rootReads += 1
+        return rootReads === 1 ? oldRetry.promise : newRead.promise
+      })
+      useFileExplorerStore.getState().setRootPath('/project')
+      const retry = useFileExplorerStore.getState().retryRootLoad()
+      useFileExplorerStore.getState().setRootPath('/other')
+      expect(useFileExplorerStore.getState().loadingDirs.size).toBe(0)
+      useFileExplorerStore.getState().setWorktreeRoot('/project-wt')
+      expect(useFileExplorerStore.getState().loadingDirs.size).toBe(0)
+      useFileExplorerStore.getState().setRootPath('/project')
+      const newer = useFileExplorerStore.getState().toggleDirectory('/project')
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project')).toBe(true)
+
+      oldRetry.resolve({ success: true, data: oldEntries })
+      await retry
+
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project')).toBe(true)
+      expect(useFileExplorerStore.getState().directoryContents.has('/project')).toBe(false)
+      newRead.resolve({ success: true, data: newEntries })
+      await newer
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project')).toBe(false)
+      expect(useFileExplorerStore.getState().directoryContents.get('/project')).toEqual(newEntries)
+    })
+
+    it('A→B→A: stale success cannot overwrite newer contents or duplicate the watcher', async () => {
+      const readOld = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      const readNew = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      let aReads = 0
+      mockApi.filesystem.readDirectory.mockImplementation((path: string) => {
+        if (path !== '/project') return Promise.resolve({ success: true, data: [] })
+        aReads += 1
+        return aReads === 1 ? readOld.promise : readNew.promise
+      })
+      useFileExplorerStore.getState().setRootPath('/project')
+      const oldToggle = useFileExplorerStore.getState().toggleDirectory('/project')
+      useFileExplorerStore.getState().setRootPath('/other')
+      useFileExplorerStore.getState().setRootPath('/project')
+      const newToggle = useFileExplorerStore.getState().toggleDirectory('/project')
+
+      readNew.resolve({ success: true, data: newEntries })
+      await newToggle
+      expect(useFileExplorerStore.getState().directoryContents.get('/project')).toEqual(newEntries)
+      expect(mockApi.filesystem.watchDirectory).toHaveBeenCalledTimes(1)
+
+      readOld.resolve({ success: true, data: oldEntries })
+      await oldToggle
+
+      expect(useFileExplorerStore.getState().directoryContents.get('/project')).toEqual(newEntries)
+      expect(useFileExplorerStore.getState().loadingDirs.has('/project')).toBe(false)
+      expect(mockApi.filesystem.watchDirectory).toHaveBeenCalledTimes(1)
+      expect(mockApi.filesystem.unwatchDirectory).not.toHaveBeenCalledWith('/project')
+    })
+
+    it('refreshDirectory discards a stale response from an earlier root generation', async () => {
+      const readOld = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      mockApi.filesystem.readDirectory.mockReturnValueOnce(readOld.promise)
+      useFileExplorerStore.getState().setRootPath('/project')
+      const refresh = useFileExplorerStore.getState().refreshDirectory('/project')
+      useFileExplorerStore.getState().setRootPath('/other')
+      useFileExplorerStore.getState().setRootPath('/project')
+      useFileExplorerStore.setState({
+        directoryContents: new Map([['/project', newEntries]]),
+        rootLoadError: { message: 'keep this error', code: 'KEEP' }
+      })
+
+      readOld.resolve({ success: true, data: oldEntries })
+      await refresh
+
+      expect(useFileExplorerStore.getState().directoryContents.get('/project')).toEqual(newEntries)
+      expect(useFileExplorerStore.getState().rootLoadError).toEqual({
+        message: 'keep this error',
+        code: 'KEEP'
+      })
+    })
+
+    it('refreshDirectory keeps only the latest same-root response', async () => {
+      const first = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      const second = Promise.withResolvers<{ success: true; data: DirectoryEntry[] }>()
+      mockApi.filesystem.readDirectory
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+      useFileExplorerStore.getState().setRootPath('/project')
+      const refreshFirst = useFileExplorerStore.getState().refreshDirectory('/project')
+      const refreshSecond = useFileExplorerStore.getState().refreshDirectory('/project')
+
+      second.resolve({ success: true, data: newEntries })
+      await refreshSecond
+      first.resolve({ success: true, data: oldEntries })
+      await refreshFirst
+
+      expect(useFileExplorerStore.getState().directoryContents.get('/project')).toEqual(newEntries)
+    })
+
+    it('releases pending-collapse watchers when the root changes and ignores the stale finalize', async () => {
+      useFileExplorerStore.getState().setRootPath('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      const token = pendingToken('/project/src')
+      expect(useFileExplorerStore.getState().pendingCollapses.has('/project/src')).toBe(true)
+      mockApi.filesystem.unwatchDirectory.mockClear()
+
+      useFileExplorerStore.getState().setRootPath('/other')
+      expect(mockApi.filesystem.unwatchDirectory).toHaveBeenCalledWith('/project')
+      expect(mockApi.filesystem.unwatchDirectory).toHaveBeenCalledWith('/project/src')
+      expect(useFileExplorerStore.getState().pendingCollapses.size).toBe(0)
+
+      mockApi.filesystem.unwatchDirectory.mockClear()
+      useFileExplorerStore.getState().finalizeDirectoryCollapse('/project/src', token)
+      expect(mockApi.filesystem.unwatchDirectory).not.toHaveBeenCalled()
+    })
+
+    it('releases pending-collapse watchers on a worktree switch and ignores the stale finalize', async () => {
+      useFileExplorerStore.getState().setRootPath('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      const token = pendingToken('/project/src')
+      mockApi.filesystem.unwatchDirectory.mockClear()
+
+      useFileExplorerStore.getState().setWorktreeRoot('/project-wt')
+      expect(mockApi.filesystem.unwatchDirectory).toHaveBeenCalledWith('/project')
+      expect(mockApi.filesystem.unwatchDirectory).toHaveBeenCalledWith('/project/src')
+      expect(useFileExplorerStore.getState().pendingCollapses.size).toBe(0)
+      expect(useFileExplorerStore.getState().expandedDirs.size).toBe(0)
+      expect(useFileExplorerStore.getState().directoryContents.size).toBe(0)
+      expect(useFileExplorerStore.getState().loadingDirs.size).toBe(0)
+      expect(useFileExplorerStore.getState().rootPath).toBe('/project-wt')
+
+      mockApi.filesystem.unwatchDirectory.mockClear()
+      useFileExplorerStore.getState().finalizeDirectoryCollapse('/project/src', token)
+      expect(mockApi.filesystem.unwatchDirectory).not.toHaveBeenCalled()
+    })
+
+    it('keeps the live same-path root watcher when setRootPath is applied to the current root', async () => {
+      useFileExplorerStore.getState().setRootPath('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      mockApi.filesystem.unwatchDirectory.mockClear()
+
+      useFileExplorerStore.getState().setRootPath('/project')
+
+      expect(mockApi.filesystem.unwatchDirectory).toHaveBeenCalledWith('/project/src')
+      expect(mockApi.filesystem.unwatchDirectory).not.toHaveBeenCalledWith('/project')
+    })
+
+    it('collapseAll releases pending-collapse watchers while keeping the live root', async () => {
+      useFileExplorerStore.getState().setRootPath('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      mockApi.filesystem.unwatchDirectory.mockClear()
+
+      useFileExplorerStore.getState().collapseAll()
+
+      expect(mockApi.filesystem.unwatchDirectory).toHaveBeenCalledWith('/project/src')
+      expect(mockApi.filesystem.unwatchDirectory).not.toHaveBeenCalledWith('/project')
+      expect(useFileExplorerStore.getState().pendingCollapses.size).toBe(0)
+    })
+
+    it('a stale collapse finalize from the previous generation cannot remove a newer same-path collapse', async () => {
+      useFileExplorerStore.getState().setRootPath('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      const oldToken = pendingToken('/project/src')
+
+      useFileExplorerStore.getState().setRootPath('/other')
+      useFileExplorerStore.getState().setRootPath('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      await useFileExplorerStore.getState().toggleDirectory('/project/src')
+      const newToken = pendingToken('/project/src')
+      expect(newToken).toBeDefined()
+      expect(oldToken).not.toBe(newToken)
+      mockApi.filesystem.unwatchDirectory.mockClear()
+
+      useFileExplorerStore.getState().finalizeDirectoryCollapse('/project/src', oldToken)
+      expect(useFileExplorerStore.getState().pendingCollapses.has('/project/src')).toBe(true)
+      expect(useFileExplorerStore.getState().directoryContents.has('/project/src')).toBe(true)
+      expect(mockApi.filesystem.unwatchDirectory).not.toHaveBeenCalled()
+
+      useFileExplorerStore.getState().finalizeDirectoryCollapse('/project/src', newToken)
+      expect(useFileExplorerStore.getState().pendingCollapses.has('/project/src')).toBe(false)
+      expect(useFileExplorerStore.getState().directoryContents.has('/project/src')).toBe(false)
+      expect(mockApi.filesystem.unwatchDirectory).toHaveBeenCalledWith('/project/src')
     })
   })
 })

@@ -172,6 +172,58 @@ async fn app_policy_file_without_screen_indicator_field_defaults_it_on() {
     assert!(!policy.read_only);
     assert!(!policy.cursor_enabled);
     assert!(policy.screen_indicator_enabled);
+    // Files written before Turbo Comu existed default to the unchanged mode.
+    assert!(!policy.turbo_mode);
+}
+
+#[tokio::test]
+async fn turbo_mode_defaults_off_persists_and_round_trips_through_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = ComuPolicyService::new(dir.path().to_path_buf(), Vec::new());
+    let initial = service.app_view(&ComuCallerScope::App).await.unwrap();
+    assert!(!initial.turbo_mode);
+
+    let updated = service
+        .apply_app(
+            &ComuCallerScope::App,
+            0,
+            &json!({ "op": "set_turbo_mode", "enabled": true }),
+        )
+        .await
+        .unwrap();
+    assert!(updated.turbo_mode);
+    assert_eq!(updated.revision, 1);
+
+    // A fresh service instance reads the persisted flag from disk.
+    let reopened = ComuPolicyService::new(dir.path().to_path_buf(), Vec::new());
+    assert!(reopened.read_app_policy().await.turbo_mode);
+    let view = reopened.app_view(&ComuCallerScope::App).await.unwrap();
+    assert!(view.turbo_mode);
+    let wire = serde_json::to_value(&view).unwrap();
+    assert_eq!(wire["turboMode"], true);
+
+    // Setting the same value is a no-op that does not bump the revision.
+    let noop = service
+        .apply_app(
+            &ComuCallerScope::App,
+            1,
+            &json!({ "op": "set_turbo_mode", "enabled": true }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(noop.revision, 1);
+    assert!(noop.turbo_mode);
+
+    let off = service
+        .apply_app(
+            &ComuCallerScope::App,
+            1,
+            &json!({ "op": "set_turbo_mode", "enabled": false }),
+        )
+        .await
+        .unwrap();
+    assert!(!off.turbo_mode);
+    assert_eq!(off.revision, 2);
 }
 
 #[test]

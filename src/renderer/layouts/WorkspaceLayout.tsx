@@ -33,16 +33,20 @@ import { useWorkspaceKeyboard } from '@/layouts/workspace-layout/use-workspace-k
 import { WorkspaceLoadingScreen } from '@/layouts/workspace-layout/WorkspaceLoadingScreen'
 import { WorkspaceMain } from '@/layouts/workspace-layout/WorkspaceMain'
 import { WorkspaceModals } from '@/layouts/workspace-layout/WorkspaceModals'
+import { acpApi } from '@/lib/acp-api'
 import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { startCanvasGateway } from '@/lib/canvas-gateway'
 import { useWebAuthGate } from '@/lib/web-auth-gate'
+import { useWorkspaceContext } from '@/lib/workspace-context-store'
 import { isWorkspaceRoutePath } from '@/lib/workspace-route'
 import {
   botToVirtualProject,
   groupToVirtualProject,
   groupWorkspaceId,
+  projectTargetId,
   workspaceTargetId
 } from '@/lib/workspace-target'
+import { isLaunchPlaceholderSessionId } from '@/stores/acp-store/live-turn'
 import { useActiveGroupId, useBotGroupsStore } from '@/stores/bot-groups-store'
 import { useActiveBot, useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useGitSheetStore } from '@/stores/git-sheet-store'
@@ -53,6 +57,7 @@ import {
   useProjects,
   useProjectsLoaded
 } from '@/stores/project-store'
+import { useSettingsModalStore, useSettingsModalView } from '@/stores/settings-modal-store'
 import { useTerminals } from '@/stores/terminal-store'
 import { useActiveTab, useWorkspaceStore } from '@/stores/workspace-store'
 
@@ -92,11 +97,10 @@ export default function WorkspaceLayout(): React.JSX.Element {
   )
   const selectedGroupProject = useMemo(() => {
     if (!activeGroup) return undefined
-    const chosen =
-      selectedGroupProjectId && activeGroup.projectIds.includes(selectedGroupProjectId)
-        ? selectedGroupProjectId
-        : activeGroup.projectIds[0]
-    return projects.find((project) => project.id === chosen)
+    if (!selectedGroupProjectId || !activeGroup.projectIds.includes(selectedGroupProjectId)) {
+      return undefined
+    }
+    return projects.find((project) => project.id === selectedGroupProjectId)
   }, [activeGroup, projects, selectedGroupProjectId])
   const { selectProject, addProject } = useProjectActions()
 
@@ -124,6 +128,16 @@ export default function WorkspaceLayout(): React.JSX.Element {
     return activeProject
   }, [activeBot, activeGroup, activeGroupId, activeProject, selectedGroupProject])
   const effectiveProjectId = workspaceTargetId(workspaceTarget)
+  // One project-scoped command target: real project id only; bot/group/empty
+  // workspaces never fall back to the previously selected project.
+  const projectCommandTargetId = projectTargetId(effectiveProjectId)
+  const settingsModalView = useSettingsModalView()
+  const settingsModalProjectId = useSettingsModalStore((state) => state.projectId)
+  const workspaceContext = useWorkspaceContext(workspaceTarget, effectiveProject ?? null)
+  const canOpenMobileGitChanges =
+    workspaceContext.state === 'resolved' &&
+    workspaceContext.canViewChanges &&
+    Boolean(workspaceContext.directory)
 
   useWorkspaceBoot({ navigate, activeProjectId })
 
@@ -220,13 +234,14 @@ export default function WorkspaceLayout(): React.JSX.Element {
 
   const appClose = useAppClose()
 
-  const paletteData = useCommandPaletteData({ activeProjectId })
+  const paletteData = useCommandPaletteData({ activeProjectId: projectCommandTargetId })
 
   const overlayActions = useOverlayActions({
     setIsCommandPaletteOpen,
     setIsShortcutMenuOpen,
     setIsCreateSnapshotModalOpen,
-    setIsCommandHistoryOpen
+    setIsCommandHistoryOpen,
+    projectId: projectCommandTargetId
   })
   const { handleOpenThemePicker, handleToggleThemePicker } = overlayActions
 
@@ -260,9 +275,23 @@ export default function WorkspaceLayout(): React.JSX.Element {
   // chat is open: the quick view follows the route.
   useQuickChatRouteSync(location.pathname)
 
+  // Report the focused main-canvas chat to the host idle reaper: the focused
+  // session's agent is never reaped, the previous focused agent keeps 2 hours,
+  // and every other idle agent keeps the default window. No live chat => null.
+  const focusedSessionId = useMemo(() => {
+    if (!isWorkspaceRoute || ssh.workspaceOpen || isAgentLauncherOpen) return null
+    if (activeTab?.type !== 'agent-chat') return null
+    if (isLaunchPlaceholderSessionId(activeTab.sessionId)) return null
+    return activeTab.sessionId
+  }, [isWorkspaceRoute, ssh.workspaceOpen, isAgentLauncherOpen, activeTab])
+  useEffect(() => {
+    const report = acpApi.setFocusedSession?.(focusedSessionId)
+    if (report) void report.catch(() => undefined)
+  }, [focusedSessionId])
+
   useWorkspaceKeyboard({
     activeTab,
-    activeProjectId,
+    activeProjectId: effectiveProjectId,
     projects,
     selectProject: handleSelectProject,
     isWorkspaceRoute,
@@ -283,6 +312,21 @@ export default function WorkspaceLayout(): React.JSX.Element {
     closingTerminalIds: terminalClose.closingTerminalIds,
     closeTerminalTabByTabId: terminalClose.closeTerminalTabByTabId
   })
+
+  // A project-scoped modal that was open when the workspace became a Bot/Group
+  // (or otherwise lost its project) must not keep editing the old project.
+  useEffect(() => {
+    if (projectCommandTargetId === null) {
+      setIsCreateSnapshotModalOpen(false)
+    }
+    if (
+      projectCommandTargetId === null &&
+      settingsModalView === 'project' &&
+      !settingsModalProjectId
+    ) {
+      useSettingsModalStore.getState().close()
+    }
+  }, [projectCommandTargetId, settingsModalView, settingsModalProjectId])
 
   // Show loading state while projects are loading.
   if (!isLoaded) {
@@ -317,7 +361,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
     <WorkspaceModals
       isMobileWebShell={isMobileWebShell}
       projects={projects}
-      activeProjectId={activeProjectId}
+      activeProjectId={effectiveProjectId}
       addProject={addProject}
       selectProject={handleSelectProject}
       switchProjectFromPalette={switchProjectFromPalette}
@@ -380,10 +424,11 @@ export default function WorkspaceLayout(): React.JSX.Element {
     return (
       <>
         <MobileWorkspaceShell
-          activeProject={activeProject}
           activeProjectId={activeProjectId}
+          workspaceTargetId={effectiveProjectId}
           gitSheetOpen={gitSheetOpen}
           gitSheetCwd={gitSheetCwd}
+          canOpenGitChanges={canOpenMobileGitChanges}
           openGitSheet={openGitSheet}
           closeGitSheet={closeGitSheet}
           handleOpenAgentChat={tabOpeners.handleOpenAgentChat}

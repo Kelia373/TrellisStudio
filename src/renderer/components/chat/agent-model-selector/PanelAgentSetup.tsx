@@ -219,7 +219,11 @@ function PanelSetupView({
           >
             {`Set up ${tab.name}`}
           </Button>
-          {setup.config ? <Note>{`Runs with ${setup.config.command}.`}</Note> : null}
+          {setup.config ? (
+            <Note title={setup.config.command} truncate>
+              {`Runs with ${setup.config.command}.`}
+            </Note>
+          ) : null}
         </>
       )
       break

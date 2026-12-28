@@ -11,6 +11,7 @@ import { LinkSignInDialog } from '@/components/settings/provider/LinkSignInDialo
 import { type StatusTone, StatusWord } from '@/components/settings/StatusWord'
 import { Button } from '@/components/ui/button'
 import type { SignInProvider } from '@/hooks/use-provider-sign-in'
+import { agentInstallProbe } from '@/lib/agents/agent-probe'
 import {
   type AgentSetupKind,
   type AgentSetupStatus,
@@ -20,8 +21,11 @@ import {
   saveSupportedAgentConfig
 } from '@/lib/agents/agent-setup'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
+import { notifyAntigravityAccountListChanged } from '@/lib/antigravity-account-list'
 import { openerApi } from '@/lib/api'
+import { notifyClaudeAccountListChanged } from '@/lib/claude-account-list'
 import { claudeAccountsApi, isClaudeLoginCancelled } from '@/lib/claude-accounts-api'
+import { notifyCodexAccountListChanged } from '@/lib/codex-account-list'
 import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import { TOUCH_TARGET_CLASS } from './OnboardingFrame'
@@ -39,8 +43,8 @@ const ONBOARDING_AGENT_STATUS: {
   ready: () => ({ label: 'Ready', tone: 'success' }),
   'checking-sign-in': () => ({ label: 'Checking…', tone: 'muted', pending: true }),
   'needs-sign-in': () => ({ label: 'Needs sign-in', tone: 'warning' }),
-  installable: () => ({ label: 'Not installed', tone: 'muted' }),
-  'manual-install': () => ({ label: 'Not installed', tone: 'muted' }),
+  installable: () => ({ label: 'Install required', tone: 'muted' }),
+  'manual-install': () => ({ label: 'Manual install', tone: 'muted' }),
   'needs-runtime': (s) => ({
     label: s.runtime === 'uvx' ? 'Needs uv' : 'Needs Node.js',
     tone: 'warning'
@@ -48,7 +52,10 @@ const ONBOARDING_AGENT_STATUS: {
   unavailable: () => ({ label: 'Not available here', tone: 'muted' })
 }
 
-function statusWord(status: AgentSetupStatus): StatusWordSpec {
+function statusWord(entry: SupportedAcpAgentEntry, status: AgentSetupStatus): StatusWordSpec {
+  if (status.kind === 'installable' || status.kind === 'manual-install') {
+    return { label: agentInstallProbe(entry).label, tone: 'muted' }
+  }
   return (ONBOARDING_AGENT_STATUS[status.kind] as (s: AgentSetupStatus) => StatusWordSpec)(status)
 }
 
@@ -70,11 +77,8 @@ function detailFor(entry: SupportedAcpAgentEntry, status: AgentSetupStatus): str
     case 'needs-sign-in':
       return 'Installed · Not signed in'
     case 'installable':
-      return entry.install?.kind === 'managed-npm'
-        ? 'Trellis installs it with npm'
-        : 'Trellis downloads and installs it'
     case 'manual-install':
-      return 'Install it yourself, then check again'
+      return agentInstallProbe(entry).detail
     case 'needs-runtime':
       return `Install ${runtimeName(status.runtime)}, then restart Trellis`
     case 'unavailable':
@@ -123,7 +127,9 @@ export function AgentSetupRow({
   const [codexAccount, setCodexAccount] = useState<CodexAccountView | null>(null)
   const [antigravityAccount, setAntigravityAccount] = useState<AntigravityAccountView | null>(null)
   const selectable = status.kind === 'ready'
-  const word = busy ? { label: busy, tone: 'muted' as const, pending: true } : statusWord(status)
+  const word = busy
+    ? { label: busy, tone: 'muted' as const, pending: true }
+    : statusWord(entry, status)
 
   const install = async (): Promise<void> => {
     if (!isInstallable(entry)) return
@@ -141,6 +147,16 @@ export function AgentSetupRow({
 
   const signedIn = async (): Promise<void> => {
     log('info', `Signed in to ${entry.id}`)
+    if (signInProvider?.kind === 'claude') {
+      notifyClaudeAccountListChanged({ reason: 'sign-in', accountId: signInProvider.account.id })
+    } else if (signInProvider?.kind === 'codex') {
+      notifyCodexAccountListChanged({ reason: 'sign-in', accountId: signInProvider.account.id })
+    } else if (signInProvider?.kind === 'antigravity') {
+      notifyAntigravityAccountListChanged({
+        reason: 'sign-in',
+        accountId: signInProvider.account.id
+      })
+    }
     await onSignedIn()
   }
 

@@ -549,6 +549,10 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
         if (wireBlocks.length > 0) {
           const switchedSessionId = newSessionId
           const switchedWireBlocks = wireBlocks
+          const handoffTextOnly =
+            switchedWireBlocks.length === 1 &&
+            switchedWireBlocks[0]?.type === 'text' &&
+            typeof switchedWireBlocks[0].text === 'string'
           await runPromptTurn(
             set,
             get,
@@ -588,7 +592,9 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
             undefined,
             {
               skipUserAppend: true,
-              displayBlocks
+              displayBlocks,
+              handoff: true,
+              ...(handoffTextOnly ? { stagedTextApi: 'prompt' as const } : {})
             }
           )
         }

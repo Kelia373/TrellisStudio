@@ -365,6 +365,7 @@ impl NpmPackageInstaller for SystemNpmPackageInstaller {
         )?;
         let mut command = tokio::process::Command::new(npm.program);
         crate::process_util::background_command_hygiene(&mut command);
+        crate::process_util::apply_system_proxy_fallback(&mut command, &[]);
         command
             .args(npm.prepend_args)
             .args([
@@ -379,19 +380,21 @@ impl NpmPackageInstaller for SystemNpmPackageInstaller {
             .arg(package_spec)
             .env("PATH", path)
             .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("CODEX_ACCESS_TOKEN")
             .kill_on_drop(true)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         let child = command
             .spawn()
-            .map_err(|_| "could not start npm for Claude ACP installation".to_string())?;
+            .map_err(|_| "could not start npm for ACP package installation".to_string())?;
         let output = tokio::time::timeout(Duration::from_secs(180), child.wait_with_output())
             .await
-            .map_err(|_| "npm timed out while installing Claude ACP".to_string())?
-            .map_err(|_| "npm failed while installing Claude ACP".to_string())?;
+            .map_err(|_| "npm timed out while installing ACP package".to_string())?
+            .map_err(|_| "npm failed while installing ACP package".to_string())?;
         if !output.status.success() {
             return Err(format!(
-                "npm exited with status {} while installing Claude ACP",
+                "npm exited with status {} while installing ACP package",
                 output.status
             ));
         }
@@ -672,7 +675,263 @@ impl AcpInstallService {
         if agent.id == "claude-acp" {
             return self.install_claude_agent(agent, &catalog.host).await;
         }
+        if agent.id == crate::acp::codex_adapter::CODEX_ACP_AGENT_ID {
+            return self.install_codex_agent(agent, &catalog.host).await;
+        }
         self.install(agent, &catalog.host, None, None).await
+    }
+
+    /// Ensure the pinned Codex ACP adapter is present in the host install
+    /// root. Called before an agent spawn so a cold npm install is never
+    /// charged to the ACP `initialize` timeout and never redownloads a valid
+    /// pinned adapter.
+    pub async fn ensure_codex_adapter(
+        self: &Arc<Self>,
+    ) -> Result<InstallOutcome, InstallError> {
+        let catalog = self.catalog.list_catalog(false).await.map_err(|error| {
+            InstallError::new(
+                code::INSTALL_FAILED,
+                format!("catalog resolve failed: {error}"),
+            )
+        })?;
+        let agent = catalog
+            .agents
+            .iter()
+            .find(|agent| agent.id == crate::acp::codex_adapter::CODEX_ACP_AGENT_ID)
+            .ok_or_else(|| {
+                InstallError::new(
+                    code::CATALOG_AGENT_NOT_FOUND,
+                    "agent 'codex-acp' not in catalog",
+                )
+            })?;
+        self.install_codex_agent(agent, &catalog.host).await
+    }
+
+    /// Install the pinned Codex ACP npm adapter into Trellis's host cache.
+    /// This runs during explicit setup or before an agent spawn (never inside
+    /// the ACP `initialize` budget), validates the package version and
+    /// entrypoint, atomically activates the staging tree, and reuses an
+    /// already-correct host install.
+    pub async fn install_codex_agent(
+        self: &Arc<Self>,
+        agent: &CatalogAgent,
+        host: &HostCapability,
+    ) -> Result<InstallOutcome, InstallError> {
+        let started = Instant::now();
+        if agent.id != crate::acp::codex_adapter::CODEX_ACP_AGENT_ID {
+            return Err(InstallError::new(
+                code::VALIDATION_ERROR,
+                "managed npm install is only supported for Claude or Codex ACP",
+            ));
+        }
+        if agent.status != SupportedAcpAgentStatus::InstallRequired {
+            return Err(InstallError::new(
+                code::NOT_INSTALLABLE,
+                format!(
+                    "Codex ACP status is {:?} (not install-required)",
+                    agent.status
+                ),
+            ));
+        }
+        if !host.runtimes.npm || !host.runtimes.node || !host.runtimes.node_major.is_some_and(|major| major >= 22) {
+            return Err(InstallError::new(
+                code::NOT_INSTALLABLE,
+                "Codex ACP requires Node.js 22 or newer with npm. Install or upgrade Node.js, then retry.",
+            ));
+        }
+        let package_spec = agent
+            .distribution
+            .get("npx")
+            .and_then(|npx| npx.get("package"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                InstallError::new(code::NOT_INSTALLABLE, "Codex ACP catalog package is missing")
+            })?;
+        let version = crate::acp::codex_adapter::parse_pinned_codex_package(package_spec)
+            .filter(|version| version == &agent.version)
+            .ok_or_else(|| {
+                InstallError::new(
+                    code::NOT_INSTALLABLE,
+                    "Codex ACP package must use the exact catalog version",
+                )
+            })?;
+
+        let lock = self.agent_lock(&agent.id);
+        let _guard = lock.lock().await;
+        if let Some(existing) = self.existing_codex_install(&version) {
+            log::info!(
+                "[acp-install] reusing Codex ACP adapter version={}",
+                version
+            );
+            return Ok(existing);
+        }
+
+        let tmp_dir = self.root.join(format!(".staging-{}", uuid::Uuid::new_v4()));
+        let staging = tmp_dir.join("stage");
+        fs::create_dir_all(&staging).map_err(|error| {
+            InstallError::new(code::INSTALL_FAILED, format!("create npm staging: {error}"))
+        })?;
+        let path = crate::pty::env_refresh::path_for_resolution()
+            .to_string_lossy()
+            .into_owned();
+        if let Err(error) = self
+            .npm_installer
+            .install(&staging, package_spec, &path)
+            .await
+        {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            log::error!(
+                "[acp-install] Codex package install failed version={} reason={}",
+                version,
+                error
+            );
+            return Err(InstallError::new(
+                code::INSTALL_FAILED,
+                format!("could not install pinned Codex ACP package: {error}"),
+            ));
+        }
+
+        let package_dir = staging
+            .join("node_modules")
+            .join("@agentclientprotocol")
+            .join("codex-acp");
+        let manifest_path = package_dir.join("package.json");
+        let manifest = fs::read_to_string(&manifest_path).map_err(|error| {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            InstallError::new(
+                code::INSTALL_FAILED,
+                format!("read Codex ACP package manifest: {error}"),
+            )
+        })?;
+        let relative_entrypoint =
+            crate::acp::codex_adapter::parse_codex_package_entrypoint(&manifest, &version)
+                .ok_or_else(|| {
+                    let _ = fs::remove_dir_all(&tmp_dir);
+                    InstallError::new(
+                        code::INSTALL_FAILED,
+                        "installed Codex ACP package has an unexpected manifest",
+                    )
+                })?;
+        let staged_entrypoint = package_dir.join(relative_entrypoint);
+        let package_root = fs::canonicalize(&package_dir).map_err(|error| {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            InstallError::new(
+                code::INSTALL_FAILED,
+                format!("resolve Codex ACP package directory: {error}"),
+            )
+        })?;
+        let canonical_entrypoint = fs::canonicalize(&staged_entrypoint).map_err(|error| {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            InstallError::new(
+                code::INSTALL_FAILED,
+                format!("resolve Codex ACP entrypoint: {error}"),
+            )
+        })?;
+        if !canonical_entrypoint.starts_with(&package_root) || !canonical_entrypoint.is_file() {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(InstallError::new(
+                code::PATH_TRAVERSAL_DETECTED,
+                "Codex ACP entrypoint is not a regular file inside the package",
+            ));
+        }
+        let relative_from_stage = staged_entrypoint.strip_prefix(&staging).map_err(|error| {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            InstallError::new(code::PATH_TRAVERSAL_DETECTED, error.to_string())
+        })?;
+
+        let install_root_for_agent = self.root.join(&agent.id);
+        let backup = install_root_for_agent.with_file_name(format!("{}.old", agent.id));
+        let _ = fs::remove_dir_all(&backup);
+        let had_previous_install = install_root_for_agent.exists();
+        if had_previous_install {
+            if let Err(error) = fs::rename(&install_root_for_agent, &backup) {
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err(InstallError::new(
+                    code::INSTALL_FAILED,
+                    format!("backup previous Codex ACP install: {error}"),
+                ));
+            }
+        }
+        if let Err(error) = fs::rename(&staging, &install_root_for_agent) {
+            if backup.exists() {
+                let _ = fs::rename(&backup, &install_root_for_agent);
+            }
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(InstallError::new(
+                code::INSTALL_FAILED,
+                format!("activate Codex ACP install: {error}"),
+            ));
+        }
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        let entrypoint = install_root_for_agent.join(relative_from_stage);
+        let installed_at = now_millis();
+        let record = InstalledAgent {
+            agent_id: agent.id.clone(),
+            version: version.clone(),
+            platform_target: host_platform_arch(host),
+            sha256: String::new(),
+            command: "node".to_string(),
+            args: vec![entrypoint.to_string_lossy().to_string()],
+            installed_at,
+        };
+        if let Err(error) = self.save_installed_record(record).await {
+            let rollback_result = rollback_activated_install(&install_root_for_agent, &backup);
+            let message = match &rollback_result {
+                Ok(()) if had_previous_install => {
+                    format!("persist Codex ACP install state: {error}; previous install restored")
+                }
+                Ok(()) => format!("persist Codex ACP install state: {error}; new install removed"),
+                Err(rollback_error) => {
+                    format!("persist Codex ACP install state: {error}; rollback failed: {rollback_error}")
+                }
+            };
+            log::error!(
+                "[acp-install] Codex manifest persistence failed version={} reason={}",
+                version,
+                error
+            );
+            return Err(InstallError::new(code::INSTALL_FAILED, message));
+        }
+        let _ = fs::remove_dir_all(&backup);
+        log::info!(
+            "[acp-install] Codex package installed version={} duration_ms={}",
+            version,
+            started.elapsed().as_millis()
+        );
+        Ok(InstallOutcome {
+            command: "node".to_string(),
+            args: vec![entrypoint.to_string_lossy().to_string()],
+        })
+    }
+
+    /// Return the existing verified host Codex install when its version and
+    /// entrypoint still match the catalog pin and the files remain on disk.
+    fn existing_codex_install(&self, version: &str) -> Option<InstallOutcome> {
+        let record = self
+            .manifest
+            .lock()
+            .agents
+            .get(crate::acp::codex_adapter::CODEX_ACP_AGENT_ID)?
+            .clone();
+        if record.version != version || record.command != "node" || record.args.len() != 1 {
+            return None;
+        }
+        let install_root = self.root.join(crate::acp::codex_adapter::CODEX_ACP_AGENT_ID);
+        let entrypoint = PathBuf::from(&record.args[0]);
+        if !entrypoint.starts_with(&install_root) || !entrypoint.is_file() {
+            return None;
+        }
+        let package_dir = install_root
+            .join("node_modules")
+            .join("@agentclientprotocol")
+            .join("codex-acp");
+        let manifest = fs::read_to_string(package_dir.join("package.json")).ok()?;
+        crate::acp::codex_adapter::parse_codex_package_entrypoint(&manifest, version)?;
+        Some(InstallOutcome {
+            command: record.command,
+            args: record.args,
+        })
     }
 
     /// Install the pinned Claude ACP npm package into Trellis's host cache.

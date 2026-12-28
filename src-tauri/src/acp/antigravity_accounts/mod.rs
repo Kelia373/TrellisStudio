@@ -2,27 +2,28 @@
 //! on one host, one Antigravity home (`GEMINI_HOME`) per Account. This is an
 //! Antigravity-only copy of the Codex Account store.
 //!
-//! The built-in Account uses the shared Antigravity home itself
-//! (`~/.gemini`, or the host's `GEMINI_HOME`). Every other Account has a
-//! Trellis-owned directory under `<state dir>/antigravity-accounts/<id>` whose shared
-//! entries link back to the shared home. Each Project uses one Account;
-//! a Project without a choice uses the Default Account. A chat can run on
-//! its own Account; a chat without a choice uses its Project's.
+//! Every Account, including the built-in default, has a Trellis-owned
+//! directory under `<state dir>/antigravity-accounts/<id>` whose shared
+//! non-secret entries link back to the host shared home. Login files stay
+//! private to that Account. Each Project uses one Account; a Project without a
+//! choice uses the Default Account. A chat can run on its own Account; a chat
+//! without a choice uses its Project's.
 //!
-//! The store keeps no secrets: logins live in Antigravity's own credential
-//! store (`antigravity-acp/acp_token.json` under that home, or the macOS
-//! keychain entry of the built-in Account).
+//! The store keeps no secrets: logins live in the Account's own
+//! `antigravity-acp/acp_token.json` token files; the host's old global home
+//! and OS keychain entries are never used.
 
 pub mod links;
 pub mod usage;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::account_choice::chosen_account;
 use super::atomic_file;
+use super::login_claims::sanitize_identity_name;
 
 /// Antigravity home override. It names the `.gemini` directory itself.
 pub const GEMINI_HOME_ENV: &str = "GEMINI_HOME";
@@ -145,6 +146,15 @@ struct StoreFile {
     /// Not `autoSwitch`: that key turned switching on before it became opt-in.
     #[serde(default)]
     auto_switch_opt_in: bool,
+    /// Account ids whose display name the user chose. Login identity refresh
+    /// never overwrites these names.
+    #[serde(default, rename = "customNames")]
+    custom_names: BTreeSet<String>,
+    /// Old stores predate automatic login names, so every non-placeholder name
+    /// in them was chosen by the user. A fresh store (and every save from this
+    /// build) marks the migration done.
+    #[serde(default)]
+    custom_names_migrated: bool,
 }
 
 /// What [`StoreFile`] writes to disk.
@@ -172,6 +182,8 @@ impl StoreFile {
             project_profiles: BTreeMap::new(),
             chat_profiles: BTreeMap::new(),
             auto_switch_opt_in: false,
+            custom_names: BTreeSet::new(),
+            custom_names_migrated: true,
         }
     }
 
@@ -191,6 +203,15 @@ impl StoreFile {
         let known: Vec<String> = self.entries.iter().map(|a| a.id.clone()).collect();
         self.project_profiles.retain(|_, id| known.contains(id));
         self.chat_profiles.retain(|_, id| known.contains(id));
+        if !self.custom_names_migrated {
+            for entry in &self.entries {
+                if entry.name != BUILTIN_ACCOUNT_NAME {
+                    self.custom_names.insert(entry.id.clone());
+                }
+            }
+            self.custom_names_migrated = true;
+        }
+        self.custom_names.retain(|id| known.contains(id));
     }
 
     fn has_account(&self, id: &str) -> bool {
@@ -316,6 +337,7 @@ impl AntigravityAccountStore {
             }
         }
         file.entries.push(created.clone());
+        file.custom_names.insert(created.id.clone());
         if let Err(error) = self.save(&file) {
             remove_account_dir(&dir);
             return Err(error);
@@ -341,9 +363,93 @@ impl AntigravityAccountStore {
             .find(|a| a.id == id)
             .ok_or_else(|| unknown_account(id))?;
         account.name = name;
+        file.custom_names.insert(id.to_string());
         self.save(&file)?;
         log::info!("[antigravity-accounts] profile renamed");
         Ok(())
+    }
+
+    /// Whether a login identity may replace this Account's display name: the
+    /// Account must exist and the user must not have renamed it.
+    #[must_use]
+    pub fn wants_auto_name(&self, id: &str) -> bool {
+        let _guard = self.lock.lock();
+        let Ok(file) = self.load() else {
+            return false;
+        };
+        !file.custom_names.contains(id) && file.entries.iter().any(|entry| entry.id == id)
+    }
+
+    /// Replace an automatically named Account's placeholder with the login
+    /// identity. A user-chosen name is never overwritten. Returns the new name
+    /// when it changed.
+    pub fn update_auto_name(&self, id: &str, identity: &str) -> Result<Option<String>, String> {
+        let Some(name) = sanitize_identity_name(identity) else {
+            return Ok(None);
+        };
+        let _guard = self.lock_store()?;
+        let mut file = self.load()?;
+        if file.custom_names.contains(id)
+            || file
+                .entries
+                .iter()
+                .any(|entry| entry.id != id && entry.name.eq_ignore_ascii_case(&name))
+        {
+            return Ok(None);
+        }
+        let Some(account) = file.entries.iter_mut().find(|entry| entry.id == id) else {
+            return Ok(None);
+        };
+        if account.name == name {
+            return Ok(None);
+        }
+        account.name = name.clone();
+        self.save(&file)?;
+        log::info!("[antigravity-accounts] profile name filled from the login identity");
+        Ok(Some(name))
+    }
+
+    /// Return an automatically named Account to `"Default"` (sign-in restart or
+    /// sign-out). A user-chosen name stays.
+    pub fn reset_auto_name(&self, id: &str) -> Result<bool, String> {
+        let _guard = self.lock_store()?;
+        let mut file = self.load()?;
+        if file.custom_names.contains(id) {
+            return Ok(false);
+        }
+        let Some(account) = file.entries.iter_mut().find(|entry| entry.id == id) else {
+            return Ok(false);
+        };
+        if account.name == BUILTIN_ACCOUNT_NAME {
+            return Ok(false);
+        }
+        account.name = BUILTIN_ACCOUNT_NAME.to_string();
+        self.save(&file)?;
+        log::info!("[antigravity-accounts] automatic profile name reset");
+        Ok(true)
+    }
+
+    /// Logout of the built-in Account always restores `"Default"`, even when
+    /// the user had renamed it.
+    pub fn reset_builtin_name(&self) -> Result<bool, String> {
+        let _guard = self.lock_store()?;
+        let mut file = self.load()?;
+        let Some(account) = file
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == BUILTIN_ACCOUNT_ID)
+        else {
+            return Ok(false);
+        };
+        let changed = account.name != BUILTIN_ACCOUNT_NAME
+            || file.custom_names.remove(BUILTIN_ACCOUNT_ID);
+        if !changed {
+            return Ok(false);
+        }
+        account.name = BUILTIN_ACCOUNT_NAME.to_string();
+        self.save(&file)?;
+        log::info!("[antigravity-accounts] built-in profile name reset after sign-out");
+        Ok(true)
     }
 
     /// Remove an Account and its directory. Projects that used it, and the
@@ -360,6 +466,7 @@ impl AntigravityAccountStore {
             return Err(unknown_account(id));
         }
         file.entries.retain(|a| a.id != id);
+        file.custom_names.remove(id);
         if file.default_account_id == id {
             file.default_account_id = BUILTIN_ACCOUNT_ID.to_string();
         }
@@ -404,14 +511,11 @@ impl AntigravityAccountStore {
     pub fn reset_builtin(&self) -> Result<RemovedAccount, String> {
         let _guard = self.lock_store()?;
         let mut file = self.load()?;
-        let Some(account) = file
-            .entries
-            .iter_mut()
-            .find(|a| a.id == BUILTIN_ACCOUNT_ID)
-        else {
+        let Some(account) = file.entries.iter_mut().find(|a| a.id == BUILTIN_ACCOUNT_ID) else {
             return Err("The built-in account is missing".to_string());
         };
         account.name = BUILTIN_ACCOUNT_NAME.to_string();
+        file.custom_names.remove(BUILTIN_ACCOUNT_ID);
         if !file.has_account(&file.default_account_id) {
             file.default_account_id = BUILTIN_ACCOUNT_ID.to_string();
         }
@@ -563,11 +667,11 @@ impl AntigravityAccountStore {
     }
 
     /// The Account a spawn for `chat_id` in `project_id` uses. A damaged
-    /// store falls back to the built-in Account so Antigravity chats keep working.
+    /// store falls back to the built-in Account's Trellis-owned directory.
     #[must_use]
     pub fn resolve(&self, project_id: Option<&str>, chat_id: Option<&str>) -> AccountResolution {
         let Ok(_guard) = self.lock_store() else {
-            return builtin_resolution(BUILTIN_ACCOUNT_NAME);
+            return self.builtin_resolution(BUILTIN_ACCOUNT_NAME);
         };
         let file = match self.load() {
             Ok(file) => file,
@@ -575,7 +679,7 @@ impl AntigravityAccountStore {
                 log::warn!(
                     "[antigravity-accounts] resolve fell back to the built-in account: {error}"
                 );
-                return builtin_resolution(BUILTIN_ACCOUNT_NAME);
+                return self.builtin_resolution(BUILTIN_ACCOUNT_NAME);
             }
         };
         let id = file.account_for(project_id, chat_id).to_string();
@@ -584,25 +688,9 @@ impl AntigravityAccountStore {
             .iter()
             .find(|a| a.id == id)
             .map_or_else(|| BUILTIN_ACCOUNT_NAME.to_string(), |a| a.name.clone());
-        if id == BUILTIN_ACCOUNT_ID {
-            return builtin_resolution(&name);
-        }
-        let Some(dir) = self.account_dir(&id) else {
-            return builtin_resolution(BUILTIN_ACCOUNT_NAME);
+        let Some(dir) = self.ensure_config_dir(&id) else {
+            return self.builtin_resolution(BUILTIN_ACCOUNT_NAME);
         };
-        // Repair links that a manual cleanup or a new shared entry left out.
-        // This runs under `self.lock`, so a Windows migration of a large private
-        // directory (merge, rename, junction) blocks other account calls while
-        // it runs. It stays under the lock on purpose: `remove` and a second
-        // `resolve` of the same account would otherwise race the merge and the
-        // rename on one directory. It happens once per account, and only on
-        // Windows for a private directory left where a link belongs.
-        if let Err(error) = links::ensure_links(&self.shared_dir, &dir) {
-            log::warn!(
-                "[antigravity-accounts] could not repair shared links: {:?}",
-                error.kind()
-            );
-        }
         AccountResolution {
             account_id: id,
             account_name: name,
@@ -614,7 +702,7 @@ impl AntigravityAccountStore {
     #[must_use]
     pub fn resolve_id(&self, id: &str) -> AccountResolution {
         let Ok(_guard) = self.lock_store() else {
-            return builtin_resolution(BUILTIN_ACCOUNT_NAME);
+            return self.builtin_resolution(BUILTIN_ACCOUNT_NAME);
         };
         let file = match self.load() {
             Ok(file) => file,
@@ -622,7 +710,7 @@ impl AntigravityAccountStore {
                 log::warn!(
                     "[antigravity-accounts] resolve fell back to the built-in account: {error}"
                 );
-                return builtin_resolution(BUILTIN_ACCOUNT_NAME);
+                return self.builtin_resolution(BUILTIN_ACCOUNT_NAME);
             }
         };
         let id = if file.has_account(id) {
@@ -635,20 +723,9 @@ impl AntigravityAccountStore {
             .iter()
             .find(|a| a.id == id)
             .map_or_else(|| BUILTIN_ACCOUNT_NAME.to_string(), |a| a.name.clone());
-        if id == BUILTIN_ACCOUNT_ID {
-            return builtin_resolution(&name);
-        }
-        let Some(dir) = self.account_dir(&id) else {
-            return builtin_resolution(BUILTIN_ACCOUNT_NAME);
+        let Some(dir) = self.ensure_config_dir(&id) else {
+            return self.builtin_resolution(BUILTIN_ACCOUNT_NAME);
         };
-        // Same repair as `resolve`: a new chat that names an account still
-        // needs the shared links, and this already holds the store lock.
-        if let Err(error) = links::ensure_links(&self.shared_dir, &dir) {
-            log::warn!(
-                "[antigravity-accounts] could not repair shared links: {:?}",
-                error.kind()
-            );
-        }
         AccountResolution {
             account_id: id,
             account_name: name,
@@ -656,16 +733,60 @@ impl AntigravityAccountStore {
         }
     }
 
-    /// Home directory of an Account; `None` for the built-in Account.
+    /// Home directory of an Account, including the built-in Account's
+    /// Trellis-owned directory. Never a global Antigravity home.
     #[must_use]
     pub fn config_dir(&self, id: &str) -> Option<PathBuf> {
         self.account_dir(id)
     }
 
-    /// The directory of a non-built-in Account. The id is a Trellis-generated
-    /// hex string; anything else never maps to a path.
+    /// Home directory of an Account with its shared non-secret links repaired
+    /// (and the directory created) before a login probe or spawn.
+    pub fn ensure_config_dir(&self, id: &str) -> Option<PathBuf> {
+        let dir = self.account_dir(id)?;
+        // Clean only a stale owned materialization before this Account is used;
+        // active leases, old/unmarked files and links are left untouched.
+        crate::acp::cli_credential_lifecycle::cleanup_account_dir(
+            crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+            id,
+            &dir,
+        );
+        // Repair links that a manual cleanup or a new shared entry left out.
+        // This runs under the store lock on the resolve paths, so a Windows
+        // migration of a large private directory (merge, rename, junction)
+        // blocks other account calls while it runs. It happens once per
+        // account, and only on Windows for a private directory left where a
+        // link belongs.
+        if let Err(error) = links::ensure_links(&self.shared_dir, &dir) {
+            log::warn!(
+                "[antigravity-accounts] could not repair shared links: {:?}",
+                error.kind()
+            );
+        }
+        Some(dir)
+    }
+
+    /// Trellis-owned built-in directory returned even when the store cannot be
+    /// read; failure never falls back to the host's old global Antigravity home.
+    fn builtin_resolution(&self, name: &str) -> AccountResolution {
+        AccountResolution {
+            account_id: BUILTIN_ACCOUNT_ID.to_string(),
+            account_name: name.to_string(),
+            config_dir: Some(self.accounts_root.join(BUILTIN_ACCOUNT_ID)),
+        }
+    }
+
+    /// The directory of an Account. The built-in Account has its own
+    /// Trellis-owned directory; every other id is a Trellis-generated hex
+    /// string. Anything else never maps to a path.
     fn account_dir(&self, id: &str) -> Option<PathBuf> {
-        if id == BUILTIN_ACCOUNT_ID || id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        if id.is_empty() {
+            return None;
+        }
+        if id == BUILTIN_ACCOUNT_ID {
+            return Some(self.accounts_root.join(BUILTIN_ACCOUNT_ID));
+        }
+        if !id.chars().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
         Some(self.accounts_root.join(id))
@@ -769,14 +890,6 @@ fn store_lock_path(store_path: &Path) -> PathBuf {
     let mut name = store_path.file_name().unwrap_or_default().to_os_string();
     name.push(".lock");
     store_path.with_file_name(name)
-}
-
-fn builtin_resolution(name: &str) -> AccountResolution {
-    AccountResolution {
-        account_id: BUILTIN_ACCOUNT_ID.to_string(),
-        account_name: name.to_string(),
-        config_dir: None,
-    }
 }
 
 fn validate_name(name: &str) -> Result<String, String> {

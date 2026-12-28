@@ -14,9 +14,11 @@ use axum::{
     Json,
 };
 use crate::acp::api_providers::{
-    ApiProviderError, ApiProviderView, ApiProviders, DeleteApiProviderRequest,
-    DiscoverError, DiscoverModelsRequest, DiscoveredModels, SaveApiProviderRequest,
+    ApiProviderError, ApiProviderHealth, ApiProviderView, ApiProviders,
+    CheckApiProviderHealthRequest, DeleteApiProviderRequest, DiscoverError,
+    DiscoverModelsRequest, DiscoveredModels, SaveApiProviderRequest,
 };
+use crate::api_providers::quota::{ApiProviderQuota, FetchApiProviderQuotaRequest};
 use crate::acp::opencode_overlay::{self, ChannelError, ChannelOptions};
 use crate::secrets::SecretService;
 use crate::web::fs_api::{check_local_only, IpcBody};
@@ -198,6 +200,64 @@ pub async fn verify(
     }
 }
 
+/// `POST /api-providers/check-health` — body `{ kind, baseUrl, apiKey?,
+/// providerId? }` → `{ ok, latencyMs, statusCode?, modelCount?, message }`.
+///
+/// A lightweight liveness handshake: GET models with the dialect's headers and
+/// a 10s timeout (system proxy). A 401, network error or timeout is a normal
+/// `ok:false` verdict. The body can hold a key: its `Debug` redacts it and
+/// nothing here logs the body or response.
+pub async fn check_health(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<ApiProviderHealth>> {
+    if let Some(forbidden) = check_local_only::<ApiProviderHealth>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/api-providers/check-health",
+    ) {
+        return Json(forbidden);
+    }
+    let request: CheckApiProviderHealthRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => {
+            tracing::warn!(error = %error, "API provider health check rejected a malformed body");
+            return Json(IpcBody::err(
+                "Malformed API provider health request",
+                "API_PROVIDER_INVALID",
+            ));
+        }
+    };
+    let target = with_providers(&state, |providers| providers.resolve_health_target(&request));
+    let target = match target {
+        Ok(target) => target,
+        Err(error) => return refused(error),
+    };
+    let health = crate::acp::api_providers::check_health(
+        target.kind,
+        &target.base_url,
+        target.api_key.as_deref().unwrap_or(""),
+    )
+    .await;
+    if let Err(error) = with_providers(&state, |providers| {
+        providers.persist_discovered_models(&request, &health)
+    }) {
+        tracing::warn!(
+            code = error.1,
+            "could not persist discovered provider models after health check"
+        );
+    }
+    tracing::info!(
+        kind = target.kind.slug(),
+        ok = health.ok,
+        status = health.status_code,
+        "API provider health check finished"
+    );
+    Json(IpcBody::ok(health))
+}
+
 /// `POST /api-providers/discover-models` — body `{ providerId }` or
 /// `{ kind, baseUrl, apiKey }` → `{ models }`.
 ///
@@ -269,4 +329,53 @@ pub async fn discover_models(
             Json(IpcBody::err(error.to_string(), error.code()))
         }
     }
+}
+
+/// `POST /api-providers/quota` — body `{ "providerId": "..." }` — the stored
+/// provider's plan windows or balance. Uses the vault key on the host and
+/// never echoes it. The reply carries the structured quota model (including
+/// `status: "unsupported"` for an unknown base URL or `"error"` for a failed
+/// read).
+pub async fn quota(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<ApiProviderQuota>> {
+    if let Some(forbidden) = check_local_only::<ApiProviderQuota>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/api-providers/quota",
+    ) {
+        return Json(forbidden);
+    }
+    let request: FetchApiProviderQuotaRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => {
+            tracing::warn!(error = %error, "API provider quota rejected a malformed body");
+            return Json(IpcBody::err(
+                "Malformed API provider quota request",
+                "API_PROVIDER_INVALID",
+            ));
+        }
+    };
+    let id = request.provider_id.trim().to_string();
+    let resolved = with_providers(&state, |providers| {
+        let config = providers
+            .config_of(&id)?
+            .ok_or_else(|| ApiProviderError::NotFound(id.clone()))?;
+        let key = providers.api_key_of(&id)?.unwrap_or_default();
+        Ok((config.base_url, key))
+    });
+    let (base_url, key) = match resolved {
+        Ok(values) => values,
+        Err(error) => return refused(error),
+    };
+    let quota = crate::api_providers::quota::fetch_quota(&base_url, &key).await;
+    tracing::info!(
+        provider_id = %crate::logging::redact_session_id(&id),
+        status = ?quota.status,
+        "API provider quota fetch finished"
+    );
+    Json(IpcBody::ok(quota))
 }

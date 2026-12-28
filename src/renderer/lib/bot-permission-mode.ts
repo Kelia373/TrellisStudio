@@ -38,7 +38,8 @@ const ASK_MODE_IDS = [
 const FULL_ACCESS_MODE_IDS = [
   'yolo',
   'bypasspermissions',
-  'dontask',
+  'bypass',
+  'bypasspermission',
   'fullaccess',
   'fullauto',
   'agentfullaccess',
@@ -46,7 +47,8 @@ const FULL_ACCESS_MODE_IDS = [
   'unrestricted',
   'autoapproveall',
   'approveall',
-  'acceptall'
+  'acceptall',
+  'dontask'
 ]
 
 function normalizedId(id: string): string {

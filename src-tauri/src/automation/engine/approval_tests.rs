@@ -444,3 +444,204 @@ async fn a_resume_whose_worktree_directory_is_gone_fails_instead_of_running_else
         "the dead worktree and its branch are released"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parked_worktree_run_resumes_in_its_own_worktree() {
+    let f = fixture().await;
+    let repo = f.root.path();
+    let git = |args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+    let mut a = manual(&f.te, gated_graph(&f, true));
+    a.isolation = crate::automation::model::Isolation::WorktreePerRun;
+    let run = f.te.engine.start_run(&a, RunTrigger::Manual, 1_000).unwrap();
+    parked(&f.te, &a, &run.id).await;
+    let dir = repo
+        .join(".termul/worktrees")
+        .join(run.worktree_id.clone().unwrap());
+    assert!(dir.is_dir(), "{dir:?}");
+
+    assert!(f.te.engine.decide(&run.id, &node_id("gate"), true).unwrap());
+    let run = settled(&f.te.store, &run.id).await;
+
+    assert_eq!(
+        (run.status, run.stop_reason.as_deref()),
+        (RunStatus::Succeeded, None)
+    );
+    assert_eq!(f.seen.posts.lock().len(), 1);
+    assert!(!dir.exists(), "the run worktree is released after settling");
+    assert_eq!(git(&["branch", "--list", "automation/*"]), "");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_whose_worktree_directory_became_another_repository_fails_instead_of_running_elsewhere() {
+    let f = fixture().await;
+    let repo = f.root.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+    let mut a = manual(&f.te, gated_graph(&f, true));
+    a.isolation = crate::automation::model::Isolation::WorktreePerRun;
+    let run = f.te.engine.start_run(&a, RunTrigger::Manual, 1_000).unwrap();
+    parked(&f.te, &a, &run.id).await;
+    let dir = repo
+        .join(".termul/worktrees")
+        .join(run.worktree_id.clone().unwrap());
+    assert!(dir.is_dir(), "{dir:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let other = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(other.status.success(), "init replacement repo: {other:?}");
+    std::fs::write(dir.join("sentinel.txt"), "keep\n").unwrap();
+
+    assert!(f.te.engine.decide(&run.id, &node_id("gate"), true).unwrap());
+    let run = settled(&f.te.store, &run.id).await;
+
+    assert_eq!(
+        (run.status, run.stop_reason.as_deref()),
+        (RunStatus::Failed, Some("worktree_missing"))
+    );
+    assert!(f.seen.posts.lock().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("sentinel.txt")).unwrap(),
+        "keep\n",
+        "the replacement directory must never be used or deleted"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_whose_worktree_directory_became_a_plain_directory_keeps_its_sentinel() {
+    let f = fixture().await;
+    let repo = f.root.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+    let mut a = manual(&f.te, gated_graph(&f, true));
+    a.isolation = crate::automation::model::Isolation::WorktreePerRun;
+    let run = f.te.engine.start_run(&a, RunTrigger::Manual, 1_000).unwrap();
+    parked(&f.te, &a, &run.id).await;
+    let dir = repo
+        .join(".termul/worktrees")
+        .join(run.worktree_id.clone().unwrap());
+    assert!(dir.is_dir(), "{dir:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("sentinel.txt"), "keep\n").unwrap();
+
+    assert!(f.te.engine.decide(&run.id, &node_id("gate"), true).unwrap());
+    let run = settled(&f.te.store, &run.id).await;
+
+    assert_eq!(
+        (run.status, run.stop_reason.as_deref()),
+        (RunStatus::Failed, Some("worktree_missing"))
+    );
+    assert!(f.seen.posts.lock().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("sentinel.txt")).unwrap(),
+        "keep\n",
+        "the non-empty replacement directory must never be deleted"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_parked_run_after_its_worktree_was_replaced_keeps_the_sentinel() {
+    let f = fixture().await;
+    let repo = f.root.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+    let mut a = manual(&f.te, gated_graph(&f, true));
+    a.isolation = crate::automation::model::Isolation::WorktreePerRun;
+    let run = f.te.engine.start_run(&a, RunTrigger::Manual, 1_000).unwrap();
+    parked(&f.te, &a, &run.id).await;
+    let dir = repo
+        .join(".termul/worktrees")
+        .join(run.worktree_id.clone().unwrap());
+    assert!(dir.is_dir(), "{dir:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("sentinel.txt"), "keep\n").unwrap();
+
+    assert!(f.te.engine.cancel_run(&run.id));
+    let run = f.te.store.get_run(&run.id).unwrap().unwrap();
+    assert_eq!(
+        (run.status, run.stop_reason.as_deref()),
+        (RunStatus::Cancelled, Some("cancelled"))
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(dir.is_dir());
+    assert_eq!(std::fs::read_to_string(dir.join("sentinel.txt")).unwrap(), "keep\n");
+}

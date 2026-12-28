@@ -67,6 +67,7 @@ pub enum MailStatus {
     Delivered,
     Replied,
     Nacked,
+    Cancelled,
 }
 
 impl MailStatus {
@@ -77,6 +78,7 @@ impl MailStatus {
             Self::Delivered => "delivered",
             Self::Replied => "replied",
             Self::Nacked => "nacked",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -86,6 +88,7 @@ impl MailStatus {
             "delivered" => Ok(Self::Delivered),
             "replied" => Ok(Self::Replied),
             "nacked" => Ok(Self::Nacked),
+            "cancelled" => Ok(Self::Cancelled),
             other => Err(MailError::InvalidInput(format!(
                 "unknown mail status {other:?}"
             ))),
@@ -114,12 +117,50 @@ pub struct BotMail {
     pub status: MailStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Session that initiated this thread (the original sender's calling
+    /// session, or its home chat). Replies/NACKs are delivered back there
+    /// when that session still exists and belongs to the waking bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_session_id: Option<String>,
+    /// Requested chat routing mode (`home`, `new`, or `session`), persisted so
+    /// dispatch can route the mail after restart. Absent keeps the legacy
+    /// default routing (main chat).
+    #[serde(
+        default,
+        alias = "targetChatMode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_chat_mode: Option<String>,
+    /// Explicit target session id when `target_chat_mode == "session"`.
+    #[serde(
+        default,
+        alias = "targetSessionId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_session_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
     #[serde(default)]
     pub diff_only: bool,
+    /// Optional stable id supplied by the caller. Same sender + same id is one
+    /// idempotent submission; omitted/blank keeps the legacy always-new path.
+    #[serde(
+        default,
+        alias = "requestId",
+        alias = "idempotency_key",
+        alias = "idempotencyKey",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub request_id: Option<String>,
+    /// Why the dispatching bot cancelled or interrupted this mail.
+    #[serde(
+        default,
+        alias = "cancelReason",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cancel_reason: Option<String>,
 }
 
 /// The input shape for a bot-authored peer mail.
@@ -141,6 +182,20 @@ pub struct SendMailRequest {
     pub worktree_path: Option<String>,
     #[serde(default, alias = "diffOnly")]
     pub diff_only: bool,
+    /// Optional target chat route: `"home"`, `"new"`, or an existing session
+    /// id belonging to the target bot that should receive the mail.
+    #[serde(default)]
+    pub chat: Option<String>,
+    /// Optional stable id supplied by the caller. Same sender + same id is one
+    /// idempotent submission; omitted/blank keeps the legacy always-new path.
+    #[serde(
+        default,
+        alias = "requestId",
+        alias = "idempotency_key",
+        alias = "idempotencyKey",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub request_id: Option<String>,
 }
 
 /// A list view of a full thread.

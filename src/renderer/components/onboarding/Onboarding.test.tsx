@@ -108,7 +108,7 @@ describe('Onboarding', () => {
     expect(within(row('Claude Code')).getByText('Ready')).toBeInTheDocument()
     expect(row('Claude Code')).toHaveAttribute('aria-selected', 'true')
     expect(within(row('Codex')).getByText('Needs sign-in')).toBeInTheDocument()
-    expect(within(row('Gemini CLI')).getByText('Not installed')).toBeInTheDocument()
+    expect(within(row('Gemini CLI')).getByText('ACP not ready')).toBeInTheDocument()
     expect(within(row('pi')).getByText('Needs Node.js')).toBeInTheDocument()
     expect(within(row('pi')).getByText('Install Node.js, then restart Trellis')).toBeInTheDocument()
 
@@ -177,6 +177,93 @@ describe('Onboarding', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }))
 
     expect(mocks.land).toHaveBeenCalledWith({ agent: null, projectId: null }, onClose)
+  })
+
+  it('distinguishes an installed CLI whose ACP adapter is not ready from a missing CLI', () => {
+    const claudeInstalled = {
+      ...agent('claude-acp', 'Claude Code', {
+        status: 'install-required',
+        install: {
+          kind: 'managed-npm',
+          package: '@agentclientprotocol/claude-agent-acp@1.0.0'
+        }
+      }),
+      cliInstalled: true
+    } as SupportedAcpAgentEntry
+    const codexAdapterMissing = agent('codex-acp', 'Codex', {
+      status: 'install-required',
+      install: { kind: 'managed-npm', package: '@agentclientprotocol/codex-acp@1.12.0' }
+    })
+    mocks.entries = [claudeInstalled, codexAdapterMissing]
+    mocks.signIn = { 'claude-acp': 'ready', 'codex-acp': 'ready' }
+    render(<Onboarding onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Get started' }))
+
+    const claudeRow = row('Claude Code')
+    expect(within(claudeRow).getByText('ACP not ready')).toBeInTheDocument()
+    expect(within(claudeRow).getByText(/CLI installed/)).toBeInTheDocument()
+    expect(within(claudeRow).queryByText('Not installed')).not.toBeInTheDocument()
+    const codexRow = row('Codex')
+    expect(within(codexRow).getByText('ACP not ready')).toBeInTheDocument()
+    expect(within(codexRow).queryByText('Not installed')).not.toBeInTheDocument()
+  })
+
+  it('shows the Codex CLI probe independently of the ACP adapter status', () => {
+    const codexInstalled = {
+      ...agent('codex-acp', 'Codex', {
+        status: 'install-required',
+        install: { kind: 'managed-npm', package: '@agentclientprotocol/codex-acp@1.12.0' }
+      }),
+      cliInstalled: true
+    } as SupportedAcpAgentEntry
+    mocks.entries = [codexInstalled]
+    mocks.signIn = { 'codex-acp': 'ready' }
+    render(<Onboarding onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Get started' }))
+
+    const installedRow = row('Codex')
+    expect(within(installedRow).getByText('ACP not ready')).toBeInTheDocument()
+    expect(within(installedRow).getByText(/CLI installed/)).toBeInTheDocument()
+    expect(within(installedRow).queryByText('Not installed')).not.toBeInTheDocument()
+  })
+
+  it('shows ACP not ready with the CLI probe missing for Codex too', () => {
+    const codexMissing = {
+      ...agent('codex-acp', 'Codex', {
+        status: 'install-required',
+        install: { kind: 'managed-npm', package: '@agentclientprotocol/codex-acp@1.12.0' }
+      }),
+      cliInstalled: false
+    } as SupportedAcpAgentEntry
+    mocks.entries = [codexMissing]
+    mocks.signIn = { 'codex-acp': 'ready' }
+    render(<Onboarding onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Get started' }))
+
+    const missingRow = row('Codex')
+    expect(within(missingRow).getByText('ACP not ready')).toBeInTheDocument()
+    expect(within(missingRow).getByText(/CLI not installed/)).toBeInTheDocument()
+    expect(within(missingRow).queryByText('Not installed')).not.toBeInTheDocument()
+  })
+
+  it('says the CLI is not installed when the host probe reports it missing', () => {
+    const claudeMissing = {
+      ...agent('claude-acp', 'Claude Code', {
+        status: 'manual-install',
+        manualInstall: { cmd: 'claude', args: [], env: {} },
+        unavailableReason: 'Install Claude Code CLI from Anthropic.'
+      }),
+      cliInstalled: false
+    } as SupportedAcpAgentEntry
+    mocks.entries = [claudeMissing]
+    mocks.signIn = {}
+    render(<Onboarding onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Get started' }))
+
+    const claudeRow = row('Claude Code')
+    expect(within(claudeRow).getByText('CLI not installed')).toBeInTheDocument()
+    expect(within(claudeRow).queryByText('Not installed')).not.toBeInTheDocument()
+    expect(within(claudeRow).queryByText('ACP not ready')).not.toBeInTheDocument()
   })
 
   it('keeps the agent pick when the user goes back from the project step', () => {

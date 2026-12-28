@@ -118,13 +118,16 @@ export function useExplorerGitDecorationsContext(): ExplorerGitDecorations {
  * status refresh when the explorer mounts or the project changes. No polling:
  * the Git panel and mutations keep the store current after that.
  */
-export function useExplorerGitDecorations(rootPath: string | null): ExplorerGitDecorations {
+export function useExplorerGitDecorations(
+  rootPath: string | null,
+  enabled = true
+): ExplorerGitDecorations {
   const statuses = useGitStatusStore((state) =>
     rootPath ? state.statuses[normalizePath(rootPath)] : undefined
   )
 
   useEffect(() => {
-    if (!rootPath) return
+    if (!rootPath || !enabled) return
     useGitStatusStore
       .getState()
       .refreshStatus(rootPath)
@@ -139,7 +142,7 @@ export function useExplorerGitDecorations(rootPath: string | null): ExplorerGitD
           source: 'FileExplorer:git-decorations'
         })
       })
-  }, [rootPath])
+  }, [rootPath, enabled])
 
   return useMemo(
     () => (rootPath ? buildGitDecorations(rootPath, statuses) : EMPTY_DECORATIONS),

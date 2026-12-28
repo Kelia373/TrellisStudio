@@ -1,5 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
+import trellisAppIcon from '@/assets/trellis-app-icon.png'
+import { ShellBrandMark } from '@/components/shell/ShellBrandMark'
 import { useAcpStore } from '@/stores/acp-store'
 import { useProjectStore } from '@/stores/project-store'
 import { ChatEmptyState } from './ChatEmptyState'
@@ -25,7 +27,17 @@ describe('ChatStartHero (shared by the launcher and the empty chat)', () => {
     )
     const mark = screen.getByRole('img', { name: 'Trellis' })
     expect(mark).toHaveAttribute('width', '56')
+    expect(mark.tagName).toBe('IMG')
+    expect(mark).toHaveAttribute('src', trellisAppIcon)
     expect(heading.parentElement).toHaveClass('gap-5', 'mb-6')
+  })
+
+  it('uses the approved Trellis icon in the shell brand mark', () => {
+    const { container } = render(<ShellBrandMark dragRegion={false} />)
+    const mark = container.querySelector('img')
+    expect(mark).not.toBeNull()
+    expect(mark).toHaveAttribute('src', trellisAppIcon)
+    expect(mark).toHaveAttribute('alt', 'Trellis')
   })
 
   it('keeps the full-size hero on the phone, centred by its host (Paper 2.6g)', () => {

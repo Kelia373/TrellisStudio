@@ -6,6 +6,7 @@
  */
 
 import { scheduleAutoSave } from '@/lib/editor-auto-save'
+import { invalidateEditorContentGeneration } from '@/lib/editor-pending-content'
 import type { StagedProject } from '@/lib/project-switch/types'
 import { useEditorStore } from '@/stores/editor-store'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
@@ -28,6 +29,10 @@ export function commitStagedProject(projectId: string, staged: StagedProject): v
 
   // Editor files (one global store swapped per switch): clear cancels the
   // leaving project's pending autosaves, then the staged map goes in whole.
+  // Bump the editor-content generation first so any debounced live-buffer
+  // timer or flush still armed for the leaving project is dropped instead of
+  // writing its document into the target project's files.
+  invalidateEditorContentGeneration()
   const editor = useEditorStore.getState()
   editor.clearAllFiles()
   useEditorStore.setState({

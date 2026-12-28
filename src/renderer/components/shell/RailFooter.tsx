@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { Bug, Palette, SlidersHorizontal } from '@/components/icons'
 import { RailButton, type RailButtonSize, railButtonClass } from '@/components/shell/rail-button'
-import { useShortcutLabel } from '@/components/shell/use-shortcut-label'
 import { TitleBarShortcutsPopover } from '@/components/TitleBarShortcutsPopover'
 import { cn } from '@/lib/utils'
 import { useReportBugStore } from '@/stores/report-bug-store'
@@ -24,6 +23,7 @@ interface RailUtilityButtonsProps {
   onToggleThemePicker?: () => void
   size: RailButtonSize
   className?: string
+  tooltipSide?: 'top' | 'right' | 'bottom' | 'left'
 }
 
 /**
@@ -37,7 +37,8 @@ export function RailUtilityButtons({
   isThemePickerOpen,
   onToggleThemePicker,
   size,
-  className
+  className,
+  tooltipSide = 'top'
 }: RailUtilityButtonsProps): React.JSX.Element {
   const buttonsRef = useRef<HTMLDivElement>(null)
   const wasThemePickerOpen = useRef(false)
@@ -63,6 +64,7 @@ export function RailUtilityButtons({
       <RailButton
         label="Color themes"
         size="base"
+        side={tooltipSide}
         aria-label="Color themes"
         pressed={onToggleThemePicker ? isThemePickerOpen : undefined}
         disabled={!onToggleThemePicker}
@@ -73,12 +75,13 @@ export function RailUtilityButtons({
 
       <TitleBarShortcutsPopover
         buttonClassName={railButtonClass(isShortcutsOpen, size)}
+        tooltipSide={tooltipSide}
         open={isShortcutsOpen}
         onOpenChange={onShortcutsOpenChange}
         restoreFocusOnClose
       />
 
-      <RailQuotaPopover size={size} />
+      <RailQuotaPopover size={size} tooltipSide={tooltipSide} />
     </div>
   )
 }
@@ -100,7 +103,6 @@ export function RailFooter({
 }: RailFooterProps): React.JSX.Element {
   const collapsed = useRailCollapsed()
   const settingsView = useSettingsModalView()
-  const settingsShortcut = useShortcutLabel('settings')
   const footerRef = useRef<HTMLDivElement>(null)
   // Accessible name of the footer button that holds focus. The footer gets a
   // new node per density (see `key` below), which drops the focused button.
@@ -150,17 +152,23 @@ export function RailFooter({
     >
       <RailButton
         label="Settings"
-        shortcut={settingsShortcut}
         size="base"
+        side="top"
         aria-label="Settings"
         pressed={settingsView === 'app'}
         onClick={() => useSettingsModalStore.getState().openApp()}
       >
-        <SlidersHorizontal size={14} />
+        <span
+          data-centered-icon
+          className="inline-flex size-full items-center justify-center leading-none"
+        >
+          <SlidersHorizontal size={14} />
+        </span>
       </RailButton>
       <RailButton
         label="Report a bug"
         size="base"
+        side="top"
         aria-label="Report a bug"
         onClick={() => useReportBugStore.getState().openReport()}
       >
@@ -172,6 +180,7 @@ export function RailFooter({
         isThemePickerOpen={isThemePickerOpen}
         onToggleThemePicker={onToggleThemePicker}
         size="base"
+        tooltipSide="top"
         className={collapsed ? 'flex-col-reverse gap-1' : 'gap-0.5'}
       />
     </div>

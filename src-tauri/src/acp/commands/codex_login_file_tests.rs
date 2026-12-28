@@ -47,9 +47,12 @@ fn a_home_without_the_file_is_signed_out_and_with_it_signed_in() {
 }
 
 #[test]
-fn a_relative_account_home_never_reads_the_default_home() {
+fn a_relative_or_missing_account_home_never_reads_the_default_home() {
     assert_eq!(
         codex_login_from_file(Some("relative/home")),
         CodexLoginProbe::Unavailable
     );
+    // Even when the process has a global CODEX_HOME, None is not an account:
+    // the old global home is never read.
+    assert_eq!(codex_login_from_file(None), CodexLoginProbe::Unavailable);
 }

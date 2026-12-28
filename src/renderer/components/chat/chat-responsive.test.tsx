@@ -338,9 +338,9 @@ describe('Story 5.1 responsive chat layout', () => {
 
     // Composer V2: the mode chip sits right of + (left group), not in the
     // scrolling model row.
-    expect(within(row1 as HTMLElement).queryByRole('button', { name: /^Agent$/ })).toBeNull()
+    expect(within(row1 as HTMLElement).queryByRole('button', { name: /^Accept edits$/ })).toBeNull()
     expect(
-      within(toolbar as HTMLElement).getByRole('button', { name: /^Agent$/ })
+      within(toolbar as HTMLElement).getByRole('button', { name: /^Accept edits$/ })
     ).toBeInTheDocument()
     expect(
       within(row1 as HTMLElement).getByRole('button', { name: /composer-2\.5/ })

@@ -160,7 +160,8 @@ fn main() -> ExitCode {
 
     // Stable public tunnel flags belong to this binary's operator surface.
     // Split them off and validate them before the shared server parser sees argv.
-    let (cli_tunnel_mode, raw_args) = match termul_manager_lib::TunnelMode::take_cli_args(raw_args) {
+    let (cli_tunnel_mode, raw_args) = match termul_manager_lib::TunnelMode::take_cli_args(raw_args)
+    {
         Ok(split) => split,
         Err(msg) => {
             eprintln!("error: {msg}");
@@ -434,11 +435,26 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|| "(none)".to_string()),
             cfg.service_account_state_dir().display()
         );
+        // The standalone server uses the official stable credential
+        // namespace. It never reads or converts old global key names. Install
+        // it before any vault or store can touch the OS credential store.
+        if let Err(error) = termul_manager_lib::host_credentials::install_namespace(
+            termul_manager_lib::host_credentials::PRODUCTION_NAMESPACE,
+        ) {
+            error!("troupe-server: invalid credential namespace: {error}");
+            eprintln!("troupe-server: invalid credential namespace: {error}");
+            return ExitCode::from(1);
+        }
         // The shared secret vault (automation, MCP and provider keys) lives in
         // the same state dir the stores use. Installing it before the store
         // opens means an MCP probe resolves `${VAR}` from it from the first
         // request on.
         termul_manager_lib::secrets::install_in(&data_paths.state_dir);
+        // Command Code Accounts live under `<state dir>/commandcode-accounts/`
+        // and never read the user's global `~/.commandcode` login. Install the
+        // locked state root before any Account operation can run; a missing
+        // root or unusable lock fails closed instead of falling back globally.
+        termul_manager_lib::install_commandcode_accounts_state_dir(data_paths.state_dir.clone());
         // AD-14/AD-18: the web store is opened here, after the data locks are
         // held. A newer-schema file (or a legacy file that cannot be backed
         // up before migration) refuses startup visibly instead of degrading;
@@ -506,17 +522,21 @@ fn main() -> ExitCode {
         // `<state dir>/acp-registry-binaries`, or `TROUPE_ACP_INSTALL_ROOT` when
         // set. The install service holds the catalog `Arc` for the convenience
         // `install_by_id` path.
-        let acp_install_dir = termul_manager_lib::configured_install_root(
-            cfg.service_account_state_dir().join("acp-registry-binaries"),
-        );
+        // Account stores stay under the standalone server's state dir; the
+        // ACP install-root override only redirects installed agent binaries.
+        let default_acp_install_dir = cfg
+            .service_account_state_dir()
+            .join("acp-registry-binaries");
+        let acp_install_dir = termul_manager_lib::configured_install_root(default_acp_install_dir);
         let claude_agent = Arc::new(termul_manager_lib::ClaudeAgentService::system(
+            cfg.service_account_state_dir(),
             acp_install_dir.clone(),
         ));
         let codex_agent = Arc::new(termul_manager_lib::CodexAgentService::system(
-            acp_install_dir.clone(),
+            cfg.service_account_state_dir(),
         ));
         let antigravity_agent = Arc::new(termul_manager_lib::AntigravityAgentService::system(
-            acp_install_dir.clone(),
+            cfg.service_account_state_dir(),
         ));
         let acp_install = match AcpInstallService::open(
             acp_install_dir,
@@ -569,7 +589,8 @@ fn main() -> ExitCode {
                 claude_agent,
                 codex_agent,
             )
-            .with_antigravity_agent(antigravity_agent),
+            .with_antigravity_agent(antigravity_agent)
+            .with_optional_acp_install(acp_install.clone()),
         );
         termul_manager_lib::claude_limit::start(
             &acp,
@@ -773,10 +794,7 @@ fn main() -> ExitCode {
 
 /// The Rune desktop app proves it runs on this host, as this user, by
 /// reading the owner-only credential file `web::host_local` writes here.
-fn issue_host_local_credential(
-    auth: &termul_manager_lib::web::auth::WebAuth,
-    state_dir: &Path,
-) {
+fn issue_host_local_credential(auth: &termul_manager_lib::web::auth::WebAuth, state_dir: &Path) {
     match termul_manager_lib::web::host_local::issue(state_dir) {
         Ok((credential, path)) => {
             auth.set_host_local_credential(credential);

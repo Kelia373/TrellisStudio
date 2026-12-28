@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::super::{CodexAgentService, CodexLoginStatus};
-use super::{probe_app_server, remember, CachedUsage, CodexUsageProbe};
+use super::{probe_app_server, probe_app_server_command, remember, CachedUsage, CodexUsageProbe};
 use crate::acp::codex_accounts::usage::{CodexAccountUsage, CodexUsageStatus, ProbeVerdict};
 use crate::acp::codex_accounts::CodexAccountStore;
 
@@ -127,6 +127,47 @@ async fn a_signed_out_app_server_is_signed_out() {
     assert_eq!(usage.status, CodexUsageStatus::SignedOut);
     assert!(usage.windows.is_empty());
     assert!(usage.message.is_none());
+}
+
+#[test]
+fn the_usage_probe_command_forces_file_storage_and_scrubs_keys() {
+    let command =
+        probe_app_server_command("/opt/codex", &["shim.js".to_string()], "/tmp/codex-account");
+    let command = command.as_std();
+    let args: Vec<String> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "shim.js",
+            "-c",
+            "cli_auth_credentials_store=\"file\"",
+            "app-server"
+        ]
+    );
+    let env: Vec<(String, Option<String>)> = command
+        .get_envs()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.map(|item| item.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert!(env
+        .iter()
+        .any(|(key, value)| key == "CODEX_HOME" && value.as_deref() == Some("/tmp/codex-account")));
+    assert!(env
+        .iter()
+        .any(|(key, value)| key == "OPENAI_API_KEY" && value.is_none()));
+    assert!(env
+        .iter()
+        .any(|(key, value)| key == "CODEX_ACCESS_TOKEN" && value.is_none()));
+    assert!(env
+        .iter()
+        .any(|(key, value)| key == "CODEX_CONFIG" && value.is_none()));
 }
 
 #[tokio::test]

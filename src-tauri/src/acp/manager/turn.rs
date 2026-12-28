@@ -25,12 +25,34 @@ pub(super) fn emit_turn_terminator(
     stop_reason: events::PromptStopReason,
     error: Option<events::TurnErrorSummary>,
 ) {
+    emit_turn_terminator_with_usage(
+        sinks,
+        agent_id,
+        session_id,
+        turn_id,
+        stop_reason,
+        error,
+        None,
+    );
+}
+
+/// [`emit_turn_terminator`] carrying optional standard prompt token usage.
+pub(super) fn emit_turn_terminator_with_usage(
+    sinks: &[Arc<dyn EventSink>],
+    agent_id: &AgentId,
+    session_id: &SessionId,
+    turn_id: Option<String>,
+    stop_reason: events::PromptStopReason,
+    error: Option<events::TurnErrorSummary>,
+    usage: Option<events::PromptUsageEvent>,
+) {
     let event = PromptCompleteEvent {
         agent_id: agent_id.clone(),
         session_id: session_id.clone(),
         stop_reason,
         turn_id,
         error,
+        usage,
     };
     events::fan_out(
         sinks,
@@ -45,12 +67,26 @@ pub(super) fn emit_turn_terminator(
 /// reports the failure), then the session-scoped terminator — the ACP stop
 /// reason, or `timeout` (typed [`events::AcpErrorDetail::timed_out`] marker)
 /// / `error`.
+#[allow(dead_code)]
 pub(super) fn emit_turn_outcome(
     sinks: &[Arc<dyn EventSink>],
     agent_id: &AgentId,
     session_id: &SessionId,
     turn_id: Option<String>,
     outcome: &Result<StopReason, events::AcpErrorDetail>,
+) {
+    emit_turn_outcome_with_usage(sinks, agent_id, session_id, turn_id, outcome, None);
+}
+
+/// [`emit_turn_outcome`] carrying optional standard prompt token usage on the
+/// terminator (`PromptResponse.usage` or its `_meta` fallback).
+pub(super) fn emit_turn_outcome_with_usage(
+    sinks: &[Arc<dyn EventSink>],
+    agent_id: &AgentId,
+    session_id: &SessionId,
+    turn_id: Option<String>,
+    outcome: &Result<StopReason, events::AcpErrorDetail>,
+    usage: Option<events::PromptUsageEvent>,
 ) {
     let (stop_reason, error) = match outcome {
         Ok(stop_reason) => (events::PromptStopReason::from(*stop_reason), None),
@@ -70,7 +106,15 @@ pub(super) fn emit_turn_outcome(
             )
         }
     };
-    emit_turn_terminator(sinks, agent_id, session_id, turn_id, stop_reason, error);
+    emit_turn_terminator_with_usage(
+        sinks,
+        agent_id,
+        session_id,
+        turn_id,
+        stop_reason,
+        error,
+        usage,
+    );
 }
 
 /// The durable copy of a failed turn's error. The session log replays it on

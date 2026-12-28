@@ -1,8 +1,30 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionUsage } from '@/lib/acp-api'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useOverlayStackStore } from '@/stores/overlay-stack-store'
 import { ContextUsageDetails, ContextUsageIndicator } from './ContextUsageIndicator'
+
+// Desktop assertions below spell out the English en-US locale. Pin only this
+// test file to that locale; Chinese-host expectations live in the companion
+// zh-CN test file.
+const restoreIntl = vi.hoisted(() => {
+  const OriginalNumberFormat = Intl.NumberFormat
+  const OriginalDateTimeFormat = Intl.DateTimeFormat
+  function LocaleNumberFormat(locales?: string | string[], options?: Intl.NumberFormatOptions) {
+    return new OriginalNumberFormat(locales === undefined ? 'en-US' : locales, options)
+  }
+  function LocaleDateTimeFormat(locales?: string | string[], options?: Intl.DateTimeFormatOptions) {
+    return new OriginalDateTimeFormat(locales === undefined ? 'en-US' : locales, options)
+  }
+  Intl.NumberFormat = LocaleNumberFormat as unknown as typeof Intl.NumberFormat
+  Intl.DateTimeFormat = LocaleDateTimeFormat as unknown as typeof Intl.DateTimeFormat
+  return () => {
+    Intl.NumberFormat = OriginalNumberFormat
+    Intl.DateTimeFormat = OriginalDateTimeFormat
+  }
+})
+afterAll(() => restoreIntl())
 
 const mobileShellRef = vi.hoisted(() => ({ current: false }))
 vi.mock('@/hooks/use-mobile-web-shell', () => ({
@@ -34,6 +56,7 @@ function overlayIds(): string[] {
 
 beforeEach(() => {
   mobileShellRef.current = false
+  useAppSettingsStore.getState().updateSetting('language', 'en')
   useOverlayStackStore.setState({ stack: [] })
 })
 
@@ -46,10 +69,31 @@ describe('ContextUsageIndicator ring visibility', () => {
   it.each([
     ['usage is missing', null, MESSAGES],
     ['the report is bootstrap-only (no user message yet)', usage(), [{ role: 'assistant' }]],
-    ['conversation fill is under 1%', usage({ used: 10_100 }), MESSAGES]
+    ['the report has no growth above its baseline', usage({ used: 10_000 }), MESSAGES]
   ])('renders nothing when %s', (_label, value, messages) => {
     const { container } = render(<ContextUsageIndicator usage={value} messages={messages} />)
     expect(container).toBeEmptyDOMElement()
+  })
+
+  it('renders a ring when a real report is under 1% of the window', () => {
+    render(<ContextUsageIndicator usage={usage({ used: 10_100 })} messages={MESSAGES} />)
+    const button = screen.getByRole('button', { name: /^Context \d+%/ })
+    expect(button).toBeInTheDocument()
+    expect(button).not.toHaveAttribute('data-estimated')
+  })
+
+  it('renders an estimated effective usage without changing the legacy props contract', () => {
+    render(
+      <ContextUsageIndicator
+        usage={null}
+        effectiveUsage={usage({ used: 4_120, baselineUsed: 4_000, estimated: true })}
+        messages={MESSAGES}
+      />
+    )
+    expect(screen.getByRole('button', { name: /^Context \d+%/ })).toHaveAttribute(
+      'data-estimated',
+      'true'
+    )
   })
 
   it('names the ring with the shown percent and the tokens used', () => {
@@ -369,5 +413,118 @@ describe('ContextUsageIndicator warning and Compact', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('ContextUsageIndicator upgraded details (estimation, breakdown & telemetry)', () => {
+  const sampleBreakdown = {
+    totalTokens: 50_000,
+    estimated: false,
+    segments: [
+      { key: 'systemAndTools' as const, tokens: 10_000, percent: 20 },
+      { key: 'injectedContext' as const, tokens: 0, percent: 0 },
+      { key: 'skills' as const, tokens: 0, percent: 0 },
+      { key: 'userMessages' as const, tokens: 5_000, percent: 10 },
+      { key: 'toolCalls' as const, tokens: 20_000, percent: 40 },
+      { key: 'thinking' as const, tokens: 10_000, percent: 20 },
+      { key: 'assistantReply' as const, tokens: 5_000, percent: 10 }
+    ]
+  }
+
+  const sampleTelemetry = {
+    startedAt: 1_000,
+    firstTokenAt: 2_500,
+    endedAt: 11_000,
+    ttftMs: 1_500,
+    endToEndMs: 10_000,
+    outputTokens: 600,
+    modelActiveMs: 3_000,
+    toolActiveMs: 5_500,
+    otherMs: 1_500,
+    modelTps: 200,
+    endToEndTps: 60,
+    cacheHitRate: 0.85,
+    spans: {
+      model: [{ start: 0.15, end: 0.45 }],
+      tool: [{ start: 0.45, end: 1 }],
+      other: [{ start: 0, end: 0.15 }]
+    }
+  }
+
+  it('shows honest estimation badge and explanation when effectiveUsage.estimated is true', () => {
+    render(
+      <ContextUsageIndicator
+        usage={null}
+        effectiveUsage={usage({
+          used: 12_000,
+          size: 128_000,
+          baselineUsed: 4_000,
+          estimated: true
+        })}
+        tokenBreakdown={{ ...sampleBreakdown, totalTokens: 12_000, estimated: true }}
+        messages={MESSAGES}
+      />
+    )
+    fireEvent.click(ring())
+
+    const popover = screen.getByRole('dialog')
+    expect(within(popover).getByTestId('context-estimated-badge')).toHaveTextContent('Estimated')
+    expect(within(popover).getByTestId('context-estimated-note')).toHaveTextContent(
+      'This agent did not report exact usage; shown values are locally estimated.'
+    )
+    expect(within(popover).getByTestId('token-breakdown-section')).toBeInTheDocument()
+  })
+
+  it('renders token breakdown and collapsible turn telemetry inside the desktop popover', () => {
+    render(
+      <ContextUsageIndicator
+        usage={usage()}
+        effectiveUsage={usage({ estimated: false })}
+        tokenBreakdown={sampleBreakdown}
+        turnTelemetry={sampleTelemetry}
+        messages={MESSAGES}
+      />
+    )
+    fireEvent.click(ring())
+
+    const popover = screen.getByRole('dialog')
+    expect(within(popover).queryByTestId('context-estimated-badge')).not.toBeInTheDocument()
+    expect(within(popover).getByTestId('token-breakdown-section')).toBeInTheDocument()
+    expect(within(popover).getByTestId('turn-telemetry-section')).toBeInTheDocument()
+    expect(within(popover).getByTestId('telemetry-ttft')).toHaveTextContent('1.5s')
+    expect(within(popover).getByTestId('telemetry-cache-hit')).toHaveTextContent('85.0%')
+    expect(within(popover).getByTestId('turn-telemetry-tracks')).toBeInTheDocument()
+  })
+
+  it('renders token breakdown and turn telemetry inside the mobile bottom sheet', () => {
+    mobileShellRef.current = true
+    render(
+      <ContextUsageIndicator
+        usage={null}
+        effectiveUsage={usage({ estimated: true })}
+        tokenBreakdown={{ ...sampleBreakdown, estimated: true }}
+        turnTelemetry={sampleTelemetry}
+        messages={MESSAGES}
+      />
+    )
+    fireEvent.click(ring())
+
+    const sheet = screen.getByRole('dialog', { name: 'Context window' })
+    expect(within(sheet).getByTestId('context-estimated-badge')).toHaveTextContent('Estimated')
+    expect(within(sheet).getByTestId('token-breakdown-section')).toBeInTheDocument()
+    expect(within(sheet).getByTestId('turn-telemetry-section')).toBeInTheDocument()
+  })
+
+  it('shows standalone cache hit rate from reported usage when turnTelemetry is absent', () => {
+    render(
+      <ContextUsageIndicator
+        usage={usage({ cacheReadTokens: 80_000, uncachedInputTokens: 20_000, cacheHitRate: 0.8 })}
+        messages={MESSAGES}
+      />
+    )
+    fireEvent.click(ring())
+
+    const popover = screen.getByRole('dialog')
+    expect(within(popover).getByTestId('context-cache-hit')).toHaveTextContent('80.0%')
   })
 })

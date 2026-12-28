@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import {
   resolveSupportedAcpAgents,
@@ -50,6 +50,26 @@ export function useSupportedAcpAgentCatalog(
   }, [persistedConfigs, generation])
 
   const recheck = useCallback(() => setGeneration((g) => g + 1), [])
+  // A CLI installed outside Trellis (npm in a terminal, vendor installer)
+  // changes PATH behind the 60 s host catalog cache. Recheck with a forced
+  // refresh when the app regains focus/visibility so the Install prompt clears
+  // without a restart; coalesce focus + visibility firing together.
+  const lastAutoRefreshAt = useRef(0)
+  useEffect(() => {
+    const autoRefresh = (): void => {
+      if (document.visibilityState === 'hidden') return
+      const now = Date.now()
+      if (now - lastAutoRefreshAt.current < 1000) return
+      lastAutoRefreshAt.current = now
+      setGeneration((g) => g + 1)
+    }
+    window.addEventListener('focus', autoRefresh)
+    document.addEventListener('visibilitychange', autoRefresh)
+    return () => {
+      window.removeEventListener('focus', autoRefresh)
+      document.removeEventListener('visibilitychange', autoRefresh)
+    }
+  }, [])
   return { entries, checking, recheck }
 }
 

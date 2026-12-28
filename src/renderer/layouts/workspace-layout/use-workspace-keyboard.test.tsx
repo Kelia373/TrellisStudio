@@ -37,16 +37,19 @@ const CUSTOM_EXPLORER_KEY = 'ctrl+alt+k'
 
 function mountKeyboard(
   overrides: Record<string, string> = {},
-  activeTab: Parameters<typeof useWorkspaceKeyboard>[0]['activeTab'] = undefined
+  activeTab: Parameters<typeof useWorkspaceKeyboard>[0]['activeTab'] = undefined,
+  activeProjectId = ''
 ) {
   const getActiveKey = (id: string): string =>
     overrides[id] ??
     DEFAULT_KEYBOARD_SHORTCUTS[id as keyof typeof DEFAULT_KEYBOARD_SHORTCUTS]?.defaultKey ??
     ''
-  return renderHook(() =>
+  const setIsCommandHistoryOpen = vi.fn()
+  const setIsCommandPaletteOpen = vi.fn()
+  const view = renderHook(() =>
     useWorkspaceKeyboard({
       activeTab,
-      activeProjectId: '',
+      activeProjectId,
       projects: [],
       selectProject: vi.fn(),
       isWorkspaceRoute: true,
@@ -55,11 +58,12 @@ function mountKeyboard(
       getActiveKey,
       handleNewBrowserTab: vi.fn(),
       handleOpenThemePicker: vi.fn(),
-      setIsCommandPaletteOpen: vi.fn(),
-      setIsCommandHistoryOpen: vi.fn(),
+      setIsCommandPaletteOpen,
+      setIsCommandHistoryOpen,
       setIsNewProjectModalOpen: vi.fn()
     })
   )
+  return { ...view, setIsCommandHistoryOpen, setIsCommandPaletteOpen }
 }
 
 function press(key: string, init: KeyboardEventInit = {}, target: EventTarget = document.body) {
@@ -239,5 +243,26 @@ describe('useWorkspaceKeyboard new chat (Ctrl+T)', () => {
     press('t', { ctrlKey: true, code: 'KeyT' })
     expect(openNewChat).not.toHaveBeenCalled()
     expect(useWorkspaceStore.getState().agentLauncherPaneId).toBeNull()
+  })
+})
+
+describe('useWorkspaceKeyboard command history target (Ctrl+R)', () => {
+  it('opens command history for bot and group workspaces too so explicit global search stays reachable', () => {
+    for (const target of ['p1', 'bot:dev', 'group:g1']) {
+      const { setIsCommandHistoryOpen, unmount } = mountKeyboard({}, undefined, target)
+
+      press('r', { ctrlKey: true, code: 'KeyR' })
+
+      expect(setIsCommandHistoryOpen).toHaveBeenCalledWith(true)
+      unmount()
+    }
+  })
+
+  it('does not open command history for an empty workspace target', () => {
+    const { setIsCommandHistoryOpen } = mountKeyboard({}, undefined, '')
+
+    press('r', { ctrlKey: true, code: 'KeyR' })
+
+    expect(setIsCommandHistoryOpen).not.toHaveBeenCalled()
   })
 })

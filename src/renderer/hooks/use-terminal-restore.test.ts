@@ -1330,4 +1330,179 @@ describe('useTerminalRestore', () => {
     // the server-side preserved set never grew.
     expect(mockTerminalAttach).toHaveBeenCalledTimes(2)
   })
+
+  describe('TM-2 preserved PTY cwd mismatch after cd', () => {
+    it('reattaches the single preserved PTY without spawning a duplicate shell', async () => {
+      mockTerminalStoreState.terminals = []
+      mockLoadPersistedTerminals.mockResolvedValue({
+        activeTerminalId: 'persisted-a',
+        terminals: [
+          mockPersistedTerminal({
+            id: 'persisted-a',
+            name: 'A',
+            shell: 'bash',
+            cwd: '/projects/a/subdir',
+            scrollback: ['old line']
+          })
+        ],
+        updatedAt: '2026-03-09T00:00:00.000Z'
+      })
+      // Host reports spawn-time cwd (/projects/a), not the live cd target.
+      mockListPreserved.mockResolvedValue({
+        success: true,
+        data: [
+          mockPreservedPty({
+            id: 'terminal-100-1',
+            shell: '/bin/bash',
+            cwd: '/projects/a',
+            pid: 11,
+            claim: 'fresh-claim-a'
+          })
+        ]
+      })
+
+      renderHook(() => {
+        mockProjectState.activeProjectId = 'project-a'
+        useTerminalRestore()
+      })
+
+      await waitFor(() => {
+        expect(mockTerminalStoreState.setTerminals).toHaveBeenCalled()
+      })
+      await settleMicrotasks()
+
+      const restored = (
+        mockTerminalStoreState.setTerminals.mock.calls[0]?.[0] as Array<{
+          projectId: string
+          ptyId?: string
+          claim?: string
+          name?: string
+          cwd?: string
+        }>
+      ).filter((t) => t.projectId === 'project-a')
+      expect(restored).toHaveLength(1)
+      expect(restored[0]?.ptyId).toBe('terminal-100-1')
+      expect(restored[0]?.claim).toBe('fresh-claim-a')
+      expect(restored[0]?.name).toBe('A')
+      expect(restored[0]?.cwd).toBe('/projects/a/subdir')
+      expect(mockTerminalAttach).toHaveBeenCalledTimes(1)
+      expect(mockTerminalAttach).toHaveBeenCalledWith('terminal-100-1', 'fresh-claim-a', 0)
+      expect(mockTerminalSpawn).not.toHaveBeenCalled()
+      expect(mockTerminalKill).not.toHaveBeenCalled()
+    })
+
+    it('prefers an exact cwd match over a descendant fallback candidate', async () => {
+      mockTerminalStoreState.terminals = []
+      mockLoadPersistedTerminals.mockResolvedValue({
+        activeTerminalId: 'persisted-a',
+        terminals: [
+          mockPersistedTerminal({
+            id: 'persisted-a',
+            name: 'A',
+            shell: 'bash',
+            cwd: '/projects/a/subdir',
+            scrollback: []
+          })
+        ],
+        updatedAt: '2026-03-09T00:00:00.000Z'
+      })
+      mockListPreserved.mockResolvedValue({
+        success: true,
+        data: [
+          mockPreservedPty({
+            id: 'terminal-ancestor',
+            shell: '/bin/bash',
+            cwd: '/projects/a',
+            pid: 11,
+            claim: 'ancestor-claim'
+          }),
+          mockPreservedPty({
+            id: 'terminal-exact',
+            shell: '/bin/bash',
+            cwd: '/projects/a/subdir',
+            pid: 12,
+            claim: 'exact-claim'
+          })
+        ]
+      })
+
+      renderHook(() => {
+        mockProjectState.activeProjectId = 'project-a'
+        useTerminalRestore()
+      })
+
+      await waitFor(() => {
+        expect(mockTerminalAttach).toHaveBeenCalledTimes(2)
+      })
+      expect(mockTerminalAttach).toHaveBeenNthCalledWith(1, 'terminal-exact', 'exact-claim', 0)
+      expect(mockTerminalAttach).toHaveBeenNthCalledWith(
+        2,
+        'terminal-ancestor',
+        'ancestor-claim',
+        0
+      )
+      expect(mockTerminalSpawn).not.toHaveBeenCalled()
+    })
+
+    it('does not guess when multiple same-shell ancestor candidates are ambiguous', async () => {
+      mockTerminalStoreState.terminals = []
+      mockLoadPersistedTerminals.mockResolvedValue({
+        activeTerminalId: 'persisted-a',
+        terminals: [
+          mockPersistedTerminal({
+            id: 'persisted-a',
+            name: 'A',
+            shell: 'bash',
+            cwd: '/projects/a/one/subdir',
+            scrollback: []
+          })
+        ],
+        updatedAt: '2026-03-09T00:00:00.000Z'
+      })
+      mockListPreserved.mockResolvedValue({
+        success: true,
+        data: [
+          mockPreservedPty({
+            id: 'terminal-ancestor-1',
+            shell: '/bin/bash',
+            cwd: '/projects/a/one',
+            pid: 11,
+            claim: 'claim-1'
+          }),
+          mockPreservedPty({
+            id: 'terminal-ancestor-2',
+            shell: '/bin/bash',
+            cwd: '/projects',
+            pid: 12,
+            claim: 'claim-2'
+          })
+        ]
+      })
+
+      renderHook(() => {
+        mockProjectState.activeProjectId = 'project-a'
+        useTerminalRestore()
+      })
+
+      await waitFor(() => {
+        expect(mockTerminalStoreState.setTerminals).toHaveBeenCalled()
+      })
+      await settleMicrotasks()
+
+      // Ambiguous ancestor match: spawn the persisted entry instead of
+      // attaching it to an arbitrary kept PTY; both preserved PTYs still
+      // restore as leftover tabs (no PTY dropped or double-attached).
+      expect(mockTerminalSpawn).toHaveBeenCalledTimes(1)
+      expect(mockTerminalAttach).toHaveBeenCalledTimes(2)
+      const restored = (
+        mockTerminalStoreState.setTerminals.mock.calls[0]?.[0] as Array<{
+          projectId: string
+          ptyId?: string
+        }>
+      ).filter((t) => t.projectId === 'project-a')
+      expect(restored).toHaveLength(3)
+      const ptyIds = restored.map((t) => t.ptyId).filter(Boolean)
+      expect(new Set(ptyIds).size).toBe(3)
+    })
+  })
 })

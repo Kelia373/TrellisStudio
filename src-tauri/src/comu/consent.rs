@@ -20,6 +20,11 @@ use super::policy::{app_identity_key, validate_project_id, ComuPolicyService};
 /// Maximum total time an agent call waits across all interactive Comu consent prompts.
 pub const CONSENT_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Synchronous query returning whether the chat session inherits full access
+/// (host-level full-access switch or engine-native bypass mode). Injected by
+/// `DesktopComuHost` from `AcpManager`; `false` keeps interactive consent.
+pub type SessionFullAccessChecker = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub type ConsentFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Port over [`HostTickets`] so `comu::tests` can drive consent deterministically.
@@ -75,16 +80,22 @@ struct SessionGrants {
 pub struct ComuConsentGate {
     tickets: Arc<dyn ComuTicketPort>,
     policy: Arc<ComuPolicyService>,
+    full_access: SessionFullAccessChecker,
     grants: Mutex<HashMap<String, SessionGrants>>,
     prompt_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
 }
 
 impl ComuConsentGate {
     #[must_use]
-    pub fn new(tickets: Arc<dyn ComuTicketPort>, policy: Arc<ComuPolicyService>) -> Self {
+    pub fn new(
+        tickets: Arc<dyn ComuTicketPort>,
+        policy: Arc<ComuPolicyService>,
+        full_access: SessionFullAccessChecker,
+    ) -> Self {
         Self {
             tickets,
             policy,
+            full_access,
             grants: Mutex::new(HashMap::new()),
             prompt_locks: Mutex::new(HashMap::new()),
         }
@@ -126,6 +137,19 @@ impl ComuConsentGate {
         }
 
         if is_discovery_only(tool_name) {
+            return Ok(());
+        }
+
+        // Task 1: a session the user already put into full access (host-level
+        // switch or an engine-native bypass mode) inherits that setting here,
+        // so per-app, foreground/desktop, and clipboard prompts are skipped.
+        // The master switch (checked above and re-checked by the host after
+        // consent), Stop, and self_guard remain independent hard floors.
+        if (self.full_access)(session_id) {
+            log::debug!(
+                "[comu] session {} inherits full access; consent prompts waived",
+                crate::logging::redact_session_id(session_id)
+            );
             return Ok(());
         }
 
@@ -372,6 +396,9 @@ fn requires_foreground_or_desktop(tool_name: &str, args: &Value) -> bool {
             | "bring_to_front"
             | "comu_get_desktop_state"
             | "get_desktop_state"
+            | "comu_fast_observe"
+            | "comu_fast_batch"
+            | "comu_fast_window"
     ) {
         return true;
     }
@@ -436,6 +463,16 @@ fn collect_target_apps(
     out
 }
 
+fn push_unique_target(out: &mut Vec<ResolvedAppTarget>, target: ResolvedAppTarget) {
+    let key = AppGrantKey::from_target(&target);
+    if !out
+        .iter()
+        .any(|existing| AppGrantKey::from_target(existing) == key)
+    {
+        out.push(target);
+    }
+}
+
 fn collect_target_apps_inner(
     tool_name: &str,
     args: &Value,
@@ -443,17 +480,8 @@ fn collect_target_apps_inner(
     depth: usize,
     out: &mut Vec<ResolvedAppTarget>,
 ) {
-    let mut push_unique = |target: ResolvedAppTarget| {
-        let key = AppGrantKey::from_target(&target);
-        if !out
-            .iter()
-            .any(|existing| AppGrantKey::from_target(existing) == key)
-        {
-            out.push(target);
-        }
-    };
     if let Some(t) = resolve_target_app(tool_name, args, windows) {
-        push_unique(t);
+        push_unique_target(out, t);
     }
     if depth >= MAX_STEP_CONSENT_DEPTH {
         return;
@@ -464,6 +492,17 @@ fn collect_target_apps_inner(
                 let st = step.get("tool").and_then(Value::as_str).unwrap_or_default();
                 let sa = step.get("args").unwrap_or(&Value::Null);
                 collect_target_apps_inner(st, sa, windows, depth + 1, out);
+            }
+        }
+    }
+    // Fast batch steps carry their target hints directly on each step object
+    // (`window_hwnd` / `hwnd` / `title_contains`), not behind `{tool,args}`.
+    if tool_name == "comu_fast_batch" {
+        if let Some(steps) = args.get("steps").and_then(Value::as_array) {
+            for step in steps {
+                if let Some(t) = resolve_fast_target_app(step, windows) {
+                    push_unique_target(out, t);
+                }
             }
         }
     }
@@ -486,20 +525,29 @@ fn resolve_target_app(
         return None;
     }
 
-    if tool_name == "comu_launch_app" || tool_name == "launch_app" {
-        let stable_id = ["bundle_id", "aumid", "path", "launch_path"]
-            .into_iter()
-            .find_map(|key| {
-                args.get(key)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
+    if tool_name == "comu_fast_window" || tool_name == "comu_launch_app" || tool_name == "launch_app" {
+        let launch_keys: &[&str] = if tool_name == "comu_fast_window" {
+            &["path", "exe", "command", "aumid", "launch_path", "name"]
+        } else {
+            &["bundle_id", "aumid", "path", "launch_path"]
+        };
+        let stable_id = launch_keys.iter().find_map(|key| {
+            args.get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
         let raw_name = args
             .get("name")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        // fast_window focus/move/close often carry only a window handle/title.
+        if tool_name == "comu_fast_window" {
+            if let Some(t) = resolve_fast_target_app(args, windows) {
+                return Some(t);
+            }
+        }
         let id = stable_id.or(raw_name)?;
         let name = raw_name.unwrap_or(id);
         return Some(ResolvedAppTarget {
@@ -519,6 +567,14 @@ fn resolve_target_app(
         }
     }
 
+    // Fast tools name the native window handle `hwnd`/`window_hwnd`, or select
+    // by a title substring.
+    if tool_name.starts_with("comu_fast_") {
+        if let Some(target) = resolve_fast_target_app(args, windows) {
+            return Some(target);
+        }
+    }
+
     let pid = args
         .get("pid")
         .or_else(|| args.pointer("/target/pid"))
@@ -535,6 +591,53 @@ fn resolve_target_app(
     }
 
     None
+}
+
+/// Resolve a fast-tool target from `hwnd`/`window_hwnd`, `pid`, or a
+/// `title_contains` substring matched against the window snapshot.
+fn resolve_fast_target_app(
+    args: &Value,
+    windows: &[WindowOwnerInfo],
+) -> Option<ResolvedAppTarget> {
+    let hwnd = args
+        .get("window_hwnd")
+        .or_else(|| args.get("hwnd"))
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_u64().and_then(|n| i64::try_from(n).ok()))
+        });
+    if let Some(hwnd) = hwnd {
+        if let Some(win) = windows.iter().find(|w| w.window_id == hwnd) {
+            return Some(target_from_window(win));
+        }
+    }
+    let pid = args.get("pid").and_then(Value::as_i64);
+    if let Some(pid) = pid {
+        if let Some(win) = windows.iter().find(|w| w.pid == pid) {
+            return Some(target_from_window(win));
+        }
+        return Some(ResolvedAppTarget {
+            app_id: format!("pid:{pid}"),
+            app_name: format!("Process {pid}"),
+            has_stable_id: true,
+        });
+    }
+    let needle = args
+        .get("title_contains")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let needle_lower = needle.to_ascii_lowercase();
+    windows
+        .iter()
+        .find(|win| {
+            win.app_name.to_ascii_lowercase().contains(&needle_lower)
+                || win
+                    .bundle_id
+                    .as_deref()
+                    .is_some_and(|b| b.to_ascii_lowercase().contains(&needle_lower))
+        })
+        .map(target_from_window)
 }
 
 fn target_from_window(win: &WindowOwnerInfo) -> ResolvedAppTarget {

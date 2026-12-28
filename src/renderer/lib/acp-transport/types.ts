@@ -338,6 +338,18 @@ export interface AcpTransport {
    */
   setAgentIdleWindow(secs: number | null): Promise<void>
   /**
+   * Report the main canvas's focused session (`null`: no live chat focused)
+   * so the host idle reaper keeps it alive and remembers the previous focused
+   * agent for the 2-hour keep-alive tier. Optional for partial test doubles.
+   */
+  setFocusedSession?(sessionId: SessionId | null): Promise<void>
+  /**
+   * Save the group-chat consecutive bot reply ceiling (positive integer).
+   * Desktop updates the live dispatcher through its Tauri command; the web
+   * transport posts to the host route.
+   */
+  setGroupMaxHops(limit: number): Promise<void>
+  /**
    * The window the host is using now. `source` is `env`, `operator`,
    * `setting`, or `default`.
    */
@@ -474,9 +486,12 @@ export interface AcpTransport {
   listCommandCodeAccounts(): Promise<CommandCodeAccountsSnapshot>
   /**
    * Open the Command Code CLI's own login console (`cmdc login`), which opens
-   * the browser. The caller lists accounts again until one is signed in.
+   * the browser and OAuth flow. When an explicit `apiKey` is passed, ask the
+   * host to store that key for the Account only (no browser or console). The
+   * caller lists accounts again until the OAuth login finishes; an API-key
+   * sign-in is complete when this request resolves.
    */
-  startCommandCodeLogin(accountId: string): Promise<void>
+  startCommandCodeLogin(accountId: string, apiKey?: string): Promise<void>
   /** Add a signed-out Command Code Account by name. */
   addCommandCodeAccount(name: string): Promise<CommandCodeAccountView>
   /** Trellis's display name for one Command Code Account. */
@@ -728,6 +743,13 @@ export interface AcpTransport {
     valueId: string | boolean
   ): Promise<SessionConfigOption[] | null>
   setMode(agentId: AgentId, sessionId: SessionId, modeId: string): Promise<void>
+  /**
+   * Host-level full-access auto-approval switch for a session. Works for every
+   * engine, including ones with no native bypass mode. WS carries
+   * `{ sessionId, enabled, agentId? }`; the desktop carrier uses its Tauri
+   * command with `{ sessionId, enabled }`.
+   */
+  setSessionFullAccess(sessionId: SessionId, enabled: boolean, agentId?: AgentId): Promise<void>
   setModel(agentId: AgentId, sessionId: SessionId, modelId: string): Promise<void>
   respondPermission(
     agentId: AgentId,
@@ -809,6 +831,12 @@ export interface AcpTransport {
    */
   markChatRead?(sessionId: SessionId, seq: number, logEpoch: string | null): Promise<ChatReadMark>
   historyMode?(): HistoryMode | 'tauri_store'
+  /**
+   * True only for the desktop's in-process Tauri IPC Channel carrier, and
+   * never for the WebSocket carrier (even when its negotiated history mode is
+   * supplied by a remote server). Used to fail closed on host-secret flows.
+   */
+  isDesktopIpcCarrier?(): boolean
   listPersistedSessions?(): Promise<PersistedSessionSummary[]>
   openPersistedSession?(sessionId: SessionId, lastSeq?: number): Promise<void>
   /** Web/remote: fetch the full stored transcript for a session (server mode). */

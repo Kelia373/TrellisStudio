@@ -18,6 +18,7 @@ use crate::sync::Shared;
 pub enum IdleFetch {
     Read,
     Push(u64),
+    GroupLimit,
 }
 
 impl State {
@@ -56,6 +57,7 @@ impl State {
                 Effect::PushTimeout { timeout, secs } => {
                     log::debug!("[settings] {} {secs} is a no-op on the server", timeout.op());
                 }
+                Effect::PushGroupLimit { limit } => self.idle_request(Request::PushGroupLimit { limit }, IdleFetch::GroupLimit),
                 Effect::ReadIdleWindow => self.idle_request(Request::ReadIdleWindow, IdleFetch::Read),
                 Effect::PushIdleWindow { secs, epoch } => {
                     if self.settings.idle_push_is_current(epoch) {
@@ -95,6 +97,8 @@ impl State {
 
     pub(crate) fn idle_replied(&mut self, tag: IdleFetch, result: Result<Value, HttpError>) {
         match (tag, result) {
+            (IdleFetch::GroupLimit, Ok(_)) => {}
+            (IdleFetch::GroupLimit, Err(e)) => log::warn!("[settings] group limit update failed: {}", message(&e)),
             (IdleFetch::Read, Ok(reply)) => {
                 let live = serde_json::from_value::<IdleWindow>(reply).map_err(|e| format!("agent idle window response had no data: {e}"));
                 self.settings_step(Event::IdleWindowRead(live));

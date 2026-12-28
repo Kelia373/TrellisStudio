@@ -216,9 +216,12 @@ export function SelectorPanelV2(props: SelectorPanelV2Props): React.JSX.Element 
   const appStore = useFavoritesStore()
   const favoritesStore = props.favoritesStore ?? appStore
   const favorites = useFavoriteModels(favoritesStore)
+  const baseTabCapacity = agentTrackCapacity({ rail: agentRail, touch, width })
   const state = useSelectorPanelState(props, {
     reserveMoreTab: false,
-    stableTabCapacity: agentTrackCapacity({ rail: agentRail, touch, width }),
+    // The refresh action shares the agent strip with the tabs: keep one slot
+    // free for it so More and the tabs never overflow the panel.
+    stableTabCapacity: sw.refreshModels ? Math.max(1, baseTabCapacity - 1) : baseTabCapacity,
     favorites
   })
   const { query, searching, showingMore, effectiveId, viewId, viewTab, tabs, view } = state
@@ -623,8 +626,21 @@ export function SelectorPanelV2(props: SelectorPanelV2Props): React.JSX.Element 
       }
     })
   }
+  const refreshTab = state.refreshId ? state.tabOf(state.refreshId) : null
+  const refreshControl = sw.refreshModels
+    ? {
+        agentName: refreshTab?.name ?? 'agent',
+        busy: state.refreshingModels,
+        disabled: disabled || !state.refreshModels || state.refreshingModels,
+        onClick: state.refreshModels ?? (() => {})
+      }
+    : null
   // "More" alone still shows when no agent is set up: it is the way to the rest.
-  const showTabs = !searching && (tabItems.length > 1 || tabs.overflow.length > 0)
+  const showTabs =
+    !searching &&
+    (tabItems.length > 1 ||
+      tabs.overflow.length > 0 ||
+      Boolean(refreshControl && tabItems.length > 0))
   const tabStrip = (orientation: 'horizontal' | 'vertical'): React.JSX.Element => (
     <AgentTabStrip
       id={`agent-tabs-${sw.key}`}
@@ -635,6 +651,7 @@ export function SelectorPanelV2(props: SelectorPanelV2Props): React.JSX.Element 
       disabled={disabled}
       touch={touch}
       reduced={reduced}
+      refresh={refreshControl}
     />
   )
 

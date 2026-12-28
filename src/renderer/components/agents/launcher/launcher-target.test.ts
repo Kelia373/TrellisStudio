@@ -42,6 +42,31 @@ describe('useLauncherPlace for a pane', () => {
     expect(retargetWarmPool).toHaveBeenCalledWith('claude', '/new', 'p1')
   })
 
+  it('warms a bot through its bot-scoped key with silent botSlug and botHome', () => {
+    const prepareChat = vi.fn()
+    useAcpStore.setState({ prepareChat })
+    const { result } = renderHook(() =>
+      useLauncherPlace({
+        kind: 'bot',
+        paneId: 'pane1',
+        slug: 'arch',
+        name: 'Arch Bot',
+        folderPath: '/bots/arch',
+        home: true,
+        binding: { kind: 'acp', agentId: 'claude', providerId: null, model: null },
+        permissionBias: 'same-as-chat'
+      })
+    )
+
+    expect(result.current.warm).not.toBeNull()
+    result.current.warm?.('claude')
+    expect(prepareChat).toHaveBeenCalledWith('claude', '/bots/arch', undefined, '', {
+      silent: true,
+      botSlug: 'arch',
+      botHome: true
+    })
+  })
+
   it('can launch once a project picked before it was listed shows up', () => {
     const retargetWarmPool = vi.fn()
     useAcpStore.setState({ retargetWarmPool, setSelectedAgentConfigId: vi.fn() })

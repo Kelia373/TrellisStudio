@@ -81,6 +81,7 @@ fn groups_create_update_list_delete_and_detach_items() {
         .create(
             "arch",
             CreateItemRequest {
+                parent_item_id: None,
                 title: "Group task".to_string(),
                 done_means: String::new(),
                 description: String::new(),
@@ -91,6 +92,9 @@ fn groups_create_update_list_delete_and_detach_items() {
                 group_id: Some(created.id.clone()),
                 worktree_path: None,
                 worktree_branch: None,
+                session_id: None,
+                session_title: None,
+                snoozed_until: None,
             },
             ItemAuthorKind::Owner,
             2_100,
@@ -130,6 +134,17 @@ fn mentions_resolve_bot_names_and_slugs_for_members_only() {
     assert_eq!(explicit_member, vec!["arch".to_string()]);
     // A token must end at a boundary so @architecture does not wake @arch.
     assert!(groups.resolve_mentions(&group, "@architecture", &[]).is_empty());
+    assert!(validate_explicit_mentions(&group, &[]).is_ok());
+    assert!(validate_explicit_mentions(&group, &["@arch".to_string()]).is_ok());
+    assert!(validate_explicit_mentions(&group, &["arch".to_string()]).is_ok());
+    assert!(matches!(
+        validate_explicit_mentions(&group, &["@writer".to_string()]),
+        Err(GroupError::InvalidInput(message)) if message.contains("@writer")
+    ));
+    assert!(matches!(
+        validate_explicit_mentions(&group, &["@".to_string()]),
+        Err(GroupError::InvalidInput(_))
+    ));
 }
 
 #[test]
@@ -225,6 +240,7 @@ fn home_aggregates_matching_group_items_across_member_bots() {
             .create(
                 slug,
                 CreateItemRequest {
+                    parent_item_id: None,
                     title: title.to_string(),
                     done_means: String::new(),
                     description: String::new(),
@@ -235,6 +251,9 @@ fn home_aggregates_matching_group_items_across_member_bots() {
                     group_id,
                     worktree_path: None,
                     worktree_branch: None,
+                    session_id: None,
+                    session_title: None,
+                    snoozed_until: None,
                 },
                 ItemAuthorKind::Bot,
                 1_500,
@@ -261,4 +280,75 @@ fn home_aggregates_matching_group_items_across_member_bots() {
     assert!(home.items.iter().any(|item| item.id == writer_item.id));
     assert_eq!(home.messages.len(), 1);
     assert_eq!(home.messages[0].item_id.as_deref(), Some(arch_item.id.as_str()));
+}
+
+#[test]
+fn chinese_only_group_names_derive_numbered_group_slugs_and_keep_the_display_name() {
+    let (_dir, root) = fixture();
+    let groups = Groups::open(&root).unwrap();
+
+    let first = groups
+        .create(
+            CreateGroupRequest {
+                name: "评审小组".to_string(),
+                slug: None,
+                description: String::new(),
+                bot_slugs: Vec::new(),
+                project_ids: Vec::new(),
+            },
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(first.slug, "group-1");
+    assert_eq!(first.name, "评审小组");
+
+    let second = groups
+        .create(
+            CreateGroupRequest {
+                name: "开发小组".to_string(),
+                slug: None,
+                description: String::new(),
+                bot_slugs: Vec::new(),
+                project_ids: Vec::new(),
+            },
+            1_100,
+        )
+        .unwrap();
+    assert_eq!(second.slug, "group-2");
+    assert_eq!(second.name, "开发小组");
+}
+
+#[test]
+fn a_taken_numbered_group_slug_is_skipped_for_a_chinese_only_name() {
+    let (_dir, root) = fixture();
+    let groups = Groups::open(&root).unwrap();
+
+    let taken = groups
+        .create(
+            CreateGroupRequest {
+                name: "Group 1".to_string(),
+                slug: None,
+                description: String::new(),
+                bot_slugs: Vec::new(),
+                project_ids: Vec::new(),
+            },
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(taken.slug, "group-1");
+
+    let created = groups
+        .create(
+            CreateGroupRequest {
+                name: "评审小组".to_string(),
+                slug: None,
+                description: String::new(),
+                bot_slugs: Vec::new(),
+                project_ids: Vec::new(),
+            },
+            1_100,
+        )
+        .unwrap();
+    assert_eq!(created.slug, "group-2");
+    assert_eq!(created.name, "评审小组");
 }

@@ -24,6 +24,12 @@ import { entityKeyOf } from './ipc/http'
 import { invokeIpc } from './ipc/tauri'
 import { logFrontendError } from './log-api'
 import { cleanupTauriListener, isTauriContext } from './tauri-runtime'
+import {
+  advanceTerminalAttachCursor,
+  forgetTerminalAttachCursor,
+  getTerminalAttachCursor,
+  rememberTerminalAttachCursor
+} from './terminal-attach-cursor'
 import { recoverLostRotation } from './terminal-claim-recovery'
 import { terminalCursorEpoch } from './terminal-cursor'
 import { trackTerminalKill } from './terminal-kill-requests'
@@ -75,6 +81,22 @@ const IPC_COMMANDS = {
   GET_GIT_STATUS: 'terminal_get_git_status',
   GET_EXIT_CODE: 'terminal_get_exit_code'
 } as const
+
+/** Visible notice written after an attach replay whose retained log lost history. */
+const ATTACH_REPLAY_GAP_NOTICE = '\x1b[33m\r\n[output gap — some history was evicted]\r\n\x1b[0m'
+
+/** Live lag frame sent by the desktop forwarder (not a sequence-bearing chunk). */
+const ATTACH_LIVE_LAG_NOTICE_BYTES = new TextEncoder().encode(
+  '\x1b[33m\r\n[output lag \u2014 some bytes were dropped]\r\n\x1b[0m'
+)
+
+function isAttachLiveLagNotice(bytes: Uint8Array): boolean {
+  if (bytes.length !== ATTACH_LIVE_LAG_NOTICE_BYTES.length) return false
+  for (let index = 0; index < bytes.length; index++) {
+    if (bytes[index] !== ATTACH_LIVE_LAG_NOTICE_BYTES[index]) return false
+  }
+  return true
+}
 
 /**
  * Spawn tracking variables to detect and prevent spawn loops
@@ -217,11 +239,89 @@ function captureStackTrace(): string {
  * It maintains the same interface as the Electron preload script for easy migration.
  */
 export function createTauriTerminalApi(): TerminalApi {
+  type AttachStream = {
+    active: boolean
+    confirmed: boolean
+    paused: boolean
+    pending: Uint8Array[]
+  }
+  type AttachJob = {
+    claim: string
+    lastSeq: number
+    logEpoch?: string
+    generation: number
+    cancelled: boolean
+    resolve: (result: IpcResult<TerminalAttachResult>) => void
+  }
+  type AttachQueueState = {
+    generation: number
+    running: boolean
+    jobs: AttachJob[]
+  }
   const commandEditor = createTauriCommandEditorTransport(invoke)
   // Per-terminal data callback stored between onData registration and spawn
   const dataCallbacks = new Set<TerminalDataCallback>()
+  const exitCallbacks = new Set<TerminalExitCallback>()
+  const cwdCallbacks = new Set<TerminalCwdChangedCallback>()
+  const branchCallbacks = new Set<TerminalGitBranchChangedCallback>()
+  const statusCallbacks = new Set<TerminalGitStatusChangedCallback>()
+  const exitCodeCallbacks = new Set<TerminalExitCodeChangedCallback>()
   /** Project each terminal was spawned or listed for (recovers a rotated claim via `list_preserved`). */
   const terminalProjects = new Map<string, string>()
+  /** Confirmed attach data channel per terminal (live output delivery). */
+  const liveAttachStreams = new Map<string, AttachStream>()
+  /** Per-terminal serial queue for actual attach IPC; independent across PTYs. */
+  const attachQueues = new Map<string, AttachQueueState>()
+  const terminalClosedResult = (): IpcResult<TerminalAttachResult> => ({
+    success: false,
+    error: 'Terminal was closed during attach',
+    code: 'TERMINAL_NOT_FOUND'
+  })
+
+  const deliverSnapshot = <T>(
+    terminalId: string,
+    callbacks: Set<(terminalId: string, value: T) => void>,
+    value: T
+  ): void => {
+    for (const callback of callbacks) {
+      try {
+        callback(terminalId, value)
+      } catch (error) {
+        console.error('[TauriTerminalAPI] Attach snapshot callback failed:', error)
+      }
+    }
+  }
+
+  /**
+   * Seed terminal lifecycle/metadata state from the attach snapshot through the
+   * same subscribers live change events use. Mirrors the web transport: null
+   * branch/status are meaningful (detached/unknown), while null cwd/exitCode are
+   * absent values and skipped.
+   */
+  const dispatchSnapshot = (
+    terminalId: string,
+    snapshot: TerminalAttachResult['snapshot'] | undefined
+  ): void => {
+    if (!snapshot) return
+    if (snapshot.cwd !== null) {
+      deliverSnapshot(terminalId, cwdCallbacks, snapshot.cwd)
+    }
+    deliverSnapshot(terminalId, branchCallbacks, snapshot.gitBranch)
+    deliverSnapshot(terminalId, statusCallbacks, snapshot.gitStatus)
+    if (snapshot.exitCode !== null) {
+      deliverSnapshot(terminalId, exitCodeCallbacks, snapshot.exitCode)
+    }
+    if (snapshot.exited) {
+      const exitCode = snapshot.exitCode ?? -1
+      for (const callback of exitCallbacks) {
+        try {
+          callback(terminalId, exitCode, undefined)
+        } catch (error) {
+          console.error('[TauriTerminalAPI] Attach snapshot callback failed:', error)
+        }
+      }
+    }
+  }
   const _registerListener = <T>(
     eventName: string,
     callback: (payload: T) => void,
@@ -258,16 +358,17 @@ export function createTauriTerminalApi(): TerminalApi {
    * channel (parity with the spawn channel), and the response's `latestSeq`
    * is the desktop reattach cursor.
    */
-  const attach = async (
+  /**
+   * Run one actual desktop attach IPC for a terminal. Callers serialize this
+   * per terminal via `attachQueues`; tasks for different PTYs run in parallel.
+   */
+  const runAttachIpc = async (
     terminalId: string,
     claim: string,
     lastSeq: number,
-    logEpoch?: string
+    logEpoch: string | undefined,
+    isCurrent: () => boolean
   ): Promise<IpcResult<TerminalAttachResult>> => {
-    // Never present an id-only attach — the credential is the gate.
-    if (!claim) {
-      return { success: false, error: 'Unauthorized', code: 'UNAUTHORIZED' }
-    }
     const on_data = new Channel<ArrayBuffer>()
     const deliver = (bytes: Uint8Array): void => {
       for (const callback of dataCallbacks) {
@@ -282,11 +383,57 @@ export function createTauriTerminalApi(): TerminalApi {
     // result resolves, and only the result says whether the cursor was
     // refused (`reset`). Hold the replay until then so a reset can clear the
     // terminal first.
+    //
+    // While this attach is in flight, the previous confirmed stream is paused
+    // and its incoming live bytes are buffered (not dropped): on rejection the
+    // old forwarder remains authoritative, so those bytes are delivered in
+    // order exactly once and advance the cursor; on success the host replaces
+    // the forwarder and replays everything after the effective cursor, so the
+    // buffered old bytes are discarded to avoid duplication.
+    const previousStream = liveAttachStreams.get(terminalId)
+    if (previousStream) previousStream.paused = true
+    const stream: AttachStream = {
+      active: true,
+      confirmed: false,
+      paused: false,
+      pending: []
+    }
     let held: Uint8Array[] | null = []
+    const handleLiveBytes = (bytes: Uint8Array): void => {
+      if (isAttachLiveLagNotice(bytes)) {
+        // A lag notice does not carry a sequence increment and the receiver
+        // missed chunks: invalidate the cursor so the next attach resets and
+        // replays rather than guessing a gap offset.
+        forgetTerminalAttachCursor(terminalId)
+      } else {
+        advanceTerminalAttachCursor(terminalId)
+      }
+      deliver(bytes)
+    }
+    const flushPending = (target: AttachStream): void => {
+      const queued = target.pending
+      target.pending = []
+      for (let index = 0; index < queued.length; index++) {
+        if (!target.active) return
+        if (target.paused) {
+          target.pending = [...queued.slice(index), ...target.pending]
+          return
+        }
+        handleLiveBytes(queued[index])
+      }
+    }
     on_data.onmessage = (buf: ArrayBuffer) => {
+      if (!stream.active) return
       const bytes = new Uint8Array(buf)
-      if (held) held.push(bytes)
-      else deliver(bytes)
+      if (!stream.confirmed && held) {
+        held.push(bytes)
+        return
+      }
+      if (stream.paused) {
+        stream.pending.push(bytes)
+        return
+      }
+      handleLiveBytes(bytes)
     }
     const result = await invokeIpc<TerminalAttachResult>(IPC_COMMANDS.ATTACH, {
       terminalId,
@@ -296,12 +443,40 @@ export function createTauriTerminalApi(): TerminalApi {
       logEpoch: terminalCursorEpoch(lastSeq, logEpoch),
       onData: on_data
     })
-    if (!result.success) {
-      // Rejected (or failed) — release the channel so it cannot leak.
+    if (!isCurrent()) {
+      // kill succeeded while this IPC was in flight: discard its channel and
+      // never install a stream/cursor after the terminal is gone.
+      stream.active = false
       held = null
       on_data.onmessage = () => {}
+      return terminalClosedResult()
+    }
+    if (!result.success) {
+      // Rejected (or failed) before the host replaced the forwarder: release
+      // this channel, restore the previous stream and drain the old output
+      // that arrived while this attempt was pending, in order, once.
+      stream.active = false
+      held = null
+      on_data.onmessage = () => {}
+      if (previousStream) {
+        previousStream.paused = false
+        liveAttachStreams.set(terminalId, previousStream)
+        flushPending(previousStream)
+      } else if (liveAttachStreams.get(terminalId) === stream) {
+        liveAttachStreams.delete(terminalId)
+      }
       return result
     }
+    if (previousStream) {
+      // Success replaces the host forwarder; old buffered bytes are covered
+      // by the new replay from the effective cursor (discard to avoid duplicates).
+      previousStream.active = false
+      previousStream.paused = false
+      previousStream.pending = []
+    }
+    stream.confirmed = true
+    stream.paused = true // hold any reentrant pre-commit live bytes until replay is delivered
+    liveAttachStreams.set(terminalId, stream)
     if (result.data.reset) {
       // The cursor did not belong to this terminal's log: discard what was
       // rendered (RIS, ESC c) before the full replay, as the web path does.
@@ -310,9 +485,110 @@ export function createTauriTerminalApi(): TerminalApi {
     const replay = held
     held = null
     for (const bytes of replay) deliver(bytes)
+    if (result.data.gap) {
+      // The retained log no longer reaches the cursor: make the lost history
+      // visible before live output continues (same notice as the web path).
+      deliver(new TextEncoder().encode(ATTACH_REPLAY_GAP_NOTICE))
+    }
+    // Protocol boundary: the raw-bytes Channel carries no seq or replay/live
+    // marker. If the newly spawned forwarder sends live output before the
+    // attach response resolves, it is indistinguishable from replay chunks and
+    // sits in `replay` above; delivery order is preserved, but this cursor is
+    // only `result.data.latestSeq`. Counting that pre-response live chunk
+    // exactly would need protocol metadata (unchanged), so in that rare race
+    // the cursor can lag and a later resume may redeliver that chunk once
+    // rather than risk over-counting replay as live.
+    rememberTerminalAttachCursor(terminalId, {
+      lastSeq: result.data.latestSeq,
+      logEpoch: result.data.logEpoch
+    })
+    dispatchSnapshot(terminalId, result.data.snapshot)
+    stream.paused = false
+    flushPending(stream)
     return result
   }
 
+  /**
+   * Serialize actual attach IPC per PTY. This prevents the host single-active
+   * forwarder from being replaced by an earlier command after a newer command
+   * already completed (A success -> B validation failure must keep A alive),
+   * while attaches for different terminals still run concurrently.
+   *
+   * A queued resume request (`lastSeq > 0` with an epoch) is re-based to the
+   * latest frontend cursor when it starts, because the preceding attach may
+   * have delivered/replayed output or advanced the cursor while it waited.
+   */
+  const pumpAttachQueue = async (
+    terminalId: string,
+    queueState: AttachQueueState
+  ): Promise<void> => {
+    try {
+      while (queueState.jobs.length > 0) {
+        const job = queueState.jobs.shift()!
+        if (job.cancelled || job.generation !== queueState.generation) {
+          job.resolve(terminalClosedResult())
+          continue
+        }
+        // A queued resume cursor may be stale: the preceding attach may have
+        // delivered/replayed output or advanced the cursor while this waited.
+        const wantsResume = job.lastSeq > 0 && Boolean(job.logEpoch)
+        const currentCursor = wantsResume ? getTerminalAttachCursor(terminalId) : undefined
+        const effectiveLastSeq = currentCursor ? currentCursor.lastSeq : job.lastSeq
+        const effectiveLogEpoch = currentCursor ? currentCursor.logEpoch : job.logEpoch
+        const result = await runAttachIpc(
+          terminalId,
+          job.claim,
+          effectiveLastSeq,
+          effectiveLogEpoch,
+          () => !job.cancelled && job.generation === queueState.generation
+        )
+        if (job.cancelled || job.generation !== queueState.generation) {
+          job.resolve(terminalClosedResult())
+        } else {
+          job.resolve(result)
+        }
+      }
+    } finally {
+      queueState.running = false
+      if (queueState.jobs.length > 0) {
+        queueState.running = true
+        void pumpAttachQueue(terminalId, queueState)
+      } else if (attachQueues.get(terminalId) === queueState) {
+        attachQueues.delete(terminalId)
+      }
+    }
+  }
+
+  const attach = (
+    terminalId: string,
+    claim: string,
+    lastSeq: number,
+    logEpoch?: string
+  ): Promise<IpcResult<TerminalAttachResult>> => {
+    // Never present an id-only attach — the credential is the gate.
+    if (!claim) {
+      return Promise.resolve({ success: false, error: 'Unauthorized', code: 'UNAUTHORIZED' })
+    }
+    let state = attachQueues.get(terminalId)
+    if (!state) {
+      state = { generation: 0, running: false, jobs: [] }
+      attachQueues.set(terminalId, state)
+    }
+    const queueState = state
+    return new Promise((resolve) => {
+      queueState.jobs.push({
+        claim,
+        lastSeq,
+        logEpoch,
+        generation: queueState.generation,
+        cancelled: false,
+        resolve
+      })
+      if (queueState.running) return
+      queueState.running = true
+      void pumpAttachQueue(terminalId, queueState)
+    })
+  }
   async function listPreserved(
     projectId: string,
     terminalId?: string
@@ -550,14 +826,42 @@ export function createTauriTerminalApi(): TerminalApi {
      * Kill terminal PTY
      */
     async kill(terminalId: string): Promise<IpcResult<void>> {
-      terminalProjects.delete(terminalId)
-      return trackTerminalKill(terminalId, () =>
+      const result = await trackTerminalKill(terminalId, () =>
         invokeIpcCommand<void>(
           IPC_COMMANDS.KILL,
           { terminalId },
           { kind: 'terminal_kill', entityKey: terminalId }
         )
       )
+      // Preserve project/claim recovery provenance when the kill failed or
+      // threw (the terminal may still be alive and retryable).
+      if (result.success) {
+        terminalProjects.delete(terminalId)
+        forgetTerminalAttachCursor(terminalId)
+        const stream = liveAttachStreams.get(terminalId)
+        if (stream) {
+          stream.active = false
+          stream.paused = false
+          stream.pending = []
+        }
+        liveAttachStreams.delete(terminalId)
+        const queueState = attachQueues.get(terminalId)
+        if (queueState) {
+          // Cancel queued attaches and invalidate the in-flight one so none can
+          // resurrect a stream/cursor after the kill succeeded.
+          queueState.generation += 1
+          const pendingJobs = queueState.jobs
+          queueState.jobs = []
+          for (const job of pendingJobs) {
+            job.cancelled = true
+            job.resolve(terminalClosedResult())
+          }
+          if (!queueState.running && attachQueues.get(terminalId) === queueState) {
+            attachQueues.delete(terminalId)
+          }
+        }
+      }
+      return result
     },
 
     /**
@@ -579,7 +883,8 @@ export function createTauriTerminalApi(): TerminalApi {
      * Returns cleanup function (UnlistenFn)
      */
     onExit(callback: TerminalExitCallback): () => void {
-      return subscribeSharedEvent(
+      exitCallbacks.add(callback)
+      const stop = subscribeSharedEvent(
         IPC_EVENTS.TERMINAL_EXIT,
         (payload) => {
           if (import.meta.env.DEV) {
@@ -590,6 +895,10 @@ export function createTauriTerminalApi(): TerminalApi {
         },
         'terminal-exit'
       )
+      return () => {
+        exitCallbacks.delete(callback)
+        stop()
+      }
     },
 
     /**
@@ -597,6 +906,7 @@ export function createTauriTerminalApi(): TerminalApi {
      * Returns cleanup function (UnlistenFn)
      */
     onCwdChanged(callback: TerminalCwdChangedCallback): () => void {
+      cwdCallbacks.add(callback)
       const stopLifecycle = subscribeSharedEvent(
         IPC_EVENTS.TERMINAL_SESSION_LIFECYCLE,
         (event) => {
@@ -612,6 +922,7 @@ export function createTauriTerminalApi(): TerminalApi {
         'terminal-cwd-changed'
       )
       return () => {
+        cwdCallbacks.delete(callback)
         stopLifecycle()
         stopCwd()
       }
@@ -629,13 +940,18 @@ export function createTauriTerminalApi(): TerminalApi {
      * Returns cleanup function (UnlistenFn)
      */
     onGitBranchChanged(callback: TerminalGitBranchChangedCallback): () => void {
-      return subscribeSharedEvent(
+      branchCallbacks.add(callback)
+      const stop = subscribeSharedEvent(
         IPC_EVENTS.TERMINAL_GIT_BRANCH_CHANGED,
         (payload) => {
           callback(payload.terminalId, payload.branch)
         },
         'terminal-git-branch-changed'
       )
+      return () => {
+        branchCallbacks.delete(callback)
+        stop()
+      }
     },
 
     /**
@@ -650,13 +966,18 @@ export function createTauriTerminalApi(): TerminalApi {
      * Returns cleanup function (UnlistenFn)
      */
     onGitStatusChanged(callback: TerminalGitStatusChangedCallback): () => void {
-      return subscribeSharedEvent(
+      statusCallbacks.add(callback)
+      const stop = subscribeSharedEvent(
         IPC_EVENTS.TERMINAL_GIT_STATUS_CHANGED,
         (payload) => {
           callback(payload.terminalId, payload.status)
         },
         'terminal-git-status-changed'
       )
+      return () => {
+        statusCallbacks.delete(callback)
+        stop()
+      }
     },
 
     /**
@@ -671,13 +992,18 @@ export function createTauriTerminalApi(): TerminalApi {
      * Returns cleanup function (UnlistenFn)
      */
     onExitCodeChanged(callback: TerminalExitCodeChangedCallback): () => void {
-      return subscribeSharedEvent(
+      exitCodeCallbacks.add(callback)
+      const stop = subscribeSharedEvent(
         IPC_EVENTS.TERMINAL_EXIT_CODE_CHANGED,
         (payload) => {
           callback(payload.terminalId, payload.exitCode)
         },
         'terminal-exit-code-changed'
       )
+      return () => {
+        exitCodeCallbacks.delete(callback)
+        stop()
+      }
     },
 
     /**

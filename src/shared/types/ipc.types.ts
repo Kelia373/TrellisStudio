@@ -54,9 +54,9 @@ export const PRECONDITION_FAILED_CODE = 'precondition_failed'
 export type FsWriteExpected = 'absent' | { sha256: string }
 
 /**
- * A file read. The web host adds `contentHash` (lower-case sha256 hex of the
- * file's bytes): send it back as the `expected` precondition of the next write.
- * Absent on desktop reads (`plugin-fs`), which carry no precondition.
+ * A file read. Both web and desktop hosts return `contentHash` (lower-case
+ * sha256 hex of the file's raw bytes): send it back as the `expected`
+ * precondition of the next write.
  */
 export type HashedFileContent = FileContent & { contentHash?: string }
 
@@ -863,7 +863,7 @@ export interface FilesystemApi {
       error?: string
     }) => void
   ) => () => void
-  /** `options.expected` (web only): refuse with `PRECONDITION_FAILED` when the file changed since it was read. */
+  /** `options.expected` (web + desktop): refuse with `PRECONDITION_FAILED` when the file changed since it was read. */
   writeFile: (
     filePath: string,
     content: string,

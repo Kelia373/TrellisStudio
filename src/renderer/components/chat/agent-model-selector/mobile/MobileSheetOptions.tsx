@@ -1,7 +1,13 @@
 import type { ReactNode } from 'react'
-import { ModeIcon, modeChipLabel, modeKind } from '@/components/chat/mode-menu'
+import { isFullAccessMode, ModeIcon } from '@/components/chat/mode-menu'
 import { SheetGroup, SheetRow, SheetSwitchRow } from '@/components/ui/mobile-sheet'
 import type { SessionModeState } from '@/lib/acp-api'
+import {
+  hostPermissionModeId,
+  resolvePermissionSelection,
+  resolvePermissionTierOptions,
+  resolvePlanModeOption
+} from '@/lib/agents/permission-tiers'
 import { cn } from '@/lib/utils'
 import type { ChoiceSection } from '../SelectorOptionRows'
 import { useOptimisticSwitch } from '../use-option-values'
@@ -9,6 +15,8 @@ import { useOptimisticSwitch } from '../use-option-values'
 export interface ModeControl {
   modes: SessionModeState
   displayValue: string | undefined
+  /** Host-managed full-access switch is on for this session. */
+  hostFullAccess?: boolean
   onPick: (modeId: string) => void
 }
 
@@ -31,22 +39,49 @@ export function sheetOptions(
   mode: ModeControl | null
 ): SheetOption[] {
   const find = (id: string): SheetOption | null => edit.find((s) => s.id === id) ?? null
-  const modeOption: SheetOption | null =
-    mode && mode.modes.availableModes.length > 0
-      ? {
-          kind: 'radio',
-          id: 'mode',
-          label: 'Mode',
-          value: mode.displayValue,
-          choices: mode.modes.availableModes.map((m) => ({
-            value: m.id,
-            name: m.name,
-            description: m.description ?? undefined
-          })),
-          onPick: mode.onPick,
-          glyph: modeGlyph
-        }
-      : null
+  const rawModes = mode?.modes.availableModes ?? []
+  const tiers = resolvePermissionTierOptions(rawModes)
+  const plan = resolvePlanModeOption(rawModes)
+  const selection = mode
+    ? resolvePermissionSelection(rawModes, mode.displayValue, mode.hostFullAccess)
+    : null
+  const selectedValue = selection
+    ? selection.kind === 'tier'
+      ? selection.rawModeId
+      : selection.plan.rawModeId
+    : mode?.displayValue
+  const modeOption: SheetOption | null = mode
+    ? {
+        kind: 'radio',
+        id: 'mode',
+        label: 'Permission mode',
+        value: selectedValue,
+        choices: [
+          ...tiers.map((option) => {
+            const value = option.enabled
+              ? (option.rawModeId ?? (option.hostManaged ? hostPermissionModeId(option.id) : null))
+              : null
+            return option.enabled && value
+              ? {
+                  value,
+                  name: option.label,
+                  description: option.description
+                }
+              : {
+                  value: `__disabled__:${option.id}`,
+                  name: option.label,
+                  description: option.disabledReason,
+                  unavailable: true
+                }
+          }),
+          ...(plan
+            ? [{ value: plan.rawModeId, name: plan.label, description: plan.description }]
+            : [])
+        ],
+        onPick: mode.onPick,
+        glyph: modeGlyph
+      }
+    : null
   return [find('thinking'), modeOption, find('fast'), find('context'), ...rest]
     .filter((option): option is SheetOption => option !== null)
     .map((option) => ({ ...option, label: PHONE_LABELS[option.id] ?? option.label }))
@@ -89,9 +124,7 @@ export function OptionsCard({
         }
         const current = option.choices.find((choice) => choice.value === option.value)
         const isMode = option.id === 'mode'
-        // Mode: the chip's label ("Ask first" for the default mode) and, for a
-        // risky mode, the warning colour (Paper "2.6e": "Bypass permissions").
-        const risky = isMode && current ? modeKind(current.value).risk === 'danger' : false
+        const risky = isMode && current ? isFullAccessMode(current.value) : false
         return (
           <SheetRow
             key={option.id}
@@ -100,9 +133,7 @@ export function OptionsCard({
               current ? (
                 <span className={cn('flex min-w-0 items-center gap-1.5', risky && 'text-warning')}>
                   {option.glyph?.(current.value)}
-                  <span className="truncate">
-                    {isMode ? modeChipLabel(current.value, current.name) : current.name}
-                  </span>
+                  <span className="truncate">{current.name}</span>
                 </span>
               ) : undefined
             }

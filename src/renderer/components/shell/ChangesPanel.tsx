@@ -12,12 +12,15 @@ import { useGitPanelModel } from '@/components/git/use-git-panel-model'
 import { useGitSelection } from '@/components/git/use-git-selection'
 import { HistorySection } from '@/components/shell/HistorySection'
 import { SidePanelHeader } from '@/components/shell/SidePanelHeader'
+import { SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
 import { useWorkspaceActions } from '@/stores/workspace-store/selectors'
 
 interface ChangesPanelProps {
   /** Working copy the panel shows; the caller resolves it. */
   cwd: string
   isVisible: boolean
+  /** Actual branch from the resolved workspace context until Git status reports one. */
+  contextBranch?: string | null
 }
 
 /**
@@ -29,7 +32,11 @@ interface ChangesPanelProps {
  * file click opens the Diff tab; the diff itself is not shown here. Draws its
  * own header, like the Explorer, because the header actions need its state.
  */
-export function ChangesPanel({ cwd, isVisible }: ChangesPanelProps): React.JSX.Element {
+export function ChangesPanel({
+  cwd,
+  isVisible,
+  contextBranch
+}: ChangesPanelProps): React.JSX.Element {
   const { addDiffTab } = useWorkspaceActions()
 
   const {
@@ -104,13 +111,15 @@ export function ChangesPanel({ cwd, isVisible }: ChangesPanelProps): React.JSX.E
     [handleFileClick, addDiffTab, cwd]
   )
 
+  const branchLabel = commitContext ? commitContext.branch : contextBranch
+
   return (
     <div className="flex h-full w-full min-h-0 flex-col bg-background overflow-hidden">
       <SidePanelHeader title="Changes">
         <BranchSection
           variant="panel"
           branches={branches}
-          currentBranch={commitContext?.branch}
+          currentBranch={branchLabel}
           ahead={commitContext?.ahead ?? 0}
           onCreateBranch={() => setIsCreateBranchOpen(true)}
           onSwitchBranch={handleSwitchBranch}
@@ -126,7 +135,7 @@ export function ChangesPanel({ cwd, isVisible }: ChangesPanelProps): React.JSX.E
         />
       </SidePanelHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+      <div className={`${SIDEBAR_SCROLL_CLASS} min-h-0 flex-1 overflow-y-auto overflow-x-hidden`}>
         <CommitComposer
           variant="panel"
           summary={summary}

@@ -112,11 +112,38 @@ pub(super) async fn handle_logout_commandcode_account(id: String, payload: &Valu
 
 /// `start_commandcode_login { accountId }` → `{}`: opens the CLI's login
 /// console. The client lists again until the Account is signed in.
+///
+/// `start_commandcode_login { accountId, apiKey }` uses the explicit API-key
+/// fallback only: the host validates the key for that Account and stores it
+/// encrypted, never opening a browser or a console. The request is accepted
+/// only over the desktop Tauri IPC carrier; a present `apiKey` field
+/// (including empty, null, or non-string values) never falls back to OAuth.
 pub(super) async fn handle_start_commandcode_login(id: String, payload: &Value) -> WsReply {
     let parsed = match account_id(payload) {
         Ok(parsed) => parsed,
         Err(message) => return WsReply::err(id, WsErrorCode::Unsupported, message),
     };
+    if let Some(api_key_value) = payload.get("apiKey") {
+        let api_key = match api_key_value.as_str() {
+            Some(value) => value,
+            None => {
+                return WsReply::err(
+                    id,
+                    WsErrorCode::Unsupported,
+                    "Enter a Command Code API key.".to_string(),
+                )
+            }
+        };
+        return match crate::acp::commandcode_accounts::start_login_with_api_key(
+            &parsed.account_id,
+            api_key,
+        )
+        .await
+        {
+            Ok(()) => WsReply::ok(id, Some(json!({}))),
+            Err(message) => WsReply::err(id, WsErrorCode::Unsupported, message),
+        };
+    }
     match crate::acp::commandcode_accounts::start_login(&parsed.account_id) {
         Ok(()) => WsReply::ok(id, Some(json!({}))),
         Err(message) => WsReply::err(id, WsErrorCode::Unsupported, message),
@@ -132,5 +159,46 @@ pub(super) async fn handle_list_commandcode_usage(id: String) -> WsReply {
             warn!(error = %error, "list_commandcode_usage failed");
             WsReply::err(id, WsErrorCode::Unsupported, error)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_present_api_key_field_never_falls_back_and_nothing_echoes_the_key() {
+        let marker = "CMDCODE_HANDLER_KEY_MARKER_3c8e";
+        let cases = [
+            json!({ "accountId": "default", "apiKey": null }),
+            json!({ "accountId": "default", "apiKey": 42 }),
+            json!({ "accountId": "default", "apiKey": "" }),
+            json!({ "accountId": "default", "apiKey": "   " }),
+        ];
+        for payload in cases {
+            let reply = handle_start_commandcode_login("k".to_string(), &payload).await;
+            assert!(!reply.ok, "{payload}");
+            let error = reply.err.expect("error reply");
+            assert_eq!(error.message, "Enter a Command Code API key.");
+            assert!(!error.message.contains(marker));
+        }
+        for payload in [
+            json!({ "accountId": "default", "apiKey": "bad\nkey" }),
+            json!({ "accountId": "missing", "apiKey": format!("{marker}\nrest") }),
+        ] {
+            let reply = handle_start_commandcode_login("k".to_string(), &payload).await;
+            assert!(!reply.ok, "{payload}");
+            let error = reply.err.expect("error reply");
+            assert_eq!(error.message, "That Command Code API key is not valid.");
+            assert!(!error.message.contains(marker));
+        }
+        let malformed = handle_start_commandcode_login(
+            "k".to_string(),
+            &json!({ "apiKey": format!("{marker}\n") }),
+        )
+        .await;
+        assert!(!malformed.ok);
+        let error = malformed.err.expect("error reply");
+        assert!(!error.message.contains(marker), "{error:?}");
     }
 }

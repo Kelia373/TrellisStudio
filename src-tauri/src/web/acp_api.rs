@@ -13,7 +13,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::web::fs_api::check_local_only;
+use crate::web::fs_api::{check_local_only, IpcBody};
 use crate::web::ws::AppState;
 
 /// `GET /acp/factory-key` response body.
@@ -56,6 +56,96 @@ pub(crate) async fn factory_key_status(State(state): State<AppState>) -> Respons
         configured: crate::acp::factory_key::configured(),
     })
     .into_response()
+}
+
+/// `POST /acp/recovery/dismiss` and `/acp/recovery/consume` body.
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecoverySessionRequest {
+    session_id: String,
+    turn_id: String,
+}
+
+/// `GET /acp/recovery/interrupted` — foreground turns interrupted by a
+/// restart/power loss/crash, waiting for the user to continue or dismiss.
+pub(crate) async fn recovery_interrupted(
+    State(_state): State<AppState>,
+) -> Json<IpcBody<Vec<crate::acp::session_recovery::InFlightTurnRecord>>> {
+    let Some(recovery) = crate::acp::session_recovery::installed() else {
+        return Json(IpcBody::ok(Vec::new()));
+    };
+    Json(IpcBody::ok(recovery.list_interrupted()))
+}
+
+/// `POST /acp/recovery/dismiss` — permanently dismiss one interrupted turn.
+pub(crate) async fn recovery_dismiss(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<()>> {
+    if let Some(forbidden) = check_local_only::<()>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/acp/recovery/dismiss",
+    ) {
+        return Json(forbidden);
+    }
+    let request: RecoverySessionRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => {
+            return Json(IpcBody::err(
+                "Invalid recovery dismiss request",
+                "RECOVERY_INVALID_REQUEST",
+            ))
+        }
+    };
+    let Some(recovery) = crate::acp::session_recovery::installed() else {
+        return Json(IpcBody::err(
+            "session recovery store is unavailable",
+            "RECOVERY_UNAVAILABLE",
+        ));
+    };
+    match recovery.dismiss(&request.session_id, &request.turn_id) {
+        Ok(()) => Json(IpcBody::ok(())),
+        Err(error) => Json(IpcBody::err(error, "RECOVERY_WRITE_FAILED")),
+    }
+}
+
+/// `POST /acp/recovery/consume` — the user clicked "Continue task"; clear the
+/// old interruption marker before the continuation prompt is sent.
+pub(crate) async fn recovery_consume(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<()>> {
+    if let Some(forbidden) = check_local_only::<()>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/acp/recovery/consume",
+    ) {
+        return Json(forbidden);
+    }
+    let request: RecoverySessionRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => {
+            return Json(IpcBody::err(
+                "Invalid recovery consume request",
+                "RECOVERY_INVALID_REQUEST",
+            ))
+        }
+    };
+    let Some(recovery) = crate::acp::session_recovery::installed() else {
+        return Json(IpcBody::err(
+            "session recovery store is unavailable",
+            "RECOVERY_UNAVAILABLE",
+        ));
+    };
+    match recovery.consume(&request.session_id, &request.turn_id) {
+        Ok(()) => Json(IpcBody::ok(())),
+        Err(error) => Json(IpcBody::err(error, "RECOVERY_WRITE_FAILED")),
+    }
 }
 
 /// `POST /acp/factory-key` — validate and persist the Factory key.

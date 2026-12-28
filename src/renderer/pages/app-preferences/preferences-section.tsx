@@ -1,5 +1,7 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
+import { ChevronDown } from '@/components/icons'
 import { ColorSwatchGroup } from '@/components/settings/ColorSwatchGroup'
+import { InlineThemePicker, ThemePaletteChip } from '@/components/settings/InlineThemePicker'
 import { rowId } from '@/components/settings/row-id'
 import { SettingsCard, SettingsGroup } from '@/components/settings/SettingsGroup'
 import { SettingsSection } from '@/components/settings/SettingsLayout'
@@ -8,7 +10,7 @@ import { SettingsSelect } from '@/components/settings/SettingsSelect'
 import { SettingsStepper } from '@/components/settings/SettingsStepper'
 import { SettingsSwitchRow } from '@/components/settings/SettingsSwitchRow'
 import { Button } from '@/components/ui/button'
-import { useUpdateAppSetting } from '@/hooks/use-app-settings'
+import { useUpdateAppSetting, useUpdateAppSettings } from '@/hooks/use-app-settings'
 import { isTranslucentRailSupported } from '@/hooks/use-translucent-rail'
 import { canOpenInTroupeBrowser } from '@/lib/browser/open-in-troupe-browser'
 import { scheduleAllDirtyAutoSaves } from '@/lib/editor-auto-save'
@@ -16,7 +18,8 @@ import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import { isMac } from '@/lib/platform'
 import { isTauriContext } from '@/lib/tauri-runtime'
-import { getColorThemeDefinition, getEffectiveThemeId } from '@/lib/themes'
+import { getColorThemeDefinition, getEffectiveThemeId, getPickerApplySettings } from '@/lib/themes'
+import { cn } from '@/lib/utils'
 import {
   useAppearanceMode,
   useAppLanguage,
@@ -32,8 +35,6 @@ import {
   useTranslucentRail,
   useUiZoomLevel
 } from '@/stores/app-settings-store'
-import { useSettingsModalStore } from '@/stores/settings-modal-store'
-import { useThemePickerStore } from '@/stores/theme-picker-store'
 import type { ProjectColor } from '@/types/project'
 import {
   type AppLanguage,
@@ -160,20 +161,31 @@ function RegionFontRow({
 function AppearanceGroup(): React.JSX.Element {
   const t = useT()
   const updateSetting = useUpdateAppSetting()
+  const updateSettings = useUpdateAppSettings()
   const language = useAppLanguage()
   const uiZoomLevel = useUiZoomLevel()
   const translucentRail = useTranslucentRail()
   const colorTheme = useColorTheme()
   const appearanceMode = useAppearanceMode()
-  const themeName = getColorThemeDefinition(getEffectiveThemeId(colorTheme, appearanceMode)).name
+  const [themePickerOpen, setThemePickerOpen] = useState(false)
+  const effectiveThemeId = getEffectiveThemeId(colorTheme, appearanceMode)
+  const themeDefinition = getColorThemeDefinition(effectiveThemeId)
   // Web (#858): Ctrl+=/-/0 are the browser zoom keys; the web defaults use Alt.
-  const zoomKeys = isTauriContext() ? 'Ctrl+=, Ctrl+- and Ctrl+0' : 'Alt+=, Alt+- and Alt+0'
+  const zoomKeys =
+    language === 'zh-CN'
+      ? isTauriContext()
+        ? 'Ctrl+=、Ctrl+- 和 Ctrl+0'
+        : 'Alt+=、Alt+- 和 Alt+0'
+      : isTauriContext()
+        ? 'Ctrl+=, Ctrl+- and Ctrl+0'
+        : 'Alt+=, Alt+- and Alt+0'
 
-  const openThemePicker = (): void => {
-    // The picker previews on the whole app, so Settings gets out of the way.
-    const { colorTheme: family, appearanceMode: mode } = useAppSettingsStore.getState().settings
-    useSettingsModalStore.getState().close()
-    useThemePickerStore.getState().open(getEffectiveThemeId(family, mode))
+  const handleSelectTheme = (themeId: string): void => {
+    const apply = getPickerApplySettings(themeId)
+    void updateSettings({
+      colorTheme: apply.colorTheme,
+      appearanceMode: apply.appearanceMode
+    })
   }
 
   const handleLanguageChange = async (value: string): Promise<void> => {
@@ -215,16 +227,47 @@ function AppearanceGroup(): React.JSX.Element {
             onValueChange={(value) => void handleLanguageChange(value)}
           />
         </SettingsRow>
-        <SettingsRow
-          id={rowId('color-theme')}
-          label={t('Theme')}
-          description={<span data-i18n-ignore="true">{themeName}</span>}
-          layout="inline"
-        >
-          <Button type="button" variant="secondary" size="xs" onClick={openThemePicker}>
-            {t('Change theme')}
-          </Button>
-        </SettingsRow>
+        <div>
+          <SettingsRow
+            id={rowId('color-theme')}
+            label={t('Theme')}
+            description={
+              <span className="inline-flex items-center gap-2">
+                <ThemePaletteChip themeId={effectiveThemeId} />
+                <span data-i18n-ignore="true" className="text-secondary-foreground">
+                  {themeDefinition.name}
+                </span>
+                <span className="text-muted-foreground">
+                  · {themeDefinition.appearance === 'dark' ? t('Dark') : t('Light')}
+                </span>
+              </span>
+            }
+            layout="inline"
+          >
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              aria-expanded={themePickerOpen}
+              onClick={() => setThemePickerOpen((open) => !open)}
+            >
+              {themePickerOpen ? t('Done') : t('Change theme')}
+              <ChevronDown
+                size={12}
+                aria-hidden="true"
+                className={cn(
+                  'transition-transform duration-150 ease-out motion-reduce:transition-none',
+                  themePickerOpen && 'rotate-180'
+                )}
+              />
+            </Button>
+          </SettingsRow>
+          {themePickerOpen && (
+            <div className="border-t-[0.5px] border-border">
+              <InlineThemePicker activeThemeId={effectiveThemeId} onSelect={handleSelectTheme} />
+            </div>
+          )}
+        </div>
         <SettingsRow
           id={rowId('ui-zoom')}
           label={t('Interface zoom')}
@@ -235,7 +278,7 @@ function AppearanceGroup(): React.JSX.Element {
         >
           <SettingsStepper
             role="group"
-            aria-label="Interface zoom"
+            aria-label={t('Interface zoom')}
             aria-describedby={settingsDescriptionId('ui-zoom')}
             value={uiZoomLevel}
             min={UI_ZOOM_MIN}
@@ -243,8 +286,8 @@ function AppearanceGroup(): React.JSX.Element {
             step={UI_ZOOM_STEP}
             onValueChange={(value) => updateSetting('uiZoomLevel', value)}
             format={(value) => `${Math.round(value * 100)}%`}
-            decrementLabel="Decrease interface zoom"
-            incrementLabel="Increase interface zoom"
+            decrementLabel={t('Decrease interface zoom')}
+            incrementLabel={t('Increase interface zoom')}
             resetValue={UI_ZOOM_DEFAULT}
             resetLabel={t('Reset to 100%')}
           />

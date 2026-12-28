@@ -701,6 +701,15 @@ export interface ElicitationRequestEvent {
    */
   allowOther?: boolean
 }
+/** Standard ACP turn token usage (`PromptResponse.usage` or `_meta` fallback). */
+export interface PromptUsage {
+  inputTokens?: number | null
+  cachedReadTokens?: number | null
+  cachedWriteTokens?: number | null
+  outputTokens?: number | null
+  thoughtTokens?: number | null
+}
+
 export interface PromptCompleteEvent {
   agentId: AgentId
   sessionId: SessionId
@@ -709,6 +718,9 @@ export interface PromptCompleteEvent {
    * fires (no duplicate completion on reconnect replay). Absent for desktop /
    * older clients (dedup is a no-op). */
   turnId?: string
+  /** Standard ACP turn token usage reported with the agent's PromptResponse.
+   * Absent when the agent reported none (never estimated here). */
+  usage?: PromptUsage
 }
 export interface AgentErrorEvent {
   agentId: AgentId
@@ -848,6 +860,12 @@ export interface UsageUpdateEvent {
    * `rateLimit`, so clients that predate the host's account switch ignore it.
    */
   limitReached?: ClaudeRateLimit | null
+  /** Real prompt-cache read tokens reported by the agent, when available. */
+  cacheReadTokens?: number | null
+  /** Real uncached input tokens reported by the agent, when available. */
+  uncachedInputTokens?: number | null
+  /** 0..1 cache hit rate (cacheRead / (cacheRead + uncachedInput)); never estimated. */
+  cacheHitRate?: number | null
 }
 
 /** Agent-reported context window state for a session. */
@@ -861,6 +879,21 @@ export interface SessionUsage {
   rateLimit?: ClaudeRateLimit
   updatedAt: number
   source: 'reported'
+  /**
+   * True when `used`/`size` were derived locally from transcript content
+   * because the agent has not reported usable usage yet (the UI treats these
+   * as estimates, never as agent-reported truth).
+   */
+  estimated?: boolean
+  /** Real prompt-cache read tokens reported by the agent; null when unreported. */
+  cacheReadTokens?: number | null
+  /** Real uncached input tokens reported by the agent; null when unreported. */
+  uncachedInputTokens?: number | null
+  /**
+   * 0..1 cache hit rate computed only from real reported cacheRead /
+   * (cacheRead + uncachedInput); null when the underlying agent reports none.
+   */
+  cacheHitRate?: number | null
 }
 
 export const ACP_EVENTS = {
@@ -1282,6 +1315,10 @@ export async function acpNewSession(
     additionalDirectories?: string[]
     /** `quick` asks the host to create the folder. The client sends no cwd. */
     kind?: 'quick'
+    /** The bot this chat runs as (additive; older hosts ignore it). */
+    botSlug?: string
+    /** This chat is the bot's home chat. */
+    botHome?: boolean
   }
 ): Promise<NewSessionOutcome> {
   // The key names every field that distinguishes one create from another (the
@@ -1296,6 +1333,10 @@ export async function acpNewSession(
     options?.worktreePath ?? '',
     options?.worktreeBranch ?? '',
     options?.kind === 'quick' ? `quick:${randomUUID()}` : '',
+    // A bot session (and a fresh bot home chat) is a different create from a
+    // plain one at the same cwd, even with the same ephemeral flags.
+    options?.botSlug ?? '',
+    options?.botHome ? 'home' : '',
     // Content-derived parts (MCP servers can carry env / headers): digest only,
     // so a different server set or extra roots is a different create.
     keyDigest(JSON.stringify([mcpServers ?? null, options?.additionalDirectories ?? []]))
@@ -1580,6 +1621,14 @@ export async function acpSetMode(
   await getAcpTransport().setMode(agentId, sessionId, modeId)
 }
 
+export async function acpSetSessionFullAccess(
+  sessionId: SessionId,
+  enabled: boolean,
+  agentId?: AgentId
+): Promise<void> {
+  await getAcpTransport().setSessionFullAccess(sessionId, enabled, agentId)
+}
+
 export async function acpSetModel(
   agentId: AgentId,
   sessionId: SessionId,
@@ -1714,6 +1763,17 @@ export async function acpSetAgentIdleWindow(secs: number | null): Promise<void> 
   await getAcpTransport().setAgentIdleWindow(secs)
 }
 
+// Report the main canvas's focused session (`null`: none). Desktop updates the
+// reaper directly; the web transport posts the same report to the host route.
+export async function acpSetFocusedSession(sessionId: SessionId | null): Promise<void> {
+  await getAcpTransport().setFocusedSession?.(sessionId)
+}
+
+// Save the group-chat consecutive bot reply ceiling (positive integer).
+export async function acpSetGroupMaxHops(limit: number): Promise<void> {
+  await getAcpTransport().setGroupMaxHops(limit)
+}
+
 // The window the host is using now.
 export async function acpGetAgentIdleWindow(): Promise<AgentIdleWindowStatus> {
   return getAcpTransport().getAgentIdleWindow()
@@ -1768,6 +1828,7 @@ export const acpApi = {
   stopSubagent: acpStopSubagent,
   setConfigOption: acpSetConfigOption,
   setMode: acpSetMode,
+  setSessionFullAccess: acpSetSessionFullAccess,
   setModel: acpSetModel,
   respondPermission: acpRespondPermission,
   answerQuestion: acpAnswerQuestion,
@@ -1778,6 +1839,8 @@ export const acpApi = {
   setSessionNewTimeout: acpSetSessionNewTimeout,
   setSessionReopenTimeout: acpSetSessionReopenTimeout,
   setAgentIdleWindow: acpSetAgentIdleWindow,
+  setFocusedSession: acpSetFocusedSession,
+  setGroupMaxHops: acpSetGroupMaxHops,
   getAgentIdleWindow: acpGetAgentIdleWindow,
   getSubagentSettings: acpGetSubagentSettings,
   setSubagentSettings: acpSetSubagentSettings,

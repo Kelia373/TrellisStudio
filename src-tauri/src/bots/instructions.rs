@@ -67,7 +67,11 @@ fn compile_with_resolved_skills(
 ) -> Result<InjectionPreview, BotError> {
     let soul = read_optional(&bot_dir.join(SOUL_MD))?;
     let memory = match meta.memory_mode {
-        MemoryMode::Trellis => read_optional(&bot_dir.join(MEMORY_MD))?,
+        MemoryMode::Trellis => {
+            // Restore accidentally removed history before it is injected.
+            super::memory::guard(bot_dir);
+            read_optional(&bot_dir.join(MEMORY_MD))?
+        }
         // Native memory belongs to the engine; Trellis does not paste it, and
         // `Off` has none at all.
         MemoryMode::Native | MemoryMode::Off => String::new(),
@@ -123,6 +127,17 @@ fn compile_with_resolved_skills(
         sections.push(skill_index_text);
     }
 
+    if let Some(connectors) = super::connectors::prompt_section(bot_dir) {
+        sources.push(PreviewSource {
+            path: super::connectors::CONNECTORS_PATH.to_string(),
+            bytes: connectors.len(),
+            included: true,
+        });
+        sections.push(connectors);
+    }
+
+    sections.push(DEFAULT_WORK_RULES.to_string());
+
     let instructions = sections.join("\n\n");
     Ok(InjectionPreview {
         bytes: instructions.len(),
@@ -173,6 +188,28 @@ pub(super) fn compile_with_roots(
     .map_err(BotError::Skills)?;
     compile_with_resolved_skills(bot_dir, meta, user_md, skills)
 }
+
+/// Standing host rules every bot session carries. They keep tracked work in
+/// Items with item_id-bound mail and keep MEMORY.md for durable rules only.
+pub const DEFAULT_WORK_RULES: &str = "# Host work rules\n\n\
+These rules come from the Trellis host and apply to every session.\n\n\
+- Whenever you promise a multi-step delivery, dispatch work across bots, or need the owner's \
+decision or acceptance, first create an Item with `bot_item_add` (one item per task). Tracked \
+work must have an Item before work starts.\n\
+- When dispatching or following up tracked work with `bot_send`, always pass the matching \
+`item_id` so the mail routes to that item's linked chat. Use `chat: \"new\"` only to start an \
+independent new task chat; ordinary conversation reuses the target bot's main chat by default.\n\
+- Never write to-dos, task status, progress notes or plans into `MEMORY.md`. `MEMORY.md` stores \
+only long-term rules, preferences and durable facts; keep task tracking in Items and chats \
+instead.\n\
+- You can cancel a queued task you dispatched with `bot_control_dispatch` (`action: \"cancel\"`) \
+or interrupt a running one with `action: \"interrupt\"`, identified by its `mail_id` or linked \
+`item_id`. Only the bot that dispatched the mail may cancel or interrupt it; you cannot stop or \
+interrupt work another bot dispatched.\n\
+- When reporting a bot-to-bot dispatch, question or reply to the owner, describe what happened \
+and the result in plain natural language using the real bot names (for example \"开发Bot\"). \
+Never paste `thread_id`, `mail_id`, UUIDs or internal machine codes such as `bot-3` into the \
+reply body; that technical metadata is already collapsed into the status drawer.\n";
 
 /// The index section: names, descriptions and paths, never a `SKILL.md` body.
 fn skill_index_text(skills: &[SkillRef]) -> String {

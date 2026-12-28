@@ -460,6 +460,14 @@ pub fn ws_request_requirement(request_type: &str, payload: &serde_json::Value) -
     if request_type == "watch" && payload["watch"] == "ssh" {
         return Requirement::HostLocal;
     }
+    if request_type == "start_commandcode_login" && payload.get("apiKey").is_some() {
+        // Explicit API-key submission is accepted only from the desktop's
+        // in-process Tauri IPC channel (Carrier::Ipc), matching A's Windows
+        // desktop guard. Any /ws connection is refused, even a writable
+        // host-local one. The default OAuth request without `apiKey` stays
+        // Write.
+        return Requirement::HostLocal;
+    }
     ws_requirement(request_type)
 }
 
@@ -472,6 +480,13 @@ pub fn ws_request_permitted(
     caps: Capabilities,
     identity: Option<&ClientIdentity>,
 ) -> bool {
+    if request_type == "start_commandcode_login" && payload.get("apiKey").is_some() {
+        // The trust boundary for an explicit API key is only the trusted
+        // Windows desktop's own Tauri IPC channel (Carrier::Ipc) with write
+        // capability. Every network `/ws` connection is refused, even one with
+        // write or host-local privilege.
+        return cfg!(target_os = "windows") && caps.write && caps.carrier == Carrier::Ipc;
+    }
     match ws_request_requirement(request_type, payload) {
         Requirement::View => true,
         Requirement::Write => caps.write,

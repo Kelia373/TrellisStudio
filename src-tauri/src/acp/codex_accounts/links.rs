@@ -1,7 +1,9 @@
 //! Links from an Account directory back to the shared Codex home (the host
-//! `CODEX_HOME`, default `~/.codex`). `auth.json` stays per Account. The
-//! entries below are shared so sessions, config, and skills are the same on
-//! every Account.
+//! `CODEX_HOME`, default `~/.codex`). `auth.json` stays per Account, and
+//! `config.toml` is a minimal managed file that forces file-only credential
+//! storage (see [`super::managed_config`]); shared settings are never copied
+//! from the external user config. The entries below are shared so sessions,
+//! prompts, skills, and instructions are the same on every Account.
 
 use std::fs;
 use std::io::{self, Read as _};
@@ -18,7 +20,12 @@ pub const OPTIONAL_DIRS: &[&str] = &["prompts", "skills", "rules"];
 
 /// Shared files. A missing one is skipped: a link to a missing target would
 /// make the Account write a file that the shared home does not have.
-pub const SHARED_FILES: &[&str] = &["config.toml", "AGENTS.md"];
+pub const SHARED_FILES: &[&str] = &["AGENTS.md"];
+
+/// Files an older Trellis linked into each Account. `config.toml` is now a
+/// managed per-Account copy; its legacy symlink is removed (never its target)
+/// before the managed file is written.
+pub const LEGACY_SHARED_FILES: &[&str] = &[super::managed_config::CONFIG_FILE];
 
 /// Files that stay per Account. Never linked.
 pub const PRIVATE_FILES: &[&str] = &["auth.json"];
@@ -92,7 +99,8 @@ pub fn remove_links(account: &Path) {
         .iter()
         .chain(OPTIONAL_DIRS.iter())
         .map(|name| (*name, true))
-        .chain(SHARED_FILES.iter().map(|name| (*name, false)));
+        .chain(SHARED_FILES.iter().map(|name| (*name, false)))
+        .chain(LEGACY_SHARED_FILES.iter().map(|name| (*name, false)));
     for (name, is_dir) in entries {
         let link = account.join(name);
         let is_link = fs::symlink_metadata(&link).is_ok_and(|meta| meta.file_type().is_symlink());

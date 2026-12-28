@@ -24,6 +24,30 @@ export type LinkOpenMode = 'system' | 'troupe'
 /** Supported UI display languages. */
 export type AppLanguage = 'en' | 'zh-CN'
 
+/** How often the unified scheduler probes every activated account's quota. */
+export type QuotaProbeInterval = 'manual' | '5m' | '15m' | '30m' | '1h'
+
+export const QUOTA_PROBE_INTERVAL_OPTIONS: Array<{
+  value: QuotaProbeInterval
+  label: string
+  labelZh: string
+  minutes: number | null
+}> = [
+  { value: 'manual', label: 'Manual only', labelZh: '手动', minutes: null },
+  { value: '5m', label: 'Every 5 minutes (default)', labelZh: '每 5 分钟（默认）', minutes: 5 },
+  { value: '15m', label: 'Every 15 minutes', labelZh: '每 15 分钟', minutes: 15 },
+  { value: '30m', label: 'Every 30 minutes', labelZh: '每 30 分钟', minutes: 30 },
+  { value: '1h', label: 'Every 1 hour', labelZh: '每 1 小时', minutes: 60 }
+]
+
+export const QUOTA_PROBE_INTERVAL_VALUES: readonly QuotaProbeInterval[] =
+  QUOTA_PROBE_INTERVAL_OPTIONS.map((option) => option.value)
+
+export function quotaProbeIntervalMs(value: QuotaProbeInterval): number | null {
+  const option = QUOTA_PROBE_INTERVAL_OPTIONS.find((candidate) => candidate.value === value)
+  return option?.minutes ? option.minutes * 60_000 : null
+}
+
 /** Which interface the remote terminal HTTP server binds to when started. */
 export type RemoteBindMode = 'localhost' | 'all'
 
@@ -120,6 +144,12 @@ export interface AppSettings {
    * `$TERMUL_AGENT_IDLE_REAP_SECS` or the 30-minute default. The env var
    * wins over this value. */
   agentIdleWindowSecs: number | null
+  /** Consecutive bot replies allowed in a group chat before the host pauses
+   * and escalates to the owner. Positive integer; default 6. Peer-mail hop
+   * limits are separate. */
+  groupMaxHops: number
+  /** Unified quota probe cadence for every activated OAuth/API account. */
+  quotaProbeInterval: QuotaProbeInterval
   /**
    * OS/web notification when a terminal tab that was producing output for a
    * long stretch (typically an in-terminal AI harness) goes idle (GH-645).
@@ -357,6 +387,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   acpSessionNewTimeoutSecs: null,
   acpSessionReopenTimeoutSecs: null,
   agentIdleWindowSecs: null,
+  groupMaxHops: 6,
+  quotaProbeInterval: '5m',
   notifyOnTerminalIdle: true,
   notifyOnAgentChatTurnFinished: true,
   notifyOnAgentChatNeedsYou: true,

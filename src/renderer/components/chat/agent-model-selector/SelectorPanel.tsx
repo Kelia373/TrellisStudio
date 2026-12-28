@@ -1,6 +1,6 @@
 import { motion, useReducedMotion } from 'framer-motion'
 import { type KeyboardEvent, type MutableRefObject, type ReactNode, useRef } from 'react'
-import { MoreHorizontal, Search } from '@/components/icons'
+import { LoaderCircle, MoreHorizontal, RefreshCw, Search } from '@/components/icons'
 import { INNER_FIELD_FOCUS_CLASS } from '@/components/ui/panel-styles'
 import type { AgentCapabilities, SessionConfigOption, SessionUsage } from '@/lib/acp-api'
 import { cn } from '@/lib/utils'
@@ -281,6 +281,28 @@ export function SelectorPanel(props: SelectorPanelProps): React.JSX.Element {
       testId: `agent-tab-${tab.configId}`
     }
   })
+  if (sw.refreshModels) {
+    const refreshTab = state.tabOf(state.refreshId)
+    tabItems.push({
+      key: 'refresh',
+      action: true,
+      busy: state.refreshingModels,
+      label: state.refreshingModels ? (
+        <LoaderCircle
+          size={14}
+          aria-hidden="true"
+          className="animate-spin motion-reduce:animate-none"
+        />
+      ) : (
+        <RefreshCw size={14} aria-hidden="true" />
+      ),
+      ariaLabel: 'Refresh models',
+      title: refreshTab ? `Refresh ${refreshTab.name} models` : 'Refresh models',
+      disabled: disabled || !state.refreshModels || state.refreshingModels,
+      onSelect: state.refreshModels ?? undefined,
+      testId: 'agent-model-refresh'
+    })
+  }
   if (tabs.overflow.length > 0) {
     tabItems.push({
       key: 'more',

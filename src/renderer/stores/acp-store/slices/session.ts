@@ -45,6 +45,7 @@ import {
   withDurablePlanInput
 } from '@/lib/plan-session'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import { unconfirmedPromptStager } from '@/lib/unconfirmed-prompt-staging'
 import { useProjectStore } from '@/stores/project-store'
 import { followQuickLaunch } from '@/stores/quick-chat-store'
 import {
@@ -114,6 +115,7 @@ import {
   selectLaunchRecoverySessions,
   takeDroppedLaunchPlaceholders
 } from '../live-turn'
+import { filterVisibleSessionIndexEntries } from '../quick-draft-marker'
 import { recordRegistryMcpServers } from '../registry-mcp-fingerprints'
 import { liveSiblingCount, reloadInFlight } from '../reload-guard'
 import {
@@ -156,6 +158,7 @@ import {
 } from '../types'
 import { authenticatedAgents, evictAgentForTransport, withAuthRetry } from './agent'
 import { flushNextQueuedPrompt, runPromptTurn } from './prompt'
+import { restoreStagedUnknownPrompt } from './prompt-reconcile'
 import { loadFreshSourcePayload } from './switch-seam'
 import {
   dropSessionBookkeeping,
@@ -914,6 +917,13 @@ async function openHistorySessionInner(
   // the chat ends on an unanswered prompt.
   const restoredTurnError = lastErrorFromPersistedTurn(meta.lastTurnError)
   const keepRestoredError = restoredTurnError.lastError !== null
+  // The payload metadata carries bot attribution (and the session index row is
+  // a fallback for older hosts). Keep it on the live record so a restarted Bot
+  // chat still knows its bot workspace/instructions and is not treated as a
+  // legacy older chat.
+  const indexEntry = get().sessionIndex.find((entry) => entry.id === id)
+  const restoredBotSlug = meta.botSlug ?? indexEntry?.botSlug
+  const restoredBotHome = meta.botHome === true || indexEntry?.botHome === true
   set((s) => ({
     sessions: {
       ...s.sessions,
@@ -938,7 +948,9 @@ async function openHistorySessionInner(
         replaying: null,
         worktreePath: meta.worktreePath,
         worktreeBranch: meta.worktreeBranch,
-        kind: meta.kind
+        kind: meta.kind,
+        ...(restoredBotSlug ? { botSlug: restoredBotSlug } : {}),
+        ...(restoredBotHome ? { botHome: true } : {})
       }
     },
     messages: { ...s.messages, [id]: trimLiveWindow(installed.messages, id) },
@@ -950,6 +962,11 @@ async function openHistorySessionInner(
     // CAP-2: restore the durable switch markers so the timeline shows the
     // borderless separators at their seq positions after a reopen.
     agentSwitches: { ...s.agentSwitches, [id]: installed.switches },
+    // A successful reopen/load of a degraded session re-establishes its
+    // transcript and stream; clear the degraded marker so pending prompt
+    // recovery/queue logic is no longer held in the degraded state.
+    degradedRecoverySessions: dropRecordKey(s.degradedRecoverySessions, id),
+    resyncingSessions: dropRecordKey(s.resyncingSessions, id),
     // CAP-8: heal the fold's chain edges from authoritative payload data —
     // this session's own `continuedFrom` (host-stamped) and the targets its
     // markers name (pre-feature chains, and rows whose host stamp hasn't
@@ -967,6 +984,7 @@ async function openHistorySessionInner(
       : {})
   }))
   onTranscriptInstalled()
+  restoreStagedUnknownPrompt(id, meta.projectId, installed.messages)
 
   // Rehydrate the sticky plan from the latest assistant message's
   // `termul-plan` fence. Scans the payload messages (not the trimmed live
@@ -1688,9 +1706,16 @@ async function applyIndexEntries(
 ): Promise<void> {
   if (generation <= sessionIndexAppliedGeneration) return
   sessionIndexAppliedGeneration = generation
+  // Unconsumed quick drafts (and warm-pool sessions) live only in frontend
+  // memory until claimed: the host index carries the durable quick draft, but
+  // the sidebar must not show it as an empty chat yet. After a restart the
+  // in-memory set is gone, so the durable draft marker filters them exactly.
+  const markerVisible = await filterVisibleSessionIndexEntries(entries)
+  if (sessionIndexAppliedGeneration !== generation) return
+  const visibleEntries = markerVisible.filter((entry) => !ephemeralSessionIds.has(entry.id))
   // Continue the placeholder counter from the highest persisted suffix so a
   // restart doesn't restart at 1 and collide with existing `Untitled Chat N`.
-  rebaseUntitledCounter(entries)
+  rebaseUntitledCounter(visibleEntries)
   // Merge with the locally-known projection so a stale response cannot
   // remove a just-created row or revert a freshly-titled session. The
   // initial empty-load case (no local entries) applies the host response
@@ -1698,7 +1723,7 @@ async function applyIndexEntries(
   const current = get().sessionIndex
   const liveSessionIds = new Set(Object.keys(get().sessions) as SessionId[])
   const merged = stampLiveTurnOnIndex(
-    mergeSessionIndexEntries(current, entries, liveSessionIds),
+    mergeSessionIndexEntries(current, visibleEntries, liveSessionIds),
     get().sessions
   )
   // A live session installed before the host titled it still holds the
@@ -1739,9 +1764,10 @@ function clearDeadTurn(state: AcpState, id: SessionId): Partial<AcpState> {
   if (!session) return {}
   const plan = settleRunningPlan(state.plans[id])
   return {
+    messages: finalizeStreaming(state.messages, id),
     sessions: {
       ...state.sessions,
-      [id]: { ...session, activeTurn: false, openTurnId: null }
+      [id]: { ...session, activeTurn: false, openTurnId: null, agentWorking: false }
     },
     ...(plan && plan !== state.plans[id] ? { plans: { ...state.plans, [id]: plan } } : {})
   }
@@ -1948,6 +1974,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         }
       }
       return {
+        messages: finalizeStreaming(s.messages, sessionId),
         sessions,
         // A closed session can never serve as a warm-pool draft again — drop
         // its slot so the launcher/prepare path stops resolving it.
@@ -2330,6 +2357,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     pendingHistoryDeletes.set(id, (pendingHistoryDeletes.get(id) ?? 0) + 1)
     try {
       invalidateSessionReopen(id)
+      unconfirmedPromptStager.clearForSessionId(id)
       forgetHostReports(id)
       inFlightHistoryOpens.delete(id)
       inFlightDiscoveredOpens.delete(id)
@@ -2347,8 +2375,14 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       const indexEntry = get().sessionIndex.find((entry) => entry.id === id)
       const agentId = live?.agentId ?? indexEntry?.agentId
       const agent = agentId ? get().agents[agentId] : undefined
+      const agentStatus = agentId ? get().agentStatus[agentId] : undefined
+      // Only ask the manager to delete a session for an agent that still exists
+      // in the live store and has not exited. A persisted history entry often
+      // names an agent from a previous process; calling session/delete for it
+      // only produced `unknown agent` failures.
+      const agentLive = Boolean(agent && agentStatus !== 'error')
       const deleteAdvertised = Boolean(agent?.capabilities?.sessionCapabilities?.delete)
-      if (agentId && (deleteAdvertised || (!live && !agent?.capabilities))) {
+      if (agentId && agentLive && (deleteAdvertised || (!live && !agent?.capabilities))) {
         try {
           await acpApi.deleteAgentSession(agentId, id)
         } catch (error) {
@@ -2814,6 +2848,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         const session = s.sessions[e.sessionId]
         if (!session || session.agentId !== e.agentId) return {}
         return {
+          messages: finalizeStreaming(s.messages, e.sessionId),
           sessions: {
             ...s.sessions,
             [e.sessionId]: {
@@ -2887,6 +2922,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         }
       }
       return {
+        messages: finalizeStreaming(s.messages, e.sessionId),
         pendingPermissions,
         pendingQuestions,
         preparedSessions: dropPreparedSlots(s.preparedSessions, (sid) => sid === e.sessionId),

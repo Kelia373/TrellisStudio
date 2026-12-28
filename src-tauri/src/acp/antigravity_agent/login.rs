@@ -1,30 +1,43 @@
 //! The Antigravity login probe. Antigravity has no `login status` command, so
 //! a home is signed in when one of its Google token files exists and is not
-//! empty. The built-in Account on macOS may keep its login in the keychain
-//! instead; that entry is looked up without reading the secret. Nothing here
-//! logs a path, a token or an account id.
+//! empty. Every Account, including the built-in default, has a Trellis-owned
+//! home; the host's old global home and OS keychain entries are never read or
+//! touched. Nothing here logs a path, a token or an account id.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use super::AntigravityLoginStatus;
-use crate::acp::antigravity_accounts::AntigravityAccountStore;
+use super::token;
+use crate::acp::antigravity_accounts::links::AGENT_DIR;
 
-/// The agent's own directory under a home.
-const AGENT_DIR: &str = crate::acp::antigravity_accounts::links::AGENT_DIR;
-/// The consumer Google login.
+/// The consumer Google login of the bundled ACP server.
 pub(crate) const TOKEN_FILE: &str = "acp_token.json";
-/// The Gemini Enterprise login.
+/// The Gemini Enterprise login of the bundled ACP server.
 pub(crate) const BUSINESS_TOKEN_FILE: &str = "acp_business_token.json";
-/// Keychain service and accounts of the agent's macOS login.
-const KEYCHAIN_SERVICE: &str = "gemini";
-const KEYCHAIN_ACCOUNTS: [&str; 2] = ["antigravity-acp", "antigravity-acp-business"];
-const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// The installed CLI's file fallback token names (new/current and older).
+pub(crate) const EXTERNAL_TOKEN_FILE: &str = "jetski-standalone-oauth-token";
+pub(crate) const EXTERNAL_LEGACY_TOKEN_FILE: &str = "antigravity-oauth-token";
+pub(crate) const EXTERNAL_UNIFIED_TOKEN_FILE: &str = "antigravity-oauth-token-unified";
 
-/// The two token files of `home`, consumer first.
-pub(crate) fn token_files(home: &Path) -> [PathBuf; 2] {
+/// Every token file a home can hold: bundled ACP server files under
+/// `antigravity-acp/`, external CLI files under its app-data directory, and
+/// legacy external tokens directly under the home. Kept in sync with
+/// `cli_credential_lifecycle::CliProvider::Antigravity` path candidates.
+pub(crate) fn token_files(home: &Path) -> Vec<PathBuf> {
     let dir = home.join(AGENT_DIR);
-    [dir.join(TOKEN_FILE), dir.join(BUSINESS_TOKEN_FILE)]
+    vec![
+        dir.join(TOKEN_FILE),
+        dir.join(BUSINESS_TOKEN_FILE),
+        dir.join(EXTERNAL_TOKEN_FILE),
+        dir.join(EXTERNAL_LEGACY_TOKEN_FILE),
+        dir.join(EXTERNAL_UNIFIED_TOKEN_FILE),
+        home.join("antigravity-cli").join(EXTERNAL_TOKEN_FILE),
+        home.join("antigravity-cli").join(EXTERNAL_LEGACY_TOKEN_FILE),
+        home.join("antigravity-cli").join(EXTERNAL_UNIFIED_TOKEN_FILE),
+        home.join(EXTERNAL_TOKEN_FILE),
+        home.join(EXTERNAL_LEGACY_TOKEN_FILE),
+        home.join(EXTERNAL_UNIFIED_TOKEN_FILE),
+    ]
 }
 
 pub(crate) fn token_file_login(home: &Path) -> Option<bool> {
@@ -54,94 +67,116 @@ pub(crate) fn token_file_login(home: &Path) -> Option<bool> {
     }
 }
 
-/// Whether the agent's macOS keychain entry exists. `security` without `-w`
-/// neither prints the secret nor prompts. `None` when it could not run.
-#[cfg(target_os = "macos")]
-pub(crate) async fn keychain_login() -> Option<bool> {
-    let mut failed = false;
-    for account in KEYCHAIN_ACCOUNTS {
-        let mut command = tokio::process::Command::new("/usr/bin/security");
-        command
-            .args([
-                "find-generic-password",
-                "-s",
-                KEYCHAIN_SERVICE,
-                "-a",
-                account,
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        match tokio::time::timeout(KEYCHAIN_TIMEOUT, command.status()).await {
-            Ok(Ok(status)) if status.success() => return Some(true),
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                log::warn!(
-                    "[antigravity-accounts] keychain lookup could not start: {:?}",
-                    error.kind()
-                );
-                failed = true;
-            }
-            Err(_) => {
-                log::warn!("[antigravity-accounts] keychain lookup timed out");
-                failed = true;
-            }
-        }
-    }
-    if failed {
-        None
-    } else {
-        Some(false)
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(clippy::unused_async)]
-pub(crate) async fn keychain_login() -> Option<bool> {
-    let _ = (KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNTS, KEYCHAIN_TIMEOUT);
-    Some(false)
-}
-
 pub(super) struct SystemAntigravityLoginProbe;
+
+impl SystemAntigravityLoginProbe {
+    fn managed_account_id(home: &Path) -> Option<String> {
+        crate::acp::cli_credential_lifecycle::account_id_from_dir(
+            crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+            home,
+        )
+    }
+}
 
 #[async_trait::async_trait]
 impl AntigravityLoginStatus for SystemAntigravityLoginProbe {
     async fn login_status(&self, home: Option<&Path>) -> Result<Option<bool>, String> {
-        let Some(dir) = home
-            .map(Path::to_path_buf)
-            .or_else(AntigravityAccountStore::host_shared_dir)
-        else {
+        // Every managed Account passes its Trellis-owned home. A missing home
+        // is unknown; never fall back to a host home or keychain entry.
+        let Some(dir) = home else {
             return Ok(None);
         };
-        let from_file = token_file_login(&dir);
-        if home.is_none() && from_file == Some(false) {
-            // The built-in Account runs without the file-storage flag, so on
-            // macOS its login is in the keychain.
-            return Ok(keychain_login().await);
+        if let Some(account_id) = Self::managed_account_id(dir) {
+            if let Err(error) = crate::acp::cli_credential_lifecycle::refresh_active(
+                crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+                &account_id,
+                dir,
+            ) {
+                log::warn!("[antigravity-accounts] stored credential refresh failed: {error}");
+            }
+            let mut unreadable = false;
+            for store_key in crate::acp::cli_credential_lifecycle::CliProvider::Antigravity
+                .store_keys()
+            {
+                match crate::acp::cli_credential_lifecycle::load_file(
+                    crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+                    &account_id,
+                    store_key,
+                ) {
+                    Ok(Some(bytes)) if !bytes.is_empty() => return Ok(Some(true)),
+                    Ok(Some(_)) | Ok(None) => {}
+                    Err(_) => unreadable = true,
+                }
+            }
+            return Ok(if unreadable { None } else { Some(false) });
         }
-        Ok(from_file)
+        Ok(token_file_login(dir))
     }
 
-    /// Delete the token files of an Account home. The built-in Account is
-    /// signed out through `logout_host_home`.
+    async fn account_identity(&self, home: Option<&Path>) -> Option<String> {
+        let dir = home?;
+        let client = token::http_client().ok()?;
+        if let Some(account_id) = Self::managed_account_id(dir) {
+            for store_key in crate::acp::cli_credential_lifecycle::CliProvider::Antigravity
+                .store_keys()
+            {
+                let Ok(Some(bytes)) = crate::acp::cli_credential_lifecycle::load_file(
+                    crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+                    &account_id,
+                    store_key,
+                ) else {
+                    continue;
+                };
+                let Ok(contents) = std::str::from_utf8(&bytes) else {
+                    continue;
+                };
+                let Some(credential) = token::parse_credential(contents) else {
+                    continue;
+                };
+                if let Some(identity) = token::resolve_identity(&client, &credential).await {
+                    return Some(identity);
+                }
+            }
+            return None;
+        }
+        for path in token_files(dir) {
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 1024 * 1024 {
+                continue;
+            }
+            let Ok(contents) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some(credential) = token::parse_credential(&contents) else {
+                continue;
+            };
+            if let Some(identity) = token::resolve_identity(&client, &credential).await {
+                return Some(identity);
+            }
+        }
+        None
+    }
+
+    /// Delete the stored login of one managed Account. An unmanaged config
+    /// directory keeps the old file-only cleanup for non-Trellis paths.
     async fn logout(&self, home: Option<&Path>) -> Result<(), String> {
         let Some(dir) = home else {
             return Ok(());
         };
+        if let Some(account_id) = Self::managed_account_id(dir) {
+            return crate::acp::cli_credential_lifecycle::purge_credentials(
+                crate::acp::cli_credential_lifecycle::CliProvider::Antigravity,
+                &account_id,
+                Some(dir),
+            )
+            .map_err(|error| {
+                log::warn!("[antigravity-accounts] encrypted sign-out failed: {error}");
+                "Antigravity sign-out did not finish".to_string()
+            });
+        }
         remove_token_files(dir)
-    }
-
-    /// Sign the built-in Account out: its home is the host's shared Antigravity
-    /// home, and on macOS its login may live in the keychain instead of a file.
-    async fn logout_host_home(&self) -> Result<(), String> {
-        let Some(dir) = AntigravityAccountStore::host_shared_dir() else {
-            return Ok(());
-        };
-        let files = remove_token_files(&dir);
-        #[cfg(target_os = "macos")]
-        keychain_logout().await;
-        files
     }
 }
 
@@ -168,38 +203,6 @@ fn remove_token_files(home: &Path) -> Result<(), String> {
         log::info!("[antigravity-accounts] login files deleted");
         Ok(())
     }
-}
-
-/// Best-effort removal of the built-in Account's macOS keychain logins. A
-/// missing entry exits non-zero; nothing here reads or logs a secret.
-#[cfg(target_os = "macos")]
-async fn keychain_logout() {
-    for account in KEYCHAIN_ACCOUNTS {
-        let mut command = tokio::process::Command::new("/usr/bin/security");
-        command
-            .args([
-                "delete-generic-password",
-                "-s",
-                KEYCHAIN_SERVICE,
-                "-a",
-                account,
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        match tokio::time::timeout(KEYCHAIN_TIMEOUT, command.status()).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                log::warn!(
-                    "[antigravity-accounts] keychain sign-out could not run: {:?}",
-                    error.kind()
-                );
-            }
-            Err(_) => log::warn!("[antigravity-accounts] keychain sign-out timed out"),
-        }
-    }
-    log::info!("[antigravity-accounts] keychain logins deleted");
 }
 
 #[cfg(test)]

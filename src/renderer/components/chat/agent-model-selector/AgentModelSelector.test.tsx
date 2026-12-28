@@ -1,5 +1,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// These suites are about selector mechanics, not account activation: keep
+// every catalogue entry selectable. Activation filtering has its own suite.
+vi.mock('@/components/chat/agent-model-selector/use-activated-agents', () => ({
+  useActivatedAgents: () => ({
+    loaded: false,
+    oauthActiveAgentIds: new Set<string>(),
+    apiActiveAgentIds: new Set<string>()
+  }),
+  filterActivatedAgentEntries: (entries: readonly unknown[]) => [...entries]
+}))
+
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type { SessionConfigOption } from '@/lib/acp-api'
@@ -1382,7 +1394,9 @@ describe('desktop: setting up a Needs setup agent from the picker (#1949)', () =
     const setup = openSetup()
     expect(setup).toHaveAttribute('data-phase', 'confirm')
     expect(within(setup).getByRole('heading', { name: 'Set up Gemini CLI' })).toBeInTheDocument()
-    expect(within(setup).getByText('Runs with npx.')).toBeInTheDocument()
+    const runsWith = within(setup).getByText('Runs with npx.')
+    expect(runsWith).toHaveAttribute('title', 'npx')
+    expect(runsWith).toHaveClass('max-w-full', 'truncate')
 
     // A browser focuses a pressed button; jsdom needs the focus itself.
     const setUp = within(setup).getByRole('button', { name: 'Set up Gemini CLI' })
@@ -1905,7 +1919,9 @@ describe('phone Select model sheet', () => {
     fireEvent.click(within(providers).getByRole('button', { name: 'Gemini CLI Not set up' }))
     const setup = screen.getByRole('dialog', { name: 'Gemini CLI' })
     expect(within(setup).getByRole('heading', { name: 'Set up Gemini CLI' })).toBeInTheDocument()
-    expect(within(setup).getByText('Runs with npx on this server.')).toBeInTheDocument()
+    const mobileRunsWith = within(setup).getByText('Runs with npx on this server.')
+    expect(mobileRunsWith).toHaveAttribute('title', 'npx')
+    expect(mobileRunsWith).toHaveClass('max-w-full', 'truncate')
     expect(overlayIds()).toEqual([
       expect.stringMatching(/^agent-model-selector:.+:subview:1$/),
       expect.stringMatching(/^agent-model-selector:.+:subview:2$/)
@@ -2155,7 +2171,9 @@ describe('phone Select model sheet', () => {
   it('puts the options right under Provider, above the model list (Composer V2)', () => {
     renderSelector({ phone: phone({ modes: MODES, onSetMode: vi.fn() }) })
     open()
-    const modeRow = within(sheet()).getByRole('button', { name: 'Mode Ask first' })
+    const modeRow = within(sheet()).getByRole('button', {
+      name: 'Permission mode Ask for approval'
+    })
     const firstModel = within(sheet()).getByRole('button', { name: /^Opus 5\.5/ })
     expect(
       modeRow.compareDocumentPosition(firstModel) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -2169,14 +2187,18 @@ describe('phone Select model sheet', () => {
     expect(pill).toHaveAccessibleName('Opus 5.5. High. Switch agent. Currently Cursor')
     open()
 
-    fireEvent.click(within(sheet()).getByRole('button', { name: 'Mode Ask first' }))
-    const modes = screen.getByRole('dialog', { name: 'Mode' })
-    const plan = within(modes).getByRole('radio', { name: 'Plan' })
-    expect(plan).toHaveAccessibleDescription('Plan before editing')
+    fireEvent.click(
+      within(sheet()).getByRole('button', { name: 'Permission mode Ask for approval' })
+    )
+    const modes = screen.getByRole('dialog', { name: 'Permission mode' })
+    const plan = within(modes).getByRole('radio', { name: 'Plan mode' })
+    expect(plan).toHaveAccessibleDescription('Plan carefully before executing a task.')
     fireEvent.click(plan)
 
     expect(onSetMode).toHaveBeenCalledWith('plan')
-    expect(within(sheet()).getByRole('button', { name: 'Mode Plan' })).toBeInTheDocument()
+    expect(
+      within(sheet()).getByRole('button', { name: 'Permission mode Plan mode' })
+    ).toBeInTheDocument()
     expect(pill).toHaveAccessibleName('Opus 5.5. High. Plan mode. Switch agent. Currently Cursor')
   })
 
@@ -2243,6 +2265,44 @@ describe('phone Select model sheet', () => {
     open()
 
     expect(within(sheet()).getByRole('button', { name: 'Compact' })).toBeDisabled()
+  })
+})
+
+describe('model selector refresh action', () => {
+  it('refreshes the chat agent through the store with its session context', async () => {
+    seed([readyEntry(CLAUDE)])
+    const refresh = vi.fn(async () => true)
+    ;(acpStateRef.current as Record<string, unknown>).refreshAgentModels = refresh
+    renderSelector()
+    open()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh models' }))
+
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    expect(refresh).toHaveBeenCalledWith(
+      expect.objectContaining({
+        configId: CURSOR.id,
+        cwd: '/work',
+        projectId: 'p1',
+        sessionId: 'session-1',
+        quick: false,
+        signal: expect.any(AbortSignal)
+      })
+    )
+  })
+
+  it('marks the refresh button busy and disabled while its request is in flight', () => {
+    seed([readyEntry(CLAUDE)])
+    ;(acpStateRef.current as Record<string, unknown>).refreshAgentModels = vi.fn(async () => true)
+    ;(acpStateRef.current as Record<string, unknown>).refreshingAgentModels = {
+      [CURSOR.id]: true
+    }
+    renderSelector()
+    open()
+
+    const button = screen.getByRole('button', { name: 'Refresh models' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('aria-busy', 'true')
   })
 })
 

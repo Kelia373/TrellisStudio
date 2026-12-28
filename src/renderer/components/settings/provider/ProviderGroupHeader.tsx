@@ -1,25 +1,29 @@
 import { useId, useMemo } from 'react'
-import { RefreshCw } from '@/components/icons'
-import { Button } from '@/components/ui/button'
-import { Spinner } from '@/components/ui/spinner'
 import { useAgentIconCatalog } from '@/lib/agents/agent-icon-catalog'
 import { sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
-import { formatUsageChecked } from '@/lib/claude-usage-format'
 import { cn } from '@/lib/utils'
 import { SETTINGS_SPLIT_GROUP_CLASS } from '../SettingsGroup'
+
+/** How an account group connects: official browser sign-in, or an API key. */
+export type ProviderGroupAccess = 'oauth' | 'api'
 
 export interface ProviderGroupHeaderProps {
   /** Bundled agent icon key, e.g. `acp:claude-acp`. */
   iconKey: string
   name: string
-  /** Quiet text after the name, e.g. "2 accounts". */
+  /** Quiet text on the identity row, e.g. "2 accounts". */
   count?: string
-  /** Oldest usage read in the group, epoch ms. */
-  lastChecked: number | null
-  refreshing: boolean
-  /** Omit to hide the refresh control (nothing to refresh). */
+  /** The access method the accounts use. Defaults to `oauth`. */
+  access?: ProviderGroupAccess
+  /** Deprecated: kept optional for callers; redundant same-name badges are omitted. */
+  agentName?: string | null
+  /** Deprecated: refresh moved into `ProviderAccountsCard` footer. */
+  lastChecked?: number | null
+  /** Deprecated: refresh moved into `ProviderAccountsCard` footer. */
+  refreshing?: boolean
+  /** Deprecated: refresh moved into `ProviderAccountsCard` footer. */
   onRefresh?: () => void
-  /** Extra action at the trailing edge (e.g. "Add account"). */
+  /** Primary action in the left column (e.g. "Add account"). */
   action?: React.ReactNode
 }
 
@@ -39,71 +43,82 @@ function useSanitizedAgentIcon(iconKey: string): string | null {
   }, [catalog, iconKey])
 }
 
-/** The heading of one provider's account group: brand mark, name, usage refresh. */
-export function ProviderGroupHeader({
+/**
+ * Decluttered left column for every account group:
+ * 1) identity icon, name & quiet count,
+ * 2) primary action ("+ Add account").
+ * Usage refresh & timestamps live inside the right-hand `ProviderAccountsCard`.
+ */
+function ProviderGroupHeaderLayout({
+  titleId,
   iconKey,
   name,
   count,
-  lastChecked,
-  refreshing,
-  onRefresh,
-  action
-}: ProviderGroupHeaderProps): React.JSX.Element {
+  action,
+  description
+}: ProviderGroupHeaderProps & {
+  titleId?: string
+  description?: React.ReactNode
+}): React.JSX.Element {
   const svg = useSanitizedAgentIcon(iconKey)
 
   return (
-    <div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-2">
-      {svg && (
-        <span
-          aria-hidden="true"
-          className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.06] text-foreground/85 [&_svg]:size-3.5"
-          // biome-ignore lint/security/noDangerouslySetInnerHtml: bundled icon SVG sanitized via sanitizeInlineAgentSvg (DOMPurify)
-          dangerouslySetInnerHTML={{ __html: svg }}
-        />
-      )}
-      <h3 className="text-sm font-medium leading-5 text-foreground">{name}</h3>
-      {count && <span className="text-xs tabular-nums text-muted-foreground">{count}</span>}
-      <span
-        className="ml-auto flex items-center gap-1.5 text-2xs text-muted-foreground"
-        aria-live="polite"
-      >
-        {refreshing ? (
-          <>
-            <Spinner size={11} decorative />
-            Updating…
-          </>
-        ) : lastChecked ? (
-          formatUsageChecked(lastChecked)
-        ) : null}
-      </span>
-      {onRefresh && (
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          onClick={onRefresh}
-          disabled={refreshing}
-          aria-label={`Refresh ${name} usage`}
-          className="text-muted-foreground"
+    <div className="flex min-w-0 flex-col gap-2.5">
+      <div data-slot="provider-group-row-1" className="flex min-w-0 flex-nowrap items-center gap-2">
+        {svg && (
+          <span
+            aria-hidden="true"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-foreground/[0.04] text-foreground/90 ring-1 ring-inset ring-foreground/[0.08] [&_svg]:size-3.5"
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: bundled icon SVG sanitized via sanitizeInlineAgentSvg (DOMPurify)
+            dangerouslySetInnerHTML={{ __html: svg }}
+          />
+        )}
+        <h3
+          id={titleId}
+          title={name}
+          className="min-w-0 truncate whitespace-nowrap text-sm font-medium leading-5 tracking-[-0.01em] text-foreground"
         >
-          <RefreshCw size={13} />
-        </Button>
+          {name}
+        </h3>
+        {count && (
+          <span className="ml-auto shrink-0 whitespace-nowrap text-xs tabular-nums leading-4 text-muted-foreground">
+            {count}
+          </span>
+        )}
+      </div>
+
+      {action && (
+        <div
+          data-slot="provider-group-row-action"
+          className="flex min-w-0 flex-nowrap items-center gap-2 pt-0.5"
+        >
+          {action}
+        </div>
       )}
-      {action}
+
+      {description && (
+        <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+      )}
     </div>
   )
+}
+
+/** The heading of one provider's account group. */
+export function ProviderGroupHeader(props: ProviderGroupHeaderProps): React.JSX.Element {
+  return <ProviderGroupHeaderLayout {...props} />
 }
 
 /**
  * Split-section wrapper for one provider's account group. Below `52rem`
  * (or outside `@container/settings`), renders a horizontal header above the
- * account list; at `52rem`, stacks the provider identity, usage check and
- * primary action in the 240px left column beside the account cards.
+ * account list; at `52rem`, stacks the left provider column beside the account cards.
  */
 export function ProviderGroup({
   iconKey,
   name,
   count,
+  access,
+  agentName,
   description,
   lastChecked,
   refreshing,
@@ -114,8 +129,6 @@ export function ProviderGroup({
   'data-testid': testId
 }: ProviderGroupProps): React.JSX.Element {
   const titleId = useId()
-  const svg = useSanitizedAgentIcon(iconKey)
-  const hasUsageStatus = Boolean(refreshing || lastChecked || onRefresh)
 
   return (
     <section
@@ -123,74 +136,32 @@ export function ProviderGroup({
       data-testid={testId}
       className={cn(SETTINGS_SPLIT_GROUP_CLASS, className)}
     >
-      <div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-2 @[52rem]/settings:min-h-0 @[52rem]/settings:flex-col @[52rem]/settings:items-start @[52rem]/settings:gap-1.5 @[52rem]/settings:pt-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-          {svg && (
-            <span
-              aria-hidden="true"
-              className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.06] text-foreground/85 [&_svg]:size-3.5"
-              // biome-ignore lint/security/noDangerouslySetInnerHtml: bundled icon SVG sanitized via sanitizeInlineAgentSvg (DOMPurify)
-              dangerouslySetInnerHTML={{ __html: svg }}
-            />
-          )}
-          <h3 id={titleId} className="text-sm font-medium leading-5 text-foreground">
-            {name}
-          </h3>
-          {count && <span className="text-xs tabular-nums text-muted-foreground">{count}</span>}
-        </div>
-        {description && (
-          <p className="order-last w-full text-xs leading-relaxed text-muted-foreground @[52rem]/settings:order-none @[52rem]/settings:w-auto">
-            {description}
-          </p>
-        )}
-        {hasUsageStatus && (
-          <div className="ml-auto flex items-center gap-1.5 @[52rem]/settings:ml-0">
-            <span
-              className="flex items-center gap-1.5 text-2xs text-muted-foreground"
-              aria-live="polite"
-            >
-              {refreshing ? (
-                <>
-                  <Spinner size={11} decorative />
-                  Updating…
-                </>
-              ) : lastChecked ? (
-                formatUsageChecked(lastChecked)
-              ) : null}
-            </span>
-            {onRefresh && (
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                onClick={onRefresh}
-                disabled={refreshing}
-                aria-label={`Refresh ${name} usage`}
-                className="text-muted-foreground"
-              >
-                <RefreshCw size={13} />
-              </Button>
-            )}
-          </div>
-        )}
-        {action && (
-          <div
-            className={cn(
-              'flex flex-wrap items-center gap-2 @[52rem]/settings:pt-1.5',
-              !hasUsageStatus && 'ml-auto @[52rem]/settings:ml-0'
-            )}
-          >
-            {action}
-          </div>
-        )}
+      <div className="@[52rem]/settings:pt-0.5">
+        <ProviderGroupHeaderLayout
+          titleId={titleId}
+          iconKey={iconKey}
+          name={name}
+          count={count}
+          access={access}
+          agentName={agentName}
+          description={description}
+          lastChecked={lastChecked}
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          action={action}
+        />
       </div>
-      <div className="flex min-w-0 flex-col gap-3">{children}</div>
+      <div className="flex min-w-0 flex-col gap-2.5">{children}</div>
     </section>
   )
 }
 
 /** Oldest usage read, so "Updated …" never claims fresher data than it shows. */
-export function oldestCheck(usage: Record<string, { checkedAt: number }>): number | null {
-  const times = Object.values(usage).map((read) => read.checkedAt)
+export function oldestCheck(
+  usage: Record<string, { checkedAt: number } | undefined>
+): number | null {
+  const times = Object.values(usage)
+    .map((read) => read?.checkedAt ?? 0)
+    .filter((time) => time > 0)
   return times.length > 0 ? Math.min(...times) : null
 }

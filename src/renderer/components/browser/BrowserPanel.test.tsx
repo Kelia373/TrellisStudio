@@ -684,3 +684,110 @@ describe('BrowserPanel', () => {
     expect(img.getAttribute('src')).toBe('data:image/png;base64,AA==')
   })
 })
+
+describe('BrowserPanel annotation outbox polling', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.clearAllMocks()
+    useBrowserSessionStore.setState({ tabs: new Map(), recentUrls: [] })
+    useProjectStore.setState({
+      activeProjectId: 'proj-1',
+      projects: [{ id: 'proj-1', name: 'Trellis', path: '/repo' }] as never
+    })
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible'
+    })
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible'
+    })
+  })
+
+  it('does not poll while hidden and backs off exponentially while idle', async () => {
+    const { browserTabPollAnnotationOutbox } = await import('@/lib/browser-api')
+    const poll = vi.mocked(browserTabPollAnnotationOutbox)
+    poll.mockResolvedValue({ success: true, data: 0 })
+    useBrowserSessionStore.getState().createTab('tab-1', 'https://absenin.id')
+    useBrowserSessionStore.getState().setAnnotateMode('tab-1', true)
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden'
+    })
+
+    render(
+      <TooltipProvider>
+        <BrowserPanel browserTabId="tab-1" isVisible />
+      </TooltipProvider>
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    expect(poll).not.toHaveBeenCalled()
+
+    // Becoming visible resumes immediately.
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible'
+    })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(poll).toHaveBeenCalledTimes(1)
+
+    // Empty outbox -> next poll is scheduled after 2 * 120ms, not 120ms.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120)
+    })
+    expect(poll).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120)
+    })
+    expect(poll).toHaveBeenCalledTimes(2)
+
+    // Next idle delay doubles again to 480ms.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(479)
+    })
+    expect(poll).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(poll).toHaveBeenCalledTimes(3)
+
+    // A non-empty outbox resets the cadence back to the fast 120ms poll.
+    poll.mockResolvedValueOnce({ success: true, data: 2 })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    const callsAfterActivity = poll.mock.calls.length
+    expect(callsAfterActivity).toBeGreaterThan(3)
+    // The call that saw activity schedules another poll 120ms later.
+    const beforeFast = poll.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120)
+    })
+    expect(poll.mock.calls.length).toBeGreaterThan(beforeFast)
+
+    // Hidden again stops the timer entirely.
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden'
+    })
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    const atHide = poll.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    expect(poll.mock.calls.length).toBe(atHide)
+  })
+})

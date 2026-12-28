@@ -336,6 +336,59 @@ fn main_webview_navigation_admits_the_canvas_frame_and_keeps_the_406_policy() {
     }
 }
 
+#[test]
+fn file_quit_menu_id_routes_to_shared_tray_quit_event() {
+    assert_eq!(MENU_ID_FILE_QUIT, "file-exit");
+    assert!(is_file_quit_menu_id(MENU_ID_FILE_QUIT));
+    assert!(!is_file_quit_menu_id("quit"));
+    assert!(!is_file_quit_menu_id(TRAY_MENU_QUIT));
+    assert_eq!(TRAY_QUIT_REQUESTED_EVENT, "tray:quit-requested");
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_file_menu_exit_is_a_routed_menu_item_not_predefined_quit() {
+    let app = tauri::test::mock_app();
+    let menu = build_app_menu(app.handle()).expect("menu builds");
+    let items = menu.items().expect("menu items");
+    let file = items
+        .iter()
+        .find_map(|item| item.as_submenu())
+        .expect("File submenu");
+    let file_items = file.items().expect("file items");
+    assert_eq!(file_items.len(), 1);
+    assert!(
+        file_items[0].as_menuitem().is_some(),
+        "Windows File -> Exit must be an explicit menu item, not predefined .quit()"
+    );
+    assert_eq!(file_items[0].id().as_ref(), MENU_ID_FILE_QUIT);
+    assert_ne!(file_items[0].id().as_ref(), "quit");
+}
+
+#[test]
+fn quit_prompt_window_reveal_permissions_are_granted() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities/default.json");
+    let capabilities: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("capabilities readable"))
+            .expect("capabilities JSON");
+    let permissions: Vec<&str> = capabilities["permissions"]
+        .as_array()
+        .expect("permissions array")
+        .iter()
+        .filter_map(|entry| entry.as_str())
+        .collect();
+    for required in [
+        "core:window:allow-show",
+        "core:window:allow-unminimize",
+        "core:window:allow-set-focus",
+    ] {
+        assert!(
+            permissions.contains(&required),
+            "unsaved-files prompt must be able to reveal a hidden/minimized window: {required}"
+        );
+    }
+}
+
 fn csp_directive(csp: &str, name: &str) -> String {
     csp.split(';')
         .map(str::trim)

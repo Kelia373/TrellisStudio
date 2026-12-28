@@ -2,7 +2,7 @@
 //! `(bot, provider, mcp posture)`, so chats of one bot share it and nothing
 //! else does.
 
-use super::bot_agent_key;
+use super::{bot_agent_key, provider_agent_key};
 use crate::bots::{EngineBinding, EngineKind, MemoryMode, SessionPackage};
 
 fn bot(slug: &str, provider: &str) -> SessionPackage {
@@ -24,7 +24,23 @@ fn bot(slug: &str, provider: &str) -> SessionPackage {
         permission_bias: Default::default(),
         extra_args: Vec::new(),
         default_working_dir: None,
+        fingerprint: String::new(),
+        skills: Vec::new(),
     }
+}
+
+#[test]
+fn edited_instructions_or_skills_change_the_process_reuse_key() {
+    let mut edited = bot("dev", "apip-1");
+    edited.fingerprint = "digest-v2".into();
+    assert_ne!(
+        bot_agent_key(&bot("dev", "apip-1"), false),
+        bot_agent_key(&edited, false)
+    );
+    assert_ne!(
+        provider_agent_key("apip-1", "codex-acp", &bot("dev", "apip-1"), false),
+        provider_agent_key("apip-1", "codex-acp", &edited, false)
+    );
 }
 
 #[test]
@@ -58,6 +74,50 @@ fn a_bot_without_a_provider_is_still_a_distinct_identity() {
     let key = bot_agent_key(&orphan, false);
     assert!(key.contains(":none:"), "{key}");
     assert_ne!(key, bot_agent_key(&bot("dev", "apip-1"), false));
+}
+
+#[test]
+fn provider_body_process_keys_isolate_provider_body_bot_and_mcp_posture() {
+    let dev = bot("dev", "apip-1");
+    let base = provider_agent_key("apip-1", "codex-acp", &dev, false);
+    assert!(base.starts_with("provider:apip-1:codex-acp:dev:mcp-on"), "{base}");
+
+    // Another provider with the same body and bot is a different live process.
+    assert_ne!(
+        base,
+        provider_agent_key("apip-2", "codex-acp", &dev, false)
+    );
+    // Another body (e.g. Claude vs Codex) never shares a process.
+    assert_ne!(
+        base,
+        provider_agent_key("apip-1", "claude-acp", &dev, false)
+    );
+    // Another bot or background (mcp-off) posture is isolated too.
+    assert_ne!(
+        base,
+        provider_agent_key("apip-1", "codex-acp", &bot("writer", "apip-1"), false)
+    );
+    assert_ne!(
+        base,
+        provider_agent_key("apip-1", "codex-acp", &dev, true)
+    );
+    // It never collides with the default OpenCode channel key either.
+    assert_ne!(base, bot_agent_key(&dev, false));
+}
+
+#[test]
+fn forgetting_a_provider_bound_agent_drops_its_process_entry() {
+    let manager = crate::acp::AcpManager::new(vec![]);
+    let agent = crate::acp::AgentId("uuid-provider".to_string());
+    manager.provider_agents.lock().insert(
+        agent.clone(),
+        super::ProviderAgentEntry {
+            slug: "dev".into(),
+            key: "provider:apip-1:codex-acp:dev:mcp-on".into(),
+        },
+    );
+    manager.forget_provider_agent(&agent);
+    assert!(!manager.provider_agents.lock().contains_key(&agent));
 }
 
 fn entry(agent: &str, key: &str) -> (crate::acp::AgentId, String) {
@@ -121,6 +181,7 @@ fn forgetting_an_agent_drops_its_overlay_entry() {
         models: vec!["gpt-5".into()],
         default_model: None,
         enabled: true,
+        agent_id: None,
     };
     let overlay = crate::acp::opencode_overlay::OpenCodeOverlay::create(
         dir.path(),
@@ -157,6 +218,7 @@ async fn stopping_a_bot_runtime_drops_only_that_bots_overlays() {
         models: vec!["gpt-5".into()],
         default_model: None,
         enabled: true,
+        agent_id: None,
     };
     let overlay = |parent: &std::path::Path| {
         crate::acp::opencode_overlay::OpenCodeOverlay::create(
@@ -245,6 +307,120 @@ fn the_bot_selection_reads_only_its_servers_from_the_host_list() {
         &["s1".to_string()],
     );
     assert!(inherited.is_none(), "inherit leaves the overlay config alone");
+}
+
+#[test]
+fn path_within_bot_dir_matches_the_folder_and_its_descendants_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let bot_dir = dir.path().join("bots").join("dev");
+    let nested = bot_dir.join("workspace");
+    std::fs::create_dir_all(&nested).unwrap();
+    let sibling = dir.path().join("bots").join("developer");
+    std::fs::create_dir_all(&sibling).unwrap();
+
+    assert!(super::path_within_bot_dir(&bot_dir, &bot_dir));
+    assert!(super::path_within_bot_dir(&nested, &bot_dir));
+    assert!(!super::path_within_bot_dir(&sibling, &bot_dir));
+    assert!(!super::path_within_bot_dir(dir.path(), &bot_dir));
+}
+
+#[test]
+fn bot_runtime_config_id_names_its_slug_without_confusing_siblings() {
+    assert!(super::bot_runtime_matches_slug(
+        "bot:apip-1:dev:mcp-on",
+        "dev"
+    ));
+    assert!(super::bot_runtime_matches_slug(
+        "bot:apip-1:dev:mcp-off",
+        "dev"
+    ));
+    assert!(!super::bot_runtime_matches_slug(
+        "bot:apip-1:developer:mcp-on",
+        "dev"
+    ));
+    assert!(!super::bot_runtime_matches_slug(
+        "acp-registry:codex-acp",
+        "dev"
+    ));
+}
+
+#[tokio::test]
+async fn stopping_all_bot_agents_kills_live_acp_agents_working_in_the_bot_folder() {
+    let manager = crate::acp::AcpManager::new(vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let bot_dir = dir.path().join("bots").join("dev");
+    let bot_workspace = bot_dir.join("workspace");
+    let other_root = dir.path().join("repo");
+    std::fs::create_dir_all(&bot_workspace).unwrap();
+    std::fs::create_dir_all(&other_root).unwrap();
+    let bot_agent = crate::acp::AgentId("uuid-acp-bot".to_string());
+    let other_agent = crate::acp::AgentId("uuid-other".to_string());
+    manager.install_test_agent_with_session_roots(
+        bot_agent.clone(),
+        vec![("session-bot".to_string(), bot_workspace, false)],
+    );
+    manager.install_test_agent_with_session_roots(
+        other_agent.clone(),
+        vec![("session-other".to_string(), other_root, false)],
+    );
+
+    manager.stop_all_bot_agents("dev", &bot_dir).await;
+
+    let live = manager.list_agents();
+    assert!(!live.contains(&bot_agent), "the bot's live ACP agent was stopped");
+    assert!(live.contains(&other_agent), "unrelated agents stay alive");
+}
+
+#[tokio::test]
+async fn stopping_all_bot_agents_drops_only_that_bots_overlays() {
+    let manager = crate::acp::AcpManager::new(vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let bot_dir = dir.path().join("bots").join("dev");
+    std::fs::create_dir_all(&bot_dir).unwrap();
+    let provider = crate::acp::api_providers::ApiProviderConfig {
+        id: "apip-1".into(),
+        name: "Relay".into(),
+        kind: crate::acp::api_providers::ApiProviderKind::OpenAiCompatible,
+        base_url: "https://api.example.com/v1".into(),
+        models: vec!["gpt-5".into()],
+        default_model: None,
+        enabled: true,
+        agent_id: None,
+    };
+    let overlay = |parent: &std::path::Path| {
+        crate::acp::opencode_overlay::OpenCodeOverlay::create(
+            parent,
+            None,
+            &provider,
+            "sk-test",
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let dev = crate::acp::AgentId("uuid-dev".to_string());
+    let writer = crate::acp::AgentId("uuid-writer".to_string());
+    manager.bot_overlays.lock().insert(
+        dev.clone(),
+        super::BotEntry {
+            slug: "dev".into(),
+            key: "bot:apip-1:dev:mcp-on".into(),
+            _overlay: overlay(dir.path()),
+        },
+    );
+    manager.bot_overlays.lock().insert(
+        writer.clone(),
+        super::BotEntry {
+            slug: "writer".into(),
+            key: "bot:apip-1:writer:mcp-on".into(),
+            _overlay: overlay(dir.path()),
+        },
+    );
+
+    manager.stop_all_bot_agents("dev", &bot_dir).await;
+
+    let overlays = manager.bot_overlays.lock();
+    assert!(!overlays.contains_key(&dev));
+    assert!(overlays.contains_key(&writer));
 }
 
 #[test]

@@ -1,10 +1,11 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { toast } from 'sonner'
 import { chatNotStarted } from '@/components/chat/new-chat/chat-not-started'
 import { isEmptyStartChat, replaceEmptyChat } from '@/components/chat/new-chat/open-new-chat'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type { PrepareChatError } from '@/lib/agents/acp-spawn-errors'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
+import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
 import type { OptionValues } from '@/stores/acp-store/composer-options'
 import { type AgentTab, catalogFromSessionState, type ModelCatalog } from './selector-model'
@@ -49,7 +50,7 @@ export interface SelectorSource {
   installingConfigId: string | null
   install: (entry: SupportedAcpAgentEntry) => void
   /** Where other agents' model lists are read or prepared. */
-  workspace: { cwd: string; projectId: string }
+  workspace: { cwd: string; projectId: string; quick?: boolean }
   /** The chat agent's own list while a switch is armed (chat only). */
   liveCatalog: ModelCatalog | null
   /** A model of the chat's own agent while a switch is armed (chat only). */
@@ -65,16 +66,45 @@ export interface SelectorSource {
   modelStatus: SelectorModelStatus | null
   /** Registry agent ids with a newer version (launcher; marked on agents). */
   updateAgentIds: ReadonlySet<string> | null
+  /**
+   * Real re-fetch of one agent's model list (the selector passes the viewed /
+   * effective agent and an abort signal that fires when it switches away).
+   */
+  refreshModels?: ((configId: string, signal?: AbortSignal) => Promise<void> | void) | null
+  /** Config ids whose refresh is in flight (button busy/disabled state). */
+  refreshingModels?: Readonly<Record<string, true>>
 }
+
+const EMPTY_REFRESHING_MODELS: Readonly<Record<string, true>> = {}
 
 /** The selector source for a chat with a live session. */
 export function useSessionSelectorSource(sessionId: string): SelectorSource {
   const sw = useAgentSwitch(sessionId)
   const cwd = useAcpStore((s) => s.sessions?.[sessionId]?.cwd ?? '')
   const projectId = useAcpStore((s) => s.sessions?.[sessionId]?.projectId ?? '')
+  const quick = useAcpStore((s) => s.sessions?.[sessionId]?.kind === 'quick')
   const liveModels = useAcpStore((s) => s.sessions?.[sessionId]?.models ?? null)
   const liveOptions = useAcpStore((s) => s.sessions?.[sessionId]?.configOptions ?? null)
   const emptyChat = useAcpStore((s) => chatNotStarted(s, sessionId))
+  const refreshingModels = useAcpStore((s) => s.refreshingAgentModels ?? EMPTY_REFRESHING_MODELS)
+  const refreshModels = useCallback(
+    (configId: string, signal?: AbortSignal): Promise<void> => {
+      const state = useAcpStore.getState()
+      const live = state.sessions?.[sessionId]
+      const liveQuick = live?.kind === 'quick'
+      return state
+        .refreshAgentModels({
+          configId,
+          cwd: liveQuick ? QUICK_CHAT_AGENT_CWD : (live?.cwd ?? cwd),
+          projectId: liveQuick ? '' : (live?.projectId ?? projectId),
+          quick: liveQuick,
+          sessionId,
+          signal
+        })
+        .then(() => undefined)
+    },
+    [sessionId, cwd, projectId]
+  )
 
   return useMemo<SelectorSource>(
     () => ({
@@ -89,7 +119,7 @@ export function useSessionSelectorSource(sessionId: string): SelectorSource {
       turnBusy: sw.turnBusy,
       installingConfigId: sw.installingConfigId,
       install: sw.install,
-      workspace: { cwd, projectId },
+      workspace: { cwd, projectId, ...(quick ? { quick: true } : {}) },
       liveCatalog: catalogFromSessionState(liveModels, liveOptions),
       pickCurrentModel: (_catalog, value, values) => {
         // Back to the chat's own agent: drop the armed switch, set the model
@@ -111,8 +141,21 @@ export function useSessionSelectorSource(sessionId: string): SelectorSource {
       cancelThenSwitch: sw.cancelThenSwitch,
       selectAgent: null,
       modelStatus: null,
-      updateAgentIds: null
+      updateAgentIds: null,
+      refreshModels,
+      refreshingModels
     }),
-    [sessionId, sw, cwd, projectId, liveModels, liveOptions, emptyChat]
+    [
+      sessionId,
+      sw,
+      cwd,
+      projectId,
+      quick,
+      liveModels,
+      liveOptions,
+      emptyChat,
+      refreshModels,
+      refreshingModels
+    ]
   )
 }

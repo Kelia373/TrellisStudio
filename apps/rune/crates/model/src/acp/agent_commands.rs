@@ -498,6 +498,7 @@ impl State {
             if let Some(session) = self.sessions.get_mut(id) {
                 session.status = SessionStatus::Closed;
                 session.active_turn = false;
+                session.agent_working = Some(false);
                 session.open_turn_id = None;
                 session.replaying = Some(None);
             }

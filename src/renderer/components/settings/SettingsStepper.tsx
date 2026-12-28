@@ -86,7 +86,7 @@ export const SettingsStepper = forwardRef<HTMLDivElement, SettingsStepperProps>(
             type="button"
             onClick={() => set(resetValue)}
             disabled={value === resetValue}
-            className={`h-7 pointer-coarse:h-11 rounded-md px-2 text-xs font-medium text-secondary-foreground transition-colors duration-150 ease-out hover:bg-secondary active:bg-secondary hover:text-foreground disabled:pointer-events-none disabled:opacity-40 ${FOCUS_RING_CLASS}`}
+            className={`h-8 pointer-coarse:h-11 rounded-lg border-[0.5px] border-border bg-control-fill px-2.5 text-xs font-medium text-foreground shadow-control transition-colors duration-150 ease-out hover:bg-foreground/[0.06] active:bg-foreground/[0.08] disabled:pointer-events-none disabled:border-border/70 disabled:bg-transparent disabled:text-muted-foreground disabled:shadow-none disabled:opacity-75 ${FOCUS_RING_CLASS}`}
           >
             {resetLabel}
           </button>

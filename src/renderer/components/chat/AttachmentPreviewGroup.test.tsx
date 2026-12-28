@@ -147,10 +147,10 @@ describe('AttachmentPreviewGroup on touch (Paper 10.4, 10.5)', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('does not open the preview on a mouse click (the hover card stays)', () => {
+  it('opens the full-screen preview on a mouse click too', () => {
     stubPointer(false)
     render(<AttachmentPreviewGroup attachments={[imageAtt]} onRemove={() => {}} />)
     fireEvent.click(screen.getByRole('button', { name: 'Image' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('dialog')).toHaveTextContent('Image')
   })
 })

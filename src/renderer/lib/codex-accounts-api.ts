@@ -127,15 +127,24 @@ export const codexAccountsApi = {
 
   /**
    * Spawn the Codex agent with this Account's home. The caller authenticates
-   * that agent, then stops it. The login stays in the home.
+   * that agent, then stops it. The login stays in the home. Only the stage is
+   * logged: a failed spawn can carry private paths in its stderr tail.
    */
-  startLogin: (accountId: string, config: AgentConfig): Promise<SpawnAgentResult> =>
-    logged('startLogin', async () => {
+  startLogin: async (accountId: string, config: AgentConfig): Promise<SpawnAgentResult> => {
+    try {
       const run = await runCommand({
         kind: 'start_codex_account_login',
         entityKey: accountId,
         send: (call) => getAcpTransport().startCodexAccountLogin(accountId, config, call)
       })
       return run.result
-    })
+    } catch (error) {
+      void logFrontendError({
+        level: 'warn',
+        source: 'codexAccounts.startLogin',
+        message: 'Codex account startLogin failed: adapter preparation failed'
+      })
+      throw error
+    }
+  }
 }

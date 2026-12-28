@@ -1,14 +1,35 @@
 import type { ToolCall } from '@/lib/acp-api'
 import type { AgentSwitchRecord } from '@/lib/acp-history-persistence'
+import { isOrcaItemWakeText } from '@/lib/bot-item-wake'
 import { isPlanToolCall, stripTermulPlanFences } from '@/lib/plan-session'
 import type { AgentReloadMark, ChatMessage } from '@/stores/acp-store'
+import { isBotActivityToolCall } from './activity-row/adapters/bot-activity-tools'
+import {
+  extractBotItemInput,
+  isBotItemToolCall,
+  isPlaceholderBotItemToolCall
+} from './activity-row/adapters/bot-item-activity'
+import { extractBotSendResult, isBotSendToolCall } from './activity-row/adapters/bot-mail-activity'
 import { isSubagentCall, type ParentTurn } from './tool-call-summary'
+
+/** Parsed owner item-action wake prompt (`[Orca:ITEMS]`). */
+export interface ItemWakeInfo {
+  /** Source user-message id. */
+  id: string
+  itemId: string
+  title: string
+  action: string
+  detail?: string
+  number?: string
+}
 
 export type TimelineItem =
   | {
       kind: 'message'
       key: string
       message: ChatMessage
+      /** Owner item wake rendered as a compact item capsule, not a user bubble. */
+      itemWake?: ItemWakeInfo
       /** True when this visible reply ends its turn. */
       isTurnTail?: boolean
       /** All agent narration in the turn, used by the turn-level copy action. */
@@ -16,6 +37,12 @@ export type TimelineItem =
     }
   | { kind: 'tool'; key: string; tool: ToolCall }
   | { kind: 'thought-group'; key: string; messages: ChatMessage[] }
+  /**
+   * Bot collaboration activity rows (`bot_send`, `bot_memory_*`, `bot_item_*`)
+   * lifted out of the turn's folded activity block: rendered as a first-class
+   * always-visible section below the fold and above the final reply.
+   */
+  | { kind: 'bot-status'; key: string; tools: ToolCall[] }
   /** CAP-2 (spec-in-chat-agent-switch): durable agent-switch marker. */
   | { kind: 'switch'; key: string; switch: AgentSwitchRecord }
   /**
@@ -34,6 +61,8 @@ export interface TurnActivityItem {
   items: TimelineItem[]
   active: boolean
   durationMs: number | null
+  /** Wall-clock start (ms) for the live elapsed clock while `active`. */
+  startedAt: number | null
   attentionRequired: boolean
   hasFinalResponse: boolean
 }
@@ -52,6 +81,61 @@ interface Stamped {
 /** Arrival timestamp for a tool call (stamped in the store), with a fallback. */
 function toolTs(tool: ToolCall): number {
   return typeof tool.timestamp === 'number' ? tool.timestamp : 0
+}
+
+/**
+ * Detect the host's `[Orca:ITEMS]` owner-action wake prompt carried by a
+ * user-role message. The prompt carries the item id, title, action and
+ * optional detail; absent fields degrade safely instead of hiding the event.
+ */
+export function parseItemWake(message: ChatMessage): ItemWakeInfo | null {
+  if (message.role !== 'user') return null
+  const text = message.blocks
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text ?? '')
+    .join('')
+  const trimmed = text.trimStart()
+  if (!isOrcaItemWakeText(trimmed)) return null
+  const lines = text.split(/\r?\n/)
+  const field = (name: string): string => {
+    const pattern = new RegExp(`^\\s*${name}\\s*:\\s*(.*)$`, 'i')
+    for (const line of lines) {
+      const match = line.match(pattern)
+      if (match?.[1]?.trim()) return match[1].trim()
+    }
+    return ''
+  }
+  const itemId = field('item').replace(/^#/, '').trim()
+  const subject = field('subject')
+  let title = field('title')
+  if (!title && subject) {
+    title = subject.replace(/^Item\s+#[^\s:]+\s*:\s*/i, '').trim()
+  }
+  title = title.replace(/\s+/g, ' ').trim()
+  if (!itemId && !title) return null
+  const action = field('action').toLowerCase()
+  const detail = field('detail')
+  const number = /^\d+$/.test(itemId) ? itemId : undefined
+  return {
+    id: message.id,
+    itemId,
+    title,
+    action,
+    ...(detail ? { detail } : {}),
+    ...(number ? { number } : {})
+  }
+}
+
+function sameItemWake(a: ItemWakeInfo | undefined, b: ItemWakeInfo | undefined): boolean {
+  if (!a || !b) return a === b
+  return (
+    a.id === b.id &&
+    a.itemId === b.itemId &&
+    a.title === b.title &&
+    a.action === b.action &&
+    a.detail === b.detail &&
+    a.number === b.number
+  )
 }
 
 /**
@@ -74,8 +158,14 @@ export function buildTimeline(
   const stamped: Stamped[] = []
 
   messages.forEach((message, i) => {
+    const itemWake = parseItemWake(message) ?? undefined
     stamped.push({
-      item: { kind: 'message', key: message.id, message },
+      item: {
+        kind: 'message',
+        key: message.id,
+        message,
+        ...(itemWake ? { itemWake } : {})
+      },
       seq: message.seq,
       ts: message.timestamp,
       order: i
@@ -83,6 +173,8 @@ export function buildTimeline(
   })
 
   const callIds = new Set(toolCalls.map((tool) => tool.toolCallId))
+  const seenToolIds = new Set<string>()
+  const seenMailIds = new Set<string>()
   toolCalls.forEach((tool, i) => {
     // Restored durable file-change summaries feed the changed-files list
     // only — they never render as timeline cards, so a restored chat looks
@@ -92,6 +184,16 @@ export function buildTimeline(
     if (isPlanToolCall(tool)) return
     // A subagent's own tool calls show inside its dispatch card's details.
     if (tool.parentToolCallId && callIds.has(tool.parentToolCallId)) return
+    // Re-emitted or recovered duplicates of one tool call render once.
+    if (tool.toolCallId) {
+      if (seenToolIds.has(tool.toolCallId)) return
+      seenToolIds.add(tool.toolCallId)
+    }
+    const mailId = isBotSendToolCall(tool) ? extractBotSendResult(tool)?.mailId : undefined
+    if (mailId) {
+      if (seenMailIds.has(mailId)) return
+      seenMailIds.add(mailId)
+    }
     stamped.push({
       item: { kind: 'tool', key: tool.toolCallId, tool },
       seq: typeof tool.seq === 'number' ? tool.seq : undefined,
@@ -241,6 +343,14 @@ function itemTimestamp(item: TimelineItem | undefined): number | null {
       ? item.tool.timestamp
       : null
   }
+  if (item.kind === 'bot-status') {
+    const timestamps = item.tools
+      .map((tool) =>
+        typeof tool.timestamp === 'number' && tool.timestamp > 0 ? tool.timestamp : 0
+      )
+      .filter((ts) => ts > 0)
+    return timestamps.length > 0 ? Math.max(...timestamps) : null
+  }
   if (item.kind === 'thought-group') {
     const timestamps = item.messages.map((message) => message.timestamp).filter((ts) => ts > 0)
     return timestamps.length > 0 ? Math.max(...timestamps) : null
@@ -252,6 +362,30 @@ function itemTimestamp(item: TimelineItem | undefined): number | null {
     return item.message.timestamp > 0 ? item.message.timestamp : null
   }
   return null
+}
+
+/** Earliest positive timestamp among a turn's steps (for the live timer). */
+function earliestTimestamp(items: readonly TimelineItem[]): number | null {
+  let earliest: number | null = null
+  const consider = (value: number | null): void => {
+    if (value !== null && (earliest === null || value < earliest)) earliest = value
+  }
+  for (const item of items) {
+    if (item.kind === 'thought-group') {
+      for (const message of item.messages) {
+        consider(message.timestamp > 0 ? message.timestamp : null)
+      }
+      continue
+    }
+    if (item.kind === 'bot-status') {
+      for (const tool of item.tools) {
+        consider(typeof tool.timestamp === 'number' && tool.timestamp > 0 ? tool.timestamp : null)
+      }
+      continue
+    }
+    consider(itemTimestamp(item))
+  }
+  return earliest
 }
 
 function itemSeq(item: TimelineItem): number | undefined {
@@ -326,40 +460,45 @@ export function activityNeedsAttention(items: TimelineItem[]): boolean {
 /**
  * Partition user-to-user turns into one activity disclosure plus visible
  * assistant response content. Media-bearing agent messages always remain
- * outside completed activity. While a turn is live, substantive agent messages
- * also stay outside so later tools update the stable activity row instead of
- * moving/remounting the readable response; completion performs the one final
- * partition of text-only narration.
+ * outside activity. The trailing substantive agent text also stays outside
+ * while the turn is live, so the readable response renders below bot-status
+ * from its first character and completion does not move it. Intermediate
+ * narration followed by a new tool or thought stays in the activity fold.
  */
 export function groupTurnActivity(items: TimelineItem[], activeTurn: boolean): TurnTimelineItem[] {
   const out: TurnTimelineItem[] = []
   let user: TimelineItem | null = null
   let turn: TimelineItem[] = []
   let turnIndex = 0
+  let turnStartedAt: number | null = null
+  let turnAnchorKey: string | null = null
 
   const flush = (active: boolean): void => {
     if (!user && turn.length === 0 && !active) return
 
+    // The trailing agent text is the turn's final response whether the turn is
+    // still streaming or has completed: lift it out of activity from the first
+    // substantive character so it renders below bot-status without jumping when
+    // `active` flips false. A later tool/thought breaks the trailing run, so a
+    // mid-turn narration folds back into activity as usual.
     let finalTextIndex = -1
-    if (!active) {
-      for (let i = turn.length - 1; i >= 0; i--) {
-        const item = turn[i]!
-        if (item.kind !== 'message' || item.message.role !== 'agent') break
-        if (hasSubstantiveText(item.message)) {
-          finalTextIndex = i
-          break
-        }
-        // Empty text-only tails and attachment-only replies are skipped: they
-        // stay visible independently and don't disqualify the preceding final text.
+    for (let i = turn.length - 1; i >= 0; i--) {
+      const item = turn[i]!
+      if (item.kind !== 'message' || item.message.role !== 'agent') break
+      if (hasSubstantiveText(item.message)) {
+        finalTextIndex = i
+        break
       }
+      // Empty text-only tails and attachment-only replies are skipped: they
+      // stay visible independently and don't disqualify the preceding final text.
     }
 
     const visibleResponseIndices = new Set<number>()
     turn.forEach((item, index) => {
       if (item.kind !== 'message' || item.message.role !== 'agent') return
       if (hasMediaContent(item.message)) visibleResponseIndices.add(index)
-      // Live intermediate + streaming text renders INSIDE the activity collapsible;
-      // only the final response (finalTextIndex, computed when !active) stays outside.
+      // Intermediate narration renders INSIDE the activity collapsible; the
+      // trailing final response (finalTextIndex, live or completed) stays outside.
     })
     if (finalTextIndex >= 0) visibleResponseIndices.add(finalTextIndex)
 
@@ -371,14 +510,15 @@ export function groupTurnActivity(items: TimelineItem[], activeTurn: boolean): T
       if (visibleResponseIndices.has(index)) return false
       // Keep only the TRAILING empty streaming live tail inside the collapsible
       // (so the caret renders there); non-trailing empty streaming messages are
-      // dropped to avoid spurious blank bubbles. finalizeStreaming clears
-      // `streaming` when activeTurn flips false, so this only applies while live.
+      // dropped to avoid spurious blank bubbles. A residual `streaming` flag on
+      // a settled turn is never a live tail — once `activeTurn` is false the
+      // turn's activity has ended even if a snapshot/close missed finalization.
       return !(
         item.kind === 'message' &&
         item.message.role === 'agent' &&
         !hasSubstantiveText(item.message) &&
         !hasMediaContent(item.message) &&
-        !(index === turn.length - 1 && item.message.streaming)
+        !(active && index === turn.length - 1 && item.message.streaming)
       )
     })
     const allAgentText = joinedTurnText(
@@ -387,11 +527,45 @@ export function groupTurnActivity(items: TimelineItem[], activeTurn: boolean): T
       )
     )
 
+    const seenBotToolIds = new Set<string>()
+    const seenBotMailIds = new Set<string>()
+    const botItemRealOps = new Set<string>()
+    for (const item of activityItems) {
+      if (item.kind !== 'tool' || !isBotItemToolCall(item.tool)) continue
+      if (isPlaceholderBotItemToolCall(item.tool)) continue
+      const operation = extractBotItemInput(item.tool)?.operation
+      if (operation) botItemRealOps.add(operation)
+    }
+    const seenBotItemPlaceholders = new Set<string>()
+    const botStatusTools: ToolCall[] = []
+    for (const item of activityItems) {
+      if (item.kind !== 'tool' || !isBotActivityToolCall(item.tool)) continue
+      const tool = item.tool
+      if (seenBotToolIds.has(tool.toolCallId)) continue
+      const mailId = isBotSendToolCall(tool) ? extractBotSendResult(tool)?.mailId : undefined
+      if (mailId && seenBotMailIds.has(mailId)) continue
+      if (isBotItemToolCall(tool) && isPlaceholderBotItemToolCall(tool)) {
+        const operation = extractBotItemInput(tool)?.operation ?? 'add'
+        if (botItemRealOps.has(operation) || seenBotItemPlaceholders.has(operation)) continue
+        seenBotItemPlaceholders.add(operation)
+      }
+      seenBotToolIds.add(tool.toolCallId)
+      if (mailId) seenBotMailIds.add(mailId)
+      botStatusTools.push(tool)
+    }
+    const foldedActivityItems =
+      botStatusTools.length === 0
+        ? activityItems
+        : activityItems.filter(
+            (item) => !(item.kind === 'tool' && isBotActivityToolCall(item.tool))
+          )
+
     if (user) out.push(user)
 
-    if (activityItems.length > 0 || active) {
-      const startedAt =
+    if (foldedActivityItems.length > 0 || (active && activityItems.length === 0)) {
+      const userStartedAt =
         user?.kind === 'message' && user.message.timestamp > 0 ? user.message.timestamp : null
+      const startedAt = userStartedAt ?? turnStartedAt
       const endTimestamps = turn
         .map((turnItem) => itemTimestamp(turnItem))
         .filter((timestamp): timestamp is number => timestamp !== null)
@@ -400,15 +574,29 @@ export function groupTurnActivity(items: TimelineItem[], activeTurn: boolean): T
         !active && startedAt !== null && endedAt !== null && endedAt > startedAt
           ? endedAt - startedAt
           : null
+      const liveStartedAt = startedAt ?? earliestTimestamp(turn)
 
       out.push({
         kind: 'activity',
-        key: `activity:${user?.key ?? turn[0]?.key ?? turnIndex}`,
-        items: activityItems,
+        // Key off the turn's first stable non-user row (message/tool/thought
+        // id), not the user prompt: loading older history can insert the
+        // user_prompt ahead of an already-rendered tail turn, and the key
+        // must stay stable so an expanded TurnActivity is never remounted.
+        key: `activity:${turnAnchorKey ?? turn[0]?.key ?? user?.key ?? turnIndex}`,
+        items: foldedActivityItems,
         active,
         durationMs,
+        startedAt: liveStartedAt,
         attentionRequired: activityNeedsAttention(activityItems),
         hasFinalResponse: visibleResponses.length > 0
+      })
+    }
+
+    if (botStatusTools.length > 0) {
+      out.push({
+        kind: 'bot-status',
+        key: `bot-status:${turn[0]?.key ?? user?.key ?? turnIndex}`,
+        tools: botStatusTools
       })
     }
 
@@ -434,14 +622,28 @@ export function groupTurnActivity(items: TimelineItem[], activeTurn: boolean): T
 
     user = null
     turn = []
+    turnStartedAt = null
+    turnAnchorKey = null
     turnIndex += 1
   }
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!
-    if (item.kind === 'message' && item.message.role === 'user') {
+    if (item.kind === 'message' && item.message.role === 'user' && item.itemWake) {
+      // Owner item-action wake is a forced turn boundary: the previous reply
+      // stays visible (not folded into activity), the capsule renders as its
+      // own top-level row, and the next turn's clock restarts at the wake.
+      if (user || turn.length > 0) flush(false)
+      out.push(item)
+      user = null
+      turn = []
+      turnStartedAt = item.message.timestamp > 0 ? item.message.timestamp : null
+      turnAnchorKey = item.key
+    } else if (item.kind === 'message' && item.message.role === 'user') {
       if (user || turn.length > 0) flush(false)
       user = item
+      turnStartedAt = null
+      turnAnchorKey = null
     } else if (item.kind === 'switch' || item.kind === 'worktree' || item.kind === 'reload') {
       // CAP-2 / worktree progress: TOP-LEVEL timeline rows — they flush the
       // open turn (like a user message) so the following activity groups into
@@ -509,11 +711,18 @@ function samePayload(a: TimelineItem, b: TimelineItem): boolean {
     case 'message': {
       const bm = b as Extract<TimelineItem, { kind: 'message' }>
       return (
-        a.message === bm.message && a.isTurnTail === bm.isTurnTail && a.turnText === bm.turnText
+        a.message === bm.message &&
+        a.isTurnTail === bm.isTurnTail &&
+        a.turnText === bm.turnText &&
+        sameItemWake(a.itemWake, bm.itemWake)
       )
     }
     case 'tool':
       return a.tool === (b as Extract<TimelineItem, { kind: 'tool' }>).tool
+    case 'bot-status': {
+      const bs = b as Extract<TimelineItem, { kind: 'bot-status' }>
+      return a.tools.length === bs.tools.length && a.tools.every((tool, i) => tool === bs.tools[i])
+    }
     case 'thought-group': {
       const bg = b as Extract<TimelineItem, { kind: 'thought-group' }>
       return (

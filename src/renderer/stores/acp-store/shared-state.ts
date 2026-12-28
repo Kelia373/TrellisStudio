@@ -25,11 +25,15 @@ import {
   isDefiniteSpawnRejection
 } from '@/lib/agents/acp-spawn-errors'
 import { findStoredAgentConfig } from '@/lib/agents/agent-aliases'
+import { registryConfigId } from '@/lib/agents/registry-config-id'
+import { COMMAND_CODE_AGENT_ID } from '@/lib/agents/supported-acp-agents'
 import { __resetCommandEngineForTesting } from '@/lib/command-engine'
 import { __clearCommandJournalForTesting } from '@/lib/command-journal'
+import { commandCodeAccountListEpoch } from '@/lib/commandcode-account-list'
 import { projectForCwd, resolveAgentSpawnEnv } from '@/lib/env-parser'
 import { logFrontendError } from '@/lib/log-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import { unconfirmedPromptStager } from '@/lib/unconfirmed-prompt-staging'
 import { useProjectStore } from '@/stores/project-store'
 import type { Project } from '@/types/project'
 import {
@@ -120,6 +124,43 @@ export function rebaseSeqCounter(maxSeq: number): void {
  * consulted there.
  */
 export const historySeqWatermarks = new Map<SessionId, number>()
+
+/**
+ * Background bot-wake agents currently allowed to write into a session even
+ * though the renderer's owner agent id is the chat's original agent. Added
+ * when a `[Orca:ITEMS]` / `bot-wake-*` user_prompt echo arrives from another
+ * managed agent, cleared when that wake turn's `prompt_complete` lands.
+ */
+const wakeTurnAgents = new Map<SessionId, Set<AgentId>>()
+
+export function noteWakeTurnAgent(sessionId: SessionId, agentId: AgentId): void {
+  let agents = wakeTurnAgents.get(sessionId)
+  if (!agents) {
+    agents = new Set()
+    wakeTurnAgents.set(sessionId, agents)
+  }
+  agents.add(agentId)
+}
+
+export function isWakeTurnAgent(sessionId: SessionId, agentId: AgentId): boolean {
+  return wakeTurnAgents.get(sessionId)?.has(agentId) ?? false
+}
+
+export function clearWakeTurnAgent(sessionId: SessionId, agentId: AgentId): void {
+  const agents = wakeTurnAgents.get(sessionId)
+  if (!agents) return
+  agents.delete(agentId)
+  if (agents.size === 0) wakeTurnAgents.delete(sessionId)
+}
+
+export function forgetWakeTurnAgents(sessionId: SessionId): void {
+  wakeTurnAgents.delete(sessionId)
+}
+
+/** Test-only: clear per-session wake-agent ownership between tests. */
+export function _resetWakeTurnAgentsForTesting(): void {
+  wakeTurnAgents.clear()
+}
 
 /**
  * True when a live event's envelope seq is already covered by the installed
@@ -436,7 +477,8 @@ function spawnSignature(
   config: AgentConfigLaunchFields,
   env: Record<string, string>,
   configId: string,
-  projectId: string
+  projectId: string,
+  accountEpoch = 0
 ): string {
   const epoch = credentialEpochs.get(credentialEpochKey(configId, projectId)) ?? 0
   return JSON.stringify([
@@ -445,7 +487,8 @@ function spawnSignature(
     config.args,
     env,
     config.allowTerminal,
-    epoch
+    epoch,
+    accountEpoch
   ])
 }
 
@@ -650,6 +693,7 @@ export function claimPromptTurnEnd(turnId: string): boolean {
 export function _resetPromptReconcileForTesting(): void {
   __resetCommandEngineForTesting()
   __clearCommandJournalForTesting()
+  unconfirmedPromptStager.__resetForTesting()
   definiteSpawnRejections.clear()
   activeWirePromptTurns.clear()
   echoedWirePromptTurns.clear()
@@ -896,7 +940,13 @@ function currentLaunch(
     projectId: resolvedProjectId,
     reuseKey: agentReuseKey(launchId, cwd, resolvedProjectId || undefined, sessionId),
     env,
-    signature: spawnSignature(config, env, launchId, resolvedProjectId)
+    signature: spawnSignature(
+      config,
+      env,
+      launchId,
+      resolvedProjectId,
+      launchId === registryConfigId(COMMAND_CODE_AGENT_ID) ? commandCodeAccountListEpoch() : 0
+    )
   }
 }
 

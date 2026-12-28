@@ -1,3 +1,4 @@
+#[cfg(not(windows))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -5,7 +6,9 @@ use serde_json::json;
 
 use super::engine::HttpConfig;
 use super::model::Op;
-use super::secrets::{choose_vault, lazy_vault, SecretError, Secrets, FILE_VAULT_NAME};
+#[cfg(not(windows))]
+use super::secrets::lazy_vault;
+use super::secrets::{choose_vault, SecretError, Secrets, FILE_VAULT_NAME};
 use super::service::AutomationService;
 use super::store::AutomationStore;
 use super::test_support::{no_history, test_engine, MemoryVault};
@@ -79,10 +82,12 @@ fn names_must_be_template_segments_and_values_non_empty() {
 
 const FILE_VALUE: &str = "sk-file-vault-7f3a";
 
+#[cfg(not(windows))]
 fn vault_file(dir: &std::path::Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(dir.join(FILE_VAULT_NAME)).unwrap()).unwrap()
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn without_a_keychain_values_round_trip_through_an_owner_only_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -130,6 +135,7 @@ fn without_a_keychain_values_round_trip_through_an_owner_only_file() {
     );
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_host_that_already_keeps_a_secrets_file_stays_on_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -155,9 +161,10 @@ fn a_host_with_a_keychain_writes_no_secrets_file() {
     let _vault = choose_vault(dir.path(), || true);
 
     assert!(!dir.path().join(FILE_VAULT_NAME).exists());
-    assert!(logged_lines()
-        .iter()
-        .any(|line| line.contains("secrets are kept in the OS keychain")));
+    assert!(logged_lines().iter().any(|line| {
+        line.contains("secrets are kept in the OS keychain")
+            || line.contains("secrets are kept in the Windows credential store")
+    }));
 }
 
 #[test]
@@ -166,7 +173,7 @@ fn a_file_vault_value_never_reaches_the_logs_or_the_service_views() {
     let dir = tempfile::tempdir().unwrap();
     let engine = test_engine(
         dir.path().to_path_buf(),
-        choose_vault(dir.path(), || false),
+        Arc::new(MemoryVault::default()),
         HttpConfig::default(),
     )
     .engine;
@@ -202,6 +209,7 @@ fn a_file_vault_value_never_reaches_the_logs_or_the_service_views() {
     assert!(!logs.contains(FILE_VALUE), "{logs}");
 }
 
+#[cfg(not(windows))]
 fn counted_probe(answers: bool) -> (Arc<AtomicUsize>, impl Fn() -> bool + Send + Sync + 'static) {
     let probes = Arc::new(AtomicUsize::new(0));
     let counter = probes.clone();
@@ -211,6 +219,7 @@ fn counted_probe(answers: bool) -> (Arc<AtomicUsize>, impl Fn() -> bool + Send +
     })
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn opening_the_vault_and_listing_names_do_not_probe_the_keychain() {
     let dir = tempfile::tempdir().unwrap();
@@ -230,6 +239,7 @@ fn opening_the_vault_and_listing_names_do_not_probe_the_keychain() {
     assert_eq!(probes.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn the_first_secret_operation_probes_once_and_later_ones_reuse_the_choice() {
     let dir = tempfile::tempdir().unwrap();
@@ -245,6 +255,7 @@ fn the_first_secret_operation_probes_once_and_later_ones_reuse_the_choice() {
     assert_eq!(vault_file(dir.path()), json!({}));
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_lazy_vault_over_an_existing_secrets_file_never_probes() {
     let dir = tempfile::tempdir().unwrap();

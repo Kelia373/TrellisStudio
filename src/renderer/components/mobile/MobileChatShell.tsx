@@ -73,6 +73,8 @@ interface MobileChatShellProps {
   onOpenCommandPalette?: () => void
   /** Opens the Git Changes sheet (mounted in WorkspaceLayout mobile branch). */
   onOpenGitChanges?: () => void
+  /** Gate deeper than `activeProject.path`: resolved workspace context offers Git changes. */
+  canOpenGitChanges?: boolean
   /** Opens a git history tab in the active pane (desktop entry mirrors this). */
   onOpenGitHistory?: () => void
   onNewTerminal?: () => void
@@ -120,6 +122,7 @@ export function MobileChatShell({
   canNewChat = false,
   onOpenCommandPalette,
   onOpenGitChanges,
+  canOpenGitChanges,
   onRestartTerminal,
   onOpenProjectSettings,
   onReportBug,
@@ -400,7 +403,7 @@ export function MobileChatShell({
   // chat or tab, the terminal sheet for a terminal. Git and Files record ⋯ as
   // the opener so focus returns there when their sheet closes.
   const openGitChangesFromSheet =
-    !isTauriContext() && activeProject?.path && onOpenGitChanges
+    !isTauriContext() && (canOpenGitChanges ?? Boolean(activeProject?.path)) && onOpenGitChanges
       ? () => {
           recordSheetOpener('git-sheet', moreButtonRef.current)
           onOpenGitChanges()

@@ -74,6 +74,28 @@ pub fn turn_prompt(
     prompt
 }
 
+/// Prompt for a manually retried group delivery. It contains only the original
+/// failed message — never later messages or the member's incremental cursor.
+#[must_use]
+pub fn retry_prompt(
+    group: &BotGroup,
+    bot_slug: &str,
+    original: &BotGroupMessage,
+    app_data: &std::path::Path,
+) -> String {
+    let mut prompt = String::from(
+        "Retrying a failed delivery of the original group message below. Respond only to this \
+         original message; later group activity is intentionally not replayed.\n",
+    );
+    prompt.push_str(&turn_prompt(
+        group,
+        bot_slug,
+        std::slice::from_ref(original),
+        app_data,
+    ));
+    prompt
+}
+
 fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()

@@ -5,18 +5,17 @@ import { appPrefCategories, appPrefSearchIndex } from './categories'
 const APP_PREF_SEARCH_INDEX = appPrefSearchIndex()
 
 describe('appPrefCategories', () => {
-  it('lists the Settings pages in rail order', () => {
+  it('lists the converged Settings pages in rail order', () => {
     expect(appPrefCategories().map((category) => category.id)).toEqual([
       'preferences',
       'terminal',
-      'terminal-profiles',
       'provider',
       'ai-agents',
       'subagents',
       'skills',
       'mcp-servers',
-      'browser',
-      'comu',
+      'controls',
+      'usage',
       'troupe-mcp',
       'shortcuts',
       'experimental',
@@ -29,6 +28,31 @@ describe('appPrefCategories', () => {
     for (const entry of APP_PREF_SEARCH_INDEX) {
       expect(ids.has(entry.categoryId)).toBe(true)
     }
+  })
+
+  it('routes terminal profiles, browser, and computer use searches to their merged pages', () => {
+    expect(searchSettings('terminal profile', APP_PREF_SEARCH_INDEX)[0]).toEqual(
+      expect.objectContaining({ categoryId: 'terminal', label: 'Terminal profiles' })
+    )
+    expect(searchSettings('shared agent profile', APP_PREF_SEARCH_INDEX)[0]).toEqual(
+      expect.objectContaining({ categoryId: 'controls' })
+    )
+    expect(searchSettings('computer use', APP_PREF_SEARCH_INDEX)[0]).toEqual(
+      expect.objectContaining({ categoryId: 'controls' })
+    )
+    expect(searchSettings('usage analytics', APP_PREF_SEARCH_INDEX)[0]).toEqual(
+      expect.objectContaining({ categoryId: 'usage', anchorId: 'setting-usage-analytics' })
+    )
+  })
+
+  it('exposes Turbo Computer Use as an experimental settings search entry', () => {
+    expect(searchSettings('turbo comu', APP_PREF_SEARCH_INDEX)[0]).toEqual(
+      expect.objectContaining({
+        categoryId: 'experimental',
+        label: 'Turbo Computer Use',
+        anchorId: 'setting-turbo-comu'
+      })
+    )
   })
 })
 

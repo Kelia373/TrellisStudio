@@ -33,6 +33,7 @@ fn host_with_runtimes(npx: bool, uvx: bool) -> HostCapability {
             npm: true,
             node_major: Some(22),
             claude_cli: true,
+            codex_cli: None,
             unavailable_reason: None,
         },
     }
@@ -137,6 +138,85 @@ fn claude_acp_requires_node_22_npm_and_the_external_cli() {
         compute_catalog_agent(&agent, &host, "linux-x86_64", CatalogSource::Bundled).status,
         SupportedAcpAgentStatus::InstallRequired
     );
+}
+
+#[test]
+fn codex_acp_is_not_installed_just_because_npx_or_codex_cli_exists() {
+    let agent = sample_agent(
+        "codex-acp",
+        serde_json::json!({ "npx": { "package": "@agentclientprotocol/codex-acp@1.12.0" } }),
+    );
+    let mut host = host_with_runtimes(true, false);
+    host.runtimes.node = true;
+    host.runtimes.npm = true;
+    host.runtimes.node_major = Some(22);
+    let computed =
+        compute_catalog_agent(&agent, &host, "linux-x86_64", CatalogSource::Bundled);
+    assert_eq!(computed.status, SupportedAcpAgentStatus::InstallRequired);
+    assert_eq!(
+        computed.runtime_requirements,
+        vec!["node".to_string(), "npm".to_string()]
+    );
+
+    host.runtimes.node_major = Some(20);
+    assert_eq!(
+        compute_catalog_agent(&agent, &host, "linux-x86_64", CatalogSource::Bundled).status,
+        SupportedAcpAgentStatus::NeedsRuntime
+    );
+
+    host.runtimes.node_major = Some(22);
+    host.runtimes.npm = false;
+    assert_eq!(
+        compute_catalog_agent(&agent, &host, "linux-x86_64", CatalogSource::Bundled).status,
+        SupportedAcpAgentStatus::NeedsRuntime
+    );
+}
+
+#[test]
+fn local_codex_acp_adapter_marks_the_row_ready_and_is_reused() {
+    let mut catalog = AcpCatalog {
+        host: host_with_runtimes(true, false),
+        agents: vec![CatalogAgent {
+            id: "codex-acp".to_string(),
+            name: "Codex".to_string(),
+            version: "1.12.0".to_string(),
+            description: "test".to_string(),
+            source: CatalogSource::Bundled,
+            distribution: serde_json::json!({
+                "npx": { "package": "@agentclientprotocol/codex-acp@1.12.0" }
+            }),
+            runtime_requirements: vec!["node".to_string(), "npm".to_string()],
+            status: SupportedAcpAgentStatus::InstallRequired,
+            platform_targets: Vec::new(),
+            installed: None,
+        }],
+    };
+    let adapter = crate::acp::codex_adapter::ExternalCodexAcpAdapter {
+        path: PathBuf::from("/fixture/bin/codex-acp"),
+    };
+    apply_external_codex_adapter_binary(&mut catalog, Some(&adapter));
+    let agent = &catalog.agents[0];
+    assert_eq!(agent.status, SupportedAcpAgentStatus::Ready);
+    let installed = agent.installed.as_ref().expect("local adapter block");
+    assert_eq!(installed.command, "/fixture/bin/codex-acp");
+    assert!(installed.args.is_empty());
+    assert_eq!(installed.version, "1.12.0");
+
+    // Missing adapter leaves the managed install path required.
+    let mut missing = AcpCatalog {
+        host: host_with_runtimes(true, false),
+        agents: vec![CatalogAgent {
+            status: SupportedAcpAgentStatus::InstallRequired,
+            installed: None,
+            ..catalog.agents[0].clone()
+        }],
+    };
+    apply_external_codex_adapter_binary(&mut missing, None);
+    assert_eq!(
+        missing.agents[0].status,
+        SupportedAcpAgentStatus::InstallRequired
+    );
+    assert!(missing.agents[0].installed.is_none());
 }
 
 #[test]
@@ -522,6 +602,26 @@ fn opencode_agent(version: &str, installed: Option<InstalledCatalogInfo>) -> Cat
     }
 }
 
+fn antigravity_agent(installed: Option<InstalledCatalogInfo>) -> CatalogAgent {
+    CatalogAgent {
+        id: ANTIGRAVITY_ACP_AGENT_ID.to_string(),
+        name: "Google Antigravity".to_string(),
+        version: "1.1.1".to_string(),
+        description: "Google's AI coding agent".to_string(),
+        source: CatalogSource::Bundled,
+        distribution: serde_json::json!({
+            "binary": { "windows-x86_64": {
+                "cmd": "./agy_acp_server.exe",
+                "archive": "https://example.com/agy-acp-server.zip"
+            }}
+        }),
+        runtime_requirements: Vec::new(),
+        status: SupportedAcpAgentStatus::InstallRequired,
+        platform_targets: Vec::new(),
+        installed,
+    }
+}
+
 fn installed_record(
     agent_id: &str,
     command: &str,
@@ -782,6 +882,149 @@ fn managed_opencode_install_wins_over_external_binary() {
 }
 
 #[test]
+fn external_antigravity_cli_marks_the_row_ready_with_agy_acp() {
+    let mut catalog = AcpCatalog {
+        host: host_with_runtimes(false, false),
+        agents: vec![antigravity_agent(None)],
+    };
+    let cli = crate::acp::antigravity_cli::ExternalAntigravityCli {
+        path: PathBuf::from("/fixture/bin/agy"),
+        version: "1.5.31".to_string(),
+    };
+    apply_external_antigravity_cli_binary(&mut catalog, Some(&cli));
+    let agent = &catalog.agents[0];
+    assert_eq!(agent.status, SupportedAcpAgentStatus::Ready);
+    let info = agent.installed.as_ref().expect("installed block");
+    assert_eq!(info.command, "/fixture/bin/agy");
+    assert_eq!(info.args, vec!["acp".to_string()]);
+    // Report the CLI's real version, not the bundled archive pin (1.1.1).
+    assert_eq!(info.version, "1.5.31");
+}
+
+#[test]
+fn external_antigravity_cli_old_version_is_rejected() {
+    let mut catalog = AcpCatalog {
+        host: host_with_runtimes(false, false),
+        agents: vec![antigravity_agent(None)],
+    };
+    let cli = crate::acp::antigravity_cli::ExternalAntigravityCli {
+        path: PathBuf::from("/fixture/bin/agy"),
+        version: "1.4.9".to_string(),
+    };
+    apply_external_antigravity_cli_binary(&mut catalog, Some(&cli));
+    assert_eq!(
+        catalog.agents[0].status,
+        SupportedAcpAgentStatus::InstallRequired
+    );
+    assert!(catalog.agents[0].installed.is_none());
+}
+
+#[test]
+fn external_antigravity_cli_miss_leaves_install_required() {
+    let mut catalog = AcpCatalog {
+        host: host_with_runtimes(false, false),
+        agents: vec![antigravity_agent(None)],
+    };
+    apply_external_antigravity_cli_binary(&mut catalog, None);
+    assert_eq!(
+        catalog.agents[0].status,
+        SupportedAcpAgentStatus::InstallRequired
+    );
+    assert!(catalog.agents[0].installed.is_none());
+}
+
+#[test]
+fn managed_antigravity_install_wins_over_external_cli() {
+    let managed = InstalledCatalogInfo {
+        command: "/managed/agy_acp_server.exe".to_string(),
+        args: Vec::new(),
+        version: "1.1.1".to_string(),
+    };
+    let mut catalog = AcpCatalog {
+        host: host_with_runtimes(false, false),
+        agents: vec![antigravity_agent(Some(managed))],
+    };
+    let cli = crate::acp::antigravity_cli::ExternalAntigravityCli {
+        path: PathBuf::from("/fixture/bin/agy"),
+        version: "1.5.31".to_string(),
+    };
+    apply_external_antigravity_cli_binary(&mut catalog, Some(&cli));
+    let info = catalog.agents[0]
+        .installed
+        .as_ref()
+        .expect("managed install");
+    assert_eq!(info.command, "/managed/agy_acp_server.exe");
+    assert_eq!(info.version, "1.1.1");
+}
+
+#[test]
+fn isolated_fixture_detects_agy_cli_probe_but_not_the_desktop_app() {
+    let root = temp_dir("antigravity-cli-fixture");
+    let cli_name = if cfg!(windows) { "agy.cmd" } else { "agy" };
+    let cli = root.join(cli_name);
+    let cli_text = if cfg!(windows) {
+        "@echo off\r\necho 1.5.31\r\n"
+    } else {
+        "#!/bin/sh\necho 1.5.31\n"
+    };
+    fs::write(&cli, cli_text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = root.to_string_lossy().into_owned();
+    let found = crate::acp::antigravity_cli::probe_with_runtime_path(&path);
+    assert_eq!(
+        found.as_ref().map(|c| c.path.as_path()),
+        Some(cli.as_path())
+    );
+    assert_eq!(found.as_ref().map(|c| c.version.as_str()), Some("1.5.31"));
+    let mut catalog = AcpCatalog {
+        host: host_with_runtimes(false, false),
+        agents: vec![antigravity_agent(None)],
+    };
+    apply_external_antigravity_cli_binary(&mut catalog, found.as_ref());
+    assert_eq!(catalog.agents[0].status, SupportedAcpAgentStatus::Ready);
+    assert_eq!(
+        catalog.agents[0].installed.as_ref().unwrap().command,
+        cli.to_string_lossy()
+    );
+    assert_eq!(
+        catalog.agents[0].installed.as_ref().unwrap().version,
+        "1.5.31"
+    );
+
+    // Desktop program only (Antigravity.exe) is not the CLI.
+    fs::remove_file(&cli).unwrap();
+    let desktop_name = if cfg!(windows) {
+        "Antigravity.exe"
+    } else {
+        "Antigravity"
+    };
+    let desktop = root.join(desktop_name);
+    fs::write(&desktop, b"").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&desktop, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let missing = crate::acp::antigravity_cli::probe_with_runtime_path(&path);
+    assert!(missing.is_none());
+    let mut catalog = AcpCatalog {
+        host: host_with_runtimes(false, false),
+        agents: vec![antigravity_agent(None)],
+    };
+    apply_external_antigravity_cli_binary(&mut catalog, missing.as_ref());
+    assert_eq!(
+        catalog.agents[0].status,
+        SupportedAcpAgentStatus::InstallRequired
+    );
+    assert!(catalog.agents[0].installed.is_none());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn overlay_installed_no_op_when_empty() {
     let mut catalog = AcpCatalog {
         host: host_with_runtimes(false, false),
@@ -804,6 +1047,8 @@ impl AcpCatalogService {
             snapshot_fetch: fetcher,
             snapshot_fetch_gate: Mutex::new(None),
             opencode_probe: Mutex::new(None),
+            antigravity_probe: Mutex::new(None),
+            codex_adapter_probe: Mutex::new(None),
             forced_snapshot_fetch: ForcedSnapshotFetch::default(),
         })
     }
@@ -1513,6 +1758,7 @@ fn acp_catalog_serializes_camel_case() {
                 npm: true,
                 node_major: Some(22),
                 claude_cli: true,
+                codex_cli: Some(true),
                 unavailable_reason: None,
             },
         },
@@ -1538,6 +1784,7 @@ fn acp_catalog_serializes_camel_case() {
     assert!(value["host"]["runtimes"].get("node").is_some());
     assert!(value["host"]["runtimes"].get("bun").is_some());
     assert!(value["host"]["runtimes"].get("python3").is_some());
+    assert_eq!(value["host"]["runtimes"]["codexCli"], true);
     assert!(value["agents"][0].get("id").is_some());
     assert!(value["agents"][0].get("name").is_some());
     assert!(value["agents"][0].get("version").is_some());
@@ -1550,6 +1797,38 @@ fn acp_catalog_serializes_camel_case() {
     // Status serializes as kebab-case.
     assert_eq!(value["agents"][0]["status"], "ready");
     assert_eq!(value["agents"][0]["source"], "bundled");
+}
+
+#[test]
+fn codex_cli_is_an_independent_optional_boolean() {
+    let old_host: CatalogRuntimeAvailability = serde_json::from_value(serde_json::json!({
+        "npx": true,
+        "uvx": false,
+        "node": true,
+        "bun": false,
+        "python3": true,
+        "npm": true,
+        "node_major": 22,
+        "claude_cli": true
+    }))
+    .unwrap();
+    assert_eq!(
+        old_host.codex_cli, None,
+        "a missing field stays unknown, neither true nor false"
+    );
+    let mut host = host_with_runtimes(true, true);
+    assert_eq!(host.runtimes.codex_cli, None);
+    let value = serde_json::to_value(&host).unwrap();
+    assert!(
+        value["runtimes"].get("codexCli").is_none(),
+        "unknown is omitted rather than reported as not installed"
+    );
+    host.runtimes.codex_cli = Some(false);
+    let value = serde_json::to_value(&host).unwrap();
+    assert_eq!(value["runtimes"]["codexCli"], false);
+    host.runtimes.codex_cli = Some(true);
+    let value = serde_json::to_value(&host).unwrap();
+    assert_eq!(value["runtimes"]["codexCli"], true);
 }
 
 #[test]
@@ -1580,6 +1859,7 @@ fn catalog_runtimes_serialize_unavailable_reason_only_when_present() {
         npm: true,
         node_major: Some(22),
         claude_cli: true,
+        codex_cli: None,
         unavailable_reason: None,
     };
     let json = serde_json::to_value(&runtimes).unwrap();

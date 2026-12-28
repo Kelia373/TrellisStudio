@@ -29,6 +29,8 @@ export interface McpCatalogResults extends McpCatalogSource {
 }
 
 export type McpCatalogSearchState =
+  /** Empty query before the user chooses to browse the full catalog. */
+  | { status: 'idle' }
   /** `previous` keeps the last results on screen while a new query loads. */
   | { status: 'loading'; previous: McpCatalogResults | null }
   | { status: 'failed' }
@@ -37,6 +39,7 @@ export type McpCatalogSearchState =
   | { status: 'ready'; results: McpCatalogResults; more: 'idle' | 'loading' | 'failed' }
 
 type Action =
+  | { type: 'idle' }
   | { type: 'search' }
   | { type: 'searchFailed' }
   | { type: 'tooManyTerms' }
@@ -46,6 +49,8 @@ type Action =
 
 function reduce(state: McpCatalogSearchState, action: Action): McpCatalogSearchState {
   switch (action.type) {
+    case 'idle':
+      return { status: 'idle' }
     case 'search':
       return {
         status: 'loading',
@@ -99,12 +104,29 @@ export interface McpCatalogSearch {
   retry: () => void
 }
 
+export interface UseMcpCatalogSearchOptions {
+  /**
+   * Whether an empty query fetches the unfiltered catalog. Defaults to `false`
+   * so opening Settings does not stall on a full unfiltered registry scan
+   * until the user searches or explicitly asks to browse all entries.
+   */
+  allowEmptyQuery?: boolean
+}
+
 /**
  * Searches once `active` first turns true (a hidden settings page fetches
  * nothing), then again whenever the trimmed query settles.
  */
-export function useMcpCatalogSearch(query: string, active: boolean): McpCatalogSearch {
-  const [state, dispatch] = useReducer(reduce, { status: 'loading', previous: null })
+export function useMcpCatalogSearch(
+  query: string,
+  active: boolean,
+  options?: UseMcpCatalogSearchOptions
+): McpCatalogSearch {
+  const allowEmptyQuery = options?.allowEmptyQuery ?? false
+  const [state, dispatch] = useReducer(reduce, {
+    status: allowEmptyQuery ? 'loading' : 'idle',
+    previous: null
+  } as McpCatalogSearchState)
   const [activated, setActivated] = useState(active)
   if (active && !activated) setActivated(true)
 
@@ -123,6 +145,12 @@ export function useMcpCatalogSearch(query: string, active: boolean): McpCatalogS
   // biome-ignore lint/correctness/useExhaustiveDependencies: retryCount re-runs the same search
   useEffect(() => {
     if (!activated) return
+    if (!allowEmptyQuery && settledQuery.length === 0) {
+      generation.current += 1
+      pageInFlight.current = false
+      dispatch({ type: 'idle' })
+      return
+    }
     const searchId = ++generation.current
     pageInFlight.current = false
     if (settledQuery.split(/\s+/).filter(Boolean).length > MCP_CATALOG_MAX_QUERY_TERMS) {
@@ -141,7 +169,7 @@ export function useMcpCatalogSearch(query: string, active: boolean): McpCatalogS
           dispatch({ type: 'searchFailed' })
         }
       })
-  }, [activated, settledQuery, retryCount])
+  }, [activated, allowEmptyQuery, settledQuery, retryCount])
 
   const cursor = state.status === 'ready' ? state.results.nextCursor : null
   const loadedRows = state.status === 'ready' ? state.results.rows.length : 0

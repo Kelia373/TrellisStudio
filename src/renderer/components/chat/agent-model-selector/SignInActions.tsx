@@ -7,11 +7,30 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import type { AuthMethod } from '@/lib/acp-api'
+import { cn } from '@/lib/utils'
 import type { AgentTab } from './selector-model'
 import { useSelectorAgentSignIn } from './use-selector-agent-sign-in'
 
-export function Note({ children }: { children: ReactNode }): React.JSX.Element {
-  return <p className="px-4 text-center text-xs text-muted-foreground">{children}</p>
+export function Note({
+  children,
+  title,
+  truncate = false
+}: {
+  children: ReactNode
+  title?: string
+  truncate?: boolean
+}): React.JSX.Element {
+  return (
+    <p
+      title={title}
+      className={cn(
+        'min-w-0 max-w-full px-4 text-center text-xs text-muted-foreground',
+        truncate && 'truncate'
+      )}
+    >
+      {children}
+    </p>
+  )
 }
 
 export function Busy({ label, touch }: { label: string; touch: boolean }): React.JSX.Element {

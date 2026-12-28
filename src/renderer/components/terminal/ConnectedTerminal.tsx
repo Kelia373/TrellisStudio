@@ -15,6 +15,7 @@ import {
   useSyncExternalStore
 } from 'react'
 import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { AlertTriangle, RefreshCcw } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import '@xterm/xterm/css/xterm.css'
@@ -204,20 +205,18 @@ function ConnectedTerminalComponent({
   )
 
   // 2. STORE HOOKS (Must be at the top)
-  const { healthStatus, restartTerminal, cwd, gitBranch, terminalName, terminalProjectId } =
-    useTerminalStore(
-      useShallow((state) => {
-        const term = state.terminals.find((t) => t.id === targetId)
-        return {
-          healthStatus: term?.healthStatus || 'running',
-          cwd: term?.cwd,
-          gitBranch: term?.gitBranch,
-          restartTerminal: state.restartTerminal,
-          terminalName: term?.name,
-          terminalProjectId: term?.projectId
-        }
-      })
-    )
+  const { healthStatus, cwd, gitBranch, terminalName, terminalProjectId } = useTerminalStore(
+    useShallow((state) => {
+      const term = state.terminals.find((t) => t.id === targetId)
+      return {
+        healthStatus: term?.healthStatus || 'running',
+        cwd: term?.cwd,
+        gitBranch: term?.gitBranch,
+        terminalName: term?.name,
+        terminalProjectId: term?.projectId
+      }
+    })
+  )
 
   const fontSize = useTerminalFontSize()
   // Stay false until Paper Mono can be measured, so the first xterm fit uses
@@ -258,6 +257,14 @@ function ConnectedTerminalComponent({
   // Web-only by construction (the listener comes from the web terminal
   // client); stays false on Tauri where no WS channel exists.
   const [sessionLost, setSessionLost] = useState(false)
+  // Crash overlay dismissal is local as well as store-backed so a successful
+  // respawn clears the overlay immediately even before the store re-render.
+  // Keyed by target+health so a new crash cycle (or terminal) shows it again;
+  // a transition back to `running` clears the key.
+  const crashStateKey = `${targetId ?? ''}:${healthStatus}`
+  const [dismissedCrashStateKey, setDismissedCrashStateKey] = useState<string | null>(null)
+  const [respawnError, setRespawnError] = useState<string | null>(null)
+  const [restartConfirmOpen, setRestartConfirmOpen] = useState(false)
   // 3. REFS
   const instanceIdRef = useRef<string>(`conn-${Math.random().toString(36).slice(2, 9)}`)
   const instanceId = instanceIdRef.current
@@ -291,8 +298,12 @@ function ConnectedTerminalComponent({
   const cleanupExitListenerRef = useRef<(() => void) | null>(null)
   const ptyIdRef = useRef<string | null>(null)
   const spawnInFlightRef = useRef(false)
-  // #850: guards the dead-session Restart handler against double-clicks.
+  // #850: guards the respawn handler (dead-session Restart, crash overlay
+  // Reconnect, context-menu Restart) against double-clicks and concurrent runs.
   const respawnInFlightRef = useRef(false)
+  // The externalTerminalId attachment effect skips its increment for a PTY
+  // that the respawn path already attached (avoids double-counting).
+  const respawnAttachedPtyRef = useRef<string | null>(null)
   const didInitRef = useRef(false)
   const initializedTerminalIdRef = useRef<string | undefined>(undefined)
   const onExitRef = useRef(onExit)
@@ -549,7 +560,17 @@ function ConnectedTerminalComponent({
   }, [spawnOptions])
 
   useEffect(() => {
+    if (healthStatus === 'running') setDismissedCrashStateKey(null)
+  }, [healthStatus])
+
+  useEffect(() => {
     if (!externalTerminalId || isTerminalPendingPtyAssignment(externalTerminalId)) return
+    // The respawn path already attached this PTY and reset the old attachment
+    // count; do not increment it a second time when the prop follows the store.
+    if (respawnAttachedPtyRef.current === externalTerminalId) {
+      respawnAttachedPtyRef.current = null
+      return
+    }
     useTerminalStore.getState().setRendererAttached(externalTerminalId, true)
     return () => {
       useTerminalStore.getState().setRendererAttached(externalTerminalId, false)
@@ -1875,197 +1896,395 @@ function ConnectedTerminalComponent({
     clearTerminalActivityOnUnmount
   ])
 
-  const isCrashed = healthStatus === 'disconnected' || healthStatus === 'crashed'
+  const isCrashed =
+    dismissedCrashStateKey !== crashStateKey &&
+    (healthStatus === 'disconnected' || healthStatus === 'crashed')
 
-  // #850: re-spawn a fresh shell after a session loss (server restart).
-  // `restartTerminal`'s placeholder ptyId has no spawn consumer, so this
-  // drives the real cycle: spawn with the terminal's spawn options → bind
-  // the new ptyId + claim into the store record → reset the dead-session
-  // state. The old tracker/claim are already dead server-side; a visible
-  // marker in the terminal separates old scrollback from the new session.
-  const respawnAfterSessionLoss = useCallback(async (): Promise<void> => {
-    const terminal = terminalRef.current
-    if (!terminal || respawnInFlightRef.current) return
-    respawnInFlightRef.current = true
-    try {
-      const options = spawnOptionsRef.current
-      const result = await terminalApi.spawn({
-        ...options,
-        shell: options?.shell || undefined,
-        cols: terminal.cols || 80,
-        rows: terminal.rows || 24
-      })
-      if (!result.success) {
-        toast.error(result.error || 'Failed to restart the terminal session')
+  // TM-1: real safe respawn cycle shared by the crash overlay's "Reconnect
+  // Session", the context menu's "Restart Terminal", and the web dead-session
+  // "Restart" button. Spawn the replacement shell first (using the terminal's
+  // spawn options plus stored shell/cwd/projectId fallbacks), verify it
+  // succeeded, bind the new ptyId + claim into the store record, re-register
+  // the xterm/listeners, and clear the crash/session-lost UI. Only then is a
+  // still-owned old PTY killed — never a PTY owned by another terminal/store
+  // record, never twice, never on the server-restarted path, and a missing old
+  // PTY on the crash path is tolerated (not fatal). A failed respawn leaves
+  // the previous state intact and invites a retry.
+  const respawnTerminal = useCallback(
+    async (reason: 'session-lost' | 'crash-overlay' | 'context-menu'): Promise<void> => {
+      const terminal = terminalRef.current
+      if (!terminal || respawnInFlightRef.current) return
+      respawnInFlightRef.current = true
+      setRespawnError(null)
+      const logSource = 'ConnectedTerminal.respawnTerminal'
+      const reportFailure = (message: string): void => {
+        setRespawnError(message)
+        toast.error(message)
         void logFrontendError({
           level: 'warn',
-          source: 'ConnectedTerminal.respawnAfterSessionLoss',
-          message: `session restart spawn failed (${result.code ?? 'UNKNOWN'})`
+          source: logSource,
+          message: `terminal restart failed: ${message}`
         })
-        return
       }
-      const newPtyId = result.data.id
-      ptyIdRef.current = newPtyId
-      registerTerminal(newPtyId, terminal)
-      useTerminalStore.getState().setRendererAttached(newPtyId, true)
-      if (result.data.claim) {
-        useTerminalStore.getState().setTerminalClaim(newPtyId, result.data.claim)
+      try {
+        const storeBefore = useTerminalStore.getState()
+        const recordBefore = targetId
+          ? storeBefore.terminals.find((t) => t.id === targetId)
+          : undefined
+        const refPtyId = ptyIdRef.current
+        const isOwnedByOtherTerminal = (ptyId: string, state: typeof storeBefore): boolean => {
+          if (state.terminals.some((t) => t.id !== targetId && t.ptyId === ptyId)) return true
+          const indexOwner =
+            state.ptyIdIndex instanceof Map ? state.ptyIdIndex.get(ptyId) : undefined
+          return Boolean(indexOwner && indexOwner !== targetId)
+        }
+        const isOwnedByThisTerminal = (ptyId: string, state: typeof storeBefore): boolean => {
+          if (!ptyId || isOwnedByOtherTerminal(ptyId, state)) return false
+          if (targetId) {
+            const record = state.terminals.find((t) => t.id === targetId)
+            if (record) return record.ptyId === ptyId
+            // No saved store record (SSH/standalone external PTY): only the
+            // PTY this component is attached to belongs to it.
+            return ptyIdRef.current === ptyId && ptyId === externalTerminalId
+          }
+          return ptyIdRef.current === ptyId
+        }
+        const candidateOldPtyIds = new Set<string>()
+        if (refPtyId) candidateOldPtyIds.add(refPtyId)
+        if (recordBefore?.ptyId) candidateOldPtyIds.add(recordBefore.ptyId)
+        let oldPtyId: string | null = null
+        for (const candidate of candidateOldPtyIds) {
+          if (isOwnedByThisTerminal(candidate, storeBefore)) {
+            oldPtyId = candidate
+            break
+          }
+        }
+        // The server-restarted path already knows the old PTY is gone: skip
+        // the kill entirely instead of failing on a missing terminal.
+        const skipOldKill = reason === 'session-lost' || sessionLost
+
+        const options = spawnOptionsRef.current
+        const recordOptions: TerminalSpawnOptions = recordBefore
+          ? {
+              ...(recordBefore.projectId ? { projectId: recordBefore.projectId } : {}),
+              ...(recordBefore.cwd ? { cwd: recordBefore.cwd } : {}),
+              ...(recordBefore.kind === 'agent' && recordBefore.agentProgram
+                ? {
+                    program: recordBefore.agentProgram,
+                    args: recordBefore.agentArgs ?? [],
+                    kind: 'agent' as const
+                  }
+                : recordBefore.shell
+                  ? { shell: recordBefore.shell }
+                  : {})
+            }
+          : {}
+        const result = await terminalApi.spawn({
+          ...recordOptions,
+          ...options,
+          shell: options?.shell || recordOptions.shell || undefined,
+          cols: terminal.cols || 80,
+          rows: terminal.rows || 24
+        })
+        if (!result.success) {
+          reportFailure(result.error || 'Failed to restart the terminal session')
+          return
+        }
+        const newPtyId = result.data.id
+        const killNewSpawnedPty = async (): Promise<void> => {
+          try {
+            const killResult = await terminalApi.kill(newPtyId)
+            if (!killResult.success) {
+              void logFrontendError({
+                level: 'warn',
+                source: logSource,
+                message: `orphan replacement PTY kill failed (${killResult.code ?? 'UNKNOWN'})`
+              })
+            }
+          } catch (error) {
+            void logFrontendError({
+              level: 'warn',
+              source: logSource,
+              message: `orphan replacement PTY kill threw: ${error instanceof Error ? error.message : String(error)}`
+            })
+          }
+        }
+
+        const storeAfterSpawn = useTerminalStore.getState()
+        const recordAfterSpawn = targetId
+          ? storeAfterSpawn.terminals.find((t) => t.id === targetId)
+          : undefined
+        // The terminal was closed/rebound while the spawn was in flight: do
+        // not bind the replacement or touch any PTY now owned elsewhere.
+        if (targetId && recordBefore && recordAfterSpawn?.ptyId !== recordBefore.ptyId) {
+          await killNewSpawnedPty()
+          reportFailure('The terminal changed while restarting. Please try again.')
+          return
+        }
+        const oldPtyToKill =
+          oldPtyId &&
+          oldPtyId !== newPtyId &&
+          !skipOldKill &&
+          isOwnedByThisTerminal(oldPtyId, storeAfterSpawn)
+            ? oldPtyId
+            : null
+        const oldRefPtyToUnregister =
+          refPtyId && refPtyId !== newPtyId && isOwnedByThisTerminal(refPtyId, storeAfterSpawn)
+            ? refPtyId
+            : null
+
+        let bindingFailed = false
+        if (targetId) {
+          const replaceBinding = storeAfterSpawn.replaceTerminalPtyId
+          if (typeof replaceBinding === 'function') {
+            const didReplace = replaceBinding.call(storeAfterSpawn, targetId, newPtyId)
+            if (didReplace === false) bindingFailed = true
+          } else {
+            // Compatibility path for stores/mocks exposing only the legacy
+            // clear + set pair.
+            const oldStorePtyId = recordAfterSpawn?.ptyId
+            if (oldStorePtyId) storeAfterSpawn.clearTerminalPtyId(oldStorePtyId)
+            const didSet = storeAfterSpawn.setTerminalPtyId(targetId, newPtyId)
+            if (didSet === false) {
+              if (oldStorePtyId) storeAfterSpawn.setTerminalPtyId(targetId, oldStorePtyId)
+              bindingFailed = true
+            }
+          }
+        }
+        if (bindingFailed) {
+          await killNewSpawnedPty()
+          reportFailure('Failed to bind the restarted terminal session')
+          return
+        }
+
+        const freshStore = useTerminalStore.getState()
+        if (targetId) {
+          // CAP-3: bind the claim AFTER the record's ptyId points at the new
+          // PTY, otherwise the linear scan cannot find the record.
+          if (result.data.claim) freshStore.setTerminalClaim(newPtyId, result.data.claim)
+          freshStore.setTerminalHealthStatus(targetId, 'running')
+          onBoundToStoreTerminalRef.current?.(newPtyId)
+        }
+        ptyIdRef.current = newPtyId
+        if (oldRefPtyToUnregister) unregisterTerminal(oldRefPtyToUnregister)
+        registerTerminal(newPtyId, terminal)
+        if (externalTerminalId) respawnAttachedPtyRef.current = newPtyId
+        useTerminalStore.getState().setRendererAttached(newPtyId, true)
+
+        if (oldPtyToKill) {
+          try {
+            const killResult = await terminalApi.kill(oldPtyToKill)
+            if (!killResult.success) {
+              // The old PTY is already gone (crash / server restart / reaped):
+              // tolerate it — the replacement is already live.
+              void logFrontendError({
+                level: 'warn',
+                source: logSource,
+                message: `old PTY already gone or kill refused (${killResult.code ?? 'UNKNOWN'})`
+              })
+            }
+          } catch (error) {
+            void logFrontendError({
+              level: 'warn',
+              source: logSource,
+              message: `old PTY kill threw: ${error instanceof Error ? error.message : String(error)}`
+            })
+          }
+        }
+
+        if (reason === 'session-lost') {
+          terminal.write(
+            '\r\n\x1b[33m[server restarted — new session started; previous output is history]\x1b[0m\r\n'
+          )
+        } else {
+          terminal.write(
+            '\r\n\x1b[33m[terminal restarted — new session started; previous output is history]\x1b[0m\r\n'
+          )
+        }
+        setSessionLost(false)
+        setDismissedCrashStateKey(crashStateKey)
+        setRespawnError(null)
+        terminal.focus()
+      } catch (error) {
+        reportFailure(
+          error instanceof Error ? error.message : 'Failed to restart the terminal session'
+        )
+      } finally {
+        respawnInFlightRef.current = false
       }
-      if (targetId) {
-        const store = useTerminalStore.getState()
-        const record = store.terminals.find((t) => t.id === targetId)
-        if (record?.ptyId) store.clearTerminalPtyId(record.ptyId)
-        store.setTerminalPtyId(targetId, newPtyId)
-        store.setTerminalHealthStatus(targetId, 'running')
-        onBoundToStoreTerminalRef.current?.(newPtyId)
-      }
-      terminal.write(
-        '\r\n\x1b[33m[server restarted — new session started; previous output is history]\x1b[0m\r\n'
-      )
-      setSessionLost(false)
-      terminal.focus()
-    } finally {
-      respawnInFlightRef.current = false
+    },
+    [targetId, externalTerminalId, sessionLost, crashStateKey]
+  )
+
+  const respawnAfterSessionLoss = useCallback(async (): Promise<void> => {
+    await respawnTerminal('session-lost')
+  }, [respawnTerminal])
+
+  // A live terminal (and whatever dev server it is running) is killed by a
+  // restart, so the context-menu action asks before stopping it. A dead
+  // session has nothing to lose and respawns straight away.
+  const requestTerminalRestart = useCallback((): void => {
+    const alive =
+      !isCrashed &&
+      !sessionLost &&
+      healthStatus !== 'crashed' &&
+      healthStatus !== 'disconnected' &&
+      Boolean(ptyIdRef.current || externalTerminalId)
+    if (alive) {
+      setRestartConfirmOpen(true)
+      return
     }
-  }, [targetId])
+    void respawnTerminal('context-menu')
+  }, [externalTerminalId, healthStatus, isCrashed, sessionLost, respawnTerminal])
 
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>
-        <div className="relative w-full h-full group overflow-hidden">
-          <TerminalInputSurface
-            allowWrite={remoteWritesAdmitted}
-            keymapDeps={{ selection: () => terminalRef.current?.getSelection() ?? '' }}
-            focusTerminal={focusPaneInput}
-            cwd={cwd}
-            gitBranch={gitBranch ?? undefined}
-            mode={inputMode}
-            viewRef={commandEditorViewRef}
-            focused={autoFocus && isActivePane && isVisible}
-            terminalId={targetId ?? ''}
-            ptyId={() => ptyIdRef.current}
-            terminalName={terminalName}
-            projectId={terminalProjectId ?? hostProjectId}
-          >
-            {/* biome-ignore lint/a11y/noStaticElementInteractions: pointer clicks focus xterm; keyboard input is handled by xterm's textarea */}
-            {/* biome-ignore lint/a11y/useKeyWithClickEvents: this surface focuses xterm and is not an independent keyboard control */}
-            <div
-              className={`w-full h-full bg-terminal-bg py-0.5 pb-1 ${
-                isMobileWebShell ? 'px-1.5 termul-terminal-compact' : 'px-4'
-              } ${className}`}
-              onClick={handleContainerClick}
-              onMouseDown={(e) => {
-                // Prevent event from bubbling to window/parent handlers
-                // that might steal focus back or interfere with UI
-                e.stopPropagation()
-                focusPaneInput()
-              }}
+    <>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <div className="relative w-full h-full group overflow-hidden">
+            <TerminalInputSurface
+              allowWrite={remoteWritesAdmitted}
+              keymapDeps={{ selection: () => terminalRef.current?.getSelection() ?? '' }}
+              focusTerminal={focusPaneInput}
+              cwd={cwd}
+              gitBranch={gitBranch ?? undefined}
+              mode={inputMode}
+              viewRef={commandEditorViewRef}
+              focused={autoFocus && isActivePane && isVisible}
+              terminalId={targetId ?? ''}
+              ptyId={() => ptyIdRef.current}
+              terminalName={terminalName}
+              projectId={terminalProjectId ?? hostProjectId}
             >
-              <div ref={containerRef} className="w-full h-full" />
-            </div>
-          </TerminalInputSurface>
-          {isCrashed && (
-            <div className="absolute inset-0 bg-background/40 backdrop-blur-md flex items-center justify-center z-50 p-4 md:p-8 animate-in fade-in zoom-in-95 duration-300 text-foreground">
-              <div className="grid grid-cols-1 md:grid-cols-[140px_1fr] gap-6 bg-card/95 border border-border/50 p-8 rounded-2xl shadow-2xl max-w-2xl w-full border-t-4 border-t-destructive">
-                <div className="flex flex-col items-center justify-center border-b md:border-b-0 md:border-r border-border/50 pb-6 md:pb-0 md:pr-6">
-                  <div className="w-20 h-20 rounded-2xl bg-destructive/10 flex items-center justify-center mb-3 shadow-inner group-hover:scale-110 transition-transform duration-500">
-                    <AlertTriangle className="text-destructive" size={40} />
+              {/* biome-ignore lint/a11y/noStaticElementInteractions: pointer clicks focus xterm; keyboard input is handled by xterm's textarea */}
+              {/* biome-ignore lint/a11y/useKeyWithClickEvents: this surface focuses xterm and is not an independent keyboard control */}
+              <div
+                className={`w-full h-full bg-terminal-bg py-0.5 pb-1 ${
+                  isMobileWebShell ? 'px-1.5 termul-terminal-compact' : 'px-4'
+                } ${className}`}
+                onClick={handleContainerClick}
+                onMouseDown={(e) => {
+                  // Prevent event from bubbling to window/parent handlers
+                  // that might steal focus back or interfere with UI
+                  e.stopPropagation()
+                  focusPaneInput()
+                }}
+              >
+                <div ref={containerRef} className="w-full h-full" />
+              </div>
+            </TerminalInputSurface>
+            {isCrashed && (
+              <div className="absolute inset-0 bg-background/40 backdrop-blur-md flex items-center justify-center z-50 p-4 md:p-8 animate-in fade-in zoom-in-95 duration-300 text-foreground">
+                <div className="grid grid-cols-1 md:grid-cols-[140px_1fr] gap-6 bg-card/95 border border-border/50 p-8 rounded-2xl shadow-2xl max-w-2xl w-full border-t-4 border-t-destructive">
+                  <div className="flex flex-col items-center justify-center border-b md:border-b-0 md:border-r border-border/50 pb-6 md:pb-0 md:pr-6">
+                    <div className="w-20 h-20 rounded-2xl bg-destructive/10 flex items-center justify-center mb-3 shadow-inner group-hover:scale-110 transition-transform duration-500">
+                      <AlertTriangle className="text-destructive" size={40} />
+                    </div>
+                    <span className="text-xs font-medium text-destructive text-center">
+                      Critical error
+                    </span>
                   </div>
-                  <span className="text-xs font-medium text-destructive text-center">
-                    Critical error
-                  </span>
-                </div>
-                <div className="flex flex-col justify-center text-center md:text-left">
-                  <div className="mb-1 text-xs font-medium text-muted-foreground">
-                    Terminal pane exception
-                  </div>
-                  <h3 className="text-2xl md:text-3xl font-bold tracking-tighter mb-3">
-                    Session Interrupted
-                  </h3>
-                  <p className="text-muted-foreground leading-relaxed text-sm md:text-base mb-8">
-                    The terminal process exited unexpectedly. This usually happens if the shell
-                    crashes or the PTY is killed by the OS.
-                  </p>
-                  <div className="flex flex-col sm:flex-row items-center gap-4">
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="w-full sm:w-auto"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        if (targetId) restartTerminal(targetId)
-                      }}
-                    >
-                      <RefreshCcw /> Reconnect Session
-                    </Button>
-                    <div className="hidden sm:block h-8 w-px bg-border/50 mx-2" />
-                    <div className="text-3xs text-muted-foreground/60 font-mono">
-                      REF::{targetId?.slice(0, 8)}
+                  <div className="flex flex-col justify-center text-center md:text-left">
+                    <div className="mb-1 text-xs font-medium text-muted-foreground">
+                      Terminal pane exception
+                    </div>
+                    <h3 className="text-2xl md:text-3xl font-bold tracking-tighter mb-3">
+                      Session Interrupted
+                    </h3>
+                    <p className="text-muted-foreground leading-relaxed text-sm md:text-base mb-8">
+                      The terminal process exited unexpectedly. This usually happens if the shell
+                      crashes or the PTY is killed by the OS.
+                    </p>
+                    {respawnError && (
+                      <p role="alert" className="mb-4 text-sm text-destructive">
+                        {respawnError}
+                      </p>
+                    )}
+                    <div className="flex flex-col sm:flex-row items-center gap-4">
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="w-full sm:w-auto"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void respawnTerminal('crash-overlay')
+                        }}
+                      >
+                        <RefreshCcw /> Reconnect Session
+                      </Button>
+                      <div className="hidden sm:block h-8 w-px bg-border/50 mx-2" />
+                      <div className="text-3xs text-muted-foreground/60 font-mono">
+                        REF::{targetId?.slice(0, 8)}
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
-          {/* #850: dead-session overlay — the server restarted (PTYs and
+            )}
+            {/* #850: dead-session overlay — the server restarted (PTYs and
               claims died with it), the channel re-authenticated, but the
               re-attach was refused: every keystroke would be UNAUTHORIZED.
               Show the state + a Restart button that spawns a fresh shell
               instead of silently swallowing input. Web-only (the state
               comes from the web terminal client's session-loss event);
               hidden while the crash overlay is up. */}
-          {!isCrashed && sessionLost && (
-            <div className="absolute inset-0 bg-background/40 backdrop-blur-md flex items-center justify-center z-50 p-4 md:p-8 animate-in fade-in zoom-in-95 duration-300 text-foreground">
-              <div className="grid grid-cols-1 md:grid-cols-[140px_1fr] gap-6 bg-card/95 border border-border/50 p-8 rounded-2xl shadow-2xl max-w-2xl w-full border-t-4 border-t-warning">
-                <div className="flex flex-col items-center justify-center border-b md:border-b-0 md:border-r border-border/50 pb-6 md:pb-0 md:pr-6">
-                  <div className="w-20 h-20 rounded-2xl bg-warning/10 flex items-center justify-center mb-3 shadow-inner">
-                    <AlertTriangle className="text-warning" size={40} />
+            {!isCrashed && sessionLost && (
+              <div className="absolute inset-0 bg-background/40 backdrop-blur-md flex items-center justify-center z-50 p-4 md:p-8 animate-in fade-in zoom-in-95 duration-300 text-foreground">
+                <div className="grid grid-cols-1 md:grid-cols-[140px_1fr] gap-6 bg-card/95 border border-border/50 p-8 rounded-2xl shadow-2xl max-w-2xl w-full border-t-4 border-t-warning">
+                  <div className="flex flex-col items-center justify-center border-b md:border-b-0 md:border-r border-border/50 pb-6 md:pb-0 md:pr-6">
+                    <div className="w-20 h-20 rounded-2xl bg-warning/10 flex items-center justify-center mb-3 shadow-inner">
+                      <AlertTriangle className="text-warning" size={40} />
+                    </div>
+                    <span className="text-xs font-medium text-warning text-center">
+                      Session ended
+                    </span>
                   </div>
-                  <span className="text-xs font-medium text-warning text-center">
-                    Session ended
-                  </span>
-                </div>
-                <div className="flex flex-col justify-center text-center md:text-left">
-                  <div className="mb-1 text-xs font-medium text-muted-foreground">
-                    Server restarted
-                  </div>
-                  <h3 className="text-2xl md:text-3xl font-bold tracking-tighter mb-3">
-                    server restarted — session ended
-                  </h3>
-                  <p className="text-muted-foreground leading-relaxed text-sm md:text-base mb-8">
-                    The terminal server was restarted, so this shell no longer exists. The
-                    connection is back and re-authenticated; start a fresh shell to continue. Input
-                    was not delivered.
-                  </p>
-                  <div className="flex flex-col sm:flex-row items-center gap-4">
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="w-full sm:w-auto"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        void respawnAfterSessionLoss()
-                      }}
-                    >
-                      <RefreshCcw /> Restart
-                    </Button>
-                    <div className="hidden sm:block h-8 w-px bg-border/50 mx-2" />
-                    <div className="text-3xs text-muted-foreground/60 font-mono">
-                      REF::{targetId?.slice(0, 8)}
+                  <div className="flex flex-col justify-center text-center md:text-left">
+                    <div className="mb-1 text-xs font-medium text-muted-foreground">
+                      Server restarted
+                    </div>
+                    <h3 className="text-2xl md:text-3xl font-bold tracking-tighter mb-3">
+                      server restarted — session ended
+                    </h3>
+                    <p className="text-muted-foreground leading-relaxed text-sm md:text-base mb-8">
+                      The terminal server was restarted, so this shell no longer exists. The
+                      connection is back and re-authenticated; start a fresh shell to continue.
+                      Input was not delivered.
+                    </p>
+                    {respawnError && (
+                      <p role="alert" className="mb-4 text-sm text-destructive">
+                        {respawnError}
+                      </p>
+                    )}
+                    <div className="flex flex-col sm:flex-row items-center gap-4">
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="w-full sm:w-auto"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void respawnAfterSessionLoss()
+                        }}
+                      >
+                        <RefreshCcw /> Restart
+                      </Button>
+                      <div className="hidden sm:block h-8 w-px bg-border/50 mx-2" />
+                      <div className="text-3xs text-muted-foreground/60 font-mono">
+                        REF::{targetId?.slice(0, 8)}
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
-          {assistPanel ? (
-            <TerminalAssistPanel
-              state={assistPanel}
-              onClose={() => setAssistPanel(null)}
-              onInsertCommand={(command) => void insertAssistCommand(command)}
-            />
-          ) : null}
-          {/* Story 10 (F9/F10): non-blocking terminal-channel outage overlay.
+            )}
+            {assistPanel ? (
+              <TerminalAssistPanel
+                state={assistPanel}
+                onClose={() => setAssistPanel(null)}
+                onInsertCommand={(command) => void insertAssistCommand(command)}
+              />
+            ) : null}
+            {/* Story 10 (F9/F10): non-blocking terminal-channel outage overlay.
               While `/terminal/ws` is reconnecting, keystrokes are buffered
               (bounded, replayed after re-attach) — the overlay makes that
               visible so buffering is never silent. The "input buffered"
@@ -2076,79 +2295,91 @@ function ConnectedTerminalComponent({
               (pointer-events-none + AgentConnectionLamp). Suppressed while
               the crash overlay is up, and explicitly gated off on Tauri (desktop
               terminal I/O is direct IPC — no WS channel to outage). */}
-          {!isCrashed && !isTauriContext() && terminalChannel !== 'connected' && (
-            <div
-              className="pointer-events-none absolute right-2 top-2 z-20 flex items-center gap-1.5 rounded-full border border-border/60 bg-background/80 px-2 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
-              role="status"
-              aria-live="polite"
-            >
-              <AgentConnectionLamp
-                connected={false}
-                reconnecting={
-                  terminalChannel !== 'disconnected' && terminalChannel !== 'host-offline'
-                }
-                hostOffline={terminalChannel === 'host-offline'}
-                decorative
-                size={8}
-              />
-              <span>
-                {terminalChannel === 'disconnected'
-                  ? 'Disconnected'
-                  : terminalChannel === 'host-offline'
-                    ? ptyIdRef.current && isWebTerminalBufferable(ptyIdRef.current)
-                      ? 'Host offline — input buffered'
-                      : 'Host offline'
-                    : terminalChannel === 'reconnecting'
+            {!isCrashed && !isTauriContext() && terminalChannel !== 'connected' && (
+              <div
+                className="pointer-events-none absolute right-2 top-2 z-20 flex items-center gap-1.5 rounded-full border border-border/60 bg-background/80 px-2 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
+                role="status"
+                aria-live="polite"
+              >
+                <AgentConnectionLamp
+                  connected={false}
+                  reconnecting={
+                    terminalChannel !== 'disconnected' && terminalChannel !== 'host-offline'
+                  }
+                  hostOffline={terminalChannel === 'host-offline'}
+                  decorative
+                  size={8}
+                />
+                <span>
+                  {terminalChannel === 'disconnected'
+                    ? 'Disconnected'
+                    : terminalChannel === 'host-offline'
                       ? ptyIdRef.current && isWebTerminalBufferable(ptyIdRef.current)
-                        ? 'Reconnecting — input buffered'
-                        : 'Reconnecting…'
-                      : 'Connecting…'}
-              </span>
-            </div>
-          )}
-        </div>
-      </ContextMenuTrigger>
-      <ContextMenuContent className="w-40">
-        <ContextMenuItem
-          onSelect={copySelection}
-          disabled={!hasSelection}
-          className="cursor-pointer"
-        >
-          Copy <ContextMenuShortcut>{SHORTCUT_MOD}+C</ContextMenuShortcut>
-        </ContextMenuItem>
-        <ContextMenuItem onSelect={pasteFromClipboard} className="cursor-pointer">
-          Paste <ContextMenuShortcut>{SHORTCUT_MOD}+V</ContextMenuShortcut>
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem onSelect={handleSelectAll} className="cursor-pointer">
-          Select All <ContextMenuShortcut>{SHORTCUT_MOD}+A</ContextMenuShortcut>
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem
-          onSelect={() => void runTerminalAssist('explain')}
-          disabled={!hasSelection}
-          className="cursor-pointer"
-        >
-          Explain with AI
-        </ContextMenuItem>
-        <ContextMenuItem
-          onSelect={() => void runTerminalAssist('fix')}
-          disabled={!hasSelection}
-          className="cursor-pointer"
-        >
-          Fix Command with AI
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem
-          onSelect={() => {
-            if (targetId) restartTerminal(targetId)
-          }}
-          className="cursor-pointer text-primary focus:text-primary"
-        >
-          <RefreshCcw size={14} /> Restart Terminal
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
+                        ? 'Host offline — input buffered'
+                        : 'Host offline'
+                      : terminalChannel === 'reconnecting'
+                        ? ptyIdRef.current && isWebTerminalBufferable(ptyIdRef.current)
+                          ? 'Reconnecting — input buffered'
+                          : 'Reconnecting…'
+                        : 'Connecting…'}
+                </span>
+              </div>
+            )}
+          </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="w-40">
+          <ContextMenuItem
+            onSelect={copySelection}
+            disabled={!hasSelection}
+            className="cursor-pointer"
+          >
+            Copy <ContextMenuShortcut>{SHORTCUT_MOD}+C</ContextMenuShortcut>
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={pasteFromClipboard} className="cursor-pointer">
+            Paste <ContextMenuShortcut>{SHORTCUT_MOD}+V</ContextMenuShortcut>
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={handleSelectAll} className="cursor-pointer">
+            Select All <ContextMenuShortcut>{SHORTCUT_MOD}+A</ContextMenuShortcut>
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            onSelect={() => void runTerminalAssist('explain')}
+            disabled={!hasSelection}
+            className="cursor-pointer"
+          >
+            Explain with AI
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => void runTerminalAssist('fix')}
+            disabled={!hasSelection}
+            className="cursor-pointer"
+          >
+            Fix Command with AI
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            onSelect={requestTerminalRestart}
+            className="cursor-pointer text-primary focus:text-primary"
+          >
+            <RefreshCcw size={14} /> Restart Terminal
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      <ConfirmDialog
+        isOpen={restartConfirmOpen}
+        variant="danger"
+        title="Restart terminal"
+        message="Restart this terminal? The current shell and any running process (such as a dev server) will be stopped."
+        confirmLabel="Restart"
+        cancelLabel="Cancel"
+        onConfirm={() => {
+          setRestartConfirmOpen(false)
+          void respawnTerminal('context-menu')
+        }}
+        onCancel={() => setRestartConfirmOpen(false)}
+      />
+    </>
   )
 }
 

@@ -4,7 +4,8 @@ import {
   workspaceTargetId
 } from '@/lib/workspace-target'
 import { useProjectStore } from '@/stores/project-store'
-import { findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
+import { findPaneById } from '@/stores/workspace-store/tree'
 import type { Project } from '@/types/project'
 
 /**
@@ -49,4 +50,18 @@ export function committedPaneProject(paneId: string): string | null {
   if (target.kind === 'project' && !selected) return null
   if (findPaneById(workspace.root, paneId)?.type !== 'leaf') return null
   return target.kind === 'project' ? selected : workspaceTargetId(target)
+}
+
+/**
+ * Where `paneId` lives for `projectId`: the visible tree (that project is on
+ * screen, or no tree is committed yet), its parked tree (the user switched
+ * away), or nowhere. The project id is checked first so a same-named pane in
+ * another project's tree never counts as this project's pane.
+ */
+export function paneHome(projectId: string, paneId: string): 'visible' | 'parked' | null {
+  const workspace = useWorkspaceStore.getState()
+  const onScreen = !workspace.activeProjectId || workspace.activeProjectId === projectId
+  const root = onScreen ? workspace.root : workspace.parkedTrees?.[projectId]?.root
+  if (!root || findPaneById(root, paneId)?.type !== 'leaf') return null
+  return onScreen ? 'visible' : 'parked'
 }

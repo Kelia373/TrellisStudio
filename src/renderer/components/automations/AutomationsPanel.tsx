@@ -1,5 +1,6 @@
-import type { AutomationId, RunId } from '@shared/types/automation.types'
+import type { AutomationId, AutomationRun, RunId } from '@shared/types/automation.types'
 import { useEffect, useState } from 'react'
+import { openNewChat } from '@/components/chat/new-chat/open-new-chat'
 import { ArrowLeft, CalendarClock } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
@@ -29,9 +30,14 @@ export function AutomationsPanel({
   const phone = useMobileWebShell()
   const [chosenId, setSelectedId] = useState<AutomationId | null>(null)
   const [runId, setRunId] = useState<RunId | null>(null)
+  const [focusedRun, setFocusedRun] = useState<AutomationRun | null>(null)
   const [editingId, setEditingId] = useState<AutomationId | null>(null)
   // Another automation asked for the pane while the editor is open: the editor confirms first.
-  const [leaveFor, setLeaveFor] = useState<{ id: AutomationId; nonce: number } | null>(null)
+  const [leaveFor, setLeaveFor] = useState<{
+    id: AutomationId
+    nonce: number
+    run: AutomationRun | null
+  } | null>(null)
   const writable = useServerAdmitsRemoteWrites()
   const list = useAutomationList(projectId)
   // A choice deleted elsewhere (another device, an agent) counts as no choice.
@@ -41,24 +47,35 @@ export function AutomationsPanel({
   const selectedId = chosen ?? (phone ? null : (list.data?.[0]?.id ?? null))
   const detail = useAutomationDetail(selectedId)
   const runs = useAutomationRuns(selectedId)
-  const run = runs.data?.find((candidate) => candidate.id === runId) ?? null
+  const run =
+    runs.data?.find((candidate) => candidate.id === runId) ??
+    (focusedRun !== null && focusedRun.id === runId ? focusedRun : null)
 
   const select = (id: AutomationId | null): void => {
     setSelectedId(id)
     setRunId(null)
+    setFocusedRun(null)
   }
   const requested = useAutomationFocus((s) => s.requests[projectId])
+  const requestedRun = useAutomationFocus((s) => s.runRequests[projectId])
   useEffect(() => {
-    if (!requested) return
+    if (!requested && !requestedRun) return
+    const targetId = requestedRun?.automationId ?? requested
+    if (!targetId) return
     useAutomationFocus.getState().clear(projectId)
     // Switching away would unmount the editor and its draft; let the editor ask first.
-    if (editingId !== null && requested !== editingId) {
-      setLeaveFor({ id: requested, nonce: Date.now() })
+    if (editingId !== null && (editingId !== targetId || requestedRun)) {
+      setLeaveFor({
+        id: targetId,
+        nonce: Date.now(),
+        run: requestedRun?.run ?? null
+      })
       return
     }
-    setSelectedId(requested)
-    setRunId(null)
-  }, [requested, projectId, editingId])
+    setSelectedId(targetId)
+    setFocusedRun(requestedRun?.run ?? null)
+    setRunId(requestedRun?.run.id ?? null)
+  }, [requested, requestedRun, projectId, editingId])
   // An editor belongs to the automation it opened on: once that leaves the pane, so does the editor.
   useEffect(() => {
     if (editingId !== null && editingId !== selectedId) setEditingId(null)
@@ -68,6 +85,9 @@ export function AutomationsPanel({
     detail.reload()
     runs.reload()
   }
+  const createInChat = (): void => {
+    void openNewChat({ projectId, reason: 'automations-empty' })
+  }
 
   const listView = (
     <>
@@ -75,23 +95,35 @@ export function AutomationsPanel({
       {list.data === null ? (
         <PanelMessage
           text={list.error ? `Could not load automations: ${list.error}` : 'Loading…'}
+          onRetry={list.error ? list.reload : undefined}
         />
       ) : (
-        <AutomationList automations={list.data} selectedId={selectedId} onSelect={select} />
+        <AutomationList
+          automations={list.data}
+          selectedId={selectedId}
+          onSelect={select}
+          onCreateInChat={createInChat}
+        />
       )}
     </>
   )
 
   const detailView =
     selectedId === null ? null : detail.data === null ? (
-      <PanelMessage text={detail.error ? `Could not load it: ${detail.error}` : 'Loading…'} />
+      <PanelMessage
+        text={detail.error ? `Could not load it: ${detail.error}` : 'Loading…'}
+        onRetry={detail.error ? detail.reload : undefined}
+      />
     ) : (
       <AutomationDetail
         detail={detail.data}
         runs={runs.data}
         narrow={phone}
         isVisible={isVisible && runId === null}
-        onOpenRun={setRunId}
+        onOpenRun={(nextRunId) => {
+          setFocusedRun(null)
+          setRunId(nextRunId)
+        }}
         onDeleted={() => select(null)}
         onChanged={reloadAll}
         onEdit={() => {
@@ -113,7 +145,8 @@ export function AutomationsPanel({
           setEditingId(null)
           if (leaveFor) {
             setSelectedId(leaveFor.id)
-            setRunId(null)
+            setFocusedRun(leaveFor.run)
+            setRunId(leaveFor.run?.id ?? null)
           }
           setLeaveFor(null)
         }}
@@ -131,7 +164,10 @@ export function AutomationsPanel({
         run={run}
         automation={detail.data?.automation ?? null}
         phone={phone}
-        onClose={() => setRunId(null)}
+        onClose={() => {
+          setRunId(null)
+          setFocusedRun(null)
+        }}
         onChanged={runs.reload}
       />
     )
@@ -161,7 +197,7 @@ export function AutomationsPanel({
         <div className="w-full max-w-md">
           <SuggestedAutomations projectId={projectId} />
         </div>
-        <AutomationListEmpty />
+        <AutomationListEmpty onCreateInChat={createInChat} />
       </div>
     )
   }
@@ -182,6 +218,21 @@ export function AutomationsPanel({
   )
 }
 
-function PanelMessage({ text }: { text: string }): React.JSX.Element {
-  return <p className="px-4 py-6 text-sm text-muted-foreground">{text}</p>
+function PanelMessage({
+  text,
+  onRetry
+}: {
+  text: string
+  onRetry?: () => void
+}): React.JSX.Element {
+  return (
+    <div className="flex flex-col items-start gap-2 px-4 py-6">
+      <p className="text-sm text-muted-foreground">{text}</p>
+      {onRetry && (
+        <Button type="button" size="xs" variant="secondary" onClick={onRetry}>
+          Retry
+        </Button>
+      )}
+    </div>
+  )
 }

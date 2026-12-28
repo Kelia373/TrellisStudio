@@ -27,6 +27,7 @@ export interface BotMail {
   updatedAt: number
   worktreePath?: string
   diffOnly: boolean
+  requestId?: string
 }
 
 export interface BotMailThread {

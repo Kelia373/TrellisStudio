@@ -198,6 +198,10 @@ fn diff_stat_error_has_stable_code() {
         DiffStatError::from(GitRunError::GitUnavailable("x".to_string())).code(),
         "GIT_DIFF_STAT_ERROR"
     );
+    assert_eq!(
+        DiffStatError::from(GitRunError::NotAGitRepo).code(),
+        "NOT_A_GIT_REPO"
+    );
 }
 
 #[test]
@@ -464,12 +468,9 @@ fn it_reports_the_repository_root_for_a_subdirectory_cwd() {
 
 #[test]
 fn it_not_a_repo_is_a_diff_stat_error() {
-    if git_missing() {
-        return;
-    }
     let dir = unique_temp_dir("not-a-repo");
     let err = git_get_diff_stat(dir.to_str().unwrap()).expect_err("not a repo must fail");
-    assert_eq!(err.code(), "GIT_DIFF_STAT_ERROR");
+    assert_eq!(err.code(), "NOT_A_GIT_REPO");
 }
 
 #[test]

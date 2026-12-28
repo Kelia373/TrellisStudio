@@ -516,7 +516,7 @@ describe('MobileShellDrawer shell', () => {
     // No project row on Tauri: a small visible wordmark title takes the top row.
     const title = within(dialog).getByRole('heading', { level: 2, name: 'Trellis' })
     expect(title).not.toHaveClass('sr-only')
-    expect(title.parentElement?.querySelector('svg[aria-label="Trellis"]')).toBeTruthy()
+    expect(title.parentElement?.querySelector('img[alt="Trellis"]')).toBeTruthy()
 
     expect(within(dialog).queryByRole('button', { name: /termul/ })).not.toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Settings' })).toBeInTheDocument()

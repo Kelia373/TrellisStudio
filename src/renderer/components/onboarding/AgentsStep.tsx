@@ -5,12 +5,12 @@ import { StatusWord } from '@/components/settings/StatusWord'
 import { Button } from '@/components/ui/button'
 import { useProviderSignIn } from '@/hooks/use-provider-sign-in'
 import { useSupportedAcpAgentCatalog } from '@/hooks/use-resolved-supported-acp-agents'
-import { agentSetupStatus, featuredAgents } from '@/lib/agents/agent-setup'
 import {
-  entryServesConfigId,
-  pickDefaultSupportedAgent,
-  type SupportedAcpAgentEntry
-} from '@/lib/agents/supported-acp-agents'
+  agentSetupStatus,
+  featuredAgents,
+  pickOnboardingDefaultAgent
+} from '@/lib/agents/agent-setup'
+import { entryServesConfigId, type SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
 import { useAcpStore } from '@/stores/acp-store'
 import { AgentSetupRow } from './AgentSetupRow'
 import { StepFrame, TOUCH_TARGET_CLASS } from './OnboardingFrame'
@@ -56,7 +56,7 @@ export function AgentsStep({
   // Derived every render: a chosen agent that stops being ready falls back to the default.
   const chosen =
     (chosenId ? ready.find((entry) => entryServesConfigId(entry, chosenId)) : undefined) ??
-    pickDefaultSupportedAgent(ready)
+    pickOnboardingDefaultAgent(ready, agentConfigs)
   const visible = showAll ? [...featured, ...rest] : featured
   const loading = checking && entries.length === 0
 

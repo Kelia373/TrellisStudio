@@ -139,8 +139,12 @@ export function clampStateToMonitors(state: WindowState, monitors: Monitor[]): W
 }
 
 async function loadWindowState(): Promise<WindowState> {
-  const result = await persistenceApi.read<WindowState>(PersistenceKeys.windowState)
-  const monitors = await availableMonitors()
+  // Independent IPC: read the persisted geometry while monitors are queried
+  // instead of chaining two round-trips before the window can show.
+  const [result, monitors] = await Promise.all([
+    persistenceApi.read<WindowState>(PersistenceKeys.windowState),
+    availableMonitors()
+  ])
 
   if (!result.success || !result.data) {
     return clampStateToMonitors(await getDefaultWindowState(), monitors)
@@ -254,7 +258,9 @@ export function useWindowState(): boolean {
     }
 
     const restoreGeometry = async (): Promise<void> => {
-      const restoredState = await loadWindowState()
+      // Wayland detection is independent of the persisted state; run it in
+      // parallel to trim one serial IPC off the pre-show critical path.
+      const [restoredState, wayland] = await Promise.all([loadWindowState(), isWaylandSession()])
 
       normalStateRef.current = {
         ...restoredState,
@@ -263,7 +269,7 @@ export function useWindowState(): boolean {
 
       // Wayland compositors own window placement; a client-side setPosition is
       // ignored at best and can never settle at worst (gh-719).
-      if (!(await isWaylandSession())) {
+      if (!wayland) {
         await window.setPosition(new LogicalPosition(restoredState.x, restoredState.y))
       }
       await window.setSize(new LogicalSize(restoredState.width, restoredState.height))

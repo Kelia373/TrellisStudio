@@ -120,6 +120,31 @@ function Notice({ text, testId }: { text: string; testId?: string }): React.JSX.
   )
 }
 
+function FailedNotice({
+  projectId,
+  docPath,
+  message
+}: {
+  projectId: string
+  docPath: string
+  message: string
+}): React.JSX.Element {
+  return (
+    <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-background p-4">
+      <span className="text-center text-sm text-muted-foreground" data-testid="canvas-mount-failed">
+        {message}
+      </span>
+      <Button
+        size="sm"
+        variant="secondary"
+        onClick={() => void useCanvasStore.getState().openCanvas(projectId, docPath)}
+      >
+        Try again
+      </Button>
+    </div>
+  )
+}
+
 function UnloadedNotice({
   projectId,
   docPath,
@@ -257,7 +282,11 @@ export function CanvasPanel({
         {mount ? (
           isVisible && <CanvasSlot projectId={projectId} mountSeq={mount.mountSeq} />
         ) : phase.kind === 'failed' ? (
-          <Notice text={phase.message} testId="canvas-mount-failed" />
+          <FailedNotice
+            projectId={projectId}
+            docPath={session.docPath || docPath}
+            message={phase.message}
+          />
         ) : phase.kind === 'elsewhere' ? (
           <OpenElsewhere projectId={projectId} docPath={session.docPath || docPath} />
         ) : phase.kind === 'unloaded' ? (

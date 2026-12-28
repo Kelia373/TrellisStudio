@@ -85,6 +85,27 @@ export function modelCatalogFromOptions(
 
 /** Save the model list for a config. Fire-and-forget; failures are logged. */
 export function persistModelCatalog(configId: string, catalog: PersistedModelCatalog): void {
+  persistModelCatalogWrite(configId, catalog)
+}
+
+/**
+ * Put the previous saved model list back after a refresh result was discarded
+ * (account or agent switch, cancellation). Without a previous entry the saved
+ * key is removed so a restart cannot resurrect the discarded list.
+ */
+export function restorePersistedModelCatalog(
+  configId: string,
+  entry: Pick<AgentOptionsCacheEntry, 'models' | 'configOptions' | 'modes'> | null | undefined
+): void {
+  const catalog = entry ? modelCatalogFromOptions(entry) : null
+  if (catalog) {
+    persistModelCatalogWrite(configId, catalog)
+    return
+  }
+  void persistenceApi.delete(PersistenceKeys.agentModelCatalog(configId)).catch(() => {})
+}
+
+function persistModelCatalogWrite(configId: string, catalog: PersistedModelCatalog): void {
   const fail = (reason: string): void => {
     void logFrontendError({
       level: 'warn',

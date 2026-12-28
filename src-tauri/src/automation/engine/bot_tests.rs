@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::control_tests::parked;
 use super::tests::{node, edge, settled};
 use super::MAX_TURNS_REASON;
 use crate::automation::engine::{HttpConfig, TIMEOUT_REASON};
 use crate::automation::model::{Automation, Graph, RunStatus, RunTrigger};
 use crate::automation::store::AutomationStore;
-use crate::automation::test_support::{test_engine_on, MemoryVault, TestEngine};
+use crate::automation::test_support::{node_id, test_engine_on, MemoryVault, TestEngine};
 use crate::bots::items::{AnswerRequest, BotItems, ItemAuthorKind, ItemStatus};
 use crate::bots::{Bots, SaveBotRequest};
 
@@ -212,4 +213,64 @@ async fn bot_approval_parks_into_a_needs_you_item_and_resumes_after_restart() {
     assert!(service.decide_approval(&run.id, &node_id, true).ok().unwrap());
     let resumed = settled(&second.store, &run.id).await;
     assert_eq!(resumed.status, RunStatus::Succeeded);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_worktree_run_with_vanished_directory_fails_instead_of_running_in_bot_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+    let te = engine(repo.to_path_buf());
+    save_bot(&te, true);
+    let graph = json!({
+        "nodes": [
+            node("gate", json!({
+                "kind": "approval", "message": "Continue?", "timeout_ms": 60_000
+            })),
+            node("done", json!({ "kind": "transform", "fields": [] }))
+        ],
+        "edges": [
+            edge("trigger", "out", "gate"),
+            edge("gate", "out", "done")
+        ]
+    });
+    let mut a = bot_automation(&te, "Gated worktree", graph, Some(20), Some(60_000));
+    a.isolation = crate::automation::model::Isolation::WorktreePerRun;
+    let run = te
+        .engine
+        .start_run(&a, RunTrigger::Manual, 1_000)
+        .unwrap();
+    parked(&te, &a, &run.id).await;
+    let worktree = repo
+        .join(".termul/worktrees")
+        .join(run.worktree_id.clone().unwrap());
+    assert!(worktree.is_dir(), "{worktree:?}");
+    std::fs::remove_dir_all(&worktree).unwrap();
+
+    assert!(te.engine.decide(&run.id, &node_id("gate"), true).unwrap());
+    let run = settled(&te.store, &run.id).await;
+
+    assert_eq!(
+        (run.status, run.stop_reason.as_deref()),
+        (RunStatus::Failed, Some("worktree_missing"))
+    );
 }

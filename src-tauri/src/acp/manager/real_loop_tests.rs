@@ -38,7 +38,16 @@ for line in sys.stdin:
         continue
     msg = json.loads(line)
     method, rid = msg.get("method"), msg.get("id")
-    if method is None and rid == 950:
+    if method is None and rid == 902:
+        # A tool permission request: report the chosen option and finish the
+        # prompt that raised it.
+        outcome = msg.get("result", {}).get("outcome", {})
+        chosen = outcome.get("optionId", outcome.get("outcome"))
+        chunk("perm=" + str(chosen))
+        if hung is not None:
+            send({"jsonrpc": "2.0", "id": hung, "result": {"stopReason": "end_turn"}})
+            hung = None
+    elif method is None and rid == 950:
         # Codex device-code sign-in: accept waits for the login, then
         # completes the elicitation and resolves authenticate.
         if msg.get("result", {}).get("action") == "accept":
@@ -72,7 +81,9 @@ for line in sys.stdin:
         sid = str(uuid.uuid4()) if ids == "unique" else "mock-%d" % sessions if ids == "1" else "mock-1"
         send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid}})
     elif method == "session/prompt":
-        text = msg["params"]["prompt"][0].get("text", "")
+        # A bot session prepends its standing-instructions preamble as a
+        # separate block; the user's prompt is the last block.
+        text = msg["params"]["prompt"][-1].get("text", "")
         if text == "ok":
             chunk("hello")
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
@@ -200,6 +211,20 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
         elif text == "hang":
             hung = rid  # answered only by session/cancel
+        elif text.endswith("ask-tool"):
+            hung = rid  # answered by the client's permission response (rid 902)
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "mock-1", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "bt-1", "status": "pending",
+                    "title": "Call bot_reply tool", "kind": "other",
+                    "rawInput": {"mail_id": "m-1", "body": "hi"}}}})
+            send({"jsonrpc": "2.0", "id": 902, "method": "session/request_permission",
+                  "params": {"sessionId": "mock-1",
+                             "toolCall": {"toolCallId": "bt-1", "title": "Call bot_reply tool"},
+                             "options": [{"optionId": "allow", "name": "Allow",
+                                          "kind": "allow_once"},
+                                         {"optionId": "deny", "name": "Deny",
+                                          "kind": "reject_once"}]}})
         elif text == "ask":
             hung = rid  # a permission request first, then answered by cancel
             send({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission",
@@ -239,12 +264,23 @@ pub(crate) const SKIP_ENV: &str = "TERMUL_SKIP_REAL_LOOP_TESTS";
 /// First interpreter on PATH that runs (`python3`, then `python` for
 /// Windows runners).
 pub(crate) fn find_python() -> Option<&'static str> {
-    ["python3", "python"].into_iter().find(|candidate| {
-        std::process::Command::new(candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-    })
+    // The launcher refreshes PATH from the Windows registry. Pin the exact
+    // interpreter that passed the probe so a Store alias cannot replace it.
+    static PYTHON: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    PYTHON
+        .get_or_init(|| {
+            ["python3", "python"].into_iter().find_map(|candidate| {
+                let output = std::process::Command::new(candidate)
+                    .args(["-c", "import sys; print(sys.executable)"])
+                    .output()
+                    .ok()?;
+                let path = String::from_utf8(output.stdout).ok()?;
+                let path = path.trim();
+                (output.status.success() && std::path::Path::new(path).is_file())
+                    .then(|| path.to_owned())
+            })
+        })
+        .as_deref()
 }
 
 /// Applies the 1 s idle window for the lifetime of the guard.
@@ -388,22 +424,32 @@ impl Harness {
     /// `None` only when the host opted out via `TERMUL_SKIP_REAL_LOOP_TESTS=1`;
     /// a missing interpreter otherwise panics rather than passing vacuously.
     async fn start() -> Option<Self> {
-        Self::start_inner(false, None).await
+        Self::start_inner(false, None, None).await
     }
 
     /// Like [`Self::start`], but relay and manager share a real
     /// `SessionPersistence` in a temp dir, exactly as on the standalone server.
     async fn start_with_persistence() -> Option<Self> {
-        Self::start_inner(true, None).await
+        Self::start_inner(true, None, None).await
     }
 
     /// Durable harness whose session is created with an explicit project id,
     /// as `create_session` hands over a resolved `projectId`.
     async fn start_with_project(project_id: &str) -> Option<Self> {
-        Self::start_inner(true, Some(project_id)).await
+        Self::start_inner(true, Some(project_id), None).await
     }
 
-    async fn start_inner(durable: bool, project_id: Option<&str>) -> Option<Self> {
+    /// Harness whose session is bound to `bot` (its host-injected
+    /// collaboration tools are auto-approved by the host).
+    async fn start_bot(bot: crate::bots::SessionPackage) -> Option<Self> {
+        Self::start_inner(false, None, Some(bot)).await
+    }
+
+    async fn start_inner(
+        durable: bool,
+        project_id: Option<&str>,
+        bot: Option<crate::bots::SessionPackage>,
+    ) -> Option<Self> {
         let Some(python) = find_python() else {
             if std::env::var(SKIP_ENV).as_deref() == Ok("1") {
                 eprintln!("SKIP real_loop_tests: no python interpreter ({SKIP_ENV}=1)");
@@ -457,6 +503,7 @@ impl Harness {
                 vec![],
                 SessionCreationContext {
                     project_id: project_id.map(str::to_string),
+                    bot,
                     ..SessionCreationContext::default()
                 },
             )
@@ -1508,6 +1555,75 @@ async fn a_call_whose_permission_the_cancel_withdrew_is_not_a_background_command
         assert_eq!(background_command_events(log), Vec::<Vec<String>>::new());
     }
     wait_for_activity(&h, |a| !a.has_evidence()).await;
+    h.finish().await;
+}
+
+fn bot_package() -> crate::bots::SessionPackage {
+    crate::bots::SessionPackage {
+        slug: "dev".to_string(),
+        name: "Dev".to_string(),
+        instructions: String::new(),
+        memory_mode: crate::bots::MemoryMode::Trellis,
+        bot_dir: PathBuf::from("."),
+        engine_binding: crate::bots::EngineBinding::default(),
+        mcp_mode: crate::bots::McpMode::Inherit,
+        mcp_server_ids: Vec::new(),
+        extra_args: Vec::new(),
+        permission_bias: crate::bots::PermissionBias::SameAsChat,
+        default_working_dir: None,
+        fingerprint: String::new(),
+        skills: Vec::new(),
+    }
+}
+
+/// The host-level full-access switch auto-answers every permission request
+/// without a user card, including on engines with no native bypass mode, and
+/// turning it off restores the normal parked-approval flow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_full_access_auto_approves_and_disabling_restores_the_approval_card() {
+    let Some(mut h) = Harness::start().await else {
+        return;
+    };
+    h.acp
+        .set_session_full_access(&h.agent_id, h.session_id.clone(), true)
+        .await
+        .expect("enable full access");
+    assert_eq!(h.run("ask-tool", "t1").await.unwrap(), StopReason::EndTurn);
+    let events = h.events_through_terminator().await;
+    assert!(
+        !kinds(&events).contains(&"permission_request"),
+        "full access must answer in the host without fanning out a card: {events:?}"
+    );
+
+    h.acp
+        .set_session_full_access(&h.agent_id, h.session_id.clone(), false)
+        .await
+        .expect("disable full access");
+    let waiter = spawn_turn(&h, "ask-tool", "t2").await;
+    wait_for_activity(&h, |a| a.pending_permissions == 1).await;
+    h.acp
+        .cancel_prompt(&h.agent_id, h.session_id.clone())
+        .await
+        .expect("cancel");
+    let _ = tokio::time::timeout(RUN_TIMEOUT, waiter).await;
+    h.finish().await;
+}
+
+/// A bot session's host-injected collaboration tool (`bot_reply`, ...) is
+/// auto-approved by the host even when full access is off: it must never park
+/// a background turn on a human approval card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_session_host_collaboration_tools_are_auto_approved() {
+    let Some(mut h) = Harness::start_bot(bot_package()).await else {
+        return;
+    };
+    assert_eq!(h.run("ask-tool", "t1").await.unwrap(), StopReason::EndTurn);
+    let events = h.events_through_terminator().await;
+    assert!(
+        !kinds(&events).contains(&"permission_request"),
+        "a host bot tool must be allowed by the host, not parked: {events:?}"
+    );
+    wait_for_activity(&h, |a| a.pending_permissions == 0).await;
     h.finish().await;
 }
 

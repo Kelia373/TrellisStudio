@@ -203,6 +203,7 @@ describe('Projects + menu: Import chats', () => {
 
   it('is absent without an open project', async () => {
     renderSidebar({ activeProjectId: '' })
+    fireEvent.click(screen.getByRole('tab', { name: 'Projects' }))
     await openMenu()
     expect(screen.queryByRole('menuitem', { name: /Import chats/ })).not.toBeInTheDocument()
   })

@@ -1,8 +1,7 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Check, ExternalLink, Pin } from '@/components/icons'
+import { Check, ExternalLink } from '@/components/icons'
 import { toastAccountChoiceError } from '@/components/settings/provider/account-choice-error'
-import { StatusDot } from '@/components/settings/provider/account-status'
 import {
   ANTIGRAVITY_NOT_READY_REASON,
   antigravityAccountReadiness
@@ -15,17 +14,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { Spinner } from '@/components/ui/spinner'
 import {
   antigravityChipUsage,
   antigravityWindowLabel,
   planLabel,
   primaryAntigravityWindow,
   type UsageReading,
-  type UsageTone,
   usageTone
 } from '@/lib/antigravity-usage-format'
-import { cn } from '@/lib/utils'
 import {
   chatSwitchToast,
   showChatSwitchToast,
@@ -33,6 +29,7 @@ import {
   switchProjectAntigravityAccount
 } from '@/stores/antigravity-account-switch'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { AccountChipButton } from '../AccountChipTemplate'
 import {
   type ChatAntigravityAccount,
   useChatAntigravityAccount
@@ -41,12 +38,6 @@ import {
   type ProjectAntigravityAccount,
   useProjectAntigravityAccount
 } from './use-project-antigravity-account'
-
-const TONE_TEXT: Record<UsageTone, string> = {
-  normal: 'text-secondary-foreground',
-  warning: 'text-warning',
-  critical: 'text-destructive'
-}
 
 const DOT_TONE = { normal: 'ok', warning: 'warning', critical: 'critical' } as const
 
@@ -144,35 +135,16 @@ function AccountChip({
       }}
     >
       <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          disabled={switching}
-          aria-busy={switching}
-          data-testid="antigravity-account-chip"
-          className={cn(
-            'relative flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-2xs text-muted-foreground transition-colors ease-out',
-            "after:absolute after:-inset-1 after:content-['']",
-            'hover:text-foreground data-[state=open]:text-foreground disabled:opacity-60'
-          )}
-          aria-label={`Antigravity account: ${[name, ...segments.map(spoken)].join(', ')}. Change account`}
-        >
-          {switching ? (
-            <Spinner size={10} decorative />
-          ) : (
-            <StatusDot tone={signedOut ? 'signed-out' : DOT_TONE[tone]} />
-          )}
-          <span className="max-w-24 truncate">{name}</span>
-          {chat?.ownAccount && <Pin size={10} aria-label="Account for this chat only" />}
-          {segments.map((segment, index) => (
-            <span key={segment.short} className="flex items-center gap-1.5 tabular-nums">
-              {index > 0 && <span aria-hidden>·</span>}
-              <span className={cn('flex min-w-0 items-center gap-1', TONE_TEXT[segment.tone])}>
-                <span className="max-w-24 truncate">{segment.short}</span>
-                {segment.percent}%
-              </span>
-            </span>
-          ))}
-        </button>
+        <AccountChipButton
+          testId="antigravity-account-chip"
+          switching={switching}
+          name={name}
+          segments={segments}
+          dotTone={signedOut ? 'signed-out' : DOT_TONE[tone]}
+          pinned={Boolean(chat?.ownAccount)}
+          pinnedLabel="Account for this chat only"
+          ariaLabel={`Antigravity account: ${[name, ...segments.map(spoken)].join(', ')}. Change account`}
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">
         <DropdownMenuLabel>

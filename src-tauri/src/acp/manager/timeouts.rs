@@ -46,6 +46,28 @@ pub(super) fn initialize_timeout(config: &AgentConfig) -> Duration {
         })
 }
 
+/// Upper bound for an Antigravity Google sign-in (`authenticate`) round-trip.
+/// A browser window that disappeared or a callback that never arrived must not
+/// keep the dedicated login process and its credential lease alive forever.
+/// The UI cancels earlier; this is the host-side failsafe for headless/desktop
+/// callers that never send a kill.
+const ANTIGRAVITY_AUTHENTICATE_TIMEOUT: Duration = Duration::from_secs(360);
+
+/// `authenticate` budget for `config`. Antigravity is bounded unless an
+/// operator overrides it with `TROUPE_ACP_AUTHENTICATE_TIMEOUT_SECS` (> 0).
+/// Other agents keep their existing unbounded behavior.
+pub(super) fn authenticate_timeout(config: &AgentConfig) -> Option<Duration> {
+    if let Some(secs) = crate::brand_env::value("ACP_AUTHENTICATE_TIMEOUT_SECS")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+    {
+        return Some(Duration::from_secs(secs));
+    }
+    (config.config_id.as_deref()
+        == Some(crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID))
+    .then_some(ANTIGRAVITY_AUTHENTICATE_TIMEOUT)
+}
+
 /// Exit grace for Antigravity. Its Windows build is a PyInstaller one-file
 /// bundle: every start unpacks ~143 MB into `%TEMP%\_MEI*`, and the launcher
 /// removes that folder only when it exits on its own, 2.6-3.6s after stdin EOF

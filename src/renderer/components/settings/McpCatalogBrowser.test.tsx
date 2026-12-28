@@ -16,7 +16,9 @@ import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { acpApi } from '@/lib/acp-api'
 import { useAcpStore } from '@/stores/acp-store'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useProjectStore } from '@/stores/project-store'
+import { DEFAULT_APP_SETTINGS } from '@/types/settings'
 import { McpCatalogBrowser } from './McpCatalogBrowser'
 import { SettingsLayout, SettingsSection } from './SettingsLayout'
 
@@ -163,6 +165,12 @@ function rowOf(name: string): HTMLElement {
   return element
 }
 
+function renderFullCatalog(): ReturnType<typeof render> {
+  const result = render(<McpCatalogBrowser />)
+  fireEvent.click(screen.getByRole('button', { name: 'Browse full catalog' }))
+  return result
+}
+
 beforeEach(() => {
   search.mockReset()
   status.mockReset()
@@ -173,6 +181,7 @@ beforeEach(() => {
   status.mockReturnValue(new Promise(() => {}))
   admitsWrites.mockReturnValue(true)
   useProjectStore.setState({ activeProjectId: 'p1' })
+  useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
   useAcpStore.setState({ mcpServers: [], mcpServersLoaded: true })
 })
 
@@ -181,9 +190,43 @@ afterEach(() => {
 })
 
 describe('McpCatalogBrowser', () => {
+  it('opens with curated developer topics immediately without firing an unfiltered catalog scan', async () => {
+    search.mockResolvedValue(page([installable]))
+    render(<McpCatalogBrowser />)
+
+    expect(screen.getByTestId('mcp-catalog-curated')).toBeInTheDocument()
+    expect(search).not.toHaveBeenCalled()
+
+    // Clicking a curated topic card triggers a targeted search immediately.
+    fireEvent.click(
+      within(screen.getByTestId('mcp-catalog-curated')).getByRole('button', { name: /Playwright/i })
+    )
+    expect(searchBox()).toHaveValue('playwright')
+    await waitFor(() => expect(search).toHaveBeenCalledWith({ query: 'playwright', limit: 50 }))
+  })
+
+  it('filters to installable servers only and localizes catalog summary in zh-CN', async () => {
+    useAppSettingsStore.setState({
+      settings: { ...DEFAULT_APP_SETTINGS, language: 'zh-CN' },
+      isLoaded: true
+    })
+    search.mockResolvedValue(page([installable, needsRuntime, unsupported, sourceOnly], 104_053))
+    render(<McpCatalogBrowser />)
+    fireEvent.click(screen.getByRole('button', { name: '浏览完整目录' }))
+
+    expect(await screen.findByText('共 104,053 个服务器')).toBeInTheDocument()
+    expect(within(rowOf('io.example/weather')).getByText('可直接安装')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '仅显示可直接安装' }))
+    expect(screen.getByText('io.example/weather')).toBeInTheDocument()
+    expect(screen.queryByText('io.example/pyserver')).toBeNull()
+    expect(screen.queryByText('io.example/blocked')).toBeNull()
+    expect(screen.queryByText('io.example/source')).toBeNull()
+  })
+
   it('shows each state with its typed reason and installs only an installable server', async () => {
     search.mockResolvedValue(page([installable, needsRuntime, unsupported, sourceOnly]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     expect(await screen.findByText('4 servers')).toBeInTheDocument()
 
@@ -228,7 +271,7 @@ describe('McpCatalogBrowser', () => {
     search
       .mockResolvedValueOnce(page([installable, needsRuntime], 3, '2'))
       .mockResolvedValueOnce(page([sourceOnly], 3, null))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     expect(await screen.findByText('io.example/source')).toBeInTheDocument()
     expect(search.mock.calls).toEqual([
@@ -242,7 +285,7 @@ describe('McpCatalogBrowser', () => {
     search
       .mockResolvedValueOnce(page([installable, needsRuntime]))
       .mockResolvedValueOnce(page([installable]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
     await screen.findByText('2 servers')
 
     fireEvent.change(screen.getByLabelText('Search the MCP catalog'), {
@@ -257,7 +300,7 @@ describe('McpCatalogBrowser', () => {
 
   it('asks for fewer words instead of sending a query the host would reject', async () => {
     search.mockResolvedValue(page([installable]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
     await screen.findByText('1 server')
 
     fireEvent.change(screen.getByLabelText('Search the MCP catalog'), {
@@ -270,7 +313,7 @@ describe('McpCatalogBrowser', () => {
 
   it('opens the repository link in the system browser', async () => {
     search.mockResolvedValue(page([installable]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     fireEvent.click(
       await screen.findByRole('button', { name: 'Open the Weather Tools repository' })
@@ -283,7 +326,7 @@ describe('McpCatalogBrowser', () => {
     search
       .mockResolvedValueOnce({ success: false, error: 'offline', code: 'NETWORK_ERROR' })
       .mockResolvedValueOnce(page([installable]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     expect(await screen.findByText("Trellis couldn't load the MCP catalog.")).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
@@ -291,7 +334,7 @@ describe('McpCatalogBrowser', () => {
     expect(await screen.findByText('1 server')).toBeInTheDocument()
   })
 
-  it('waits until its settings page is shown before searching', async () => {
+  it('waits until its settings page is shown before fetching status or searching', async () => {
     search.mockResolvedValue(page([installable]))
     const categories = [
       { id: 'appearance', label: 'Appearance' },
@@ -316,8 +359,11 @@ describe('McpCatalogBrowser', () => {
       </SettingsLayout>
     )
 
+    await waitFor(() => expect(status.mock.calls).toEqual([[]]))
+    expect(search.mock.calls).toEqual([])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Browse full catalog' }))
     await waitFor(() => expect(search.mock.calls).toEqual([[{ query: undefined, limit: 50 }]]))
-    expect(status.mock.calls).toEqual([[]])
   })
 })
 
@@ -330,7 +376,7 @@ describe('McpCatalogBrowser catalog source', () => {
         answer = resolve
       })
     )
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     const placeholder = screen.getByTestId('mcp-catalog-source-placeholder')
     expect(placeholder).toHaveAttribute('aria-busy', 'true')
@@ -372,7 +418,7 @@ describe('McpCatalogBrowser catalog source', () => {
   ])('keeps the source card below the search box and the list with %s', async (_, reply, line) => {
     search.mockResolvedValue(page([installable]))
     status.mockResolvedValue(reply)
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     const statusLine = await screen.findByText(line)
     expect(follows(statusLine, searchBox())).toBe(true)
@@ -588,7 +634,7 @@ describe('McpCatalogBrowser catalog source', () => {
         catalog({ sample: true, servers: 22, sync: { state: 'syncing', full: true, fetched: 900 } })
       )
       .mockResolvedValue(catalog({ updatedAt: SYNCED, servers: 54_312 }))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
     expect(await screen.findByText('22 servers')).toBeInTheDocument()
     expect(
       screen.getByText('Downloading the full registry… 900 servers so far.')
@@ -617,7 +663,7 @@ describe('McpCatalogBrowser logos', () => {
   it('shows the host logo through an img and a lettered tile when there is none', async () => {
     icon.mockResolvedValue({ success: true, data: logoUrl })
     search.mockResolvedValue(page([withLogo, withoutLogo]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     const logoRow = await findRow('io.example/logo')
     await waitFor(() => expect(logoRow.querySelector('img')).not.toBeNull())
@@ -640,7 +686,7 @@ describe('McpCatalogBrowser logos', () => {
       code: 'MCP_CATALOG_ICON_UNAVAILABLE'
     })
     search.mockResolvedValue(page([withLogo]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     const logoRow = await findRow('io.example/logo')
     await waitFor(() => expect(icon).toHaveBeenCalledWith('io.example/logo'))
@@ -651,7 +697,7 @@ describe('McpCatalogBrowser logos', () => {
   it('falls back to the lettered tile when the bytes do not decode', async () => {
     icon.mockResolvedValue({ success: true, data: 'data:image/png;base64,anVuaw==' })
     search.mockResolvedValue(page([withLogo]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     const logoRow = await findRow('io.example/logo')
     await waitFor(() => expect(logoRow.querySelector('img')).not.toBeNull())
@@ -663,7 +709,7 @@ describe('McpCatalogBrowser logos', () => {
 
   it('names the tile after the registry name when there is no title', async () => {
     search.mockResolvedValue(page([row({ name: 'io.example/zeta-server' })]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     const zeta = await findRow('io.example/zeta-server')
     expect(within(zeta).getByTestId('mcp-catalog-icon-placeholder')).toHaveTextContent('Z')
@@ -675,7 +721,7 @@ describe('McpCatalogBrowser install', () => {
   it('disables every install with the reason on a view-only connection', async () => {
     admitsWrites.mockReturnValue(false)
     search.mockResolvedValue(page([installable]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     const button = await within(await findRow('io.example/weather')).findByRole('button', {
       name: 'Install'
@@ -689,7 +735,7 @@ describe('McpCatalogBrowser install', () => {
   it('keeps install off until the MCP server list has loaded', async () => {
     useAcpStore.setState({ mcpServersLoaded: false })
     search.mockResolvedValue(page([installable]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     const button = within(await findRow('io.example/weather')).getByRole('button', {
       name: 'Install'
@@ -722,7 +768,7 @@ describe('McpCatalogBrowser install', () => {
       ]
     })
     search.mockResolvedValue(page([installable, needsRuntime]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     const weather = within(await findRow('io.example/weather'))
     expect(weather.getByText('Installed')).toBeInTheDocument()
@@ -764,7 +810,7 @@ describe('McpCatalogBrowser install', () => {
       ]
     })
     search.mockResolvedValue(page([installable, needsRuntime]))
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     const weather = within(await findRow('io.example/weather'))
     expect(weather.getAllByText('Installed')).toHaveLength(1)
@@ -859,7 +905,7 @@ describe('McpCatalogBrowser install', () => {
       status: 'connected',
       tools: [{ name: 'forecast' }]
     })
-    render(<McpCatalogBrowser />)
+    renderFullCatalog()
 
     fireEvent.click(
       within(await findRow('io.example/weather')).getByRole('button', { name: 'Install' })

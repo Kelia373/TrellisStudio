@@ -72,7 +72,9 @@ export function useTerminalExitNotification(): void {
       const body =
         exitCode === 0 ? `${terminalName} — DONE` : `${terminalName} — Failed (exit ${exitCode})`
 
-      sendDesktopNotification(title, body)
+      sendDesktopNotification(title, body, {
+        target: { kind: 'terminal', terminalId: terminal.id }
+      })
     })
 
     return cleanup

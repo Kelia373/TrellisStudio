@@ -29,9 +29,17 @@
 //! launched from a terminal can outlive it (#281).
 
 mod appimage_env;
+mod browser_env;
 mod launcher_preload;
+pub(crate) mod system_proxy;
 
 pub(crate) use appimage_env::{clean_appimage_env, AppImageEnvCommand};
+pub(crate) use browser_env::{
+    apply_profile_env_to_command, is_profile_env_source, strip_profile_env_from_command,
+    strip_profile_env_from_map, ProfileEnvCommand,
+};
+#[allow(unused_imports)]
+pub(crate) use system_proxy::{apply_system_proxy_fallback, read_windows_system_proxy};
 #[cfg(not(target_os = "windows"))]
 pub(crate) use launcher_preload::remove_launcher_preload;
 
@@ -84,11 +92,14 @@ pub(crate) fn hide_console<C: ConsoleCommand + ?Sized>(command: &mut C) -> &mut 
 /// ([`hide_console`]) and scrub AppImage-only variables from the child env on
 /// Linux ([`clean_appimage_env`]). Call it where [`hide_console`] used to be
 /// called — before any explicit `.env(…)`, so those explicit values still win.
-pub(crate) fn background_command_hygiene<C: ConsoleCommand + AppImageEnvCommand + ?Sized>(
+pub(crate) fn background_command_hygiene<
+    C: ConsoleCommand + AppImageEnvCommand + ProfileEnvCommand + ?Sized,
+>(
     command: &mut C,
 ) -> &mut C {
     hide_console(command);
     clean_appimage_env(command);
+    strip_profile_env_from_command(command);
     command
 }
 

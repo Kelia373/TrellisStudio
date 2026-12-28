@@ -154,10 +154,12 @@ import {
 import {
   _resetAcpTransportForTests,
   _setAcpTransportForTests,
-  type AcpTransport
+  type AcpTransport,
+  AcpTransportError
 } from '@/lib/acp-transport'
 import { logFrontendError } from '@/lib/log-api'
 import { mockAcpSession } from '@/lib/test-utils/acp'
+import { unconfirmedPromptStager } from '@/lib/unconfirmed-prompt-staging'
 import { detachedReuseKey } from '@/stores/acp-reuse-keys'
 import {
   _addEphemeralSessionIdForTesting,
@@ -185,6 +187,7 @@ import {
   isHistoryCoveredEvent,
   liveSwitchSources
 } from './shared-state'
+import { resendPendingPrompts } from './slices/prompt-reconcile'
 import {
   deferred,
   FRESH,
@@ -451,6 +454,146 @@ describe('switchAgent (story 3)', () => {
     expect(logFrontendError).toHaveBeenCalledWith(
       expect.objectContaining({ source: 'acp.switchAgent.success' })
     )
+  })
+
+  it('STAGED_HANDOFF_RETRY: a staged handoff retry keeps summary on the wire and draft-only display', async () => {
+    vi.useFakeTimers()
+    try {
+      let sends = 0
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_spawn_agent')
+          return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+        if (command === 'acp_new_session') return { sessionId: 's-new' }
+        if (command === 'acp_record_agent_switch') return undefined
+        if (command === 'acp_send_prompt') {
+          sends += 1
+          if (sends === 1) throw new AcpTransportError('closed', 'WebSocket closed')
+          return 'end_turn'
+        }
+        throw new Error(`unexpected invoke command: ${command}`)
+      })
+      useAcpStore.setState({
+        messages: {
+          's-old': [
+            {
+              id: 'm1',
+              role: 'user',
+              blocks: [{ type: 'text', text: 'fix the bug' }],
+              streaming: false,
+              timestamp: 1,
+              seq: 1
+            }
+          ] as never
+        }
+      })
+      await useAcpStore.getState().armAgentSwitch('s-old', 'cfg-new')
+      await useAcpStore.getState().switchAgent('s-old', 'cfg-new', {
+        pendingText: 'and add a test'
+      })
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(sends).toBe(1)
+      expect(useAcpStore.getState().promptCommandStates['s-new']?.phase).toBe('pending-reconcile')
+      const staged = unconfirmedPromptStager.listForSession('p1', 's-new')
+      expect(staged).toHaveLength(1)
+      expect(staged[0].text).toContain('taking over a conversation previously handled by Gemini')
+      expect(staged[0].text).toContain('and add a test')
+      expect(staged[0].displayText).toBe('and add a test')
+
+      resendPendingPrompts('s-new')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(sends).toBe(2)
+      const payloads = vi
+        .mocked(invoke)
+        .mock.calls.filter((c) => c[0] === 'acp_send_prompt')
+        .map((c) => c[1] as Record<string, unknown>)
+      const retry = payloads[1]
+      const retryBlocks = Array.isArray(retry.content)
+        ? (retry.content as Array<{ type?: string; text?: string }>)
+        : []
+      const retryWire = retryBlocks
+        .filter((b) => b.type === 'text')
+        .map((b) => b.text ?? '')
+        .join('\n')
+      expect(retryWire).toContain('taking over a conversation previously handled by Gemini')
+      expect(retryWire).toContain('and add a test')
+      expect(retry.displayContent).toEqual([{ type: 'text', text: 'and add a test' }])
+      expect(JSON.stringify(retry.displayContent)).not.toContain('taking over')
+      const state = useAcpStore.getState()
+      const userMessages = (state.messages['s-new'] ?? []).filter(
+        (m) => m.role === 'user' && !m.id.startsWith('switch-splice:')
+      )
+      expect(userMessages).toHaveLength(1)
+      expect(userMessages[0].blocks).toEqual([{ type: 'text', text: 'and add a test' }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('STAGED_SUMMARY_ONLY_HANDOFF_RETRY: no display override or summary user bubble on retry', async () => {
+    vi.useFakeTimers()
+    try {
+      let sends = 0
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_spawn_agent')
+          return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+        if (command === 'acp_new_session') return { sessionId: 's-new' }
+        if (command === 'acp_record_agent_switch') return undefined
+        if (command === 'acp_send_prompt') {
+          sends += 1
+          if (sends === 1) throw new AcpTransportError('closed', 'WebSocket closed')
+          return 'end_turn'
+        }
+        throw new Error(`unexpected invoke command: ${command}`)
+      })
+      useAcpStore.setState({
+        messages: {
+          's-old': [
+            {
+              id: 'm1',
+              role: 'user',
+              blocks: [{ type: 'text', text: 'earlier work' }],
+              streaming: false,
+              timestamp: 1,
+              seq: 1
+            }
+          ] as never
+        }
+      })
+      await useAcpStore.getState().armAgentSwitch('s-old', 'cfg-new')
+      await useAcpStore.getState().switchAgent('s-old', 'cfg-new')
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(sends).toBe(1)
+      expect(useAcpStore.getState().promptCommandStates['s-new']?.phase).toBe('pending-reconcile')
+      const staged = unconfirmedPromptStager.listForSession('p1', 's-new')
+      expect(staged).toHaveLength(1)
+      expect(staged[0].text).toContain('taking over a conversation')
+      expect(staged[0].displayText).toBe('')
+
+      resendPendingPrompts('s-new')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(sends).toBe(2)
+      const payloads = vi
+        .mocked(invoke)
+        .mock.calls.filter((c) => c[0] === 'acp_send_prompt')
+        .map((c) => c[1] as Record<string, unknown>)
+      const first = payloads[0]
+      const retry = payloads[1]
+      expect(typeof first.text).toBe('string')
+      expect(String(first.text)).toContain('taking over a conversation')
+      expect(first.displayContent).toBeUndefined()
+      expect(retry.text).toBe(first.text)
+      expect(retry.content).toBeUndefined()
+      expect(retry.displayContent).toBeUndefined()
+      const state = useAcpStore.getState()
+      const userMessages = (state.messages['s-new'] ?? []).filter(
+        (m) => m.role === 'user' && !m.id.startsWith('switch-splice:')
+      )
+      expect(userMessages).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('BUSY_GATE: an active turn rejects the arm with a banner and no spawn', async () => {

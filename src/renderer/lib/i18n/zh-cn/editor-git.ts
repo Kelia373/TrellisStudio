@@ -484,5 +484,16 @@ export const ZH_CN_EDITOR_GIT: Record<string, string> = {
     '该摘录在对话较早位置，请再次点击继续查找。',
   'Could not load older messages to find that excerpt.': '无法加载更早的消息以定位该摘录。',
   'Unknown error': '未知错误',
-  'File opened, but failed to focus target line': '文件已打开，但无法定位到目标行'
+  'File opened, but failed to focus target line': '文件已打开，但无法定位到目标行',
+
+  // Wave 2-B: Git action toasts and generation errors
+  'Commit amended': '已修改提交',
+  'Changes committed': '更改已提交',
+  'Staged files changed. Refresh Git status and retry':
+    '已暂存的文件发生变化，请刷新 Git 状态后重试',
+  'Staged files or repository changed during generation. Retry':
+    '生成期间已暂存的文件或仓库发生变化，请重试',
+  'The staged diff is empty. Refresh Git status and retry': '暂存的差异为空，请刷新 Git 状态后重试',
+  'Repository changed during generation. Generated message was discarded':
+    '生成期间仓库发生变化，已丢弃生成的提交信息'
 }

@@ -6,10 +6,10 @@ import { PaneDndProvider } from '@/hooks/use-pane-dnd'
 import { ShellSkeleton } from '@/layouts/workspace-layout/ShellSkeleton'
 import { terminalApi } from '@/lib/api'
 import { sheetCloseAutoFocus } from '@/lib/sheet-focus-return'
+import { projectTargetId } from '@/lib/workspace-target'
 import { useReportBugStore } from '@/stores/report-bug-store'
 import { useTerminalActions, useTerminalStore } from '@/stores/terminal-store'
 import { findPaneContainingTab, useWorkspaceStore } from '@/stores/workspace-store'
-import type { Project } from '@/types/project'
 
 const GitPanel = lazy(() =>
   import('@/components/git/GitPanel').then((m) => ({ default: m.GitPanel }))
@@ -19,10 +19,13 @@ const MobileChatShell = lazy(() =>
 )
 
 interface MobileWorkspaceShellProps {
-  activeProject: Project | undefined
   activeProjectId: string
+  /** Effective workspace target id; bot/group hide project-only modal entries. */
+  workspaceTargetId?: string
   gitSheetOpen: boolean
   gitSheetCwd: string | null
+  /** Whether the resolved workspace context offers Git changes (Bot session ownership / explicit group selection). */
+  canOpenGitChanges?: boolean
   openGitSheet: () => void
   closeGitSheet: () => void
   handleOpenAgentChat: () => void
@@ -43,10 +46,11 @@ interface MobileWorkspaceShellProps {
 
 /** Mobile web shell: chat shell around the workspace main, Git Changes sheet and modals. */
 export function MobileWorkspaceShell({
-  activeProject,
   activeProjectId,
+  workspaceTargetId,
   gitSheetOpen,
   gitSheetCwd,
+  canOpenGitChanges,
   openGitSheet,
   closeGitSheet,
   handleOpenAgentChat,
@@ -63,6 +67,8 @@ export function MobileWorkspaceShell({
   appModals
 }: MobileWorkspaceShellProps): React.JSX.Element {
   const { closeTerminal, renameTerminal } = useTerminalActions()
+  const effectiveTargetId = workspaceTargetId ?? activeProjectId
+  const commandTargetId = projectTargetId(effectiveTargetId)
 
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)]">
@@ -98,15 +104,16 @@ export function MobileWorkspaceShell({
           canNewChat
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
           onOpenGitChanges={() => openGitSheet()}
+          canOpenGitChanges={canOpenGitChanges}
           onOpenGitHistory={() => handleAddGitHistoryTab()}
           onNewProject={() => setIsNewProjectModalOpen(true)}
           onNewTerminal={() => handleAddTerminal(undefined)}
           onCloseTerminal={handleCloseTerminal}
           onRenameTerminal={renameTerminal}
           onCloseEditorTab={handleCloseEditorTab}
-          onOpenProjectSettings={handleOpenProjectSettings}
+          onOpenProjectSettings={commandTargetId ? handleOpenProjectSettings : undefined}
           onReportBug={() => useReportBugStore.getState().openReport()}
-          onOpenCommandHistory={activeProjectId ? handleOpenCommandHistory : undefined}
+          onOpenCommandHistory={effectiveTargetId ? handleOpenCommandHistory : undefined}
           onRestartTerminal={(terminalId) => {
             // Restart: kill the PTY, close the old tab, then re-spawn.
             const terminal = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
@@ -140,12 +147,11 @@ export function MobileWorkspaceShell({
           useMobileWebShell() internally to render a single-column stacked
           layout (file list → diff + back). Only mounted in the mobile path
           so the desktop two-column GitPanel (a workspace tab) is untouched.
-          The `open` prop is gated on `activeProject?.path` in addition to
-          `gitSheetOpen` so the sheet can never be open during the
-          empty-content race when the active project loses its path; the
-          `useEffect` above also closes the store to keep state honest. */}
+          The `open` prop is gated on `gitSheetOpen` + its snapshotted cwd;
+          the workspace-context close effect closes the store when the resolved
+          context changes or disappears, so an empty/stale cwd cannot keep it open. */}
       <Sheet
-        open={gitSheetOpen && Boolean(gitSheetCwd && activeProject?.path)}
+        open={gitSheetOpen && Boolean(gitSheetCwd)}
         onOpenChange={(next) => !next && closeGitSheet()}
       >
         {/* Story 10 (QA F9/F7): the git sheet is no longer a radius-0

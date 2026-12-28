@@ -26,6 +26,7 @@ fn host() -> HostCapability {
             npm: false,
             node_major: None,
             claude_cli: false,
+            codex_cli: None,
             unavailable_reason: None,
         },
     }
@@ -44,6 +45,25 @@ fn sample_claude_agent(status: SupportedAcpAgentStatus) -> CatalogAgent {
             }
         }),
         runtime_requirements: vec!["node".to_string(), "npm".to_string(), "claude".to_string()],
+        status,
+        platform_targets: Vec::new(),
+        installed: None,
+    }
+}
+
+fn sample_codex_agent(status: SupportedAcpAgentStatus) -> CatalogAgent {
+    CatalogAgent {
+        id: "codex-acp".to_string(),
+        name: "Codex".to_string(),
+        version: "1.12.0".to_string(),
+        description: "Codex ACP".to_string(),
+        source: CatalogSource::Bundled,
+        distribution: serde_json::json!({
+            "npx": {
+                "package": "@agentclientprotocol/codex-acp@1.12.0"
+            }
+        }),
+        runtime_requirements: vec!["node".to_string(), "npm".to_string()],
         status,
         platform_targets: Vec::new(),
         installed: None,
@@ -163,6 +183,25 @@ struct FakeNpmPackageInstaller {
 impl NpmPackageInstaller for FakeNpmPackageInstaller {
     async fn install(&self, prefix: &Path, package_spec: &str, _path: &str) -> Result<(), String> {
         *self.installed_spec.lock() = Some(package_spec.to_string());
+        if package_spec.starts_with("@agentclientprotocol/codex-acp") {
+            let package_dir = prefix
+                .join("node_modules")
+                .join("@agentclientprotocol")
+                .join("codex-acp");
+            fs::create_dir_all(package_dir.join("dist")).map_err(|error| error.to_string())?;
+            fs::write(
+                package_dir.join("package.json"),
+                r#"{
+                  "name":"@agentclientprotocol/codex-acp",
+                  "version":"1.12.0",
+                  "bin":{"codex-acp":"dist/index.js"}
+                }"#,
+            )
+            .map_err(|error| error.to_string())?;
+            fs::write(package_dir.join("dist/index.js"), "mock Codex ACP entrypoint")
+                .map_err(|error| error.to_string())?;
+            return Ok(());
+        }
         let package_dir = prefix
             .join("node_modules")
             .join("@agentclientprotocol")
@@ -221,6 +260,88 @@ async fn managed_claude_install_uses_pinned_package_and_validated_entrypoint() {
     assert_eq!(outcome.args.len(), 1);
     assert_eq!(PathBuf::from(&outcome.args[0]), expected_entrypoint);
     assert_eq!(service.installed_agents()[0].version, "0.78.0");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn managed_codex_install_uses_pinned_package_and_reuses_verified_host_adapter() {
+    let root = temp_dir("codex-managed-install");
+    let installed_spec = Arc::new(Mutex::new(None));
+    let installer = Arc::new(FakeNpmPackageInstaller {
+        installed_spec: Arc::clone(&installed_spec),
+    });
+    let catalog = crate::acp::AcpCatalogService::open(root.join("catalog"))
+        .await
+        .unwrap();
+    let service =
+        AcpInstallService::open_with_npm_installer(root.join("installs"), catalog, installer)
+            .await
+            .unwrap();
+    let mut host = host();
+    host.runtimes.node = true;
+    host.runtimes.node_major = Some(22);
+    host.runtimes.npm = true;
+
+    let agent = sample_codex_agent(SupportedAcpAgentStatus::InstallRequired);
+    let outcome = service
+        .install_codex_agent(&agent, &host)
+        .await
+        .unwrap();
+    assert_eq!(
+        installed_spec.lock().as_deref(),
+        Some("@agentclientprotocol/codex-acp@1.12.0")
+    );
+    assert_eq!(outcome.command, "node");
+    let expected_entrypoint = service
+        .root()
+        .join("codex-acp")
+        .join("node_modules")
+        .join("@agentclientprotocol")
+        .join("codex-acp")
+        .join("dist/index.js");
+    assert_eq!(
+        outcome.args,
+        vec![expected_entrypoint.to_string_lossy().to_string()]
+    );
+    assert_eq!(service.installed_agents()[0].version, "1.12.0");
+
+    // A second ensure/install reuses the verified host adapter without
+    // invoking npm again (the cold-start path never redownloads on every spawn).
+    *installed_spec.lock() = None;
+    let again = service
+        .install_codex_agent(&agent, &host)
+        .await
+        .unwrap();
+    assert_eq!(again.args, outcome.args);
+    assert_eq!(*installed_spec.lock(), None, "verified adapter is reused");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn managed_codex_install_rejects_missing_node_npm_before_npm_runs() {
+    let root = temp_dir("codex-managed-no-runtime");
+    let installed_spec = Arc::new(Mutex::new(None));
+    let installer = Arc::new(FakeNpmPackageInstaller {
+        installed_spec: Arc::clone(&installed_spec),
+    });
+    let catalog = crate::acp::AcpCatalogService::open(root.join("catalog"))
+        .await
+        .unwrap();
+    let service =
+        AcpInstallService::open_with_npm_installer(root.join("installs"), catalog, installer)
+            .await
+            .unwrap();
+    let mut host = host();
+    host.runtimes.npm = false;
+    let err = service
+        .install_codex_agent(
+            &sample_codex_agent(SupportedAcpAgentStatus::InstallRequired),
+            &host,
+        )
+        .await
+        .expect_err("missing npm is refused");
+    assert_eq!(err.code(), code::NOT_INSTALLABLE);
+    assert_eq!(*installed_spec.lock(), None);
     let _ = fs::remove_dir_all(root);
 }
 

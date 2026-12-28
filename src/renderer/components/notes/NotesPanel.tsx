@@ -6,7 +6,8 @@ import { NeutralCountBadge } from '@/components/ui/count-badge'
 import {
   BAND_FOCUS_CLASS,
   INNER_FIELD_FOCUS_CLASS,
-  QUIET_ICON_BUTTON_CLASS
+  QUIET_ICON_BUTTON_CLASS,
+  SIDEBAR_SCROLL_CLASS
 } from '@/components/ui/panel-styles'
 import { logFrontendError } from '@/lib/log-api'
 import { isExcerptDrag, readExcerptDrag } from '@/lib/thread-notes/excerpt-dom'
@@ -141,7 +142,10 @@ export function NotesPanel({ projectId }: { projectId: string }): React.JSX.Elem
             onDragOver={onDragOver}
             onDragLeave={onDragLeave}
             onDrop={onDrop}
-            className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2 [scrollbar-gutter:stable]"
+            className={cn(
+              SIDEBAR_SCROLL_CLASS,
+              'flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden py-2 pr-1 pl-2'
+            )}
           >
             {notes.length === 0 ? (
               <EmptyDropZone active={dropIndex !== null} />

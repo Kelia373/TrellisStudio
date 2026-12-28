@@ -12,6 +12,16 @@ import {
   type TermulIcon
 } from '@/components/icons'
 import type { SessionMode } from '@/lib/acp-api'
+import {
+  hostPermissionModeId,
+  hostPermissionTierFromModeId,
+  type PermissionTierId,
+  resolvePermissionSelection,
+  resolvePermissionTierOptions,
+  resolvePlanModeOption,
+  tierFromRawMode
+} from '@/lib/agents/permission-tiers'
+import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { PICKER_LABEL, PICKER_ROW_SELECTED_BOX } from './agent-model-selector/selector-tokens'
 
@@ -24,11 +34,8 @@ interface ModeKind {
 }
 
 /**
- * Known agent modes by id: Claude Agent (`default`, `acceptEdits`, `plan`,
- * `auto`, `bypassPermissions`), Cursor (`agent`, `plan`, `ask`), and Codex
- * (`read-only`, `workspace-write`, `agent`, `agent-full-access`). Codex calls
- * `agent` "Auto review" and Cursor calls it "Agent"; both edit without asking
- * first, so both are `act`.
+ * Legacy raw-id risk map kept for callers that inspect a stored mode id
+ * (profile risk badges). The permission menu itself renders fixed tiers.
  */
 const MODE_KINDS: Record<string, ModeKind> = {
   default: { risk: 'ask', icon: Hand },
@@ -47,31 +54,35 @@ export function modeKind(modeId: string | undefined): ModeKind {
   return (modeId && MODE_KINDS[modeId]) || { risk: 'other', icon: Bot }
 }
 
-const GROUP_ORDER: ModeRisk[] = ['ask', 'act', 'danger', 'other']
-
-function groupLabel(risk: ModeRisk, agentName: string | undefined): string {
-  if (risk === 'ask') return 'Ask first'
-  if (risk === 'act') return agentName ? `Let ${agentName} act` : 'Let the agent act'
-  if (risk === 'danger') return 'Use with care'
-  return 'Other modes'
-}
-
-function dangerDescription(description: string | null | undefined): string {
-  const base = description?.trim()
-  if (!base) return 'Use with care.'
-  return `${base}${/[.!?]$/.test(base) ? '' : '.'} Use with care.`
-}
-
-/**
- * The mode chip label. The modes that ask before edits by default
- * (Claude Agent `default`) read "Ask first", the name of their menu group,
- * not the agent's generic "Default". Other modes keep the agent's name.
- */
+/** Legacy chip-label helper kept for callers outside the permission menu. */
 export function modeChipLabel(modeId: string | undefined, name: string): string {
   return modeId === 'default' ? 'Ask first' : name
 }
 
-/** The chip icon for the current mode; yellow when the mode is risky. */
+const TIER_ICONS: Record<PermissionTierId | 'plan', TermulIcon> = {
+  ask: Hand,
+  'accept-edits': FileEdit,
+  'full-access': ShieldAlert,
+  plan: Maps
+}
+
+const DISABLED_TIER_PATTERN = /^__disabled__:(ask|accept-edits|full-access)$/
+
+function tierForIcon(modeId: string | undefined): PermissionTierId | 'plan' | null {
+  if (!modeId) return null
+  const hostTier = hostPermissionTierFromModeId(modeId)
+  if (hostTier) return hostTier
+  const disabled = DISABLED_TIER_PATTERN.exec(modeId)
+  if (disabled) return disabled[1] as PermissionTierId
+  if (modeId.toLowerCase().includes('plan')) return 'plan'
+  return tierFromRawMode(modeId)
+}
+
+/**
+ * The permission icon for a tier / plan: hand for ask, file-edit for
+ * accept-edits, shield for full-access, map for plan. Falls back to the legacy
+ * raw-id map for unknown modes.
+ */
 export function ModeIcon({
   modeId,
   size = 13,
@@ -81,6 +92,21 @@ export function ModeIcon({
   size?: number
   className?: string
 }): React.JSX.Element {
+  const tier = tierForIcon(modeId)
+  if (tier) {
+    const Icon = TIER_ICONS[tier]
+    return (
+      <Icon
+        size={size}
+        aria-hidden="true"
+        className={cn(
+          'shrink-0',
+          tier === 'full-access' ? 'text-warning' : 'text-muted-foreground',
+          className
+        )}
+      />
+    )
+  }
   const { risk, icon: Icon } = modeKind(modeId)
   return (
     <Icon
@@ -95,45 +121,75 @@ export function ModeIcon({
   )
 }
 
+export function PermissionTierIcon({
+  tier,
+  size = 13,
+  className
+}: {
+  tier: PermissionTierId | 'plan'
+  size?: number
+  className?: string
+}): React.JSX.Element {
+  const Icon = TIER_ICONS[tier]
+  return (
+    <Icon
+      size={size}
+      aria-hidden="true"
+      className={cn(
+        'shrink-0',
+        tier === 'full-access' ? 'text-warning' : 'text-muted-foreground',
+        className
+      )}
+    />
+  )
+}
+
+/** True when a raw mode id maps to the full-access tier. */
+export function isFullAccessMode(modeId: string | undefined): boolean {
+  return tierForIcon(modeId) === 'full-access'
+}
+
 /**
- * The mode menu (Paper "Mode menu", the model picker's values): every mode
- * has an icon, a 12/16 name and a one-line description; modes are grouped by
- * risk ("Ask first", "Let <agent> act") under the picker's labels; risky
- * modes sit below a 0.5px hairline with a yellow icon. The picked mode has
- * the picker's 10% fill and no tick; hover and focus are 6%. Up and Down
+ * The permission menu: the same three fixed tiers (Ask for approval → Accept
+ * edits → Full access) for every engine, with an optional, separated Plan
+ * mode row. A tier
+ * the engine cannot express is shown disabled with a short explanation rather
+ * than dropped, so the menu never changes shape between models. Up and Down
  * move the focus.
  */
 export function ModeMenuList({
   modes,
   selectedId,
-  agentName,
+  hostFullAccess = false,
   touch,
   onPick,
   rowHandlers
 }: {
   modes: readonly SessionMode[]
   selectedId: string | undefined
-  agentName?: string
+  /** Host-managed full access is on, so the full-access tier is the selection. */
+  hostFullAccess?: boolean
   touch: boolean
   onPick: (modeId: string) => void
   /** Extra per-row handlers (touch tap detection on mobile). */
   rowHandlers?: (modeId: string) => React.ButtonHTMLAttributes<HTMLButtonElement>
 }): React.JSX.Element {
-  const groups = GROUP_ORDER.map((risk) => ({
-    risk,
-    modes: modes.filter((m) => modeKind(m.id).risk === risk)
-  })).filter((g) => g.modes.length > 0)
-  const showLabels = groups.length > 1
+  const tiers = resolvePermissionTierOptions(modes)
+  const plan = resolvePlanModeOption(modes)
+  const selection = resolvePermissionSelection(modes, selectedId, hostFullAccess)
+  const selectedTier = selection?.kind === 'tier' ? selection.tier : null
+  const planSelected = selection?.kind === 'plan'
   const uid = useId()
   const listRef = useRef<HTMLDivElement>(null)
+  const t = useT()
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
     const list = listRef.current
     if (!list) return
-    // The handler sits on the row. Searching that button finds no rows,
-    // because data-mode-id is on the button itself, not a descendant.
-    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('[data-mode-id]'))
+    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('[data-mode-id]')).filter(
+      (row) => !row.disabled
+    )
     const index = rows.indexOf(event.currentTarget)
     if (index < 0) return
     event.preventDefault()
@@ -147,61 +203,81 @@ export function ModeMenuList({
       data-testid="mode-chip-options"
       className="max-h-[min(28rem,70vh)] overflow-y-auto overscroll-contain"
     >
-      {groups.map(({ risk, modes: groupModes }, groupIndex) => {
-        const labelId = `${uid}-mode-group-${risk}`
-        return (
-          <fieldset key={risk} aria-labelledby={labelId} className="min-w-0">
-            {risk === 'danger' && groupIndex > 0 ? (
-              <div aria-hidden="true" className="mx-1 my-1 h-[0.5px] bg-border" />
-            ) : null}
-            <div
-              id={labelId}
-              className={cn(PICKER_LABEL, (!showLabels || risk === 'danger') && 'sr-only')}
+      <fieldset aria-labelledby={`${uid}-tiers`} className="min-w-0">
+        <div id={`${uid}-tiers`} className={PICKER_LABEL}>
+          Permission mode
+        </div>
+        {tiers.map((option) => {
+          const selected = option.enabled && option.id === selectedTier
+          const description = option.enabled ? option.description : option.disabledReason
+          const rawModeId = option.enabled
+            ? (option.rawModeId ?? (option.hostManaged ? hostPermissionModeId(option.id) : null))
+            : null
+          return (
+            <button
+              key={option.id}
+              type="button"
+              data-tier={option.id}
+              data-enabled={option.enabled ? 'true' : 'false'}
+              data-host-full-access={option.hostFullAccess ? 'true' : undefined}
+              data-host-managed={option.hostManaged ? 'true' : undefined}
+              data-mode-id={rawModeId ?? undefined}
+              disabled={!option.enabled}
+              aria-pressed={selected}
+              onClick={() => {
+                if (rawModeId) onPick(rawModeId)
+              }}
+              onKeyDown={option.enabled ? onKeyDown : undefined}
+              {...(option.enabled && rawModeId ? rowHandlers?.(rawModeId) : {})}
+              className={cn(
+                'flex w-full items-start gap-2 rounded-md px-2 text-left',
+                'transition-colors duration-150 ease-out',
+                option.enabled
+                  ? 'hover:bg-foreground/[0.06] focus-visible:bg-foreground/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-focus-ring'
+                  : 'cursor-not-allowed opacity-50',
+                touch ? 'min-h-11 py-2.5' : 'py-1.5',
+                selected && PICKER_ROW_SELECTED_BOX
+              )}
             >
-              {groupLabel(risk, agentName)}
-            </div>
-            {groupModes.map((mode) => {
-              const selected = mode.id === selectedId
-              const { icon: Icon } = modeKind(mode.id)
-              const description =
-                risk === 'danger' ? dangerDescription(mode.description) : mode.description
-              return (
-                <button
-                  key={mode.id}
-                  type="button"
-                  data-mode-id={mode.id}
-                  aria-pressed={selected}
-                  onClick={() => onPick(mode.id)}
-                  onKeyDown={onKeyDown}
-                  {...rowHandlers?.(mode.id)}
-                  className={cn(
-                    'flex w-full items-start gap-2 rounded-md px-2 text-left',
-                    'transition-colors duration-150 ease-out',
-                    'hover:bg-foreground/[0.06] focus-visible:bg-foreground/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-focus-ring',
-                    touch ? 'min-h-11 py-2.5' : 'py-1.5',
-                    selected && PICKER_ROW_SELECTED_BOX
-                  )}
-                >
-                  <Icon
-                    size={16}
-                    aria-hidden="true"
-                    className={cn(
-                      'shrink-0',
-                      risk === 'danger' ? 'text-warning' : 'text-muted-foreground'
-                    )}
-                  />
-                  <span className="flex min-w-0 flex-1 flex-col text-xs leading-4">
-                    <span className="truncate text-foreground">{mode.name}</span>
-                    {description ? (
-                      <span className="text-muted-foreground">{description}</span>
-                    ) : null}
-                  </span>
-                </button>
-              )
-            })}
-          </fieldset>
-        )
-      })}
+              <PermissionTierIcon
+                tier={option.id}
+                size={16}
+                className={option.enabled ? undefined : 'opacity-70'}
+              />
+              <span className="flex min-w-0 flex-1 flex-col text-xs leading-4">
+                <span className="truncate text-foreground">{option.label}</span>
+                {description ? <span className="text-muted-foreground">{description}</span> : null}
+              </span>
+            </button>
+          )
+        })}
+      </fieldset>
+      {plan ? (
+        <fieldset aria-label={t('Plan mode')} className="min-w-0">
+          <div aria-hidden="true" className="mx-1 my-1 h-[0.5px] bg-border" />
+          <button
+            type="button"
+            data-mode-id={plan.rawModeId}
+            aria-pressed={planSelected}
+            onClick={() => onPick(plan.rawModeId)}
+            onKeyDown={onKeyDown}
+            {...rowHandlers?.(plan.rawModeId)}
+            className={cn(
+              'flex w-full items-start gap-2 rounded-md px-2 text-left',
+              'transition-colors duration-150 ease-out',
+              'hover:bg-foreground/[0.06] focus-visible:bg-foreground/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-focus-ring',
+              touch ? 'min-h-11 py-2.5' : 'py-1.5',
+              planSelected && PICKER_ROW_SELECTED_BOX
+            )}
+          >
+            <PermissionTierIcon tier="plan" size={16} />
+            <span className="flex min-w-0 flex-1 flex-col text-xs leading-4">
+              <span className="truncate text-foreground">{plan.label}</span>
+              <span className="text-muted-foreground">{plan.description}</span>
+            </span>
+          </button>
+        </fieldset>
+      ) : null}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { useReducedMotion } from 'framer-motion'
-import { type ReactNode, useCallback, useId, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useId, useMemo, useRef, useState } from 'react'
 import { AgentGlyph } from '@/components/chat/AgentGlyph'
 import { ComposerPill } from '@/components/chat/ComposerPill'
 import {
@@ -14,11 +14,17 @@ import { useLabelReveal } from '@/components/chat/composer/use-label-reveal'
 import { useOptimisticSelect } from '@/components/chat/use-optimistic-select'
 import { X } from '@/components/icons'
 import { AnimatedMenuContent } from '@/components/ui/animated-menu-content'
-import { Popover, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverTrigger } from '@/components/ui/popover'
 import { Sheet, SheetTrigger } from '@/components/ui/sheet'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import type { SessionConfigOption, SessionModeState, SessionUsage } from '@/lib/acp-api'
 import { canonicalAgentDisplayName } from '@/lib/agents/acp-registry'
+import {
+  currentPermissionModeId,
+  HOST_ASK_MODE_ID,
+  type PermissionTierId,
+  resolvePermissionSelection
+} from '@/lib/agents/permission-tiers'
 import { isModelPickerV2Enabled } from '@/lib/model-picker-flag'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
@@ -33,6 +39,10 @@ import type { CompactControl } from './mobile/MobileUsageCard'
 /** What only the phone sheet uses: the modes, Compact, and whose Claude account to show. */
 export interface PhoneSelectorControls {
   modes: SessionModeState | null
+  /** Host-managed permission tier for this session (OpenCode etc.). */
+  hostPermissionTier?: PermissionTierId
+  /** Whether the session's host-managed full-access switch is on. */
+  hostFullAccess?: boolean
   onSetMode: (modeId: string) => void | Promise<void>
   /** The context ring's Compact; the launcher has no context to compact. */
   compact: CompactControl | null
@@ -44,6 +54,7 @@ import type { SelectorPanelProps } from './SelectorPanel'
 import { SelectorPanel } from './SelectorPanel'
 import { SelectorPanelV2, type SelectorPanelV2Props } from './SelectorPanelV2'
 import { type SelectorSource, useSessionSelectorSource } from './selector-source'
+import { filterActivatedAgentEntries, useActivatedAgents } from './use-activated-agents'
 import { useCurrentAgentConfigId } from './use-agent-switch'
 
 const NO_MESSAGES: ReadonlyArray<{ role: string }> = []
@@ -178,7 +189,25 @@ export function AgentModelSelector({
   const capabilities = useAcpStore((s) =>
     draft ? null : (s.agents?.[s.sessions?.[sessionId]?.agentId ?? '']?.capabilities ?? null)
   )
-  const source = draft?.source ?? sessionSource
+  // Pre-mount the activated-account filter at the selector's persistent root
+  // (the composer / launcher toolbar, mounted before the panel opens) so the
+  // panel's very first frame never fails open to an inactive agent (Gemini CLI).
+  const activation = useActivatedAgents()
+  const rawSource = draft?.source ?? sessionSource
+  const source = useMemo<SelectorSource>(
+    () => ({
+      ...rawSource,
+      entries: filterActivatedAgentEntries(
+        rawSource.entries,
+        activation,
+        rawSource.currentConfigId,
+        {
+          strict: true
+        }
+      )
+    }),
+    [rawSource, activation]
+  )
   const agent = draft
     ? {
         present: Boolean(draft.source.currentConfigId),
@@ -230,7 +259,13 @@ export function AgentModelSelector({
     selectFast
   )
   const modes = phone?.modes ?? null
-  const modeSelect = useOptimisticSelect(modes?.currentModeId, phone?.onSetMode ?? NO_MODE_SET)
+  const currentModeId =
+    currentPermissionModeId({
+      hostPermissionTier: phone?.hostPermissionTier,
+      hostFullAccess: phone?.hostFullAccess,
+      currentModeId: modes?.currentModeId
+    }) ?? (phone ? HOST_ASK_MODE_ID : undefined)
+  const modeSelect = useOptimisticSelect(currentModeId, phone?.onSetMode ?? NO_MODE_SET)
 
   const modelName = modelOption
     ? flattenConfigOptionValues(modelOption).find(
@@ -334,7 +369,7 @@ export function AgentModelSelector({
       data-compact={compact ? 'true' : undefined}
       aria-label={pillAria}
       data-testid="agent-model-selector-trigger"
-      className="max-w-[240px]"
+      className="max-w-[240px] shrink-0 whitespace-nowrap"
     >
       <AgentGlyph
         templateId={agentTemplateId}
@@ -370,19 +405,32 @@ export function AgentModelSelector({
   ) : null
 
   if (isMobile) {
-    const modeControl: ModeControl | null =
-      modes && modes.availableModes.length > 0
-        ? { modes, displayValue: modeSelect.displayValue, onPick: modeSelect.select }
-        : null
-    const defaultModeId = modeControl?.modes.availableModes[0]?.id
+    const modeControl: ModeControl | null = phone
+      ? {
+          modes: modes ?? { currentModeId: HOST_ASK_MODE_ID, availableModes: [] },
+          displayValue: modeSelect.displayValue,
+          hostFullAccess: phone.hostFullAccess,
+          onPick: modeSelect.select
+        }
+      : null
+    const defaultModeId = modeControl?.modes.availableModes[0]?.id ?? HOST_ASK_MODE_ID
     const nonDefaultMode =
       modeControl && modeControl.displayValue !== defaultModeId
-        ? modeControl.modes.availableModes.find((m) => m.id === modeControl.displayValue)
+        ? (() => {
+            const selection = resolvePermissionSelection(
+              modeControl.modes.availableModes,
+              modeControl.displayValue,
+              modeControl.hostFullAccess
+            )
+            if (!selection) return undefined
+            const label = selection.kind === 'tier' ? selection.option.label : selection.plan.label
+            return { id: selection.rawModeId, name: label }
+          })()
         : undefined
     const phoneAria = [
       modelName ?? statusText,
       effortName,
-      nonDefaultMode ? `${nonDefaultMode.name} mode` : null,
+      nonDefaultMode?.name ?? null,
       agent.present ? agent.aria : null
     ]
       .filter((part): part is string => Boolean(part))
@@ -425,15 +473,21 @@ export function AgentModelSelector({
 
   const shell = (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild disabled={disabled}>
-        {trigger}
-      </PopoverTrigger>
+      {/* Bind an explicit anchor inside any Dialog Portal; the trigger is a
+          composed ComposerPill, and an explicit Anchor keeps the popper pinned
+          to that exact DOM node from its first frame. */}
+      <PopoverAnchor asChild>
+        <PopoverTrigger asChild disabled={disabled}>
+          {trigger}
+        </PopoverTrigger>
+      </PopoverAnchor>
       <AnimatedMenuContent
         open={open}
         align="end"
         side="top"
         sideOffset={12}
         collisionPadding={12}
+        updatePositionStrategy="always"
         onEscapeKeyDown={onEscapeKeyDown}
         onCloseAutoFocus={onCloseAutoFocus}
         contentClassName="z-[100] max-w-[calc(100vw-1rem)]"

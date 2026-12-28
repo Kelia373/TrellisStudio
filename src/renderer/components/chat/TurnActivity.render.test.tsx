@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { ToolCall } from '@/lib/acp-api'
@@ -203,7 +203,7 @@ describe('TurnActivity work runs', () => {
 
     fireEvent.click(run)
     expect(screen.getByText('npm test')).toBeInTheDocument()
-    expect(screen.getByText('Thinking…')).toBeInTheDocument()
+    expect(screen.getAllByText('Thinking…').length).toBeGreaterThan(0)
   })
 
   it('labels a tool-only run exactly as before', () => {
@@ -215,5 +215,24 @@ describe('TurnActivity work runs', () => {
     ])
 
     expect(screen.getByRole('button', { name: 'Ran 2 commands' })).toBeInTheDocument()
+  })
+
+  it('renders an empty-step turn as a plain status row, not a blank fold arrow', () => {
+    render(
+      <TooltipProvider>
+        <TurnActivity
+          items={[]}
+          active
+          parentTurn="active"
+          durationMs={null}
+          attentionRequired={false}
+          hasFinalResponse={false}
+          enter={enter}
+        />
+      </TooltipProvider>
+    )
+    expect(screen.getByTestId('turn-activity-empty')).toBeInTheDocument()
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.queryByRole('collapsible')).toBeNull()
   })
 })

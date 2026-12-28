@@ -9,7 +9,7 @@ const MAX_LINE_CHARS: usize = 300;
 /// Google's account check. The agent passes the 403 through as text; the
 /// account has to be verified before any quota can be read.
 const VERIFY_ACCOUNT_MARKER: &str = "VALIDATION_REQUIRED";
-const VERIFY_ACCOUNT_MESSAGE: &str =
+pub(crate) const VERIFY_ACCOUNT_MESSAGE: &str =
     "Google requires this account to be verified before it can read the quota. Verify the account at accounts.google.com, then check again.";
 
 #[derive(Debug, Clone, PartialEq)]

@@ -1,8 +1,10 @@
 import type { PersistedComposerOptions } from '@shared/types/persistence.types'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SessionConfigOption } from '@/lib/acp-api'
 import { sameAgentId } from '@/lib/agents/agent-aliases'
+import { agentInstallProbe } from '@/lib/agents/agent-probe'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
+import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
 import {
   liveOptionValues,
@@ -38,8 +40,10 @@ import {
   stableAgentTabs
 } from './selector-model'
 import type { SelectorModelStatus } from './selector-source'
+import { filterActivatedAgentEntries, useActivatedAgents } from './use-activated-agents'
 import type { SwitchModelPick } from './use-agent-switch'
 import { loadPersistedCatalog, useKnownCatalogs, useOtherAgentCatalog } from './use-model-catalog'
+import { useProviderAgentSync } from './use-provider-agent-sync'
 
 const NO_IDS: readonly string[] = []
 const NO_FAVORITES: readonly FavoriteModel[] = []
@@ -149,6 +153,12 @@ export interface SelectorPanelState {
   groupOf: (tab: AgentTab) => AgentGroup
   notSetUp: (tab: AgentTab) => boolean
   hasUpdate: (tab: AgentTab) => boolean
+  /** The viewed/effective agent the refresh button targets (null while searching). */
+  refreshId: string | null
+  /** True when a real model-list refresh is in flight for `refreshId`. */
+  refreshingModels: boolean
+  /** Starts the real refresh for the current agent; null when it cannot run. */
+  refreshModels: (() => void) | null
 }
 
 function statusBadge(
@@ -157,12 +167,15 @@ function statusBadge(
   armable: boolean
 ): string | null {
   if (!entry) return null
-  if (entry.status === 'ready' && !armable) return 'Not set up'
-  if (entry.status === 'install-required') return installing ? 'Installing…' : 'Install'
-  if (entry.status === 'needs-runtime') {
-    return entry.runtimeLauncher === 'uvx' ? 'Needs uv' : 'Needs Node'
+  if (entry.installed !== false && entry.status === 'ready' && !armable) return 'Not set up'
+  if (entry.installed === false && entry.status === 'ready') {
+    return installing ? 'Installing…' : 'Install'
   }
-  if (entry.status === 'manual-install') return 'Manual install'
+  if (entry.status === 'install-required') {
+    return installing ? 'Installing…' : agentInstallProbe(entry).tag
+  }
+  if (entry.status === 'manual-install') return agentInstallProbe(entry).tag
+  if (entry.status === 'needs-runtime') return agentInstallProbe(entry).tag
   if (entry.status === 'unavailable') return 'Unavailable'
   return null
 }
@@ -190,6 +203,12 @@ export function useSelectorPanelState(
   }
 ): SelectorPanelState {
   const { source: sw, modelOption, onClose, escapeRef } = props
+  useProviderAgentSync(sw.entries, sw.agentConfigs)
+  const activation = useActivatedAgents()
+  const activatedEntries = useMemo(
+    () => filterActivatedAgentEntries(sw.entries, activation, sw.currentConfigId),
+    [sw.entries, activation, sw.currentConfigId]
+  )
   const favorites = options.favorites ?? NO_FAVORITES
   const [query, setQueryState] = useState('')
   const [view, setView] = useState<string | null>(null)
@@ -206,7 +225,7 @@ export function useSelectorPanelState(
       currentConfigId: sw.currentConfigId,
       armedConfigId: sw.armedConfigId,
       viewConfigId: viewId,
-      entries: sw.entries,
+      entries: activatedEntries,
       agentConfigs: sw.agentConfigs
     }
     if (stableTabCapacity != null) {
@@ -218,7 +237,7 @@ export function useSelectorPanelState(
     sw.currentConfigId,
     sw.armedConfigId,
     viewId,
-    sw.entries,
+    activatedEntries,
     sw.agentConfigs,
     reserveMoreTab,
     stableTabCapacity
@@ -253,7 +272,7 @@ export function useSelectorPanelState(
       ? 'current'
       : 'other'
   const viewEntry = viewTab?.entry ?? null
-  const viewReady = viewEntry ? viewEntry.status === 'ready' : Boolean(viewTab?.config)
+  const viewReady = viewTab ? isInstalledTab(viewTab) : false
   const other = useOtherAgentCatalog(
     sw.workspace,
     !searching && viewKind === 'other' && viewReady ? viewId : null,
@@ -281,7 +300,8 @@ export function useSelectorPanelState(
   useEffect(() => {
     for (const configId of lookupIdsKey.split('\n')) if (configId) loadPersistedCatalog(configId)
   }, [lookupIdsKey])
-  const known = useKnownCatalogs(sw.workspace.cwd, lookupIds)
+  const knownCwd = sw.workspace.quick ? QUICK_CHAT_AGENT_CWD : sw.workspace.cwd
+  const known = useKnownCatalogs(knownCwd, lookupIds)
   const knownById = new Map(lookupIds.map((id, i) => [id, known[i] ?? null]))
 
   const { thoughtLevel, fastMode, genericOptions, modelValue } = props
@@ -440,7 +460,7 @@ export function useSelectorPanelState(
     }
   } else if (showingMore) {
     body = { kind: 'more', groups: groupAgentTabs(tabs.overflow, groupOf) }
-  } else if (viewKind === 'effective' && viewEntry && viewEntry.status !== 'ready' && viewTab) {
+  } else if (viewKind === 'effective' && viewEntry && viewTab && !isInstalledTab(viewTab)) {
     // Launcher: the selected agent is not installed yet.
     body = installView(viewEntry, viewTab, false)
   } else if (viewKind === 'effective') {
@@ -491,7 +511,7 @@ export function useSelectorPanelState(
     }
   } else if (viewKind === 'current') {
     body = { kind: 'current', catalog: sw.liveCatalog }
-  } else if (viewEntry && viewEntry.status !== 'ready' && viewTab) {
+  } else if (viewEntry && viewTab && !isInstalledTab(viewTab)) {
     body = installView(viewEntry, viewTab, sw.blocked)
   } else if (other.catalog) {
     body = {
@@ -521,6 +541,34 @@ export function useSelectorPanelState(
     !ownFooter && !showingMore && viewTab && (viewKind === 'current' || other.catalog)
       ? viewTab
       : null
+  const refreshId = searching ? null : (viewId ?? effectiveId)
+  const refreshTab = refreshId ? tabOf(refreshId) : null
+  const refreshingModels = Boolean(refreshId && sw.refreshingModels?.[refreshId])
+  const canRefreshModels = Boolean(
+    sw.refreshModels &&
+      refreshId &&
+      refreshTab &&
+      isInstalledTab(refreshTab) &&
+      !notSetUp(refreshTab)
+  )
+  const refreshControllerRef = useRef<AbortController | null>(null)
+  // A late refresh for the previous agent must not land on the new one.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshId/source key changes restart cleanup and abort the old refresh
+  useEffect(() => {
+    return () => {
+      refreshControllerRef.current?.abort()
+      refreshControllerRef.current = null
+    }
+  }, [refreshId, sw.key])
+  const startRefresh = useCallback(() => {
+    if (!sw.refreshModels || !refreshId || refreshingModels) return
+    refreshControllerRef.current?.abort()
+    const controller = new AbortController()
+    refreshControllerRef.current = controller
+    void Promise.resolve(sw.refreshModels(refreshId, controller.signal)).finally(() => {
+      if (refreshControllerRef.current === controller) refreshControllerRef.current = null
+    })
+  }, [sw.refreshModels, refreshId, refreshingModels])
 
   return {
     query,
@@ -552,7 +600,10 @@ export function useSelectorPanelState(
     badgeOf,
     groupOf,
     notSetUp,
-    hasUpdate
+    hasUpdate,
+    refreshId,
+    refreshingModels,
+    refreshModels: canRefreshModels ? startRefresh : null
   }
 }
 

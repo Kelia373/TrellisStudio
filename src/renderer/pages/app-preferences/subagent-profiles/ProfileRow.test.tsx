@@ -1,6 +1,16 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SubagentProfileView } from '@/lib/acp-api'
+
+vi.mock('@/components/chat/agent-model-selector/use-activated-agents', () => ({
+  useActivatedAgents: () => ({
+    loaded: false,
+    oauthActiveAgentIds: new Set<string>(),
+    apiActiveAgentIds: new Set<string>()
+  }),
+  filterActivatedAgentEntries: (entries: readonly unknown[]) => [...entries]
+}))
+
 import { ProfileRow } from './ProfileRow'
 
 const CLAUDE = 'acp-registry:claude-acp'
@@ -135,7 +145,7 @@ describe('ProfileRow Mode field', () => {
 
     const panel = screen.getByRole('region', { name: 'claude-deep settings' })
     expect(within(panel).getByText('Mode')).toBeInTheDocument()
-    expect(within(panel).getByRole('button', { name: 'Plan' })).toBeInTheDocument()
+    expect(within(panel).getByRole('button', { name: 'Plan mode' })).toBeInTheDocument()
   })
 
   it('renders ModeChip from a saved mode before live modes load', () => {
@@ -145,7 +155,7 @@ describe('ProfileRow Mode field', () => {
     })
 
     const panel = screen.getByRole('region', { name: 'claude-deep settings' })
-    expect(within(panel).getByRole('button', { name: 'plan' })).toBeInTheDocument()
+    expect(within(panel).getByRole('button', { name: 'Plan mode' })).toBeInTheDocument()
   })
 
   it('shows "This agent has no modes." after prepare completes with none', () => {

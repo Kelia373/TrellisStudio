@@ -236,6 +236,24 @@ describe('tauri-notification-api (web vs desktop branch)', () => {
       expect(focus).toHaveBeenCalledTimes(1)
     })
 
+    it('web: keeps target-bearing clicks focus-only when no onClick is supplied', async () => {
+      mockIsTauriContext.mockReturnValue(false)
+      mockNotificationRequestPermission.mockResolvedValue('granted')
+      await initNotificationPermissions()
+
+      await sendDesktopNotification('Project', 'term — DONE', {
+        target: { kind: 'terminal', terminalId: 'term-1' }
+      })
+
+      const instance = (
+        NotificationStub as unknown as { mock: { instances: Array<{ onclick: () => void }> } }
+      ).mock.instances[0]
+      const focus = vi.spyOn(window, 'focus').mockImplementation(() => undefined)
+      instance.onclick()
+      expect(focus).toHaveBeenCalledTimes(1)
+      expect(invoke).not.toHaveBeenCalled()
+    })
+
     it('web: logs an onClick throw through log-api instead of letting it escape', async () => {
       mockIsTauriContext.mockReturnValue(false)
       mockNotificationRequestPermission.mockResolvedValue('granted')

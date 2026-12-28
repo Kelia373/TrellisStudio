@@ -10,6 +10,7 @@ import {
   ArrowRight02Icon,
   ArrowUp02Icon,
   AtIcon,
+  BarChartIcon,
   BellIcon,
   Bookmark02Icon,
   BotIcon,
@@ -251,6 +252,7 @@ export const ArrowRight = hugeIcon('ArrowRight', ArrowRight02Icon)
 export const ArrowRightLeft = hugeIcon('ArrowRightLeft', ArrowLeftRightIcon)
 export const ArrowUp = hugeIcon('ArrowUp', ArrowUp02Icon)
 export const ArrowUpCircle = hugeIcon('ArrowUpCircle', CircleArrowUp02Icon)
+export const BarChart3 = hugeIcon('BarChart3', BarChartIcon)
 export const Bell = hugeIcon('Bell', BellIcon)
 export const Bot = hugeIcon('Bot', BotIcon)
 export const Braces = hugeIcon('Braces', BracesIcon)

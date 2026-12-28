@@ -84,3 +84,25 @@ fn build_channel_matches_compilation_profile() {
     };
     assert_eq!(build_channel(), expected);
 }
+
+#[test]
+fn stdout_target_only_in_debug_when_stdout_is_a_terminal() {
+    assert!(include_stdout_target(true, true));
+    assert!(!include_stdout_target(true, false));
+    assert!(!include_stdout_target(false, true));
+    assert!(!include_stdout_target(false, false));
+}
+
+#[test]
+fn panic_hook_guard_blocks_reentry_and_resets_on_drop() {
+    let first = enter_panic_hook().expect("first entry acquires the guard");
+    assert!(
+        enter_panic_hook().is_none(),
+        "re-entrant entry must be refused while the first guard is live"
+    );
+    drop(first);
+    assert!(
+        enter_panic_hook().is_some(),
+        "dropping the guard resets the thread-local flag"
+    );
+}

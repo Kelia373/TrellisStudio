@@ -13,10 +13,13 @@ import type { TermulToolId } from '@/lib/composer/termul-tools'
 import type { BrowserPickOptions } from '@/lib/composer-attachments-io'
 import { logFrontendError } from '@/lib/log-api'
 import { useOverlayRegistration } from '@/stores/overlay-stack-store'
-import type { McpServerListProps } from '../McpServerList'
 import { TERMUL_TOOL_ICONS } from '../ToolChip'
-import { ConnectorsSheetView, connectorsNeedingAttention } from './ConnectorsSheetView'
-import { type ConnectorsHost, connectorsMenuModel } from './connectors-menu-model'
+import { ConnectorsSheetView } from './ConnectorsSheetView'
+import {
+  type ComposerConnectorsProps,
+  type ConnectorsHost,
+  connectorsMenuModel
+} from './connectors-menu-model'
 import type { TermulToolRow } from './use-termul-tools'
 
 /**
@@ -40,12 +43,13 @@ export interface ComposerAddHandle {
   insertTool: (id: TermulToolId) => boolean
 }
 
-interface ComposerAddSheetProps extends McpServerListProps {
+interface ComposerAddSheetProps {
   handle: ComposerAddHandle
   /** Session closed: the editor is unavailable. */
   disabled: boolean
   termulTools: TermulToolRow[]
   connectorsHost: ConnectorsHost
+  connectors: ComposerConnectorsProps
 }
 
 const LOG_SOURCE = 'composer-add-sheet'
@@ -80,27 +84,13 @@ function AttachTile({
   )
 }
 
-/** The Connectors row subtitle (Paper "2.6d"): "6 of 11 on · 2 need attention". */
-function connectorsSummary(
-  servers: McpServerListProps['servers'],
-  probeStatus: McpServerListProps['probeStatus']
-): ReactNode {
-  if (servers.length === 0) return 'None added'
-  const { onCount } = connectorsMenuModel(servers, undefined, 'launcher')
-  const attention = connectorsNeedingAttention(servers, probeStatus)
-  return (
-    <>
-      {`${onCount} of ${servers.length} on`}
-      {attention > 0 ? (
-        <>
-          {' · '}
-          <span className="text-destructive">
-            {attention === 1 ? '1 needs attention' : `${attention} need attention`}
-          </span>
-        </>
-      ) : null}
-    </>
-  )
+/** The Connectors row subtitle: how many connectors are active now. */
+function connectorsSummary(connectors: ComposerConnectorsProps): ReactNode {
+  const binding = connectors.botSlug ? (connectors.binding ?? null) : null
+  const { rows, onCount } = connectorsMenuModel(connectors.statuses, binding, 'launcher')
+  const available = rows.filter((row) => row.available)
+  if (available.length === 0) return 'None added'
+  return `${onCount} of ${available.length} on`
 }
 
 export function ComposerAddSheet({
@@ -108,7 +98,7 @@ export function ComposerAddSheet({
   disabled,
   termulTools,
   connectorsHost,
-  ...mcp
+  connectors
 }: ComposerAddSheetProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
   // Set while a Mention/Commands tap hands focus to the editor, so the sheet's
@@ -200,7 +190,7 @@ export function ComposerAddSheet({
             })}
           </SheetGroup>
         ) : nav.top === 'connectors' ? (
-          <ConnectorsSheetView {...mcp} host={connectorsHost} />
+          <ConnectorsSheetView connectors={connectors} host={connectorsHost} />
         ) : (
           <>
             <div className="grid grid-cols-3 gap-2">
@@ -260,7 +250,7 @@ export function ComposerAddSheet({
                   </SheetIconWell>
                 }
                 title="Connectors"
-                subtitle={connectorsSummary(mcp.servers, mcp.probeStatus)}
+                subtitle={connectorsSummary(connectors)}
                 accessory="chevron"
                 subview="connectors"
                 onSelect={() => nav.push('connectors')}

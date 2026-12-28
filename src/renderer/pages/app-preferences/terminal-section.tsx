@@ -17,6 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { useUpdateAppSetting } from '@/hooks/use-app-settings'
 import { shellApi } from '@/lib/api'
 import { MONO_STACK } from '@/lib/font-stacks'
+import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import {
   useAutomaticCompletionRefresh,
@@ -27,6 +28,7 @@ import {
   useTerminalScreenReaderMode
 } from '@/stores/app-settings-store'
 import { BUFFER_SIZE_OPTIONS, TERMINAL_RENDERER_OPTIONS } from '@/types/settings'
+import { TerminalProfilesGroup } from './terminal-profiles-section'
 
 const FONT_SIZE_MIN = 10
 const FONT_SIZE_MAX = 28
@@ -36,12 +38,42 @@ const BUFFER_OPTIONS = BUFFER_SIZE_OPTIONS.map((option) => ({
   label: option.label
 }))
 
-/** The Terminal page: text size with a live preview, new terminals, and advanced options. */
-export function TerminalSection(): React.JSX.Element {
+interface TerminalSectionProps {
+  /**
+   * Detected shells loaded once by AppPreferences. When omitted (standalone
+   * renders/tests), TerminalSection falls back to querying shellApi once.
+   */
+  availableShells?: DetectedShells | null
+}
+
+/** The Terminal page: text size preview, new terminals, saved profiles, and advanced options. */
+export function TerminalSection({
+  availableShells: availableShellsProp
+}: TerminalSectionProps = {}): React.JSX.Element {
+  const [fallbackShells, setFallbackShells] = useState<DetectedShells | null>(null)
+  const shouldFetchShells = availableShellsProp === undefined
+
+  useEffect(() => {
+    if (!shouldFetchShells) return
+    let cancelled = false
+    shellApi
+      .getAvailableShells()
+      .then((result) => {
+        if (!cancelled && result.success && result.data) setFallbackShells(result.data)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [shouldFetchShells])
+
+  const resolvedShells = availableShellsProp !== undefined ? availableShellsProp : fallbackShells
+
   return (
     <SettingsSection id="terminal">
       <TextGroup />
-      <NewTerminalsGroup />
+      <NewTerminalsGroup availableShells={resolvedShells} />
+      <TerminalProfilesGroup availableShells={resolvedShells} />
       <AdvancedGroup />
     </SettingsSection>
   )
@@ -91,28 +123,18 @@ function TextGroup(): React.JSX.Element {
   )
 }
 
-function NewTerminalsGroup(): React.JSX.Element {
+function NewTerminalsGroup({
+  availableShells
+}: {
+  availableShells: DetectedShells | null
+}): React.JSX.Element {
+  const t = useT()
   const updateSetting = useUpdateAppSetting()
   const defaultShell = useDefaultShell()
   const screenReaderMode = useTerminalScreenReaderMode()
-  const [availableShells, setAvailableShells] = useState<DetectedShells | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    shellApi
-      .getAvailableShells()
-      .then((result) => {
-        if (!cancelled && result.success && result.data) setAvailableShells(result.data)
-      })
-      // The select still offers System default, so a failed read only shortens the list.
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
   const shellValue = shellSelectValue(defaultShell, availableShells)
-  const shellOptions = shellSelectOptions(shellValue, availableShells, 'System default')
+  const shellOptions = shellSelectOptions(shellValue, availableShells, t('System default'))
 
   const handleScreenReaderModeChange = async (enabled: boolean): Promise<void> => {
     await updateSetting('terminalScreenReaderMode', enabled)
@@ -126,13 +148,16 @@ function NewTerminalsGroup(): React.JSX.Element {
   }
 
   return (
-    <SettingsGroup title="New terminals" description="Default shell and accessibility behavior.">
+    <SettingsGroup
+      title={t('New terminals')}
+      description={t('Default shell and accessibility behavior.')}
+    >
       <SettingsCard>
         <SettingsRow
           id={rowId('default-shell')}
           htmlFor="default-shell"
-          label="Default shell"
-          description="A project can choose its own shell in Project settings."
+          label={t('Default shell')}
+          description={t('A project can choose its own shell in Project settings.')}
         >
           <SettingsSelect
             id="default-shell"
@@ -145,8 +170,10 @@ function NewTerminalsGroup(): React.JSX.Element {
         <SettingsRow
           id={rowId('terminal-screen-reader-mode')}
           htmlFor="terminal-screen-reader-mode"
-          label="Screen reader mode"
-          description="Makes terminal output readable by screen readers. Can repeat typed characters in some setups. Changes apply to new terminals."
+          label={t('Screen reader mode')}
+          description={t(
+            'Makes terminal output readable by screen readers. Can repeat typed characters in some setups. Changes apply to new terminals.'
+          )}
           layout="inline"
         >
           <Switch

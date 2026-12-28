@@ -258,8 +258,10 @@ pub struct SkillFile {
     pub content: String,
 }
 
-/// The topic files under `memory/`, sorted by name. A directory is not a
-/// topic, and a name the file route would refuse is left out.
+/// The topic files under `memory/`. Daily logs (`YYYY-MM-DD.md`) come first in
+/// descending date order so the newest day leads, then the named topics in
+/// ascending order. A directory is not a topic, and a name the file route
+/// would refuse is left out.
 pub(super) fn memory_topics(bot_dir: &Path) -> Result<Vec<MemoryTopic>, BotError> {
     let entries = match fs::read_dir(bot_dir.join("memory")) {
         Ok(entries) => entries,
@@ -285,8 +287,25 @@ pub(super) fn memory_topics(bot_dir: &Path) -> Result<Vec<MemoryTopic>, BotError
             bytes,
         });
     }
-    topics.sort_by(|left, right| left.name.cmp(&right.name));
+    topics.sort_by(|left, right| match (is_daily_topic(&left.name), is_daily_topic(&right.name)) {
+        (true, true) => right.name.cmp(&left.name),
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => left.name.cmp(&right.name),
+    });
     Ok(topics)
+}
+
+/// `YYYY-MM-DD`, the daily memory log name (`memory/YYYY-MM-DD.md`).
+fn is_daily_topic(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
 }
 
 /// A skill directory name is one path component with the same alphabet the

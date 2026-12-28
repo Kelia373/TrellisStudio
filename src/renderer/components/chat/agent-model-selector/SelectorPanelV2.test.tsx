@@ -3084,3 +3084,71 @@ describe('SelectorPanelV2 favorites keep option snapshots', () => {
     expect(onPickModel).toHaveBeenCalledWith('sonnet', undefined)
   })
 })
+
+describe('model selector refresh button', () => {
+  it('V2 places refresh left of More and aborts/steps to the newly viewed agent', async () => {
+    const signals: AbortSignal[] = []
+    const refreshModels = vi.fn((_configId: string, signal?: AbortSignal) => {
+      if (signal) signals.push(signal)
+      return new Promise<void>(() => {})
+    })
+    const extra = Array.from({ length: 8 }, (_, i) => config(`agent-${i}`, `Agent ${i}`))
+    const configs = [CURSOR, CLAUDE, ...extra]
+    const src = source({
+      agentConfigs: configs,
+      entries: configs.map(entry),
+      currentConfigId: CURSOR.id,
+      selectAgent: null,
+      refreshModels,
+      refreshingModels: {}
+    })
+    render(<Panel {...props({ source: src })} />)
+
+    const refresh = screen.getByRole('button', { name: 'Refresh models' })
+    const more = screen.getByRole('tab', { name: 'More agents' })
+    expect(refresh.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(refresh)
+    expect(refreshModels).toHaveBeenCalledWith(CURSOR.id, expect.any(AbortSignal))
+    expect(signals[0]?.aborted).toBe(false)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Agent 0' }))
+    await waitFor(() => expect(signals[0]?.aborted).toBe(true))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh models' }))
+    expect(refreshModels).toHaveBeenLastCalledWith(extra[0].id, expect.any(AbortSignal))
+  })
+
+  it('V1 shows the refresh button in the agent icon row and calls the source', () => {
+    const refreshModels = vi.fn(async () => {})
+    render(
+      <TooltipProvider>
+        <SelectorPanel
+          {...props({
+            source: source({ refreshModels, refreshingModels: {} })
+          })}
+        />
+      </TooltipProvider>
+    )
+    const refresh = screen.getByRole('button', { name: 'Refresh models' })
+    expect(
+      within(screen.getByRole('tablist', { name: 'Agents' })).getByRole('button', {
+        name: 'Refresh models'
+      })
+    ).toBe(refresh)
+    fireEvent.click(refresh)
+    expect(refreshModels).toHaveBeenCalledWith(CURSOR.id, expect.any(AbortSignal))
+  })
+
+  it('marks the button busy and disables a second refresh while loading', () => {
+    const refreshModels = vi.fn(async () => {})
+    const src = source({
+      refreshModels,
+      refreshingModels: { [CURSOR.id]: true }
+    })
+    render(<Panel {...props({ source: src })} />)
+    const refresh = screen.getByRole('button', { name: 'Refresh models' })
+    expect(refresh).toBeDisabled()
+    expect(refresh).toHaveAttribute('aria-busy', 'true')
+    fireEvent.click(refresh)
+    expect(refreshModels).not.toHaveBeenCalled()
+  })
+})

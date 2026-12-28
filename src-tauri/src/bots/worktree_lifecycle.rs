@@ -158,6 +158,7 @@ mod tests {
     fn item_with_worktree(path: &str) -> BotItem {
         BotItem {
             id: "item-1".to_string(),
+            number: 1,
             bot_slug: "arch".to_string(),
             title: "Task".to_string(),
             done_means: String::new(),
@@ -166,14 +167,19 @@ mod tests {
             waiting_note: None,
             pending_ask: None,
             links: Vec::new(),
+            session_id: None,
+            session_title: None,
+            cancel_reason: None,
             created_at: 1,
             updated_at: 1,
             closed_at: None,
             group_id: None,
             parent_item_id: None,
             locked_bot_slug: None,
+            handoff_to_bot_slug: None,
             worktree_path: Some(path.to_string()),
             worktree_branch: Some("feat/wt".to_string()),
+            snoozed_until: None,
         }
     }
 
@@ -272,6 +278,7 @@ mod tests {
             .create(
                 "arch",
                 CreateItemRequest {
+                    parent_item_id: None,
                     title: "Ship".to_string(),
                     done_means: String::new(),
                     description: String::new(),
@@ -282,6 +289,9 @@ mod tests {
                     group_id: None,
                     worktree_path: Some(worktree.to_string_lossy().to_string()),
                     worktree_branch: Some("feat/wt".to_string()),
+                    session_id: None,
+                    session_title: None,
+                    snoozed_until: None,
                 },
                 ItemAuthorKind::Owner,
                 10,

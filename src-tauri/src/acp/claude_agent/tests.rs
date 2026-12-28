@@ -264,6 +264,7 @@ fn policy_runtimes(
         npm,
         node_major,
         claude_cli,
+        codex_cli: None,
         unavailable_reason: None,
     }
 }
@@ -461,10 +462,10 @@ async fn api_key_mode_fails_closed_when_keychain_unavailable() {
     assert!(!managed.env.contains_key("ANTHROPIC_API_KEY"));
 }
 
-/// Legacy hosts whose mode exists only in the keychain get a one-time
-/// migration into the mode file; the file is authoritative afterward.
+/// Old global keychain auth-mode entries are ignored: never read, migrated,
+/// or deleted. The mode file is the only source once it exists.
 #[test]
-fn legacy_keychain_mode_migrates_into_the_mode_file() {
+fn legacy_keychain_mode_is_ignored_and_left_untouched() {
     let state = TempState::new();
     let store: Arc<dyn ClaudeCredentialStore> = Arc::new(InMemoryClaudeCredentialStore::default());
     store.set(AUTH_MODE_ACCOUNT, "api-key").unwrap();
@@ -473,20 +474,20 @@ fn legacy_keychain_mode_migrates_into_the_mode_file() {
         Some(state.install_root()),
         Arc::new(SupportedRuntime),
     );
-    assert_eq!(service.auth_mode().unwrap(), ClaudeAuthMode::ApiKey);
-    assert_eq!(
-        std::fs::read_to_string(state.mode_file()).unwrap(),
-        "api-key",
-        "a valid legacy keychain value migrates into the mode file"
+    assert_eq!(service.auth_mode().unwrap(), ClaudeAuthMode::ClaudeCode);
+    assert!(
+        !state.mode_file().exists(),
+        "an old keychain entry is not migrated into the mode file"
     );
     assert_eq!(
         store.get(AUTH_MODE_ACCOUNT).unwrap(),
-        None,
-        "the migrated legacy keychain entry is removed so a stale value cannot re-migrate"
+        Some("api-key".to_string()),
+        "the old global entry is never read or deleted"
     );
 
     // The file is authoritative: a later keychain change or outage cannot
     // move the resolved mode.
+    std::fs::write(state.mode_file(), "api-key").unwrap();
     store.set(AUTH_MODE_ACCOUNT, "claude-code").unwrap();
     assert_eq!(service.auth_mode().unwrap(), ClaudeAuthMode::ApiKey);
     let offline = ClaudeAgentService::with_adapters(
@@ -497,42 +498,24 @@ fn legacy_keychain_mode_migrates_into_the_mode_file() {
     assert_eq!(offline.auth_mode().unwrap(), ClaudeAuthMode::ApiKey);
 }
 
-/// An invalid legacy keychain value keeps the historical error and is not
-/// migrated into the file.
+/// An invalid old keychain value is ignored too; it neither errors nor leaks
+/// into the mode file.
 #[test]
-fn invalid_legacy_keychain_mode_errors_without_migrating() {
+fn invalid_legacy_keychain_mode_is_ignored_without_reading_it() {
     let state = TempState::new();
     let store: Arc<dyn ClaudeCredentialStore> = Arc::new(InMemoryClaudeCredentialStore::default());
     store.set(AUTH_MODE_ACCOUNT, "bogus").unwrap();
     let service = ClaudeAgentService::with_adapters(
-        store,
+        Arc::clone(&store),
         Some(state.install_root()),
         Arc::new(SupportedRuntime),
     );
+    assert_eq!(service.auth_mode().unwrap(), ClaudeAuthMode::ClaudeCode);
+    assert!(!state.mode_file().exists());
     assert_eq!(
-        service.auth_mode().unwrap_err(),
-        "Claude auth preference is invalid"
+        store.get(AUTH_MODE_ACCOUNT).unwrap(),
+        Some("bogus".to_string())
     );
-    assert!(
-        !state.mode_file().exists(),
-        "an invalid legacy value must not be persisted"
-    );
-}
-
-/// If the migration write fails (unwritable parent), the read still returns
-/// the keychain-derived mode — migration is best-effort. `/proc` rejects
-/// file creation even for root.
-#[cfg(target_os = "linux")]
-#[test]
-fn legacy_mode_migration_tolerates_a_failed_file_write() {
-    let store: Arc<dyn ClaudeCredentialStore> = Arc::new(InMemoryClaudeCredentialStore::default());
-    store.set(AUTH_MODE_ACCOUNT, "api-key").unwrap();
-    let service = ClaudeAgentService::with_adapters(
-        store,
-        Some(PathBuf::from("/proc/self/acp-registry-binaries")),
-        Arc::new(SupportedRuntime),
-    );
-    assert_eq!(service.auth_mode().unwrap(), ClaudeAuthMode::ApiKey);
 }
 
 /// File contents are whitespace-tolerant: a trailing newline still parses.
@@ -564,10 +547,10 @@ fn non_utf8_mode_file_is_an_invalid_preference_error() {
     );
 }
 
-/// `set_auth_mode` persists the file atomically and clears the legacy
-/// keychain account — the file is authoritative once it exists.
+/// `set_auth_mode` persists the file atomically and never touches the old
+/// global keychain auth-mode account.
 #[test]
-fn set_auth_mode_writes_file_and_clears_legacy_keychain_account() {
+fn set_auth_mode_writes_file_and_never_touches_the_old_keychain_account() {
     let state = TempState::new();
     let store: Arc<dyn ClaudeCredentialStore> = Arc::new(InMemoryClaudeCredentialStore::default());
     store.set(AUTH_MODE_ACCOUNT, "claude-code").unwrap();
@@ -583,8 +566,8 @@ fn set_auth_mode_writes_file_and_clears_legacy_keychain_account() {
     );
     assert_eq!(
         store.get(AUTH_MODE_ACCOUNT).unwrap(),
-        None,
-        "legacy keychain account is removed once the file exists"
+        Some("claude-code".to_string()),
+        "the old global keychain account is left untouched"
     );
     assert_eq!(service.auth_mode().unwrap(), ClaudeAuthMode::ApiKey);
 }
@@ -733,4 +716,77 @@ async fn api_key_is_injected_only_for_the_managed_claude_install() {
         "custom configs must not claim host-managed authentication"
     );
     assert!(!custom.env.contains_key("ANTHROPIC_API_KEY"));
+}
+
+#[test]
+fn system_state_dir_is_independent_of_the_acp_install_root_override() {
+    let state = TempState::new();
+    let override_install = state.state_dir.join("custom").join("acp-registry-binaries");
+    let service = ClaudeAgentService::system(state.state_dir.clone(), override_install);
+    assert_eq!(service.state_dir(), Some(state.state_dir.as_path()));
+    assert_eq!(service.mode_file_path(), Some(state.mode_file()));
+    let _ = std::fs::remove_dir_all(&state.state_dir);
+}
+
+#[tokio::test]
+async fn system_profiles_and_removal_use_encrypted_lifecycle_store() {
+    use crate::acp::cli_credential_lifecycle::{load_file, store_file, CliProvider};
+    use crate::host_credentials::{install_test_backend, CredentialBackend, MockBackend};
+    let state = TempState::new();
+    let backend = Arc::new(MockBackend::new());
+    let namespace = format!(
+        "com.trellis-studio.app.claude-system-{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    let _guard = install_test_backend(
+        &namespace,
+        Arc::clone(&backend) as Arc<dyn CredentialBackend>,
+    );
+    let token = "SYNTHETIC_CLAUDE_SYSTEM_TOKEN_b2f7";
+    store_file(
+        CliProvider::Claude,
+        "default",
+        "credentials",
+        format!(r#"{{"claudeAiOauth":{{"accessToken":"{token}"}}}}"#).as_bytes(),
+    )
+    .unwrap();
+    let service = ClaudeAgentService::system(state.state_dir.clone(), state.install_root());
+    let snapshot = service.profile_list().await.unwrap();
+    let default = snapshot
+        .profiles
+        .iter()
+        .find(|row| row.id == "default")
+        .unwrap();
+    assert_eq!(default.signed_in, Some(true));
+    let default_dir = state.state_dir.join("claude-accounts").join("default");
+    assert!(
+        std::fs::symlink_metadata(default_dir.join(".credentials.json")).is_err(),
+        "listing must not materialize a plaintext credential file"
+    );
+
+    let work = service.add_account("Work").unwrap();
+    store_file(
+        CliProvider::Claude,
+        &work.id,
+        "credentials",
+        format!(r#"{{"claudeAiOauth":{{"accessToken":"{token}"}}}}"#).as_bytes(),
+    )
+    .unwrap();
+    let snapshot = service.profile_list().await.unwrap();
+    assert_eq!(
+        snapshot
+            .profiles
+            .iter()
+            .find(|row| row.id == work.id)
+            .unwrap()
+            .signed_in,
+        Some(true)
+    );
+    service.remove_account(&work.id).await.unwrap();
+    assert_eq!(
+        load_file(CliProvider::Claude, &work.id, "credentials").unwrap(),
+        None
+    );
+    assert!(!service.has_account(&work.id).unwrap());
+    let _ = std::fs::remove_dir_all(&state.state_dir);
 }

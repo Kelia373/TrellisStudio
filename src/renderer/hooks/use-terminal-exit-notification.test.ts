@@ -89,7 +89,9 @@ describe('terminal exit notification logic', () => {
     const { emitExit } = renderExitHook()
     emitExit('pty-1', 0)
 
-    expect(sendDesktopNotification).toHaveBeenCalledWith('My Project', 'Build Server — DONE')
+    expect(sendDesktopNotification).toHaveBeenCalledWith('My Project', 'Build Server — DONE', {
+      target: { kind: 'terminal', terminalId: 'term-1' }
+    })
   })
 
   it('sends Failed message for non-zero exit code', () => {
@@ -98,7 +100,10 @@ describe('terminal exit notification logic', () => {
 
     expect(sendDesktopNotification).toHaveBeenCalledWith(
       'My Project',
-      'Build Server — Failed (exit 1)'
+      'Build Server — Failed (exit 1)',
+      {
+        target: { kind: 'terminal', terminalId: 'term-1' }
+      }
     )
   })
 
@@ -108,7 +113,10 @@ describe('terminal exit notification logic', () => {
 
     expect(sendDesktopNotification).toHaveBeenCalledWith(
       'My Project',
-      'Build Server — Failed (exit -1)'
+      'Build Server — Failed (exit -1)',
+      {
+        target: { kind: 'terminal', terminalId: 'term-1' }
+      }
     )
   })
 
@@ -118,7 +126,9 @@ describe('terminal exit notification logic', () => {
     const { emitExit } = renderExitHook()
     emitExit('pty-1', 0)
 
-    expect(sendDesktopNotification).toHaveBeenCalledWith('Trellis', 'Build Server — DONE')
+    expect(sendDesktopNotification).toHaveBeenCalledWith('Trellis', 'Build Server — DONE', {
+      target: { kind: 'terminal', terminalId: 'term-1' }
+    })
   })
 
   it('stays silent for an SSH session terminal (the SSH workspace shows its own end state)', () => {
@@ -163,7 +173,9 @@ describe('terminal exit notification logic', () => {
     // The truncated terminal name is then interpolated into the body.
     const truncatedName = `${'A'.repeat(MAX_NOTIFICATION_TEXT_LENGTH - 1)}…`
     expect(truncatedName).toHaveLength(MAX_NOTIFICATION_TEXT_LENGTH)
-    expect(sendDesktopNotification).toHaveBeenCalledWith('My Project', `${truncatedName} — DONE`)
+    expect(sendDesktopNotification).toHaveBeenCalledWith('My Project', `${truncatedName} — DONE`, {
+      target: { kind: 'terminal', terminalId: 'term-1' }
+    })
   })
 
   it('sanitizes newlines in names', () => {
@@ -175,7 +187,9 @@ describe('terminal exit notification logic', () => {
     const { emitExit } = renderExitHook()
     emitExit('pty-1', 0)
 
-    expect(sendDesktopNotification).toHaveBeenCalledWith('My Project', 'Build Server — DONE')
+    expect(sendDesktopNotification).toHaveBeenCalledWith('My Project', 'Build Server — DONE', {
+      target: { kind: 'terminal', terminalId: 'term-1' }
+    })
   })
 
   describe('needsAttention flag', () => {

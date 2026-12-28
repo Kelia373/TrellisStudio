@@ -41,8 +41,8 @@ fn unique_temp_dir(tag: &str) -> TestDir {
 
 fn git(cwd: &std::path::Path, args: &[&str]) -> String {
     // Longer than the 2s poll default: `add`/`commit` of ~1000 files can
-    // outlast it on a loaded CI machine.
-    let out = GitTracker::run_git_command_with_timeout(cwd.to_str().unwrap(), args, 30_000)
+    // outlast it on a loaded/scanning Windows machine.
+    let out = GitTracker::run_git_command_with_timeout(cwd.to_str().unwrap(), args, 120_000)
         .expect("git command should run");
     assert!(
         out.status.success(),

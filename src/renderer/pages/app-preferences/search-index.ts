@@ -25,13 +25,17 @@ const WEB_ONLY_ANCHORS = new Set([
 ])
 
 const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
-  // Trellis MCP
+  // External MCP access (Trellis MCP)
   {
     categoryId: 'troupe-mcp',
     label: 'Let other AI apps use Trellis',
     description: 'Turn Trellis MCP on so Claude Code, Cursor or ChatGPT can start and watch chats.',
     keywords: [
       'troupe mcp',
+      'trellis mcp',
+      'external mcp',
+      'external mcp access',
+      '对外 mcp 接入',
       'mcp',
       'connector',
       'claude code',
@@ -197,10 +201,23 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     anchorId: rowId('terminal-automatic-completion-refresh')
   },
   {
-    categoryId: 'terminal-profiles',
+    categoryId: 'terminal',
     label: 'Terminal profiles',
     description: 'Save a shell with arguments, start folder and environment variables.',
-    keywords: ['profile', 'preset', 'shell', 'env', 'environment', 'cwd', 'folder', 'arguments']
+    keywords: [
+      'profile',
+      'profiles',
+      '配置文件',
+      '终端配置文件',
+      'preset',
+      'shell',
+      'env',
+      'environment',
+      'cwd',
+      'folder',
+      'arguments'
+    ],
+    anchorId: rowId('terminal-profiles')
   },
   // Agents
   {
@@ -325,10 +342,14 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   },
   {
     categoryId: 'mcp-servers',
-    label: 'MCP servers',
+    label: 'MCP tools',
     description: 'Manage global stdio, HTTP, and SSE servers, or browse the MCP catalog.',
     keywords: [
       'mcp',
+      'mcp servers',
+      'mcp tools',
+      'MCP 工具',
+      'MCP 服务器',
       'model context protocol',
       'stdio',
       'http',
@@ -342,17 +363,33 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     ]
   },
   {
-    categoryId: 'browser',
+    categoryId: 'controls',
     label: 'Shared agent profile',
     description: 'Keep agent logins between chats, in every project.',
-    keywords: ['browser', 'profile', 'cookies', 'login', 'sign in', 'incognito', 'logged out'],
+    keywords: [
+      'controls',
+      'permissions',
+      '操控与权限',
+      '浏览器',
+      'browser',
+      'profile',
+      'cookies',
+      'login',
+      'sign in',
+      'incognito',
+      'logged out'
+    ],
     anchorId: BROWSER_ANCHORS.appProfile
   },
   {
-    categoryId: 'browser',
+    categoryId: 'controls',
     label: 'Ask before opening new sites',
     description: 'Off: agents open public sites and devices on your local network without asking.',
     keywords: [
+      'controls',
+      'permissions',
+      '操控与权限',
+      '浏览器',
       'browser',
       'site',
       'website',
@@ -369,31 +406,35 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     anchorId: BROWSER_ANCHORS.appSitePrompt
   },
   {
-    categoryId: 'browser',
+    categoryId: 'controls',
     label: 'Ask before an agent submits a password',
     description: 'Have agents ask you before they sign in to a site.',
-    keywords: ['browser', 'password', 'sign in', 'login', 'prompt', 'ask', 'automation'],
+    keywords: ['browser', '浏览器', 'password', 'sign in', 'login', 'prompt', 'ask', 'automation'],
     anchorId: BROWSER_ANCHORS.appPasswordPrompt
   },
   {
-    categoryId: 'browser',
+    categoryId: 'controls',
     label: 'Clear agent profile',
     description: 'Delete the shared agent profile logins and site data.',
-    keywords: ['browser', 'cookies', 'sign out', 'logins', 'wipe', 'reset'],
+    keywords: ['browser', '浏览器', 'cookies', 'sign out', 'logins', 'wipe', 'reset'],
     anchorId: BROWSER_ANCHORS.appClear
   },
   {
-    categoryId: 'browser',
+    categoryId: 'controls',
     label: 'Pre-approved actions in every project',
     description: 'Actions agents may take on the shared agent profile without asking.',
-    keywords: ['browser', 'upload', 'download', 'approve', 'automation'],
+    keywords: ['browser', '浏览器', 'upload', 'download', 'approve', 'automation'],
     anchorId: BROWSER_ANCHORS.appPreapprovals
   },
   {
-    categoryId: 'comu',
+    categoryId: 'controls',
     label: 'Enable Computer Use (Trellis Comu)',
     description: 'Let agents inspect and operate native desktop apps on this machine.',
     keywords: [
+      'controls',
+      'permissions',
+      '操控与权限',
+      '计算机操控',
       'comu',
       'computer use',
       'desktop',
@@ -405,25 +446,61 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     anchorId: COMU_ANCHORS.appEnabled
   },
   {
-    categoryId: 'comu',
+    categoryId: 'controls',
     label: 'Show virtual agent cursor',
     description: 'Draw a click-through agent cursor badge while an agent drives desktop apps.',
-    keywords: ['comu', 'computer use', 'cursor', 'overlay', 'badge', 'pointer'],
+    keywords: ['comu', 'computer use', '计算机操控', 'cursor', 'overlay', 'badge', 'pointer'],
     anchorId: COMU_ANCHORS.appCursor
   },
   {
-    categoryId: 'comu',
+    categoryId: 'controls',
     label: 'Show screen-edge indicator',
     description: 'Glow around the screen edges while an agent uses this computer.',
-    keywords: ['comu', 'computer use', 'screen', 'edge', 'glow', 'border', 'remote', 'indicator'],
+    keywords: [
+      'comu',
+      'computer use',
+      '计算机操控',
+      'screen',
+      'edge',
+      'glow',
+      'border',
+      'remote',
+      'indicator'
+    ],
     anchorId: COMU_ANCHORS.appScreenIndicator
   },
   {
-    categoryId: 'comu',
+    categoryId: 'controls',
     label: 'Allowed apps in every project',
     description: 'Desktop apps agents may operate across all projects without asking.',
-    keywords: ['comu', 'computer use', 'allowed apps', 'allowlist', 'bundle id'],
+    keywords: ['comu', 'computer use', '计算机操控', 'allowed apps', 'allowlist', 'bundle id'],
     anchorId: COMU_ANCHORS.appAllowedApps
+  },
+  {
+    categoryId: 'usage',
+    label: 'Usage analytics',
+    description:
+      'Historical token consumption, cache hit rate, daily intensity, and estimated cost across accounts.',
+    keywords: [
+      'usage',
+      'usage analytics',
+      'token',
+      'tokens',
+      'cost',
+      'spend',
+      'cache',
+      'heatmap',
+      'analytics',
+      'billing',
+      '用量',
+      '用量监控',
+      '消耗',
+      '费用',
+      '成本',
+      '缓存',
+      '热力图'
+    ],
+    anchorId: rowId('usage-analytics')
   },
   // App
   {
@@ -431,6 +508,27 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     label: 'Keyboard shortcuts',
     description: 'Customize keyboard shortcuts to match your workflow.',
     keywords: ['hotkeys', 'bindings', 'keybindings']
+  },
+  {
+    categoryId: 'experimental',
+    label: 'Turbo Computer Use',
+    description:
+      'Speed up desktop control with action auto-receipts, compact UIA trees, and robust batched waits.',
+    keywords: [
+      'turbo',
+      'turbo comu',
+      'turbo mode',
+      'computer use',
+      'comu',
+      'uia',
+      'batch',
+      'experimental',
+      'desktop',
+      '极速桌面操控',
+      '计算机操控',
+      '实验'
+    ],
+    anchorId: rowId('turbo-comu')
   },
   // The page, not its rows: whether a row shows depends on what this server offers.
   {
@@ -512,11 +610,17 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
 ]
 
 /** Search entries for the current runtime and display language. */
-export function appPrefSearchIndex(language: AppLanguage = 'en'): SettingsSearchEntry[] {
-  const hidden = isTauriContext() ? WEB_ONLY_ANCHORS : DESKTOP_ONLY_ANCHORS
+export function appPrefSearchIndex(
+  language: AppLanguage = 'en',
+  options?: { showExperimental?: boolean }
+): SettingsSearchEntry[] {
+  const isDesktop = isTauriContext()
+  const hidden = isDesktop ? WEB_ONLY_ANCHORS : DESKTOP_ONLY_ANCHORS
+  const showExperimental = options?.showExperimental ?? true
   // The translucent sidebar row renders on macOS desktop only.
   const translucentHidden = !isTranslucentRailSupported()
   const visible = APP_PREF_SEARCH_INDEX.filter((entry) => {
+    if (!showExperimental && entry.categoryId === 'experimental') return false
     if (entry.anchorId && hidden.has(entry.anchorId)) return false
     if (translucentHidden && entry.anchorId === rowId('translucent-rail')) return false
     return true

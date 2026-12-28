@@ -109,6 +109,7 @@ pub mod stream_cutoff;
 mod stream_cutoff_tests;
 pub mod terminal_ws;
 pub mod troupe_mcp;
+pub mod usage_analytics_api;
 pub mod watch;
 pub mod worktree_api;
 pub mod worktree_rename_api;
@@ -302,13 +303,26 @@ pub async fn serve(
         acp.clone(),
         cfg.service_account_state_dir(),
     ));
+    {
+        let snooze_app_data = cfg.service_account_state_dir();
+        tokio::spawn(async move {
+            crate::bots::items::run_snooze_waker(
+                &snooze_app_data,
+                std::time::Duration::from_secs(5),
+            )
+            .await;
+        });
+    }
     if let Ok(dispatch) = crate::bots::dispatch::BotDispatch::new(
         &cfg.service_account_state_dir(),
         crate::bots::dispatch::DispatchConfig::default(),
         bot_driver,
         Some(ws_relay.clone()),
     ) {
-        crate::bots::dispatch::install(dispatch);
+        let dispatch = crate::bots::dispatch::install(dispatch);
+        tokio::spawn(async move {
+            dispatch.resume_pending().await;
+        });
     }
 
     let host_allow = if web_auth.is_some() {

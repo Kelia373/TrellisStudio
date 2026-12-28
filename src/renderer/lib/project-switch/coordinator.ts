@@ -28,6 +28,10 @@ const SOURCE = 'project-switch'
 
 export interface ProjectSwitchCoordinator {
   request: (req: SwitchRequest) => Promise<SwitchOutcome>
+  /** Cancel the in-flight request only when it is still the given project. */
+  cancelPending: (projectId: string) => boolean
+  /** Consume the one-shot marker set when cancelPending restored project-store selection. */
+  consumeRestoredSelection: (projectId: string) => boolean
   /** Cancel everything in flight; later requests resolve `cancelled`. */
   dispose: () => void
   isCurrent: (token: SwitchToken) => boolean
@@ -36,6 +40,7 @@ export interface ProjectSwitchCoordinator {
 interface InFlight {
   id: number
   projectId: string
+  fromProjectId: string
   kind: SwitchRequest['kind']
   promise: Promise<SwitchOutcome>
 }
@@ -48,10 +53,12 @@ export function createProjectSwitchCoordinator(deps: SwitchDeps): ProjectSwitchC
   let latest = 0
   let disposed = false
   let inFlight: InFlight | null = null
+  let restoredSelectionProjectId: string | null = null
   const isCurrent = (token: SwitchToken): boolean =>
     !disposed &&
     token.id === latest &&
     deps.getActiveProjectId() === token.projectId &&
+    (deps.isCommittedWorkspaceProject?.() ?? true) &&
     (token.focusedPaneId === undefined || deps.getFocusedPaneId() === token.focusedPaneId)
 
   const runAfterCommit = (afterCommit: (() => void) | undefined, projectId: string): void => {
@@ -97,18 +104,49 @@ export function createProjectSwitchCoordinator(deps: SwitchDeps): ProjectSwitchC
     token: SwitchToken,
     from: string
   ): Promise<SwitchOutcome> => {
-    const abandoned = (): SwitchOutcome => (disposed ? 'cancelled' : 'superseded')
+    const stillOnTrack = (): SwitchOutcome | null => {
+      if (disposed) return 'cancelled'
+      if (token.id !== latest) return 'superseded'
+      const invalidTarget = req.isValid ? !req.isValid() : false
+      const workspaceBlocked = deps.isCommittedWorkspaceProject
+        ? !deps.isCommittedWorkspaceProject()
+        : false
+      if (invalidTarget || workspaceBlocked) {
+        deps.setStatus({ kind: 'idle' })
+        if (from && deps.getActiveProjectId() === req.projectId) {
+          restoredSelectionProjectId = from
+          deps.revertTo(from)
+        }
+        return 'superseded'
+      }
+      if (!isCurrent(token)) return 'superseded'
+      return null
+    }
     try {
       if (from) await deps.leave(from)
-      if (!isCurrent(token)) return abandoned()
+      const afterLeave = stillOnTrack()
+      if (afterLeave) return afterLeave
 
       const isTokenCurrent = (): boolean => isCurrent(token)
       const staged = deps.hasTree(req.projectId)
         ? await deps.hydrateEditor(req.projectId, isTokenCurrent)
         : await deps.hydrate(req.projectId, isTokenCurrent)
-      if (!isCurrent(token)) return abandoned()
+      const afterHydrate = stillOnTrack()
+      if (afterHydrate) return afterHydrate
+
+      // The leaving project stayed visible while the target hydrated: flush
+      // any 300 ms editor debounce that has not reached the store yet, before
+      // the sync commit persists it and swaps the editor store. Re-check after
+      // the await so a superseded switch never commits stale work.
+      if (from && deps.flushLeavingEditors) {
+        await deps.flushLeavingEditors(from)
+        const afterFlush = stillOnTrack()
+        if (afterFlush) return afterFlush
+      }
 
       // No await between the check above and the commit: it is atomic.
+      const beforeCommit = stillOnTrack()
+      if (beforeCommit) return beforeCommit
       deps.commit(req.projectId, staged)
       runAfterCommit(req.afterCommit, req.projectId)
       deps.setStatus({ kind: 'idle' })
@@ -124,6 +162,7 @@ export function createProjectSwitchCoordinator(deps: SwitchDeps): ProjectSwitchC
 
   const request = (req: SwitchRequest): Promise<SwitchOutcome> => {
     if (disposed) return Promise.resolve('cancelled')
+    restoredSelectionProjectId = null
 
     // An effect re-run (kind 'pick') must not cancel an explicit open's
     // afterCommit: join the open that is already in flight.
@@ -160,18 +199,41 @@ export function createProjectSwitchCoordinator(deps: SwitchDeps): ProjectSwitchC
     const promise = execute(req, token, committed).finally(() => {
       if (inFlight?.id === id) inFlight = null
     })
-    inFlight = { id, projectId: req.projectId, kind: req.kind, promise }
+    inFlight = { id, projectId: req.projectId, fromProjectId: committed, kind: req.kind, promise }
     return promise
+  }
+
+  const cancelPending = (projectId: string): boolean => {
+    if (!inFlight || inFlight.projectId !== projectId) return false
+    const restoreTo = inFlight.fromProjectId
+    // Bump latest so the hydration that is still running can never commit.
+    latest += 1
+    inFlight = null
+    deps.setStatus({ kind: 'idle' })
+    // Restore the project-store intent only if it still names the cancelled
+    // target; a newer user pick must never be overwritten.
+    if (restoreTo && deps.getActiveProjectId() === projectId) {
+      restoredSelectionProjectId = restoreTo
+      deps.revertTo(restoreTo)
+    }
+    return true
+  }
+
+  const consumeRestoredSelection = (projectId: string): boolean => {
+    if (restoredSelectionProjectId !== projectId) return false
+    restoredSelectionProjectId = null
+    return true
   }
 
   const dispose = (): void => {
     if (disposed) return
     disposed = true
     inFlight = null
+    restoredSelectionProjectId = null
     deps.setStatus({ kind: 'idle' })
   }
 
-  return { request, dispose, isCurrent }
+  return { request, cancelPending, consumeRestoredSelection, dispose, isCurrent }
 }
 
 let bound: ProjectSwitchCoordinator | null = null
@@ -200,5 +262,13 @@ export const projectSwitch = {
       return Promise.resolve('cancelled')
     }
     return bound.request(req)
+  },
+
+  cancelPending(projectId: string): boolean {
+    return bound?.cancelPending(projectId) ?? false
+  },
+
+  consumeRestoredSelection(projectId: string): boolean {
+    return bound?.consumeRestoredSelection(projectId) ?? false
   }
 }

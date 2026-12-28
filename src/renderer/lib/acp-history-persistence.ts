@@ -939,6 +939,26 @@ export async function reloadSessionPayloadFromHost(id: string): Promise<SessionP
   return payload
 }
 
+/** Fetch a tail window through the server transport or the desktop history API. */
+async function readSessionTail(
+  transport: ReturnType<typeof getAcpTransport>,
+  mode: string | undefined,
+  id: string,
+  limit: number
+): Promise<SessionPayload | null> {
+  return withPlanFences(
+    id,
+    mode === 'server' && transport.getSessionPayloadTail
+      ? await transport.getSessionPayloadTail(id, limit)
+      : await acpHistoryApi.getTail(id, limit)
+  )
+}
+
+/** Stop a tail that cuts a long final turn before its user prompt at `limit`. */
+const MAX_TAIL_PROMPT_LIMIT = 400
+const tailContainsUserPrompt = (payload: SessionPayload): boolean =>
+  payload.messages.some((message) => message.role === 'user')
+
 /**
  * Tail-first variant of {@link loadSessionPayload}: fetches only the last
  * `limit` messages + matching tool calls so the renderer can install the
@@ -963,12 +983,23 @@ export async function loadSessionPayloadTail(
   // No host history to re-read: the cache stays as it is.
   if (mode === 'live_only') return null
   const cached = takeCachedPayload(id)
-  const tail = withPlanFences(
-    id,
-    mode === 'server' && transport.getSessionPayloadTail
-      ? await transport.getSessionPayloadTail(id, limit)
-      : await acpHistoryApi.getTail(id, limit)
-  )
+  let currentLimit = Math.max(1, limit)
+  let tail = await readSessionTail(transport, mode, id, currentLimit)
+  // A full window cut mid-turn can hold only the final assistant/tool
+  // messages (its last user_prompt is just before the cut). Deepen the
+  // window automatically until that prompt is included.
+  while (
+    tail &&
+    tail.messages.length >= currentLimit &&
+    !tailContainsUserPrompt(tail) &&
+    currentLimit < MAX_TAIL_PROMPT_LIMIT
+  ) {
+    const nextLimit = Math.min(MAX_TAIL_PROMPT_LIMIT, currentLimit * 2)
+    const deeper = await readSessionTail(transport, mode, id, nextLimit).catch(() => null)
+    if (!deeper) break
+    tail = deeper
+    currentLimit = nextLimit
+  }
   const cachedMeta = cached?.metadata
   if (
     cachedMeta &&

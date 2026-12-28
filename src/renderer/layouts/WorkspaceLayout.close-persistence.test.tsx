@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { hasPendingEditorContent, registerPendingEditorContent } from '@/lib/editor-pending-content'
 import type * as connectionStatusStoreModule from '@/stores/connection-status-store'
 import WorkspaceLayout from './WorkspaceLayout'
 
@@ -59,6 +60,7 @@ const {
     setActiveFilePath: vi.fn()
   },
   mockTerminalStoreState: {
+    terminals: [],
     activeTerminalId: '',
     selectTerminal: vi.fn(),
     setTerminalPtyId: vi.fn()
@@ -76,6 +78,7 @@ const {
     removeTab: vi.fn()
   },
   mockFileExplorerStoreState: {
+    expandedDirs: new Set<string>(),
     setRootPath: vi.fn(),
     setWorktreeRoot: vi.fn(),
     setRootLoadError: vi.fn(),
@@ -137,15 +140,18 @@ vi.mock('@/stores/project-store', () => ({
   )
 }))
 
-vi.mock('@/stores/terminal-store', () => ({
-  useTerminalStore: {
-    getState: () => mockTerminalStoreState
-  },
-  useTerminals: () => [],
-  useActiveTerminal: () => null,
-  useActiveTerminalId: () => '',
-  useTerminalActions: () => mockTerminalActions
-}))
+vi.mock('@/stores/terminal-store', () => {
+  const useTerminalStore = (selector?: (snapshot: typeof mockTerminalStoreState) => unknown) =>
+    selector ? selector(mockTerminalStoreState) : mockTerminalStoreState
+  useTerminalStore.getState = () => mockTerminalStoreState
+  return {
+    useTerminalStore,
+    useTerminals: () => [],
+    useActiveTerminal: () => null,
+    useActiveTerminalId: () => '',
+    useTerminalActions: () => mockTerminalActions
+  }
+})
 
 vi.mock('@/stores/file-explorer-store', () => ({
   useFileExplorerVisible: () => false,
@@ -180,6 +186,8 @@ vi.mock('@/stores/workspace-store', () => {
     useLeafCount: () => 1,
     usePaneRoot: () => ({ type: 'leaf', id: 'pane-root', tabs: [], activeTabId: null }),
     editorTabId: (filePath: string) => `editor:${filePath}`,
+    findPaneById: () => null,
+    getAllLeafPanes: () => [],
     getActiveTerminalIdFromTree: () => null,
     getActiveFilePathFromTree: () => null,
     findPaneContainingTab: () => null
@@ -329,53 +337,72 @@ vi.mock('@/components/ConfirmDialog', () => ({
     isOpen ? (
       <div>
         <div>{title}</div>
-        <button onClick={onCancel}>{cancelLabel}</button>
+        <button type="button" onClick={onCancel}>
+          {cancelLabel}
+        </button>
         {secondaryAction ? (
-          <button onClick={secondaryAction.onClick}>{secondaryAction.label}</button>
+          <button type="button" onClick={secondaryAction.onClick}>
+            {secondaryAction.label}
+          </button>
         ) : null}
-        <button onClick={onConfirm}>{confirmLabel}</button>
+        <button type="button" onClick={onConfirm}>
+          {confirmLabel}
+        </button>
       </div>
     ) : null
 }))
 
-vi.mock('@/lib/api', () => ({
-  filesystemApi: {
-    watchDirectory: mockWatchDirectory,
-    unwatchDirectory: mockUnwatchDirectory,
-    onFileChanged: vi.fn(() => vi.fn()),
-    onFileCreated: vi.fn(() => vi.fn()),
-    onFileDeleted: vi.fn(() => vi.fn())
-  },
-  windowApi: {
-    onCloseRequested: mockCloseRequested,
-    respondToClose: mockRespondToClose
-  },
-  keyboardApi: {
-    onShortcut: mockKeyboardOnShortcut
-  },
-  terminalApi: {
-    spawn: vi.fn(),
-    kill: vi.fn(),
-    onData: vi.fn(() => vi.fn())
-  },
-  persistenceApi: {
-    flushPendingWrites: mockFlushPendingWrites
-  },
-  sessionApi: {
-    hasSession: vi.fn(async () => ({ success: true, data: false })),
-    restore: vi.fn(async () => ({
-      success: false,
-      error: 'No session',
-      code: 'SESSION_NOT_FOUND'
-    })),
-    save: vi.fn(),
-    clear: vi.fn(),
-    flush: vi.fn()
-  },
-  sshApi: {
-    onConnectionStatusChanged: vi.fn(() => vi.fn())
+vi.mock('@/lib/api', () => {
+  const powerResumeCallbacks = new Set<() => void>()
+  return {
+    systemApi: {
+      onPowerResume: vi.fn((callback: () => void) => {
+        powerResumeCallbacks.add(callback)
+        return () => {
+          powerResumeCallbacks.delete(callback)
+        }
+      })
+    },
+    filesystemApi: {
+      watchDirectory: mockWatchDirectory,
+      unwatchDirectory: mockUnwatchDirectory,
+      onFileChanged: vi.fn(() => vi.fn()),
+      onFileCreated: vi.fn(() => vi.fn()),
+      onFileDeleted: vi.fn(() => vi.fn())
+    },
+    windowApi: {
+      onCloseRequested: mockCloseRequested,
+      respondToClose: mockRespondToClose
+    },
+    keyboardApi: {
+      onShortcut: mockKeyboardOnShortcut
+    },
+    terminalApi: {
+      spawn: vi.fn(),
+      kill: vi.fn(),
+      onData: vi.fn(() => vi.fn())
+    },
+    persistenceApi: {
+      write: vi.fn(async () => ({ success: true })),
+      writeDebounced: vi.fn(async () => ({ success: true })),
+      flushPendingWrites: mockFlushPendingWrites
+    },
+    sessionApi: {
+      hasSession: vi.fn(async () => ({ success: true, data: false })),
+      restore: vi.fn(async () => ({
+        success: false,
+        error: 'No session',
+        code: 'SESSION_NOT_FOUND'
+      })),
+      save: vi.fn(),
+      clear: vi.fn(),
+      flush: vi.fn()
+    },
+    sshApi: {
+      onConnectionStatusChanged: vi.fn(() => vi.fn())
+    }
   }
-}))
+})
 
 vi.mock('sonner', () => ({
   toast: {
@@ -400,7 +427,9 @@ describe('WorkspaceLayout close persistence', () => {
     mockEditorStoreState.activeFilePath = null
     mockEditorStoreState.openFiles = new Map()
     mockEditorStoreState.getDirtyFileCount.mockReturnValue(0)
+    mockEditorStoreState.saveAllDirty.mockReset()
     mockEditorStoreState.saveAllDirty.mockResolvedValue(undefined)
+    mockWorkspaceStoreState.activeProjectId = ''
     mockFlushPendingWrites.mockResolvedValue({ success: true, data: undefined })
     mockUpdatePanelVisibility.mockResolvedValue(undefined)
     mockWaitForPendingSessionIndexWrite.mockResolvedValue(undefined)
@@ -573,6 +602,98 @@ describe('WorkspaceLayout close persistence', () => {
       expect(mockFlushPendingWrites).toHaveBeenCalledTimes(1)
       expect(mockRespondToClose).toHaveBeenCalledWith('close')
     })
+  })
+
+  it("Don't Save still closes and persists the clean record when a live buffer cannot be captured", async () => {
+    mockWorkspaceStoreState.activeProjectId = 'project-1'
+    mockEditorStoreState.getDirtyFileCount.mockReturnValue(2)
+    const unregister = registerPendingEditorContent('/a.ts', () => true)
+    try {
+      renderLayout()
+
+      const closeHandler = (mockCloseRequested.mock.calls as unknown as Array<[() => void]>)[0]?.[0]
+      await act(async () => {
+        closeHandler?.()
+      })
+      expect(await screen.findByText('Unsaved Changes')).toBeInTheDocument()
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: "Don't Save" }))
+      })
+
+      await waitFor(() => {
+        expect(mockFlushPendingWrites).toHaveBeenCalled()
+        expect(mockRespondToClose).toHaveBeenCalledWith('close')
+      })
+      expect(mockRespondToClose).not.toHaveBeenCalledWith('cancel')
+      expect(mockToastError).not.toHaveBeenCalled()
+      expect(hasPendingEditorContent('/a.ts')).toBe(true)
+    } finally {
+      unregister()
+    }
+  })
+
+  it('blocks close, toasts and restores the retryable prompt when Save All waits then live capture fails', async () => {
+    mockWorkspaceStoreState.activeProjectId = 'project-1'
+    mockEditorStoreState.getDirtyFileCount.mockReset()
+    mockEditorStoreState.getDirtyFileCount
+      .mockReturnValueOnce(1) // initial close request opens the unsaved prompt
+      .mockReturnValueOnce(0) // saveAllDirty reports the saved state clean
+      .mockReturnValue(1) // failure handler restores the prompt with the live draft
+    let resolveSaveAll: () => void = () => {}
+    mockEditorStoreState.saveAllDirty.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSaveAll = resolve
+        })
+    )
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    renderLayout()
+
+    const closeHandler = (mockCloseRequested.mock.calls as unknown as Array<[() => void]>)[0]?.[0]
+    await act(async () => {
+      closeHandler?.()
+    })
+    expect(await screen.findByText('Unsaved Changes')).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save All' }))
+    })
+    await waitFor(() => expect(mockEditorStoreState.saveAllDirty).toHaveBeenCalledTimes(1))
+
+    // The user keeps typing into a live editor while Save All is awaiting:
+    // the pending buffer only exists in the editor until its promise lands.
+    const unregister = registerPendingEditorContent('/a.ts', () => true)
+    try {
+      await act(async () => {
+        resolveSaveAll()
+      })
+
+      await waitFor(() => {
+        expect(mockToastError).toHaveBeenCalledWith(
+          'Unsaved editor changes could not be captured yet. The app is still open; try closing again.'
+        )
+      })
+      expect(mockRespondToClose).toHaveBeenCalledWith('cancel')
+      expect(mockRespondToClose).not.toHaveBeenCalledWith('close')
+      expect(mockFlushPendingWrites).not.toHaveBeenCalled()
+      expect(hasPendingEditorContent('/a.ts')).toBe(true)
+      expect(await screen.findByText('Unsaved Changes')).toBeInTheDocument()
+
+      // Retry once capture works again: close proceeds and the draft is persisted.
+      unregister()
+      mockEditorStoreState.getDirtyFileCount.mockReturnValue(0)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save All' }))
+      })
+      await waitFor(() => {
+        expect(mockFlushPendingWrites).toHaveBeenCalled()
+        expect(mockRespondToClose).toHaveBeenCalledWith('close')
+      })
+    } finally {
+      unregister()
+      errorSpy.mockRestore()
+    }
   })
 
   // Story 10: the global connection-health feeds are wired from the layout

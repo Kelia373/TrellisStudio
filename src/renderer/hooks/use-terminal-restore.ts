@@ -761,9 +761,33 @@ function reconcilePersistedHistoryIntoLiveTerminals(
  * user. A dedicated stable restore key (persisted schema + spawn payload +
  * server entry) is the full fix — out of scope for this PR.
  */
+function normalizeRestoreMatchPath(path: string): string {
+  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return normalized || '/'
+}
+
+/**
+ * True when `cwd` is a strict subdirectory of `ancestor` (the live shell's
+ * current directory moved down from the host's spawn-time cwd). Paths are
+ * normalized for separators and Windows drive-letter case; Linux paths stay
+ * case-sensitive.
+ */
+function isDescendantCwd(cwd: string, ancestor: string): boolean {
+  const candidate = normalizeRestoreMatchPath(cwd)
+  const parent = normalizeRestoreMatchPath(ancestor)
+  if (!candidate || !parent || candidate === parent) return false
+  const caseInsensitive = /^[A-Za-z]:\//.test(candidate) && /^[A-Za-z]:\//.test(parent)
+  const comparableCandidate = caseInsensitive ? candidate.toLowerCase() : candidate
+  const comparableParent = caseInsensitive ? parent.toLowerCase() : parent
+  if (comparableParent === '/') {
+    return comparableCandidate.startsWith('/') && comparableCandidate.length > 1
+  }
+  return comparableCandidate.startsWith(`${comparableParent}/`)
+}
+
 function findPreservedMatch(
   preservedById: Map<string, PreservedTerminalEntry>,
-  name: string,
+  _name: string,
   resolvedShell: string,
   cwd?: string
 ): PreservedTerminalEntry | undefined {
@@ -775,6 +799,8 @@ function findPreservedMatch(
     const resolvedBase = resolvedShell.split(/[\\/]/).pop() ?? resolvedShell
     return candidateBase === resolvedBase
   }
+  let exactMatch: PreservedTerminalEntry | undefined
+  const ancestorCandidates: PreservedTerminalEntry[] = []
   for (const entry of preservedById.values()) {
     // Claim-less entries carry a live attachment on ANOTHER connection
     // (CodeRabbit: preserve existing live attachments when reissuing) —
@@ -782,10 +808,23 @@ function findPreservedMatch(
     // to attach with, and the owning connection keeps its forwarder.
     if (!entry.claim) continue
     if (entry.shell && !shellMatches(entry.shell)) continue
-    if (cwd && entry.cwd && entry.cwd !== cwd) continue
-    return entry
+    if (!cwd || !entry.cwd) {
+      // Legacy lenient behavior when either side has no cwd to compare.
+      if (!exactMatch) exactMatch = entry
+      continue
+    }
+    if (entry.cwd === cwd) {
+      exactMatch = entry
+      break
+    }
+    // TM-2: the host reports the spawn-time cwd, while the persisted layout
+    // may hold a later `cd` target (a subdirectory). Remember same-shell
+    // ancestors so a UNIQUE descendant candidate can reattach the kept PTY
+    // instead of spawning a duplicate shell.
+    if (isDescendantCwd(cwd, entry.cwd)) ancestorCandidates.push(entry)
   }
-  return undefined
+  if (exactMatch) return exactMatch
+  return ancestorCandidates.length === 1 ? ancestorCandidates[0] : undefined
 }
 
 function selectTerminalForProject(
@@ -1037,7 +1076,9 @@ async function restoreFromLayout(
               name: persistedTerminal.name,
               projectId,
               shell: persistedTerminal.shell,
-              cwd: preservedMatch.cwd,
+              // TM-2: keep the persisted (latest) cwd when the host only knew
+              // its spawn-time cwd.
+              cwd: persistedTerminal.cwd ?? preservedMatch.cwd,
               output: [],
               // Scrollback for a reattached terminal comes from the attach
               // replay frame (lastSeq=0 replays the retained window), so

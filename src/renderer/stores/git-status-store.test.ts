@@ -9,6 +9,7 @@ import {
   countGitStatuses,
   deepestTrackedKey,
   diffKey,
+  NEGATIVE_REPO_CACHE_TTL_MS,
   resetGitStatusStoreControlForTests,
   selectChangedFileCount,
   selectGitBranch,
@@ -1085,5 +1086,83 @@ describe('git-status-store diffErrors', () => {
     gitApi.stageHunk.mockResolvedValue(undefined)
     await useGitStatusStore.getState().stageHunk(CWD, 'a.ts', 'patch')
     expect(useGitStatusStore.getState().diffErrors[key]).toBeUndefined()
+  })
+})
+
+describe('git-status-store non-git fast path', () => {
+  afterEach(() => {
+    resetGitStatusStoreControlForTests()
+    vi.useRealTimers()
+  })
+
+  it('does not track a path when its status request fails', async () => {
+    gitApi.getStatus.mockRejectedValueOnce(new Error('index locked'))
+    await expect(useGitStatusStore.getState().refreshStatus('/plain')).rejects.toThrow(
+      'index locked'
+    )
+    expect(useGitStatusStore.getState().paths).toEqual({})
+  })
+
+  it('removes a NOT_A_GIT_REPO path and negatively caches it', async () => {
+    await useGitStatusStore.getState().refreshStatus('/plain')
+    expect(useGitStatusStore.getState().paths['/plain']).toBe('/plain')
+    gitApi.getStatus.mockClear()
+    gitApi.getCommitContext.mockClear()
+    gitApi.getDiffStat.mockClear()
+
+    gitApi.getStatus.mockRejectedValueOnce(new Error('NOT_A_GIT_REPO: not a git repository'))
+    await expect(useGitStatusStore.getState().refreshStatus('/plain')).rejects.toThrow(
+      'NOT_A_GIT_REPO'
+    )
+    expect(useGitStatusStore.getState().paths['/plain']).toBeUndefined()
+    expect(gitApi.getStatus).toHaveBeenCalledTimes(1)
+
+    // Subsequent status/context/diff-stat requests short-circuit: no IPC until
+    // the short negative TTL expires.
+    await expect(useGitStatusStore.getState().refreshStatus('/plain')).rejects.toThrow(
+      'NOT_A_GIT_REPO'
+    )
+    await expect(useGitStatusStore.getState().fetchCommitContext('/plain')).resolves.toBeNull()
+    const unwatch = useGitStatusStore.getState().watchDiffStat('/plain')
+    await useGitStatusStore.getState().refreshDiffStat('/plain')
+    await useGitStatusStore.getState().refreshTracked()
+    expect(gitApi.getStatus).toHaveBeenCalledTimes(1)
+    expect(gitApi.getCommitContext).not.toHaveBeenCalled()
+    expect(gitApi.getDiffStat).not.toHaveBeenCalled()
+    unwatch()
+  })
+
+  it('accepts git wording ("not a git repository") as non-git and re-queries after TTL', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    gitApi.getStatus.mockRejectedValueOnce(new Error('fatal: not a git repository'))
+    await expect(useGitStatusStore.getState().refreshStatus('/plain')).rejects.toThrow(
+      'not a git repository'
+    )
+    expect(useGitStatusStore.getState().paths['/plain']).toBeUndefined()
+
+    gitApi.getStatus.mockClear()
+    gitApi.getStatus.mockResolvedValueOnce([])
+    await expect(useGitStatusStore.getState().refreshStatus('/plain')).rejects.toThrow(
+      'not a git repository'
+    )
+    expect(gitApi.getStatus).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(NEGATIVE_REPO_CACHE_TTL_MS)
+    await useGitStatusStore.getState().refreshStatus('/plain')
+    expect(gitApi.getStatus).toHaveBeenCalledTimes(1)
+    expect(useGitStatusStore.getState().paths['/plain']).toBe('/plain')
+  })
+
+  it('tracks a path only after fetchCommitContext/fetchDiffStat succeed', async () => {
+    gitApi.getCommitContext.mockRejectedValueOnce(new Error('locked'))
+    await useGitStatusStore.getState().fetchCommitContext('/c')
+    expect(useGitStatusStore.getState().paths['/c']).toBeUndefined()
+
+    const unwatch = useGitStatusStore.getState().watchDiffStat('/d')
+    gitApi.getDiffStat.mockRejectedValueOnce(new Error('locked'))
+    await useGitStatusStore.getState().refreshDiffStat('/d')
+    expect(useGitStatusStore.getState().paths['/d']).toBeUndefined()
+    unwatch()
   })
 })

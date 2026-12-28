@@ -11,6 +11,48 @@ use crate::acp::codex_accounts::{
     BUILTIN_ACCOUNT_ID,
 };
 use crate::acp::config::AgentConfig;
+use crate::acp::login_claims::{identity_from_jwt, identity_from_value};
+
+const CODE_ACCOUNT_NAME_DEFAULT: &str = "Default";
+const MAX_AUTH_BYTES: usize = 1024 * 1024;
+
+/// Public login identity from a Codex `auth.json` (`tokens.id_token` JWT
+/// claims, or an account email/name field). No token value is logged.
+pub(super) fn codex_identity_from_auth_json(contents: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(contents).ok()?;
+    if let Some(tokens) = value.get("tokens").and_then(serde_json::Value::as_object) {
+        if let Some(id_token) = tokens.get("id_token").and_then(serde_json::Value::as_str) {
+            if let Some(identity) = identity_from_jwt(id_token) {
+                return Some(identity);
+            }
+        }
+        if let Some(identity) = identity_from_value(&serde_json::Value::Object(tokens.clone())) {
+            return Some(identity);
+        }
+    }
+    identity_from_value(&value)
+}
+
+/// Read one Account's `auth.json` text without materializing credentials.
+/// The encrypted lifecycle store is primary; an already-present plain file is
+/// only a read-only fallback for external/test homes.
+fn codex_auth_contents(store: &CodexAccountStore, id: &str) -> Option<String> {
+    if let Ok(Some(bytes)) = crate::acp::cli_credential_lifecycle::load_file(
+        crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+        id,
+        "auth",
+    ) {
+        if let Ok(contents) = String::from_utf8(bytes) {
+            return Some(contents);
+        }
+    }
+    let path = store.config_dir(id)?.join("auth.json");
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_AUTH_BYTES as u64 {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
 
 /// Whether choosing an Account first checks that its login is confirmed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +82,47 @@ impl CodexAgentService {
         self.profile_store.as_ref().map(|store| store.state_dir())
     }
 
+    /// Materialize the Account's encrypted Codex credential for a managed
+    /// launch, holding it only for the returned lease. Unmanaged/project-env
+    /// configs stay outside this layer.
+    pub(crate) fn acquire_launch_lease(
+        &self,
+        auth: &super::CodexLaunchAuth,
+    ) -> Result<Option<crate::acp::cli_credential_lifecycle::CredentialLease>, String> {
+        let super::CodexLaunchAuth::Account(id) = auth else {
+            return Ok(None);
+        };
+        let dir = self.account_store()?.prepare_config_dir(id)?;
+        crate::acp::cli_credential_lifecycle::acquire(
+            crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+            id,
+            &dir,
+        )
+        .map(Some)
+        .map_err(|error| {
+            log::warn!("[codex-accounts] could not prepare the credential folder: {error}");
+            "Could not prepare the Codex account credential folder".to_string()
+        })
+    }
+
+    /// Materialize credentials for a Codex sign-in agent; the lease captures
+    /// any login the CLI writes and cleans up when that agent exits.
+    pub(crate) fn acquire_sign_in_lease(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::acp::cli_credential_lifecycle::CredentialLease, String> {
+        let dir = self.account_store()?.prepare_config_dir(account_id)?;
+        crate::acp::cli_credential_lifecycle::acquire(
+            crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+            account_id,
+            &dir,
+        )
+        .map_err(|error| {
+            log::warn!("[codex-accounts] could not prepare the sign-in credential folder: {error}");
+            "Could not prepare the Codex account credential folder".to_string()
+        })
+    }
+
     pub(super) fn account_store(&self) -> Result<&Arc<CodexAccountStore>, String> {
         self.profile_store
             .as_ref()
@@ -59,17 +142,72 @@ impl CodexAgentService {
         let dirs: Vec<Option<PathBuf>> = snapshot
             .profiles
             .iter()
-            .map(|row| store.config_dir(&row.id))
+            .map(|row| match store.prepare_config_dir(&row.id) {
+                Ok(dir) => Some(dir),
+                Err(error) => {
+                    log::warn!(
+                        "[codex-accounts] account config unavailable for login probe: {error}"
+                    );
+                    None
+                }
+            })
             .collect();
         let probes = dirs
             .iter()
             .map(|dir| self.login_probe.login_status(dir.as_deref(), None, None));
         let states = futures::future::join_all(probes).await;
-        for (row, state) in snapshot.profiles.iter_mut().zip(states) {
-            row.signed_in = state.unwrap_or_else(|_error| {
-                log::warn!("[codex-accounts] login probe failed");
-                None
-            });
+        let mut forced_builtin_reset = false;
+        {
+            let mut seen = self.login_seen.lock();
+            for (row, state) in snapshot.profiles.iter_mut().zip(states) {
+                let signed_in = state.unwrap_or_else(|_error| {
+                    log::warn!("[codex-accounts] login probe failed");
+                    None
+                });
+                if let Some(signed_in) = signed_in {
+                    let previous = seen.insert(row.id.clone(), signed_in);
+                    if row.id == BUILTIN_ACCOUNT_ID && previous == Some(true) && !signed_in {
+                        forced_builtin_reset = true;
+                    }
+                }
+                row.signed_in = signed_in;
+            }
+        }
+        if forced_builtin_reset && store.reset_builtin_name().unwrap_or(false) {
+            if let Some(row) = snapshot
+                .profiles
+                .iter_mut()
+                .find(|row| row.id == BUILTIN_ACCOUNT_ID)
+            {
+                row.name = CODE_ACCOUNT_NAME_DEFAULT.to_string();
+            }
+        }
+        let mut filled = Vec::new();
+        for row in &snapshot.profiles {
+            if row.signed_in != Some(true) || !store.wants_auto_name(&row.id) {
+                continue;
+            }
+            let Some(contents) = codex_auth_contents(store, &row.id) else {
+                continue;
+            };
+            let Some(identity) = codex_identity_from_auth_json(&contents) else {
+                continue;
+            };
+            match store.update_auto_name(&row.id, &identity) {
+                Ok(Some(name)) => filled.push((row.id.clone(), name)),
+                Ok(None) => {}
+                Err(_) => log::warn!("[codex-accounts] could not save the login identity name"),
+            }
+        }
+        for row in snapshot.profiles.iter_mut() {
+            if let Some((_, name)) = filled.iter().find(|(id, _)| id == &row.id) {
+                row.name = name.clone();
+            } else if row.signed_in == Some(false)
+                && row.name != CODE_ACCOUNT_NAME_DEFAULT
+                && store.reset_auto_name(&row.id).unwrap_or(false)
+            {
+                row.name = CODE_ACCOUNT_NAME_DEFAULT.to_string();
+            }
         }
         for row in snapshot
             .profiles
@@ -79,6 +217,28 @@ impl CodexAgentService {
             self.forget_signed_out_usage(&row.id);
         }
         Ok(snapshot)
+    }
+
+    /// Fill placeholder Account names from a signed-in Codex home's public
+    /// identity before a usage read. A user-chosen name stays untouched.
+    pub(super) fn refresh_codex_auto_names(&self, store: &CodexAccountStore) {
+        let Ok(snapshot) = store.snapshot() else {
+            return;
+        };
+        for row in snapshot.profiles {
+            if !store.wants_auto_name(&row.id) {
+                continue;
+            }
+            let Some(contents) = codex_auth_contents(store, &row.id) else {
+                continue;
+            };
+            let Some(identity) = codex_identity_from_auth_json(&contents) else {
+                continue;
+            };
+            if store.update_auto_name(&row.id, &identity).is_err() {
+                log::warn!("[codex-accounts] could not save the login identity name");
+            }
+        }
     }
 
     pub fn add_account(&self, name: &str) -> Result<CodexAccount, String> {
@@ -279,6 +439,14 @@ impl CodexAgentService {
         }
         let known = self.has_account(id)?;
         if let Some(dir) = store.config_dir(id).filter(|_| known) {
+            if let Err(error) = crate::acp::cli_credential_lifecycle::purge_credentials(
+                crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+                id,
+                Some(&dir),
+            ) {
+                log::warn!("[codex-accounts] encrypted credential revocation failed: {error}");
+                return Err("Could not remove that Codex account".to_string());
+            }
             match self.login_probe.logout(Some(dir.as_path())).await {
                 Ok(()) => log::info!("[codex-accounts] signed out before removal"),
                 Err(_error) => log::warn!("[codex-accounts] sign-out failed"),
@@ -293,15 +461,16 @@ impl CodexAgentService {
         if !self.has_account(id)? {
             return Err("That Codex account does not exist".to_string());
         }
-        let dir = self.account_store()?.config_dir(id);
+        let dir = self.account_store()?.prepare_config_dir(id)?;
         log::info!("[codex-accounts] terminal login started");
-        crate::acp::commands::run_codex_device_login(dir.as_deref())
+        crate::acp::commands::run_codex_device_login(Some(dir.as_path()))
     }
 
-    /// Point a Codex ACP config at one Account's home and do not require a
-    /// login. Chat spawn still uses [`Self::prepare_managed_config_for_project`],
-    /// which refuses a signed-out home. This path is only for the sign-in
-    /// agent that then runs ACP `authenticate`.
+    /// Point a Codex ACP config at one Account's Trellis-owned home and do
+    /// not require a login. Chat spawn still uses
+    /// [`Self::prepare_managed_config_for_project`], which refuses a
+    /// signed-out home. This path is only for the sign-in agent that then runs
+    /// ACP `authenticate`.
     pub async fn prepare_sign_in_config(
         &self,
         config: &mut AgentConfig,
@@ -315,42 +484,28 @@ impl CodexAgentService {
         if !self.has_account(account_id)? {
             return Err("That Codex account does not exist".to_string());
         }
-        self.forget_usage(account_id);
-        let home = if account_id == BUILTIN_ACCOUNT_ID {
-            None
-        } else {
-            store.config_dir(account_id)
-        };
-        if let Some(dir) = &home {
-            if let Err(error) = std::fs::create_dir_all(dir) {
-                log::warn!(
-                    "[codex-accounts] could not create Codex home before sign-in: {:?}",
-                    error.kind()
-                );
-                return Err("Could not create the Codex home folder".to_string());
-            }
+        let home = store.prepare_config_dir(account_id)?;
+        if let Err(error) = std::fs::create_dir_all(&home) {
+            log::warn!(
+                "[codex-accounts] could not create Codex home before sign-in: {:?}",
+                error.kind()
+            );
+            return Err("Could not create the Codex home folder".to_string());
         }
+        super::apply_managed_codex_config(&mut config.env)?;
+        self.forget_usage(account_id);
         strip_api_credentials(&mut config.env);
         config.env.insert(
             super::STRIP_CODEX_API_CREDENTIALS.to_string(),
             "1".to_string(),
         );
-        match &home {
-            Some(dir) => {
-                let dir = dir.to_str().ok_or_else(|| {
-                    log::warn!("[acp-codex] account home is not valid Unicode");
-                    "The Codex account folder path is not supported".to_string()
-                })?;
-                config
-                    .env
-                    .insert(CODEX_HOME_ENV.to_string(), dir.to_string());
-            }
-            _ => {
-                // The built-in Account is the host home. Leave `CODEX_HOME`
-                // unset so the agent inherits it, the same as a chat spawn.
-                config.env.remove(CODEX_HOME_ENV);
-            }
-        }
+        let dir = home.to_str().ok_or_else(|| {
+            log::warn!("[acp-codex] account home is not valid Unicode");
+            "The Codex account folder path is not supported".to_string()
+        })?;
+        config
+            .env
+            .insert(CODEX_HOME_ENV.to_string(), dir.to_string());
         log::info!("[codex-accounts] sign-in spawn prepared");
         Ok(())
     }

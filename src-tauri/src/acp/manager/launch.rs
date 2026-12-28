@@ -49,6 +49,7 @@ impl AcpManager {
         mcp_servers: Option<Vec<McpServer>>,
         additional_directories: Vec<String>,
     ) {
+        self.remember_session_agent(session_id, agent_id);
         let Some(launch) = self.agent_launch(agent_id) else {
             return;
         };

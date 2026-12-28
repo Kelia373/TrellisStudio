@@ -2,43 +2,46 @@ import type { AntigravityAccountView } from '@shared/types/antigravity-accounts.
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { Monitor, Plus, RotateCcw, WifiOff } from '@/components/icons'
+import { Plus } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { useAntigravityAccounts } from '@/hooks/use-antigravity-accounts'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
+import { notifyAntigravityAccountListChanged } from '@/lib/antigravity-account-list'
 import { antigravityAccountsApi } from '@/lib/antigravity-accounts-api'
 import { planLabel } from '@/lib/antigravity-usage-format'
-import { getColorClasses } from '@/lib/colors'
-import { cn } from '@/lib/utils'
 import { READ_ONLY_SERVER_REASON } from '@/lib/write-gate'
 import { applyRemovedAntigravityAccount } from '@/stores/antigravity-account-switch'
 import { useProjectStore } from '@/stores/project-store'
 import type { ProjectColor } from '@/types/project'
-import { SETTINGS_CARD_CLASS } from '../SettingsGroup'
 import { AccountGroupFooter } from './AccountGroupFooter'
 import { AccountNameDialog } from './AccountNameDialog'
-import { AntigravityAccountActions } from './AntigravityAccountActions'
 import { AntigravityAddAccountDialog } from './AntigravityAddAccountDialog'
 import { AntigravitySignInDialog } from './AntigravitySignInDialog'
-import { AntigravityUsageCheck } from './AntigravityUsageCheck'
 import { AntigravityUsageMeters } from './AntigravityUsageMeters'
 import { toastAccountChoiceError } from './account-choice-error'
-import { StatusDot } from './account-status'
 import {
   ANTIGRAVITY_NOT_READY_REASON,
   ANTIGRAVITY_STATUS_TONE,
   antigravityAccountReadiness
 } from './antigravity-account-status'
-import { AccountAvatar, DefaultPill } from './ClaudeAccountRow'
-import { ProviderGroup } from './ProviderGroupHeader'
+import { ProviderAccountActionsMenu } from './ProviderAccountActionsMenu'
+import { ProviderAccountRow } from './ProviderAccountRow'
+import { oldestCheck, ProviderGroup } from './ProviderGroupHeader'
+import {
+  MovedProjectsList,
+  ProviderAccountsCard,
+  ProviderCardSkeleton,
+  ProviderErrorCard,
+  ProviderHostCommand,
+  ProviderReadOnlyHint
+} from './ProviderSectionChrome'
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
 /**
- * Settings → Provider: the Antigravity Accounts of this host. A connection that
- * can make changes can add, rename and remove an Account and sign it in with
- * Google. The automatic-switching control only stores the flag.
+ * Settings → Accounts: the Antigravity accounts of this host. A writable
+ * connection can add, rename, remove and sign in accounts with Google.
  */
 export function AntigravityProviderSettings(): React.JSX.Element {
   const {
@@ -139,6 +142,19 @@ export function AntigravityProviderSettings(): React.JSX.Element {
     }
   }
 
+  // The shared refresh control in the left column starts a fresh usage check
+  // for every signed-in account instead of each card carrying its own button.
+  const refreshGroupUsage = async (): Promise<void> => {
+    if (!canManage) {
+      await refreshUsage(true)
+      return
+    }
+    const targets = accounts.filter(
+      (account) => antigravityAccountReadiness(account, usage[account.id]) !== 'signed-out'
+    )
+    await Promise.all(targets.map((account) => check(account)))
+  }
+
   const removingProjects = removing ? (projectsByAccount[removing.id] ?? []) : []
   const removingIsDefault = removing !== null && snapshot?.defaultAccountId === removing.id
 
@@ -154,8 +170,6 @@ export function AntigravityProviderSettings(): React.JSX.Element {
             : `${accounts.length} accounts`
           : undefined
       }
-      lastChecked={null}
-      refreshing={refreshingUsage}
       action={
         canManage &&
         !failed && (
@@ -166,92 +180,94 @@ export function AntigravityProviderSettings(): React.JSX.Element {
         )
       }
     >
-      {loading && (
-        <div className="py-4 text-xs text-muted-foreground" aria-busy="true">
-          Loading Antigravity accounts…
-        </div>
-      )}
+      {loading && <ProviderCardSkeleton label="Loading Antigravity accounts…" />}
 
       {failed && (
-        <div className="flex items-center gap-3 py-4">
-          <WifiOff size={16} className="shrink-0 text-muted-foreground" />
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-xs font-medium text-foreground">
-              Antigravity accounts are not available right now
-            </span>
-            <span className="text-2xs text-muted-foreground">
-              {error ? `${error}. ` : ''}Chats keep using the account they started with.
-            </span>
-          </div>
-          <Button type="button" size="xs" variant="outline" onClick={() => void reload()}>
-            <RotateCcw />
-            Try again
-          </Button>
-        </div>
+        <ProviderErrorCard
+          title="Antigravity accounts are not available right now"
+          description={`${error ? `${error}. ` : ''}Chats keep using the account they started with.`}
+          onRetry={() => void reload()}
+        />
       )}
 
       {!loading && !failed && snapshot && (
-        <div className={cn(SETTINGS_CARD_CLASS, 'px-4')}>
+        <ProviderAccountsCard
+          lastChecked={oldestCheck(usage)}
+          refreshing={refreshingUsage || checkingAccountIds.size > 0}
+          onRefresh={() => void refreshGroupUsage()}
+          refreshLabel="Refresh Antigravity usage"
+        >
           {accounts.map((account) => {
             const read = usage[account.id]
             const readiness = antigravityAccountReadiness(account)
+            const signedOut = readiness === 'signed-out'
+            const isSigningIn = signingIn?.id === account.id
+            const isDefault = account.id === snapshot.defaultAccountId
             const projectNames = (projectsByAccount[account.id] ?? []).map((p) => p.name)
             const windows = read?.status === 'ok' ? read.windows : []
+            const meta = [
+              readiness === 'ready'
+                ? (planLabel(read?.planType ?? null) ?? 'Signed in')
+                : ANTIGRAVITY_NOT_READY_REASON[readiness],
+              projectNames.join(', ')
+            ]
+              .filter(Boolean)
+              .join(' · ')
+            const signInVisible = canManage && signedOut && !isSigningIn
+            const hasBody = windows.length > 0 || Boolean(read?.message)
             return (
-              <div
+              <ProviderAccountRow
                 key={account.id}
-                data-testid={`antigravity-account-${account.id}`}
-                className="flex items-start gap-2.5 border-b border-border/60 py-3.5 last:border-b-0"
-              >
-                <AccountAvatar name={account.name} />
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
-                    <span className="truncate">{account.name}</span>
-                    {account.id === snapshot.defaultAccountId && (
-                      <DefaultPill accountName={account.name} />
-                    )}
-                  </span>
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <StatusDot tone={ANTIGRAVITY_STATUS_TONE[readiness]} />
-                    <span className="truncate text-2xs text-muted-foreground">
-                      {[
-                        readiness === 'ready'
-                          ? (planLabel(read?.planType ?? null) ?? 'Signed in')
-                          : ANTIGRAVITY_NOT_READY_REASON[readiness],
-                        projectNames.join(', ')
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-                  </span>
-                  <AntigravityUsageMeters windows={windows} />
-                  <AntigravityUsageCheck
+                testId={`antigravity-account-${account.id}`}
+                accountName={account.name}
+                isDefault={isDefault}
+                tone={ANTIGRAVITY_STATUS_TONE[readiness]}
+                meta={meta}
+                body={
+                  hasBody ? (
+                    <div className="flex flex-col gap-1.5">
+                      <AntigravityUsageMeters windows={windows} />
+                      {read?.message && (
+                        <p className="whitespace-pre-line text-xs leading-4 text-muted-foreground">
+                          {read.message}
+                        </p>
+                      )}
+                    </div>
+                  ) : null
+                }
+                side={
+                  signInVisible ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => setSigningIn(account)}
+                    >
+                      Sign in
+                    </Button>
+                  ) : null
+                }
+                menu={
+                  <ProviderAccountActionsMenu
                     accountName={account.name}
-                    read={read}
-                    checking={checkingAccountIds.has(account.id)}
-                    canCheck={canManage && readiness !== 'signed-out'}
-                    onCheck={() => void check(account)}
-                  />
-                </div>
-                {canManage && (
-                  <AntigravityAccountActions
-                    accountName={account.name}
-                    isDefault={account.id === snapshot.defaultAccountId}
-                    signedOut={readiness === 'signed-out'}
+                    builtin={account.builtin}
+                    isDefault={isDefault}
+                    signedOut={signedOut}
                     ready={readiness === 'ready'}
                     canManage={canManage}
-                    busy={signingIn?.id === account.id}
+                    busy={isSigningIn}
+                    primarySignInVisible={signInVisible}
                     onSignIn={() => setSigningIn(account)}
                     onMakeDefault={() => void makeDefault(account)}
                     onRename={() => setRenaming(account)}
-                    onClear={() => setRemoving(account)}
                     onRemove={() => setRemoving(account)}
+                    removeLabel={isDefault ? 'Clear' : 'Remove'}
                   />
-                )}
-              </div>
+                }
+              />
             )
           })}
-        </div>
+        </ProviderAccountsCard>
       )}
 
       {!loading && !failed && snapshot && (
@@ -266,14 +282,11 @@ export function AntigravityProviderSettings(): React.JSX.Element {
       )}
 
       {!loading && !failed && !canManage && (
-        <p className="flex flex-wrap items-center gap-1.5 pt-2 text-2xs text-muted-foreground">
-          <Monitor size={12} className="shrink-0" />
+        <ProviderReadOnlyHint>
           {READ_ONLY_SERVER_REASON} To add an account, run
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-secondary-foreground">
-            troupe-server antigravity account
-          </code>
+          <ProviderHostCommand>troupe-server antigravity account</ProviderHostCommand>
           on the host. Sign in from the desktop app, or from a browser that can make changes.
-        </p>
+        </ProviderReadOnlyHint>
       )}
 
       {canManage && (
@@ -288,7 +301,10 @@ export function AntigravityProviderSettings(): React.JSX.Element {
             )}
             usage={usage}
             onChanged={reload}
-            onSignedIn={() => refreshUsage(true)}
+            onSignedIn={async (account) => {
+              notifyAntigravityAccountListChanged({ reason: 'sign-in', accountId: account.id })
+              await refreshUsage(true)
+            }}
           />
           <AntigravitySignInDialog
             account={signingIn}
@@ -297,6 +313,7 @@ export function AntigravityProviderSettings(): React.JSX.Element {
               setSigningIn(null)
               await reload()
               await refreshUsage(true)
+              notifyAntigravityAccountListChanged({ reason: 'sign-in', accountId: account.id })
               toast.success(`${account.name} is signed in`)
             }}
           />
@@ -333,30 +350,13 @@ export function AntigravityProviderSettings(): React.JSX.Element {
         onConfirm={() => void confirmRemove()}
         onCancel={() => setRemoving(null)}
       >
-        {!removingIsDefault && removingProjects.length > 0 && (
-          <div className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3">
-            <span className="text-2xs font-medium text-secondary-foreground">
-              {removingProjects.length === 1
-                ? '1 project moves'
-                : `${removingProjects.length} projects move`}{' '}
-              to the default account
-              {defaultAccount && defaultAccount.id !== removing?.id
-                ? ` (${defaultAccount.name})`
-                : ''}
-            </span>
-            {removingProjects.map((project) => (
-              <span
-                key={project.id}
-                className="flex items-center gap-2 text-2xs text-muted-foreground"
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn('size-2 rounded-sm', getColorClasses(project.color).bg)}
-                />
-                {project.name}
-              </span>
-            ))}
-          </div>
+        {!removingIsDefault && (
+          <MovedProjectsList
+            projects={removingProjects}
+            defaultAccountName={
+              defaultAccount && defaultAccount.id !== removing?.id ? defaultAccount.name : null
+            }
+          />
         )}
       </ConfirmDialog>
     </ProviderGroup>

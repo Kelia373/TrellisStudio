@@ -30,10 +30,10 @@ fn every_project_page_has_a_view_or_a_later_owner() {
 
 #[test]
 fn the_browser_pages_are_drawn_here() {
-    for pages in [&APP_PAGES[..], &PROJECT_PAGES[..]] {
-        let browser = pages.iter().find(|p| p.id == "browser").expect("a browser page");
-        assert_eq!(browser.owner, Owner::Here);
-    }
+    let controls = APP_PAGES.iter().find(|p| p.id == "controls").expect("a controls page");
+    assert_eq!(controls.owner, Owner::Here);
+    let browser = PROJECT_PAGES.iter().find(|p| p.id == "browser").expect("a browser page");
+    assert_eq!(browser.owner, Owner::Here);
 }
 
 #[test]
@@ -41,4 +41,7 @@ fn old_page_ids_open_their_new_page() {
     assert_eq!(resolve_app_page("updates"), "about");
     assert_eq!(resolve_app_page("shell"), "terminal");
     assert_eq!(resolve_app_page("skills"), "skills");
+    assert_eq!(resolve_app_page("terminal-profiles"), "terminal");
+    assert_eq!(resolve_app_page("browser"), "controls");
+    assert_eq!(resolve_app_page("comu"), "controls");
 }

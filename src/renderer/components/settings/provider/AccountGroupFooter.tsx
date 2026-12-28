@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { KeyRound } from '@/components/icons'
 import { Switch } from '@/components/ui/switch'
 import { logFrontendError } from '@/lib/log-api'
 import { SettingsCard } from '../SettingsGroup'
@@ -70,14 +69,5 @@ export function AccountGroupFooter({
       </>
     )
   }
-  if (!canManage) return null
-  return (
-    <p
-      data-testid={`${provider}-second-account-hint`}
-      className="flex items-start gap-2 pt-3 text-2xs leading-relaxed text-muted-foreground"
-    >
-      <KeyRound size={12} aria-hidden="true" className="mt-0.5 shrink-0" />
-      Add a second account to keep work and personal apart.
-    </p>
-  )
+  return null
 }

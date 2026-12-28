@@ -12,17 +12,24 @@
 //! it.
 
 mod discover;
+mod health;
 mod store;
 
 use std::fmt;
 
 use serde::Deserialize;
 
+use crate::acp::config::AgentConfig;
 use crate::secrets::{SecretError, SecretScope, SecretService};
 use crate::web::store::{StoreError, WebStore};
 
 pub use discover::{DiscoverError, DiscoverModelsRequest, DiscoveredModels, fetch_models};
-pub use store::{ApiProviderConfig, ApiProviderKind, ApiProviderView};
+#[allow(unused_imports)]
+pub use health::{
+    ApiProviderHealth, CheckApiProviderHealthRequest, HEALTH_TIMEOUT, HealthTarget, check_health,
+    check_health_with_timeout,
+};
+pub use store::{ApiProviderConfig, ApiProviderKind, ApiProviderView, DEFAULT_AGENT_ID};
 
 /// The secret name every provider key uses.
 pub const API_KEY_NAME: &str = "api_key";
@@ -91,6 +98,10 @@ pub struct SaveApiProviderRequest {
     pub default_model: Option<String>,
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// The compatible agent body to bind this provider to. Absent or blank
+    /// means the default body, `"opencode"`.
+    #[serde(default)]
+    pub agent_id: Option<String>,
     /// The provider key. Leave the field out to keep the stored key; send an
     /// empty string to remove it. It is never echoed back.
     #[serde(default)]
@@ -110,6 +121,7 @@ impl fmt::Debug for SaveApiProviderRequest {
             .field("models", &self.models.len())
             .field("defaultModel", &self.default_model)
             .field("enabled", &self.enabled)
+            .field("agentId", &self.agent_id)
             .field("apiKey", &self.api_key.as_ref().map(|_| "<redacted>"))
             .finish()
     }
@@ -119,6 +131,163 @@ impl fmt::Debug for SaveApiProviderRequest {
 #[serde(rename_all = "camelCase")]
 pub struct DeleteApiProviderRequest {
     pub id: String,
+}
+
+/// How a provider reaches the agent body it is bound to. `opencode` keeps the
+/// existing config-overlay path; the other bodies receive env entries directly.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ProviderRuntimeEnv {
+    /// `opencode`: the provider is merged into OpenCode's isolated config
+    /// through [`crate::acp::opencode_overlay`]; no env entry is added here.
+    OpenCodeOverlay,
+    /// `(variable name, value)` entries for the agent process.
+    Env(Vec<(&'static str, String)>),
+}
+
+impl ProviderRuntimeEnv {
+    /// Whether the caller should use the existing OpenCode overlay path.
+    #[must_use]
+    pub fn is_opencode_overlay(&self) -> bool {
+        matches!(self, Self::OpenCodeOverlay)
+    }
+
+    /// The env entries to inject, empty for [`Self::OpenCodeOverlay`].
+    #[must_use]
+    pub fn vars(&self) -> &[(&'static str, String)] {
+        match self {
+            Self::OpenCodeOverlay => &[],
+            Self::Env(vars) => vars,
+        }
+    }
+}
+
+/// Never print a key in a log line.
+impl fmt::Debug for ProviderRuntimeEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OpenCodeOverlay => f.write_str("OpenCodeOverlay"),
+            Self::Env(vars) => {
+                let shown: Vec<String> = vars
+                    .iter()
+                    .map(|(name, value)| {
+                        let value = if name.ends_with("_API_KEY") {
+                            "<redacted>"
+                        } else {
+                            value.as_str()
+                        };
+                        format!("{name}={value}")
+                    })
+                    .collect();
+                f.debug_tuple("Env").field(&shown).finish()
+            }
+        }
+    }
+}
+
+/// The config id a provider-bound non-OpenCode agent process runs under. It is
+/// deliberately not a catalog id (`acp-registry:*`), so the managed Claude and
+/// Codex OAuth-account launch preparation never claims the process, and a
+/// different provider id keeps its own live process.
+#[must_use]
+pub fn provider_agent_config_id(config: &ApiProviderConfig) -> String {
+    format!("provider:{}:{}", config.id, config.effective_agent_id())
+}
+
+/// Apply the provider's runtime environment to a non-OpenCode ACP launch and
+/// scope its identity to the provider.
+///
+/// - `opencode` is unchanged: it keeps the OpenCode overlay path.
+/// - `codex-acp` / `claude-acp` / `pi-acp` receive the protocol's base URL and
+///   key, plus the host strip markers that keep inherited OAuth tokens of the
+///   user's default account out of this provider-bound child.
+///
+/// The launch env carries a key: never log the returned config or env.
+pub fn apply_provider_runtime_env(
+    config: &ApiProviderConfig,
+    api_key: &str,
+    launch: &mut AgentConfig,
+) -> Result<ProviderRuntimeEnv, ApiProviderError> {
+    let runtime = provider_runtime_env(config, api_key)?;
+    if runtime.is_opencode_overlay() {
+        return Ok(runtime);
+    }
+    for (name, value) in runtime.vars() {
+        launch
+            .env
+            .insert((*name).to_string(), value.clone());
+    }
+    launch.config_id = Some(provider_agent_config_id(config));
+    match config.effective_agent_id() {
+        "claude-acp" => {
+            launch.env.remove("CLAUDE_CONFIG_DIR");
+            launch.env.remove("ANTHROPIC_AUTH_TOKEN");
+            launch.env.remove("CLAUDE_CODE_OAUTH_TOKEN");
+            launch.env.insert(
+                crate::acp::claude_agent::STRIP_CLAUDE_CREDENTIALS.to_string(),
+                "api-key".to_string(),
+            );
+        }
+        "codex-acp" => {
+            launch
+                .env
+                .remove(crate::acp::codex_agent::CODEX_HOME_ENV);
+            launch.env.remove("CODEX_ACCESS_TOKEN");
+            launch.env.insert(
+                crate::acp::codex_agent::STRIP_CODEX_API_CREDENTIALS.to_string(),
+                "api-key".to_string(),
+            );
+        }
+        _ => {}
+    }
+    Ok(runtime)
+}
+
+/// The runtime wiring for `config` on its bound agent body. Pure: no store or
+/// vault access, no logging, and a key never leaves through `Debug`.
+///
+/// - `opencode` → [`ProviderRuntimeEnv::OpenCodeOverlay`] (unchanged overlay path)
+/// - `codex-acp` + OpenAI-compatible → `OPENAI_API_KEY`, `OPENAI_BASE_URL`
+/// - `claude-acp` + Anthropic → `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`
+/// - `pi-acp` → the pair for the provider's dialect
+pub fn provider_runtime_env(
+    config: &ApiProviderConfig,
+    api_key: &str,
+) -> Result<ProviderRuntimeEnv, ApiProviderError> {
+    let agent_id = config.effective_agent_id();
+    if !config.kind.is_compatible_agent(agent_id) {
+        return Err(ApiProviderError::Invalid(format!(
+            "agent `{agent_id}` cannot run a `{}` provider; compatible agents: {}",
+            config.kind.slug(),
+            config.kind.compatible_agent_ids().join(", ")
+        )));
+    }
+    if api_key.is_empty() {
+        return Err(ApiProviderError::Invalid(format!(
+            "provider `{}` has no API key",
+            config.id
+        )));
+    }
+    let vars = match (agent_id, config.kind) {
+        (DEFAULT_AGENT_ID, _) => return Ok(ProviderRuntimeEnv::OpenCodeOverlay),
+        ("codex-acp", ApiProviderKind::OpenAiCompatible)
+        | ("pi-acp", ApiProviderKind::OpenAiCompatible) => vec![
+            ("OPENAI_API_KEY", api_key.to_string()),
+            ("OPENAI_BASE_URL", config.base_url.clone()),
+        ],
+        ("claude-acp", ApiProviderKind::Anthropic)
+        | ("pi-acp", ApiProviderKind::Anthropic) => vec![
+            ("ANTHROPIC_API_KEY", api_key.to_string()),
+            ("ANTHROPIC_BASE_URL", config.base_url.clone()),
+        ],
+        _ => {
+            return Err(ApiProviderError::Invalid(format!(
+                "agent `{agent_id}` cannot run a `{}` provider; compatible agents: {}",
+                config.kind.slug(),
+                config.kind.compatible_agent_ids().join(", ")
+            )))
+        }
+    };
+    Ok(ProviderRuntimeEnv::Env(vars))
 }
 
 /// The providers, persisted in the host store and keyed in the shared vault.
@@ -140,7 +309,7 @@ impl<'a> ApiProviders<'a> {
             let has_api_key = self
                 .vault
                 .contains(SecretScope::Provider, &config.id, API_KEY_NAME)?;
-            views.push(ApiProviderView { config, has_api_key });
+            views.push(ApiProviderView::new(config, has_api_key));
         }
         Ok(views)
     }
@@ -194,6 +363,9 @@ impl<'a> ApiProviders<'a> {
                 ));
             }
         }
+        let agent_id = request
+            .kind
+            .normalize_agent_id(request.agent_id.as_deref())?;
         let requested_id = request
             .id
             .as_deref()
@@ -216,6 +388,7 @@ impl<'a> ApiProviders<'a> {
             models,
             default_model,
             enabled: request.enabled.unwrap_or(true),
+            agent_id,
         };
         store::upsert(self.store, config.clone())?;
 
@@ -230,7 +403,7 @@ impl<'a> ApiProviders<'a> {
             .vault
             .contains(SecretScope::Provider, &id, API_KEY_NAME)?;
         log::info!("[api-providers] saved provider {id} ({:?})", config.kind);
-        Ok(ApiProviderView { config, has_api_key })
+        Ok(ApiProviderView::new(config, has_api_key))
     }
 
     /// Remove a provider and its key. A missing provider is not an error, so a
@@ -249,5 +422,7 @@ impl<'a> ApiProviders<'a> {
 
 #[cfg(test)]
 mod discover_tests;
+#[cfg(test)]
+mod health_tests;
 #[cfg(test)]
 mod tests;

@@ -116,6 +116,9 @@ pub struct UsageUpdateEvent {
     pub rate_limit: Option<Value>,
     #[serde(default)]
     pub limit_reached: Option<Value>,
+    pub cache_read_tokens: Option<f64>,
+    pub uncached_input_tokens: Option<f64>,
+    pub cache_hit_rate: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -393,10 +396,12 @@ impl State {
             .iter()
             .rev()
             .find(|message| message.role == Role::User && !is_splice(message));
-        let duplicate = turn_message_id
-            .as_ref()
-            .is_some_and(|id| list.iter().any(|message| message.id == *id))
-            || trailing_user.is_some_and(|user| user.blocks == content);
+        // Identical text from a later turn is still a new prompt. Only
+        // legacy echoes without a turn id need the block comparison.
+        let duplicate = match &turn_message_id {
+            Some(id) => list.iter().any(|message| message.id == *id),
+            None => trailing_user.is_some_and(|user| user.blocks == content),
+        };
         let mark_turn_active = !duplicate
             && !session.turn_busy()
             && session.replaying().is_none()
@@ -688,6 +693,7 @@ impl State {
                     used: 0.0,
                     size: 0.0,
                     baseline_used: 0.0,
+                    cache: Object::new(),
                     cost: None,
                     rate_limit: None,
                     updated_at: None,
@@ -712,7 +718,18 @@ impl State {
                         currency: currency.to_owned(),
                     })
                 });
+                let cached = event.cache_read_tokens.filter(|n| n.is_finite() && *n >= 0.0);
+                let uncached = event.uncached_input_tokens.filter(|n| n.is_finite() && *n >= 0.0);
+                let ratio = match (cached, uncached) {
+                    (Some(a), Some(b)) if a + b > 0.0 => Some(a / (a + b)),
+                    _ => event.cache_hit_rate.filter(|r| (0.0..=1.0).contains(r)),
+                };
                 Usage {
+                    cache: Object::from_iter([
+                        ("cacheReadTokens".into(), json!(cached)),
+                        ("uncachedInputTokens".into(), json!(uncached)),
+                        ("cacheHitRate".into(), json!(ratio)),
+                    ]),
                     used: event.used,
                     size: event.size,
                     baseline_used,

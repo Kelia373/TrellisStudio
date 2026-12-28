@@ -1,10 +1,15 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useHomeNavigation } from '@/components/bots/home-navigation'
+import type { ToolCall } from '@/lib/acp-api'
+import { restoredToolCalls, sanitizeToolCallsForPersistence } from '@/lib/acp-history-persistence'
 import { useAcpStore } from '@/stores/acp-store'
 import { seedSession } from '@/stores/acp-store/testkit'
+import { useBotItemsStore } from '@/stores/bot-items-store'
+import { useShellLayoutStore } from '@/stores/shell-layout-store'
 import { useWorktreeProgressStore } from '@/stores/worktree-progress-store'
 import { ChatMessageList, FIRST_PAINT_TAIL_ROWS } from './ChatMessageList'
-import type { TimelineItem } from './chat-timeline'
+import { buildTimeline, type TimelineItem } from './chat-timeline'
 
 const { mobileShellRef, virtualizerOverride } = vi.hoisted(() => ({
   mobileShellRef: { current: false as boolean },
@@ -154,11 +159,21 @@ describe('ChatMessageList', () => {
     ['while a thought streams', [userItem, thoughtItem]],
     ['while a tool runs', [userItem, toolItem]],
     ['while an agent response streams', [userItem, streamingAgentItem]]
-  ] satisfies Array<[string, TimelineItem[]]>)('shows open Working activity %s', (_, items) => {
+  ] satisfies Array<[string, TimelineItem[]]>)('shows live activity %s', (_, items) => {
     render(<ChatMessageList items={items} sessionId="session-1" showRunningIndicator />)
-
-    const trigger = screen.getByRole('button', { name: /Working/ })
-    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('turn-live-duration')).toBeVisible()
+    if (items.includes(toolItem) || items.includes(thoughtItem)) {
+      expect(screen.getByRole('button', { name: /^Working/ })).toHaveAttribute(
+        'aria-expanded',
+        'true'
+      )
+      if (items.includes(toolItem))
+        expect(screen.getByRole('button', { name: 'Read 1 file' })).toBeVisible()
+      else expect(screen.getByRole('button', { name: /^Thinking/ })).toBeVisible()
+    } else {
+      expect(screen.getByTestId('turn-activity-empty')).toHaveTextContent('Working')
+      expect(screen.queryByRole('button', { name: /^Working/ })).toBeNull()
+    }
   })
 
   it('shows the OpenCode status line on the active turn and drops it when the notice clears', () => {
@@ -177,7 +192,7 @@ describe('ChatMessageList', () => {
     const { rerender } = render(
       <ChatMessageList items={[userItem]} sessionId="session-1" showRunningIndicator />
     )
-    expect(screen.getByRole('button', { name: /Compacting context/ })).toBeInTheDocument()
+    expect(screen.getByTestId('turn-active-detail')).toHaveTextContent('Compacting context')
 
     act(() => {
       useAcpStore.setState((s) => ({
@@ -191,7 +206,7 @@ describe('ChatMessageList', () => {
       }))
     })
     rerender(<ChatMessageList items={[userItem]} sessionId="session-1" showRunningIndicator />)
-    expect(screen.getByRole('button', { name: /Retrying, attempt 2/ })).toBeInTheDocument()
+    expect(screen.getByTestId('turn-active-detail')).toHaveTextContent('Retrying, attempt 2')
 
     act(() => {
       useAcpStore.setState((s) => ({
@@ -202,7 +217,8 @@ describe('ChatMessageList', () => {
       }))
     })
     rerender(<ChatMessageList items={[userItem]} sessionId="session-1" showRunningIndicator />)
-    expect(screen.getByRole('button', { name: /Working/ })).toBeInTheDocument()
+    expect(screen.queryByTestId('turn-active-detail')).toBeNull()
+    expect(screen.getByTestId('turn-activity-empty')).toHaveTextContent('Working')
   })
 
   it('collapses completed activity while keeping the final response visible', async () => {
@@ -229,6 +245,29 @@ describe('ChatMessageList', () => {
       )
     })
     expect(screen.getByText('Final response')).toBeInTheDocument()
+  })
+
+  it('keeps an expanded processed turn open when older history prepends its user prompt', () => {
+    const tailOnly = buildTimeline([finalAgentItem.message], [completedToolItem.tool])
+    const withPrompt = buildTimeline(
+      [userItem.message, finalAgentItem.message],
+      [completedToolItem.tool]
+    )
+    const { rerender } = render(
+      <ChatMessageList items={tailOnly} sessionId="session-1" showRunningIndicator={false} />
+    )
+    const trigger = screen.getByRole('button', { name: /Worked/ })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+
+    rerender(
+      <ChatMessageList items={withPrompt} sessionId="session-1" showRunningIndicator={false} />
+    )
+    const after = screen.getByRole('button', { name: /Worked/ })
+    expect(after).toBe(trigger)
+    expect(after).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('message-user-1')).toBeInTheDocument()
   })
 
   it("rolls the turn's tool calls into one nested disclosure", () => {
@@ -441,7 +480,7 @@ describe('ChatMessageList', () => {
     expect(screen.getByText('Reading b.ts…')).toBeInTheDocument()
   })
 
-  it('folds a failed run once activity moves past it and flags it red', () => {
+  it('opens a failed run expanded and flags it red', () => {
     render(
       <ChatMessageList
         items={[userItem, failedToolItem, streamingAgentItem]}
@@ -451,7 +490,7 @@ describe('ChatMessageList', () => {
     )
 
     const trigger = screen.getByRole('button', { name: 'Ran 1 command' })
-    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
     expect(trigger).toHaveClass('text-destructive')
   })
 
@@ -586,7 +625,7 @@ describe('ChatMessageList', () => {
     expect(screen.queryByTestId('message-agent-empty')).not.toBeInTheDocument()
   })
 
-  it('keeps the live response DOM node stable when later activity arrives', () => {
+  it('folds the live response into activity when a later tool makes it narration', () => {
     const { rerender } = render(
       <ChatMessageList
         items={[userItem, streamingAgentItem]}
@@ -594,7 +633,9 @@ describe('ChatMessageList', () => {
         showRunningIndicator
       />
     )
+    // The trailing streaming response is a top-level visible row.
     const liveNode = screen.getByTestId('message-agent-1')
+    expect(liveNode).toBeInTheDocument()
 
     rerender(
       <ChatMessageList
@@ -604,7 +645,10 @@ describe('ChatMessageList', () => {
       />
     )
 
-    expect(screen.getByTestId('message-agent-1')).toBe(liveNode)
+    // A later tool makes the reply mid-turn narration: it moves into the
+    // activity disclosure while its content stays readable.
+    expect(screen.getByTestId('message-agent-1')).not.toBe(liveNode)
+    expect(screen.getByTestId('message-agent-1')).toHaveTextContent('Working on it')
     expect(screen.getByRole('button', { name: 'Read 1 file' })).toBeInTheDocument()
   })
 
@@ -622,9 +666,8 @@ describe('ChatMessageList', () => {
 
     fireEvent.click(trigger)
     const run = screen.getByRole('button', { name: 'Ran 1 command' })
-    expect(run).toHaveAttribute('aria-expanded', 'false')
+    expect(run).toHaveAttribute('aria-expanded', 'true')
     expect(run).toHaveClass('text-destructive')
-    fireEvent.click(run)
     expect(screen.getByText('bun run checks')).toBeInTheDocument()
   })
 })
@@ -924,5 +967,276 @@ describe('ChatMessageList first paint', () => {
     )
     expect(screen.getByTestId('message-m-0')).toBeInTheDocument()
     expect(screen.getByTestId('message-m-29')).toBeInTheDocument()
+  })
+})
+
+describe('ChatMessage three-part layout: fold, exposed bot status rows, reply', () => {
+  const botTool = (
+    overrides: Partial<ToolCall> & Pick<ToolCall, 'toolCallId' | 'title'>
+  ): ToolCall => ({
+    kind: 'other',
+    status: 'completed',
+    timestamp: 1_500,
+    seq: 2,
+    ...overrides
+  })
+
+  function precedes(a: Node, b: Node): boolean {
+    return Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+  }
+
+  it('lifts bot_send/bot_memory/bot_item rows out of the fold, above the final reply', () => {
+    const items: TimelineItem[] = [
+      userItem,
+      completedToolItem,
+      {
+        kind: 'tool',
+        key: 'tool-bot-send',
+        tool: botTool({
+          toolCallId: 'tool-bot-send',
+          title: 'bot_send',
+          rawInput: {
+            to_bot_slug: 'writer',
+            msg_type: 'question',
+            subject: 'Check the build',
+            body: 'Please check'
+          },
+          rawOutput: { mail_id: 'mail-1', thread_id: 'thread-1', status: 'replied' }
+        })
+      },
+      {
+        kind: 'tool',
+        key: 'tool-bot-memory',
+        tool: botTool({
+          toolCallId: 'tool-bot-memory',
+          title: 'bot_memory_save',
+          rawInput: { fact: 'Ships on Fridays', topic: 'release' }
+        })
+      },
+      {
+        kind: 'tool',
+        key: 'tool-bot-item',
+        tool: botTool({
+          toolCallId: 'tool-bot-item',
+          title: 'bot_item_add',
+          rawInput: { title: 'Ship release' },
+          rawOutput: { id: '154', title: 'Ship release', status: 'planned', botSlug: 'dev' }
+        })
+      },
+      finalAgentItem
+    ]
+
+    render(<ChatMessageList items={items} sessionId="session-1" showRunningIndicator={false} />)
+
+    const fold = screen.getByRole('button', { name: 'Worked for 3s' })
+    expect(fold).toHaveAttribute('aria-expanded', 'false')
+    const section = document.querySelector('[data-bot-activity-rows]') as HTMLElement
+    expect(section).toBeInTheDocument()
+    expect(section).toHaveTextContent('已回复')
+    expect(section).toHaveTextContent('writer')
+    expect(section).toHaveTextContent('Check the build')
+    expect(section).toHaveTextContent('已记住')
+    expect(section).toHaveTextContent('Ships on Fridays')
+    expect(section).toHaveTextContent('已创建事项')
+    expect(section).toHaveTextContent('#154')
+    expect(section).toHaveTextContent('Ship release')
+
+    // The exposed rows sit below the fold and above the final agent reply.
+    expect(precedes(fold, section)).toBe(true)
+    expect(precedes(section, screen.getByTestId('message-agent-final'))).toBe(true)
+    // The ordinary tool card still belongs to the fold, not the exposed section.
+    expect(section.querySelector('[data-testid="message-agent-final"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Read 1 file' })).not.toBeInTheDocument()
+
+    // Collapsing/expanding the fold never hides the exposed rows.
+    fireEvent.click(fold)
+    expect(screen.getByRole('button', { name: 'Read 1 file' })).toBeInTheDocument()
+    expect(section).toBeInTheDocument()
+    expect(section.querySelectorAll('[data-activity-row]')).toHaveLength(3)
+    expect(screen.getAllByTestId('activity-row-tool-bot-memory')).toHaveLength(1)
+    fireEvent.click(fold)
+    expect(section.querySelectorAll('[data-activity-row]')).toHaveLength(3)
+  })
+
+  it('restores bot rows from persisted history (prefixed titles, string inputs, no rawOutput)', () => {
+    const restoredPayload = {
+      messages: [
+        {
+          id: 'user-restored',
+          role: 'user' as const,
+          blocks: [{ type: 'text' as const, text: 'Restore this chat' }],
+          streaming: false,
+          timestamp: 1_000,
+          seq: 1
+        },
+        {
+          id: 'agent-restored',
+          role: 'agent' as const,
+          blocks: [{ type: 'text' as const, text: 'Restored final reply' }],
+          streaming: false,
+          timestamp: 4_000,
+          seq: 5
+        }
+      ],
+      toolCalls: [
+        botTool({
+          toolCallId: 'restored-send',
+          title: 'mcp__troupe__bot_send',
+          rawInput: JSON.stringify({
+            to_bot_slug: 'writer',
+            msg_type: 'status',
+            subject: 'Restored dispatch',
+            body: 'Did work'
+          }),
+          rawOutput: { mail_id: 'mail-restored', thread_id: 'thread-restored', status: 'replied' },
+          content: [
+            {
+              type: 'content' as const,
+              content: {
+                type: 'text' as const,
+                text: JSON.stringify({
+                  mail_id: 'mail-restored',
+                  thread_id: 'thread-restored',
+                  status: 'replied'
+                })
+              }
+            }
+          ],
+          timestamp: 1_500,
+          seq: 2
+        }),
+        botTool({
+          toolCallId: 'restored-memory',
+          title: 'mcp__troupe__bot_memory_save',
+          rawInput: JSON.stringify({ fact: 'Release on Fridays', topic: 'release' }),
+          timestamp: 2_000,
+          seq: 3
+        }),
+        botTool({
+          toolCallId: 'restored-item',
+          title: 'mcp__troupe__bot_item_add',
+          rawInput: JSON.stringify({ title: 'Restored item title' }),
+          content: [
+            {
+              type: 'content' as const,
+              content: {
+                type: 'text' as const,
+                text: JSON.stringify({
+                  id: '154',
+                  title: 'Restored item title',
+                  status: 'planned',
+                  botSlug: 'dev'
+                })
+              }
+            }
+          ],
+          timestamp: 2_500,
+          seq: 4
+        })
+      ]
+    }
+    // Persistence strips rawOutput and keeps rawInput/content; the restored
+    // calls must still render after unmounting/remounting the list.
+    const persistedTools = sanitizeToolCallsForPersistence(restoredPayload.toolCalls as ToolCall[])!
+    expect(persistedTools.every((tool) => tool.rawOutput === undefined)).toBe(true)
+    const restored = restoredToolCalls({ toolCalls: persistedTools })
+    const items = buildTimeline(restoredPayload.messages, restored)
+    const renderList = (): React.JSX.Element => (
+      <ChatMessageList items={items} sessionId="session-1" showRunningIndicator={false} />
+    )
+
+    const first = render(renderList())
+    const section = document.querySelector('[data-bot-activity-rows]') as HTMLElement
+    expect(section.querySelectorAll('[data-activity-row]')).toHaveLength(3)
+    expect(section).toHaveTextContent('Restored dispatch')
+    expect(section).toHaveTextContent('Release on Fridays')
+    expect(section).toHaveTextContent('已创建事项')
+    expect(section).toHaveTextContent('Restored item title')
+    // All three calls are exposed Bot rows. There is no hidden activity to expand.
+    expect(screen.queryByRole('button', { name: /^Worked/ })).toBeNull()
+    expect(screen.getByText('Restored final reply')).toBeVisible()
+    first.unmount()
+
+    render(renderList())
+    const again = document.querySelector('[data-bot-activity-rows]') as HTMLElement
+    expect(again.querySelectorAll('[data-activity-row]')).toHaveLength(3)
+    expect(again).toHaveTextContent('Restored dispatch')
+    expect(again).toHaveTextContent('Release on Fridays')
+    expect(again).toHaveTextContent('Restored item title')
+  })
+})
+
+describe('ChatMessageList item wake capsule', () => {
+  it('renders the compact capsule below the prior reply and opens the item detail', async () => {
+    act(() => {
+      seedSession('session-1', 'agent-1')
+      useAcpStore.setState((state) => ({
+        sessions: {
+          ...state.sessions,
+          'session-1': { ...state.sessions['session-1'], botSlug: 'arch' }
+        }
+      }))
+      useBotItemsStore.setState({
+        itemsBySlug: {
+          arch: [
+            {
+              id: 'item-7',
+              number: 7,
+              botSlug: 'arch',
+              title: 'Ship release',
+              doneMeans: '',
+              description: '',
+              status: 'waiting',
+              links: [],
+              createdAt: 1,
+              updatedAt: 2
+            }
+          ]
+        }
+      })
+      useShellLayoutStore.setState({
+        status: 'ready',
+        sidePanelVisible: false,
+        lastColumnTabByProject: {}
+      })
+      useHomeNavigation.getState().reset()
+    })
+    const wakePrompt = [
+      '[Orca:ITEMS] Host system notification, not peer mail.',
+      'Item: #item-7',
+      'Subject: Item #item-7: Ship release',
+      '',
+      '[Orca:ITEMS] Owner action on item',
+      'item: #item-7',
+      'title: Ship release',
+      'action: comment'
+    ].join('\n')
+    const wakeMessage = {
+      id: 'wake-1',
+      role: 'user' as const,
+      blocks: [{ type: 'text' as const, text: wakePrompt }],
+      streaming: false,
+      timestamp: 5_000,
+      seq: 5
+    }
+    const items = [userItem, finalAgentItem, ...buildTimeline([wakeMessage], [])]
+    render(<ChatMessageList items={items} sessionId="session-1" showRunningIndicator={false} />)
+
+    const capsule = screen.getByTestId('item-wake-capsule-item-7')
+    expect(capsule).toHaveTextContent('更新了')
+    expect(capsule).toHaveTextContent('#7')
+    expect(capsule).toHaveTextContent('Ship release')
+    expect(screen.queryByTestId('message-wake-1')).toBeNull()
+    const priorReply = screen.getByTestId('message-agent-final')
+    expect(
+      priorReply.compareDocumentPosition(capsule) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+
+    fireEvent.click(capsule)
+    await waitFor(() =>
+      expect(useHomeNavigation.getState().homeItemRequests['bot:arch']?.itemId).toBe('item-7')
+    )
+    expect(useShellLayoutStore.getState().lastColumnTabByProject['bot:arch']).toBe('home')
+    expect(useShellLayoutStore.getState().sidePanelVisibleByProject['bot:arch']).toBe(true)
   })
 })

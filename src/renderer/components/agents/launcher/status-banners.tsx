@@ -135,7 +135,8 @@ export function LauncherStatusBanners({
         (prepareError.category === 'spawn' ||
           prepareError.category === 'transport' ||
           prepareError.category === 'provider' ||
-          prepareError.category === 'timeout') && (
+          prepareError.category === 'timeout' ||
+          prepareError.category === 'unknown') && (
           <NonAuthFailureBanner
             agentName={selectedEntry?.agent.name ?? 'Agent'}
             setupError={prepareError}

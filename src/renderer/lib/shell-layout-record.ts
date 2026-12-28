@@ -5,6 +5,7 @@
  * it without importing each other.
  */
 
+import { type BotSettingsPage, isBotSettingsPage } from '@/lib/bot-settings-pages'
 import {
   BOT_SIDE_VIEWS,
   PROJECT_SIDE_VIEWS,
@@ -68,6 +69,10 @@ export interface ShellLayoutRecord {
   gitHistoryDetailWidth: number
   /** User preference for the chat reading column (px); auto-clamped to the pane. */
   chatColumnWidth: number
+  /** Per-workspace right-panel open state; `sidePanelVisible` is the default. */
+  sidePanelVisibleByProject: Record<string, boolean>
+  /** Bot Settings subpage remembered for each Bot workspace. */
+  botSettingsPageByProject: Record<string, BotSettingsPage>
   lastColumnTabByProject: Record<string, ShellLastColumnTab>
   /** Normalized working-copy path (a key, not a cwd) per project. */
   worktreePickByProject: Record<string, string>
@@ -88,6 +93,8 @@ export function defaultShellLayoutRecord(): ShellLayoutRecord {
     gitHistoryDetailWidth: SHELL_LAYOUT_BOUNDS.gitHistoryDetailWidth.default,
     chatColumnWidth: SHELL_LAYOUT_BOUNDS.chatColumnWidth.default,
     lastColumnTabByProject: {},
+    sidePanelVisibleByProject: {},
+    botSettingsPageByProject: {},
     worktreePickByProject: {},
     chatsHiddenByProject: {}
   }
@@ -134,7 +141,7 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 /** Keeps entries whose key is a safe non-empty string and whose value passes `accept`. */
-function sanitizeMap<T extends string | true>(
+function sanitizeMap<T extends string | boolean | true>(
   value: unknown,
   accept: (entry: unknown) => entry is T
 ): Record<string, T> {
@@ -143,6 +150,17 @@ function sanitizeMap<T extends string | true>(
   for (const [key, entry] of Object.entries(value)) {
     if (key === '' || key === '__proto__') continue
     if (accept(entry)) out[key] = entry
+  }
+  return out
+}
+
+function sanitizeBotSettingsPages(value: unknown): Record<string, BotSettingsPage> {
+  const out: Record<string, BotSettingsPage> = {}
+  if (!isRecordObject(value)) return out
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === '' || key === '__proto__') continue
+    if (parseWorkspaceTarget(key).kind !== 'bot') continue
+    if (isBotSettingsPage(entry)) out[key] = entry
   }
   return out
 }
@@ -183,6 +201,11 @@ export function sanitizeShellLayout(raw: unknown): ShellLayoutRecord {
     ),
     chatColumnWidth: clampToBounds(raw.chatColumnWidth, SHELL_LAYOUT_BOUNDS.chatColumnWidth),
     lastColumnTabByProject: sanitizeLastColumnTabs(raw.lastColumnTabByProject),
+    sidePanelVisibleByProject: sanitizeMap(
+      raw.sidePanelVisibleByProject,
+      (entry): entry is boolean => typeof entry === 'boolean'
+    ),
+    botSettingsPageByProject: sanitizeBotSettingsPages(raw.botSettingsPageByProject),
     worktreePickByProject: sanitizeMap(raw.worktreePickByProject, isNonEmptyString),
     chatsHiddenByProject: sanitizeMap(raw.chatsHiddenByProject, isTrue)
   }

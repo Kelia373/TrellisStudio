@@ -1470,14 +1470,17 @@ async fn session_payload_tail_meta_record_at_window_edge_preserves_run_head() {
         .unwrap();
     assert_eq!(full.messages.len(), 2);
     let expected = full.messages.last().unwrap();
-    assert_eq!(tail.messages.len(), 1);
+    // The tail grows past limit=1 to keep the final turn's user_prompt with
+    // its agent reply.
+    assert_eq!(tail.messages.len(), 2);
+    assert_eq!(tail.messages[0].id, "turn:turn-1");
     assert_eq!(
-        tail.messages[0].id, expected.id,
+        tail.messages[1].id, expected.id,
         "tail head must reuse the full-fold run id (snapshot:agent:2), not a window-local mint"
     );
-    assert_eq!(tail.messages[0].id, "snapshot:agent:2");
+    assert_eq!(tail.messages[1].id, "snapshot:agent:2");
     assert_eq!(
-        tail.messages[0].blocks, expected.blocks,
+        tail.messages[1].blocks, expected.blocks,
         "the tail head must carry the run's full content, not just the in-window chunks"
     );
 

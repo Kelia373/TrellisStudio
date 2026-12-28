@@ -2,11 +2,11 @@ import type {
   DirectoryEntry,
   FileChangeCallback,
   FileChangeEvent,
-  FileContent,
   FileInfo,
   FilesystemApi,
   FsScopeGrantSummary,
   FsWriteExpected,
+  HashedFileContent,
   IpcResult,
   SearchFileHit
 } from '@shared/types/ipc.types'
@@ -17,7 +17,6 @@ import {
   mkdir,
   open,
   readDir,
-  readTextFile,
   remove,
   rename,
   stat,
@@ -25,6 +24,7 @@ import {
   watchImmediate,
   writeTextFile
 } from '@tauri-apps/plugin-fs'
+import { currentDirectoryWatchOwner } from './desktop-watch-owner'
 import { sortDirectoryEntries } from './filesystem-sort'
 import {
   _resetWatchEventStateForTesting,
@@ -35,6 +35,7 @@ import {
   toFileWatchEventType,
   unregisterTypedCallback
 } from './filesystem-watch-events'
+import { invokeIpc } from './ipc/tauri'
 import { cleanupTauriListener, isTauriContext } from './tauri-runtime'
 import {
   _resetWebFileNameSearchForTesting,
@@ -67,7 +68,6 @@ const ALWAYS_IGNORE = [
   '.nyc_output'
 ]
 
-const MAX_FILE_SIZE = 1024 * 1024 // 1MB
 const _SEARCH_MAX_FILES_WITH_MATCHES = 100
 const _SEARCH_MAX_MATCHES_PER_FILE = 30
 
@@ -111,7 +111,194 @@ async function searchWithRipgrep(
   }
 }
 
-const activeWatchers = new Map<string, () => void>()
+interface ActiveDesktopWatch {
+  token: number
+  unlisten: () => void
+}
+
+interface PendingDesktopWatch {
+  token: number
+  cancelled: boolean
+  promise: Promise<IpcResult<void>>
+}
+
+const activeWatchers = new Map<string, ActiveDesktopWatch>()
+const pendingWatchers = new Map<string, PendingDesktopWatch>()
+const watchOwners = new Map<string, Set<string>>()
+const DEFAULT_DESKTOP_WATCH_OWNER = 'default'
+let watchTokenSeq = 0
+
+function watchOwnersFor(normalizedDirPath: string): Set<string> {
+  let owners = watchOwners.get(normalizedDirPath)
+  if (!owners) {
+    owners = new Set<string>()
+    watchOwners.set(normalizedDirPath, owners)
+  }
+  return owners
+}
+
+function acquireDesktopDirectoryWatch(dirPath: string, owner: string): Promise<IpcResult<void>> {
+  const normalizedDirPath = dirPath.replace(/\\/g, '/')
+  const existingOwners = watchOwners.get(normalizedDirPath)
+  if (existingOwners?.has(owner)) {
+    const pending = pendingWatchers.get(normalizedDirPath)
+    if (pending) return pending.promise
+    if (activeWatchers.has(normalizedDirPath)) {
+      return Promise.resolve({ success: true, data: undefined })
+    }
+    // Defensive: an owner entry without a live or pending listener is stale.
+    existingOwners.delete(owner)
+    if (existingOwners.size === 0) watchOwners.delete(normalizedDirPath)
+  }
+
+  if (activeWatchers.has(normalizedDirPath)) {
+    watchOwnersFor(normalizedDirPath).add(owner)
+    return Promise.resolve({ success: true, data: undefined })
+  }
+
+  const existingPending = pendingWatchers.get(normalizedDirPath)
+  if (existingPending) {
+    // Same-path callers share the single in-flight host watch. Each keeps its
+    // own owner entry so releasing one never cancels the others' shared wait.
+    watchOwnersFor(normalizedDirPath).add(owner)
+    return existingPending.promise
+  }
+
+  watchOwnersFor(normalizedDirPath).add(owner)
+  const pending: PendingDesktopWatch = {
+    token: ++watchTokenSeq,
+    cancelled: false,
+    promise: Promise.resolve({ success: true, data: undefined })
+  }
+  pendingWatchers.set(normalizedDirPath, pending)
+  pending.promise = watchDesktopDirectory(normalizedDirPath, dirPath, pending)
+  return pending.promise
+}
+
+function releaseDesktopDirectoryWatch(dirPath: string, owner: string): Promise<IpcResult<void>> {
+  const normalizedDirPath = dirPath.replace(/\\/g, '/')
+  const owners = watchOwners.get(normalizedDirPath)
+  if (!owners?.has(owner)) return Promise.resolve({ success: true, data: undefined })
+  // Idempotent per owner: a second release of the same owner is a no-op, and
+  // other owners sharing this path keep their listener alive.
+  owners.delete(owner)
+  if (owners.size > 0) return Promise.resolve({ success: true, data: undefined })
+  watchOwners.delete(normalizedDirPath)
+
+  const pending = pendingWatchers.get(normalizedDirPath)
+  if (pending) {
+    // Last owner released before watchImmediate returned: cancel the pending
+    // subscription so its late completion releases only its own handle.
+    pending.cancelled = true
+    pendingWatchers.delete(normalizedDirPath)
+    activeCallbacks.delete(normalizedDirPath)
+    return Promise.resolve({ success: true, data: undefined })
+  }
+
+  const active = activeWatchers.get(normalizedDirPath)
+  if (!active) return Promise.resolve({ success: true, data: undefined })
+  // Remove live state and callbacks before unlisten so an event fired during
+  // teardown cannot reach subscribers, and a throwing unlisten still leaves
+  // no stale registry entry.
+  activeWatchers.delete(normalizedDirPath)
+  activeCallbacks.delete(normalizedDirPath)
+  try {
+    active.unlisten()
+    return Promise.resolve({ success: true, data: undefined })
+  } catch (err) {
+    return Promise.resolve({ success: false, error: String(err), code: 'UNWATCH_ERROR' })
+  }
+}
+
+export function releaseOrphanedDesktopDirectoryWatches(
+  owner: string,
+  keepDirPath: string | null
+): void {
+  if (!isTauriContext()) return
+  const keep = keepDirPath ? keepDirPath.replace(/\\/g, '/') : null
+  for (const [dirPath, owners] of Array.from(watchOwners.entries())) {
+    if (dirPath === keep || !owners.has(owner)) continue
+    void releaseDesktopDirectoryWatch(dirPath, owner)
+  }
+}
+
+function watchDesktopDirectory(
+  normalizedDirPath: string,
+  dirPath: string,
+  pending: PendingDesktopWatch
+): Promise<IpcResult<void>> {
+  return (async () => {
+    const token = pending.token
+    let failed = false
+    try {
+      const unlisten = await watchImmediate(
+        [dirPath], // Use original OS-native path for the watcher
+        // Callback receives single WatchEvent, not array
+        (event: WatchEvent) => {
+          // Old/cancelled watcher handles may fire briefly before their
+          // unlisten runs. Only the currently installed token may dispatch;
+          // otherwise an old A→B→A handle could reach the new subscription.
+          const active = activeWatchers.get(normalizedDirPath)
+          if (!active || active.token !== token) return
+          const callbacks = activeCallbacks.get(normalizedDirPath)
+          if (!callbacks) return
+          // Reading a file (our own readTextFile included) fires access
+          // events; reporting them as changes makes an open editor tab
+          // reload, read, and reload again forever.
+          const changeType = toFileWatchEventType(event.type)
+          if (!changeType) return
+
+          // paths is an array - use first element
+          const changedPath = (event.paths?.[0] ?? normalizedDirPath).replace(/\\/g, '/')
+          const changeEvent: FileChangeEvent = {
+            type: changeType,
+            path: changedPath
+          }
+
+          // Dispatch by event type: notify fires every kind (a save's modify
+          // events included) and fanning all of them to every subscriber let
+          // delete-handlers run on change events (#539). Route each event
+          // only to callbacks subscribed for its type.
+          dispatchTypedEvent(callbacks, changeType, changeEvent)
+          dispatchTypedEvent(globalCallbacks, changeType, changeEvent)
+        }
+      )
+
+      if (pending.cancelled || pendingWatchers.get(normalizedDirPath) !== pending) {
+        // This watch was unwatched (or reset) while watchImmediate was in
+        // flight. Release only its own late handle; never install it over a
+        // newer same-path watch.
+        try {
+          unlisten()
+        } catch {
+          // Best-effort release of a superseded handle.
+        }
+        return { success: true, data: undefined }
+      }
+
+      activeWatchers.set(normalizedDirPath, { token, unlisten })
+      if (!activeCallbacks.has(normalizedDirPath)) {
+        activeCallbacks.set(normalizedDirPath, new Map())
+      }
+      return { success: true, data: undefined }
+    } catch (err) {
+      failed = true
+      return { success: false, error: String(err), code: 'WATCH_ERROR' }
+    } finally {
+      // A canceled entry was already removed from pendingWatchers; check
+      // identity so an old rejection cannot clear a newer retry's entry.
+      if (pendingWatchers.get(normalizedDirPath) === pending) {
+        pendingWatchers.delete(normalizedDirPath)
+        if (failed) {
+          // Every owner waiting on this failed registration receives the same
+          // failure; clear their owner entries so a later acquire can retry
+          // instead of treating an owner as already watching.
+          watchOwners.delete(normalizedDirPath)
+        }
+      }
+    }
+  })()
+}
 
 function shouldIgnore(name: string): boolean {
   return ALWAYS_IGNORE.includes(name)
@@ -265,47 +452,21 @@ export function createTauriFilesystemApi(): FilesystemApi {
       }
     },
 
-    async readFile(filePath: string): Promise<IpcResult<FileContent>> {
+    async readFile(filePath: string): Promise<IpcResult<HashedFileContent>> {
       // Web/remote mode: route through the same-origin server. The server
       // enforces size + binary checks (FILE_TOO_LARGE / BINARY_FILE) so this
       // is a thin passthrough mirroring the desktop facade's behavior.
       if (!isTauriContext()) {
         return webServerFilesystem.readFile(filePath)
       }
-      try {
-        const info = await stat(filePath)
-        if (info.size > MAX_FILE_SIZE) {
-          return {
-            success: false,
-            error: `File too large (${info.size} bytes, max ${MAX_FILE_SIZE})`,
-            code: 'FILE_TOO_LARGE'
-          }
-        }
-
-        const content = await readTextFile(filePath)
-
-        // Binary detection on already-read content: avoids a separate
-        // open()/read()/close() round-trip that getFileInfo() used to perform.
-        if (isBinaryFile(content)) {
-          return {
-            success: false,
-            error: 'Binary file cannot be displayed',
-            code: 'BINARY_FILE'
-          }
-        }
-
-        return {
-          success: true,
-          data: {
-            content,
-            encoding: 'utf-8',
-            size: info.size,
-            modifiedAt: info.mtime?.getTime() ?? Date.now()
-          }
-        }
-      } catch (err) {
-        return { success: false, error: String(err), code: 'READ_ERROR' }
+      // Desktop: the host command reads raw bytes, validates size / binary /
+      // UTF-8 and returns the sha256 of those bytes (`contentHash`), matching
+      // GET /fs/read. The hash is the expected precondition for later saves.
+      const result = await invokeIpc<HashedFileContent>('fs_read_file', { path: filePath })
+      if (!result.success && result.code === 'INVOKE_ERROR') {
+        return { success: false, error: result.error, code: 'READ_ERROR' }
       }
+      return result
     },
 
     async getFileInfo(filePath: string): Promise<IpcResult<FileInfo>> {
@@ -694,20 +855,28 @@ export function createTauriFilesystemApi(): FilesystemApi {
       content: string,
       options?: { expected?: FsWriteExpected }
     ): Promise<IpcResult<void>> {
-      // Web/remote mode: route through the same-origin server (`POST /fs/write`,
-      // which truncates+overwrites — matches desktop `writeTextFile`).
-      // `options.expected` is a web-host precondition; the desktop writes
-      // through `plugin-fs` (a process boundary with no lost-reply window), so
-      // it carries none.
+      // Web/remote mode: route through the same-origin server (`POST /fs/write`).
+      // Desktop: the host command performs the same checked/atomic write with
+      // a shared per-path lock. `options.expected` is the sha256 of the file
+      // bytes last read (or `"absent"`); a mismatch refuses with
+      // PRECONDITION_FAILED and writes nothing, leaving the disk version and
+      // the editor draft both intact. An absent `expected` is an explicit
+      // unchecked overwrite (the user's "Overwrite" choice).
       if (!isTauriContext()) {
         return webServerFilesystem.writeFile(filePath, content, options)
       }
-      try {
-        await writeTextFile(filePath, content)
-        return { success: true, data: undefined }
-      } catch (err) {
-        return { success: false, error: String(err), code: 'WRITE_ERROR' }
+      const result = await invokeIpc<void>('fs_write_file', {
+        path: filePath,
+        content,
+        ...(options?.expected ? { expected: options.expected } : {})
+      })
+      if (!result.success && result.code === 'INVOKE_ERROR') {
+        // A thrown invoke has an unknown outcome (transport failure / lost
+        // reply): surface it as OUTCOME_UNKNOWN so editor-store's read-back
+        // check can confirm whether the write actually landed.
+        return { success: false, error: result.error, code: 'OUTCOME_UNKNOWN' }
       }
+      return result
     },
 
     async createFile(filePath: string, content = ''): Promise<IpcResult<void>> {
@@ -780,6 +949,7 @@ export function createTauriFilesystemApi(): FilesystemApi {
     },
 
     async watchDirectory(dirPath: string): Promise<IpcResult<void>> {
+      const owner = currentDirectoryWatchOwner() ?? DEFAULT_DESKTOP_WATCH_OWNER
       // Web/remote mode (#856): the change events arrive over the control WS
       // as `fs` watch deltas (see `startProjectFsWatch` in `web-fs-watch.ts` — the facade
       // dispatches them through the SAME onFileChanged/onFileCreated/
@@ -791,69 +961,17 @@ export function createTauriFilesystemApi(): FilesystemApi {
       if (!isTauriContext()) {
         return watchWebDirectory(dirPath)
       }
-      try {
-        const normalizedDirPath = dirPath.replace(/\\/g, '/')
-
-        if (activeWatchers.has(normalizedDirPath)) {
-          return { success: true, data: undefined } // Already watching
-        }
-
-        const unlisten = await watchImmediate(
-          [dirPath], // Use original OS-native path for the watcher
-          // Callback receives single WatchEvent, not array
-          (event: WatchEvent) => {
-            const callbacks = activeCallbacks.get(normalizedDirPath)
-            if (!callbacks) return
-            // Reading a file (our own readTextFile included) fires access
-            // events; reporting them as changes makes an open editor tab
-            // reload, read, and reload again forever.
-            const changeType = toFileWatchEventType(event.type)
-            if (!changeType) return
-
-            // paths is an array - use first element
-            const changedPath = (event.paths?.[0] ?? normalizedDirPath).replace(/\\/g, '/')
-            const changeEvent: FileChangeEvent = {
-              type: changeType,
-              path: changedPath
-            }
-
-            // Dispatch by event type: notify fires every kind (a save's modify
-            // events included) and fanning all of them to every subscriber let
-            // delete-handlers run on change events (#539). Route each event
-            // only to callbacks subscribed for its type.
-            dispatchTypedEvent(callbacks, changeType, changeEvent)
-            dispatchTypedEvent(globalCallbacks, changeType, changeEvent)
-          }
-        )
-
-        activeWatchers.set(normalizedDirPath, unlisten)
-        if (!activeCallbacks.has(normalizedDirPath)) {
-          activeCallbacks.set(normalizedDirPath, new Map())
-        }
-        return { success: true, data: undefined }
-      } catch (err) {
-        return { success: false, error: String(err), code: 'WATCH_ERROR' }
-      }
+      return acquireDesktopDirectoryWatch(dirPath, owner)
     },
 
     async unwatchDirectory(dirPath: string): Promise<IpcResult<void>> {
+      const owner = currentDirectoryWatchOwner() ?? DEFAULT_DESKTOP_WATCH_OWNER
       // Web/remote mode: release the project's host watch when no watched
       // directory needs it any more.
       if (!isTauriContext()) {
         return unwatchWebDirectory(dirPath)
       }
-      try {
-        const normalizedDirPath = dirPath.replace(/\\/g, '/')
-        const unlisten = activeWatchers.get(normalizedDirPath)
-        if (unlisten) {
-          unlisten()
-          activeWatchers.delete(normalizedDirPath)
-          activeCallbacks.delete(normalizedDirPath)
-        }
-        return { success: true, data: undefined }
-      } catch (err) {
-        return { success: false, error: String(err), code: 'UNWATCH_ERROR' }
-      }
+      return releaseDesktopDirectoryWatch(dirPath, owner)
     },
 
     onFileChanged(callback: FileChangeCallback): () => void {
@@ -904,6 +1022,8 @@ export const tauriFilesystemApi = createTauriFilesystemApi()
  */
 export function _resetFilesystemStateForTesting() {
   activeWatchers.clear()
+  pendingWatchers.clear()
+  watchOwners.clear()
   _resetWatchEventStateForTesting()
   _resetWebFsWatchForTesting()
   _resetWebFileNameSearchForTesting()

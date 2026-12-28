@@ -107,6 +107,9 @@ export const useAcpSessionReopenTimeout = () =>
   useAppSettingsStore((state) => state.settings.acpSessionReopenTimeoutSecs)
 export const useAgentIdleWindow = () =>
   useAppSettingsStore((state) => state.settings.agentIdleWindowSecs)
+export const useGroupMaxHops = () => useAppSettingsStore((state) => state.settings.groupMaxHops)
+export const useQuotaProbeInterval = () =>
+  useAppSettingsStore((state) => state.settings.quotaProbeInterval)
 export const useNotifyOnTerminalIdle = () =>
   useAppSettingsStore((state) => state.settings.notifyOnTerminalIdle)
 export const useNotifyOnAgentChatTurnFinished = () =>

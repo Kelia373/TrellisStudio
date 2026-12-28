@@ -60,6 +60,21 @@ fn checks_the_extension_on_the_symlink_target() {
     assert_eq!(read_err(&link).code, MediaErrorCode::UnsupportedMedia);
 }
 
+#[cfg(windows)]
+#[test]
+fn reads_absolute_windows_paths_with_forward_or_back_slashes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write(dir.path(), "red.png", b"PNG");
+    let forward = path.to_string_lossy().replace('\\', "/");
+    let back = path.to_string_lossy().replace('/', "\\");
+    for spelled in [forward, back] {
+        assert!(Path::new(&spelled).is_absolute(), "{spelled}");
+        let media = read_media(Path::new(&spelled)).expect("read absolute Windows path");
+        assert_eq!(media.bytes, b"PNG", "{spelled}");
+        assert_eq!(media.mime, "image/png", "{spelled}");
+    }
+}
+
 #[test]
 fn missing_file_is_not_found() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -8,11 +8,13 @@
 //! zero desktop GUI / X11 / Wayland libraries.
 
 pub mod consent;
+pub mod fast_engine;
 pub mod host;
 pub mod indicator;
 pub mod policy;
 pub mod self_guard;
 pub mod stop;
+pub mod turbo;
 
 use std::future::Future;
 use std::pin::Pin;

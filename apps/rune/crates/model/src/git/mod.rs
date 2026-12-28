@@ -473,7 +473,7 @@ pub fn step(state: &mut State, event: Event, now: f64) -> Step {
             None
         }
         Event::WatchDiffStat(cwd) => {
-            let key = cx.track(&cwd);
+            let key = normalize_path(&cwd);
             *cx.state.book.watchers.entry(key).or_default() += 1;
             None
         }

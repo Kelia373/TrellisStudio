@@ -1,5 +1,7 @@
 /**
- * Pure presentational Bot avatar powered by DiceBear Thumbs.
+ * Pure presentational Bot avatar powered by offline DiceBear v9 collections
+ * (`bottts`, `open-peeps`, `pixel-art`), with automatic upgrade from legacy
+ * `thumbs:` avatar strings.
  *
  * Accepts either an encoded `bot.json.avatar` string + deterministic `seed`
  * fallback, or a direct `BotAvatarSpec` (for picker previews).
@@ -46,17 +48,26 @@ export function BotAvatar({
   return (
     <span
       data-testid="bot-avatar"
+      data-avatar-style={resolved.style}
       data-avatar-seed={resolved.seed}
       data-avatar-bg={resolved.bg}
       aria-hidden={label ? undefined : true}
       className={cn(
-        'relative inline-flex shrink-0 items-center justify-center overflow-hidden select-none',
-        'ring-1 ring-inset ring-foreground/[0.08] shadow-2xs',
+        'relative inline-flex shrink-0 items-center justify-center overflow-hidden bg-muted select-none',
+        'ring-1 ring-inset ring-foreground/[0.10] shadow-2xs',
         SIZE_CLASSES[size],
         className
       )}
     >
-      <img src={src} alt={label ?? ''} draggable={false} className="size-full object-cover" />
+      <img
+        src={src}
+        alt={label ?? ''}
+        draggable={false}
+        className={cn(
+          'size-full object-cover',
+          resolved.style === 'pixel-art' && '[image-rendering:pixelated]'
+        )}
+      />
     </span>
   )
 }

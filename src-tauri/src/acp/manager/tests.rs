@@ -1145,10 +1145,40 @@ fn antigravity_gets_a_longer_initialize_budget_than_other_agents() {
         &[],
     );
     let budget = AgentRuntimeProfile::resolve(&antigravity).init_timeout;
-    assert!(budget >= Duration::from_secs(90), "antigravity budget {budget:?}");
+    assert!(
+        budget >= Duration::from_secs(90),
+        "antigravity budget {budget:?}"
+    );
 
     let codex = sample_config("acp-registry:codex-acp", "codex", &[]);
-    assert_eq!(AgentRuntimeProfile::resolve(&codex).init_timeout, INIT_TIMEOUT);
+    assert_eq!(
+        AgentRuntimeProfile::resolve(&codex).init_timeout,
+        INIT_TIMEOUT
+    );
+}
+
+/// Antigravity sign-in is bounded on the host as a failsafe: a disappeared
+/// browser or blocked callback must not leave the dedicated login process
+/// alive forever. Other agents keep their existing unbounded authenticate.
+#[test]
+fn antigravity_authenticate_has_a_host_timeout_while_other_agents_do_not() {
+    let antigravity = sample_config(
+        crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID,
+        "C:\\data\\acp-registry-binaries\\antigravity-acp\\agy_acp_server.exe",
+        &[],
+    );
+    let budget = AgentRuntimeProfile::resolve(&antigravity).authenticate_timeout;
+    assert!(
+        budget.is_some_and(|limit| limit >= Duration::from_secs(300)),
+        "antigravity authenticate budget {budget:?}"
+    );
+    if crate::brand_env::value("ACP_AUTHENTICATE_TIMEOUT_SECS").is_none() {
+        let codex = sample_config("acp-registry:codex-acp", "codex-acp", &[]);
+        assert_eq!(
+            AgentRuntimeProfile::resolve(&codex).authenticate_timeout,
+            None
+        );
+    }
 }
 
 /// Antigravity's launcher removes its `%TEMP%\_MEI*` unpack folder 2.6-3.6s
@@ -1162,7 +1192,10 @@ fn antigravity_gets_a_longer_exit_grace_than_other_agents() {
         &[],
     );
     let grace = AgentRuntimeProfile::resolve(&antigravity).exit_grace;
-    assert!(grace >= Duration::from_secs(5), "antigravity grace {grace:?}");
+    assert!(
+        grace >= Duration::from_secs(5),
+        "antigravity grace {grace:?}"
+    );
 
     let codex = sample_config("acp-registry:codex-acp", "codex", &[]);
     assert_eq!(
@@ -2681,6 +2714,7 @@ async fn spawn_refused_after_kill_all_checked_starts_shutdown() {
             false,
             vec![],
             None,
+            Vec::new(),
         )
         .await
         .expect_err("spawn must be refused once process shutdown began");
@@ -2932,6 +2966,38 @@ fn failed_turn_emits_agent_error_then_one_terminator() {
         "turn idle timeout: no agent activity for 5s"
     );
     assert_eq!(done[1].1["error"]["message"], "rpc failed");
+}
+
+#[test]
+fn successful_turn_terminator_carries_reported_usage() {
+    let sink = Arc::new(CapturingSink::default());
+    let sinks: Vec<Arc<dyn EventSink>> = vec![sink.clone()];
+    emit_turn_outcome_with_usage(
+        &sinks,
+        &AgentId("a1".to_string()),
+        &SessionId::new("s1"),
+        Some("t1".to_string()),
+        &Ok(StopReason::EndTurn),
+        Some(events::PromptUsageEvent {
+            input_tokens: Some(400),
+            cached_read_tokens: Some(600),
+            cached_write_tokens: Some(25),
+            output_tokens: Some(50),
+            thought_tokens: Some(10),
+        }),
+    );
+    let done = terminators(&sink);
+    assert_eq!(done.len(), 1);
+    assert_eq!(
+        done[0].1["usage"],
+        serde_json::json!({
+            "inputTokens": 400,
+            "cachedReadTokens": 600,
+            "cachedWriteTokens": 25,
+            "outputTokens": 50,
+            "thoughtTokens": 10
+        })
+    );
 }
 
 fn failed_turn_terminator(error: agent_client_protocol::Error) -> serde_json::Value {
@@ -3284,7 +3350,7 @@ async fn a_failed_resume_keeps_the_old_token_and_evicts_the_new_one() {
 }
 
 #[tokio::test]
-async fn a_successful_resume_replaces_the_old_token_with_the_new_one() {
+async fn a_successful_resume_keeps_and_reuses_the_live_token_for_the_new_agent() {
     let (manager, old_token) = manager_with_live_plan_token("sess-ok");
     let agent = AgentId("agent-ok".to_string());
     manager.install_test_agent_with_resume(agent.clone(), [].into_iter().collect());
@@ -3301,8 +3367,11 @@ async fn a_successful_resume_replaces_the_old_token_with_the_new_one() {
         .expect("the fixture accepts session/resume");
 
     let bound = manager.host_plan_server.tokens_bound_to("sess-ok");
-    assert_eq!(bound.len(), 1, "exactly the new token remains: {bound:?}");
-    assert_ne!(bound[0], old_token, "the old token is dropped");
+    assert_eq!(
+        bound,
+        vec![old_token],
+        "the live session's existing token is reused across agents"
+    );
 }
 
 /// The driver answered the reopen without the agent (it already holds the
@@ -3465,10 +3534,10 @@ async fn a_reopen_after_a_successful_reopen_on_the_same_agent_sends_the_same_lis
 
     assert_eq!(next_mcp_list(&mut sent).await, first);
     let bound = manager.host_plan_server.tokens_bound_to("sess-moved");
-    assert_eq!(bound.len(), 1, "{bound:?}");
-    assert_ne!(
+    assert_eq!(bound, vec![other_agents_token.clone()], "{bound:?}");
+    assert_eq!(
         bound[0], other_agents_token,
-        "another agent's token is never reused"
+        "the live session's token is reused across agents"
     );
 }
 

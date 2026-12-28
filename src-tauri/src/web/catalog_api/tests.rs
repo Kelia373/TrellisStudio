@@ -328,6 +328,7 @@ fn acp_catalog_wire_shape_is_camel_case() {
                 npm: true,
                 node_major: Some(22),
                 claude_cli: true,
+                codex_cli: Some(true),
                 unavailable_reason: None,
             },
         },

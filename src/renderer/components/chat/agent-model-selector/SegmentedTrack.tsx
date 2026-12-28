@@ -14,6 +14,9 @@ export interface TrackItem {
   disabled?: boolean
   /** `label`: a static caption cell (not a control). */
   kind?: 'option' | 'label'
+  /** A non-tab action inside a tabs track (e.g. refresh models). */
+  action?: boolean
+  busy?: boolean
   tone?: 'default' | 'primary'
   onSelect?: () => void
   testId?: string
@@ -99,9 +102,11 @@ export function SegmentedTrack({
         style={span}
         layout={animateLayout}
         transition={reduced ? { duration: 0 } : { duration: 0.15, ease: 'easeOut' }}
-        {...(semantics === 'tabs'
+        {...(semantics === 'tabs' && !item.action
           ? { role: 'tab', 'aria-selected': Boolean(item.selected) }
-          : { 'aria-pressed': primary ? undefined : Boolean(item.selected) })}
+          : item.action
+            ? { 'aria-busy': item.busy || undefined }
+            : { 'aria-pressed': primary ? undefined : Boolean(item.selected) })}
         aria-label={item.ariaLabel}
         title={item.title}
         disabled={item.disabled}

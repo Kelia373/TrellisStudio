@@ -182,6 +182,13 @@ fn only_creates_and_non_prompt_commands_enter_the_ledger() {
 }
 
 #[test]
+fn start_commandcode_login_stays_unledgered_so_api_key_never_enters_replay() {
+    let (_, class) = class_of("start_commandcode_login").expect("known request kind");
+    assert_eq!(class.kind, ClassKind::Idempotent);
+    assert!(!class.ledgered());
+}
+
+#[test]
 fn credential_bearing_kinds_are_receipt_only() {
     for name in [
         "authenticate_agent",

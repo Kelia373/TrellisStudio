@@ -10,9 +10,14 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { copyFile, mkdir, readDir, remove, writeTextFile } from '@tauri-apps/plugin-fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const harness = vi.hoisted(() => ({ appData: '', failCopyOf: '' }))
+const harness = vi.hoisted(() => ({
+  appData: '',
+  failCopyOf: '',
+  mkdirErrors: [] as Array<{ path: string; recursive: boolean; error: string }>
+}))
 
 vi.mock('@tauri-apps/api/path', () => ({
   appDataDir: vi.fn(async () => harness.appData)
@@ -47,7 +52,14 @@ vi.mock('@tauri-apps/plugin-fs', async () => {
       nodeFs.copyFileSync(src, dest)
     }),
     mkdir: vi.fn(async (dir: string, options?: { recursive?: boolean }) => {
-      nodeFs.mkdirSync(dir, { recursive: options?.recursive ?? false })
+      const recursive = options?.recursive ?? false
+      try {
+        nodeFs.mkdirSync(dir, { recursive })
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        harness.mkdirErrors.push({ path: dir, recursive, error: detail })
+        throw `failed to create directory at path: ${dir} with error: ${detail}`
+      }
     }),
     remove: vi.fn(async (target: string, options?: { recursive?: boolean }) => {
       const meta = nodeFs.lstatSync(target)
@@ -66,7 +78,7 @@ vi.mock('../log-api', () => ({
   logFrontendError: vi.fn(async () => {})
 }))
 
-import { _resetBackupStateForTesting, createBackup } from '../tauri-backup-api'
+import { _resetBackupStateForTesting, BackupErrorCodes, createBackup } from '../tauri-backup-api'
 
 const BACKUP_ID = 1_800_000_000_000
 
@@ -74,8 +86,29 @@ function tree(root: string): string[] {
   if (!fs.existsSync(root)) return []
   return fs
     .readdirSync(root, { recursive: true, withFileTypes: true })
-    .map((d) => path.relative(root, path.join(d.parentPath, d.name)))
+    .map((d) => path.relative(root, path.join(d.parentPath, d.name)).replaceAll(path.sep, '/'))
     .sort()
+}
+
+function normalizedPathKey(target: string): string {
+  return path.resolve(target).replaceAll('\\', '/').toLowerCase()
+}
+
+/**
+ * Windows directory junctions are reported as links by the parent directory's
+ * Dirent (`isSymbolicLink()`), while Bun's `lstatSync` treats the junction as a
+ * directory. Resolve the real target as well so before/after checks verify both
+ * link identity and the exact destination.
+ */
+function readWindowsLinkState(parentDir: string, name: string, linkPath: string) {
+  const entry = fs
+    .readdirSync(parentDir, { withFileTypes: true })
+    .find((candidate) => candidate.name === name)
+  if (!entry) throw new Error(`missing fixture link entry: ${linkPath}`)
+  return {
+    isSymbolicLink: entry.isSymbolicLink(),
+    target: normalizedPathKey(fs.realpathSync.native(linkPath))
+  }
 }
 
 describe('createBackup failure cleanup on a real filesystem', () => {
@@ -86,6 +119,7 @@ describe('createBackup failure cleanup on a real filesystem', () => {
     sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'termul-backup-'))
     harness.appData = path.join(sandbox, 'appdata')
     harness.failCopyOf = 'unreadable.txt'
+    harness.mkdirErrors.length = 0
     backups = path.join(harness.appData, 'backups')
     fs.mkdirSync(path.join(harness.appData, 'projects'), { recursive: true })
     fs.writeFileSync(path.join(harness.appData, 'settings.json'), '{}')
@@ -129,17 +163,87 @@ describe('createBackup failure cleanup on a real filesystem', () => {
 
   it('does not write through or delete a link sitting at the backup path', async () => {
     const outside = path.join(sandbox, 'elsewhere')
+    const keepFile = path.join(outside, 'keep.txt')
+    const backupLink = path.join(backups, String(BACKUP_ID))
     fs.mkdirSync(outside)
-    fs.writeFileSync(path.join(outside, 'keep.txt'), 'keep')
+    fs.writeFileSync(keepFile, 'keep')
     fs.mkdirSync(backups, { recursive: true })
-    fs.symlinkSync(outside, path.join(backups, String(BACKUP_ID)), 'dir')
+    // Windows needs the directory-junction form for an unprivileged link; it
+    // is a real junction (PowerShell LinkType=Junction) even though Bun's
+    // lstatSync reports it as a directory. Verify it through the parent
+    // directory's Dirent and resolved target instead.
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    fs.symlinkSync(outside, backupLink, linkType)
+
+    const windowsLinkBefore =
+      process.platform === 'win32'
+        ? readWindowsLinkState(backups, String(BACKUP_ID), backupLink)
+        : null
+    if (windowsLinkBefore) {
+      expect(windowsLinkBefore.isSymbolicLink).toBe(true)
+      expect(windowsLinkBefore.target).toBe(normalizedPathKey(outside))
+    }
+    const outsideBefore = tree(outside)
+    const keepBefore = fs.readFileSync(keepFile, 'utf8')
+
+    // Disable the simulated copy failure so success:false can only come from
+    // the non-recursive mkdir rejecting the existing junction before copying.
+    harness.failCopyOf = ''
+    harness.mkdirErrors.length = 0
+    vi.mocked(mkdir).mockClear()
+    vi.mocked(copyFile).mockClear()
+    vi.mocked(readDir).mockClear()
+    vi.mocked(remove).mockClear()
+    vi.mocked(writeTextFile).mockClear()
 
     const result = await createBackup()
 
     expect(result.success).toBe(false)
-    expect(tree(outside)).toEqual(['keep.txt'])
+    if (!result.success) {
+      expect(result.code).toBe(BackupErrorCodes.BACKUP_FAILED)
+      expect(result.error).toContain('failed to create directory')
+      expect(result.error).toMatch(/EEXIST|already exists/i)
+    }
+    expect(tree(outside)).toEqual(outsideBefore)
+    expect(fs.readFileSync(keepFile, 'utf8')).toBe(keepBefore)
     expect(fs.readdirSync(backups)).toEqual([String(BACKUP_ID)])
-    expect(fs.lstatSync(path.join(backups, String(BACKUP_ID))).isSymbolicLink()).toBe(true)
+    expect(vi.mocked(copyFile)).not.toHaveBeenCalled()
+    expect(vi.mocked(remove)).not.toHaveBeenCalled()
+    expect(vi.mocked(readDir)).not.toHaveBeenCalled()
+    expect(vi.mocked(writeTextFile)).not.toHaveBeenCalled()
+    expect(harness.mkdirErrors).toEqual([
+      expect.objectContaining({
+        recursive: false,
+        error: expect.stringMatching(/EEXIST|already exists/i)
+      })
+    ])
+    expect(normalizedPathKey(harness.mkdirErrors[0]?.path ?? '')).toBe(
+      normalizedPathKey(backupLink)
+    )
+    const mkdirCalls = vi.mocked(mkdir).mock.calls
+    expect(
+      mkdirCalls.some(
+        ([dir, options]) =>
+          normalizedPathKey(String(dir)) === normalizedPathKey(backups) &&
+          options?.recursive === true
+      )
+    ).toBe(true)
+    expect(
+      mkdirCalls.some(
+        ([dir, options]) =>
+          normalizedPathKey(String(dir)) === normalizedPathKey(backupLink) && options === undefined
+      )
+    ).toBe(true)
+
+    if (process.platform === 'win32') {
+      const linkAfter = readWindowsLinkState(backups, String(BACKUP_ID), backupLink)
+      expect(linkAfter.isSymbolicLink).toBe(true)
+      expect(linkAfter.target).toBe(normalizedPathKey(outside))
+      expect(linkAfter).toEqual(windowsLinkBefore)
+      expect(fs.readFileSync(path.join(backupLink, 'keep.txt'), 'utf8')).toBe(keepBefore)
+    } else {
+      expect(fs.lstatSync(path.join(backups, String(BACKUP_ID))).isSymbolicLink()).toBe(true)
+    }
   })
 
   it('keeps a successful backup and its contents', async () => {

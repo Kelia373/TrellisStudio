@@ -19,6 +19,7 @@ import { CLAUDE_AGENT_CONFIG_ID } from '@/lib/agents/registry-config-id'
 import { dialogApi, filesystemApi, shellApi, worktreeApi } from '@/lib/api'
 import { mergeEnvVars, parseEnvFile, resolveProjectEnvPath } from '@/lib/env-parser'
 import { useT } from '@/lib/i18n'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { renewAgentCredentials } from '@/stores/acp-store'
 import {
   ANTIGRAVITY_AGENT_CONFIG_ID,
@@ -29,6 +30,7 @@ import { applyProjectClaudeAccount } from '@/stores/claude-account-switch'
 import { applyProjectCodexAccount, CODEX_AGENT_CONFIG_ID } from '@/stores/codex-account-switch'
 import { useActiveProjectId, useProjectActions, useProjectStore } from '@/stores/project-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 import type { EnvVariable, Project, ProjectColor } from '@/types/project'
 import { ProjectBrowserSection } from './project-settings/browser-section'
 import {
@@ -60,7 +62,12 @@ export function ProjectSettingsModal() {
   // project that is not active), else the active project.
   const activeProjectId = useActiveProjectId()
   const targetProjectId = useSettingsModalStore((state) => state.projectId)
-  const settingsProjectId = targetProjectId || activeProjectId
+  const workspaceTargetId = useWorkspaceStore((state) => state.activeProjectId)
+  const virtualWorkspace = parseWorkspaceTarget(workspaceTargetId).kind !== 'project'
+  // A Bot/Group workspace has no project to fall back to. An explicit target
+  // (opened from a project menu) still edits that project on purpose.
+  const fallbackBlocked = virtualWorkspace && !targetProjectId
+  const settingsProjectId = fallbackBlocked ? '' : targetProjectId || activeProjectId
   const settingsProject = useProjectStore((state) =>
     state.projects.find((p) => p.id === settingsProjectId)
   )
@@ -144,6 +151,11 @@ export function ProjectSettingsModal() {
   const removedHandledRef = useRef<string | null>(null)
   const targetGone =
     isOpen && Boolean(targetProjectId) && (!settingsProject || Boolean(settingsProject.isArchived))
+  useEffect(() => {
+    if (!isOpen || !fallbackBlocked) return
+    close()
+  }, [isOpen, fallbackBlocked, close])
+
   useEffect(() => {
     if (!targetGone || !targetProjectId) {
       removedHandledRef.current = null

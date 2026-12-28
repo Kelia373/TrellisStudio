@@ -3,6 +3,7 @@ import { isBotWorkspaceOnScreen, leaveBotWorkspace } from '@/lib/bot-workspace-e
 import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView, noProjectChatKind, showNoProjectChat } from '@/lib/no-project-chat'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
+import type { SwitchOutcome, SwitchRequest } from '@/lib/project-switch/types'
 import { releaseFocusNotOfProject } from '@/lib/release-stale-focus'
 import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { sessionProjectId, useAcpStore } from '@/stores/acp-store'
@@ -194,14 +195,20 @@ export function openAgentChatInOwnProject(
  * an explicit open (not an effect-driven pick): it survives the pick the
  * workspace hook issues for the same project.
  */
-export function openProjectThen(projectId: string, afterCommit: () => void): void {
+export function openProjectThen(
+  projectId: string,
+  afterCommit: () => void,
+  options?: { isValid?: () => boolean }
+): Promise<SwitchOutcome> {
   // Leave any bot workspace before the project switch starts: the bot's tree
   // parks and the coordinator switches between two real projects.
   leaveBotWorkspace()
   releaseFocusNotOfProject(projectId)
   useProjectStore.getState().selectProject(projectId)
   useSSHStore.getState().selectProfile(null)
-  void projectSwitch.request({ kind: 'open', projectId, afterCommit })
+  const request: SwitchRequest = { kind: 'open', projectId, afterCommit }
+  if (options?.isValid) request.isValid = options.isValid
+  return projectSwitch.request(request)
 }
 
 /**

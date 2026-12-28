@@ -19,6 +19,9 @@ vi.mock('@/lib/tauri-runtime', () => ({
   isTauriContext: vi.fn(() => true),
   cleanupTauriListener: vi.fn()
 }))
+vi.mock('@/lib/bots-api', () => ({
+  listBots: vi.fn(async () => ({ ok: true, data: [] }))
+}))
 vi.mock('@/lib/log-api', () => ({
   logFrontendError: vi.fn()
 }))
@@ -763,6 +766,91 @@ describe('warm session pool', () => {
 
     expect(next.commands).toEqual({ other: init })
     expect(next.commandsSeq).toEqual({ other: { logEpoch: 'e', seq: 2 } })
+  })
+
+  describe('bot warm pool isolation', () => {
+    it('keys bot pools by botSlug so bots and plain chats never share a slot', () => {
+      const plain = prepareChatKey('cfg-1', '/work', undefined)
+      const arch = prepareChatKey('cfg-1', '/work', undefined, 'arch')
+      const ui = prepareChatKey('cfg-1', '/work', undefined, 'ui')
+
+      expect(arch).not.toBe(plain)
+      expect(arch).not.toBe(ui)
+      expect(arch).toContain('::bot:arch')
+      expect(ui).toContain('::bot:ui')
+    })
+
+    it('prepareChat warms an ephemeral bot session and startChat claims it, pinning the new home', async () => {
+      await seedConnectedAgent('cfg-bot', 'agent-bot', '/bots/arch', '')
+      let newSessionCalls = 0
+      vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
+        if (command === 'acp_new_session') {
+          newSessionCalls += 1
+          expect(args).toMatchObject({
+            agentId: 'agent-bot',
+            cwd: '/bots/arch',
+            ephemeral: true,
+            promotable: true,
+            botSlug: 'arch',
+            botHome: true
+          })
+          return { sessionId: 'sess-bot-warm' }
+        }
+        return undefined
+      })
+      useAcpStore.setState({
+        sessionIndex: [
+          {
+            id: 's-old-home',
+            title: 'Old',
+            botSlug: 'arch',
+            botHome: true,
+            lastActivityAt: 1
+          } as never
+        ],
+        sessions: {
+          's-old-home': {
+            id: 's-old-home',
+            agentId: 'agent-old',
+            cwd: '/bots/arch',
+            projectId: '',
+            botSlug: 'arch',
+            botHome: true,
+            status: 'closed'
+          } as never
+        }
+      })
+
+      const key = prepareChatKey('cfg-bot', '/bots/arch', undefined, 'arch')
+      useAcpStore.getState().prepareChat('cfg-bot', '/bots/arch', undefined, '', {
+        silent: true,
+        botSlug: 'arch',
+        botHome: true
+      })
+      await vi.waitFor(() =>
+        expect(useAcpStore.getState().preparedSessions[key]).toBe('sess-bot-warm')
+      )
+      expect(newSessionCalls).toBe(1)
+      // The warm seed stays ephemeral (not in history) until consumed.
+      expect(
+        useAcpStore.getState().sessionIndex.find((entry) => entry.id === 'sess-bot-warm')
+      ).toBeUndefined()
+
+      const sessionId = await useAcpStore
+        .getState()
+        .startChat('cfg-bot', '/bots/arch', undefined, '', {
+          botSlug: 'arch',
+          botHome: true
+        })
+
+      expect(sessionId).toBe('sess-bot-warm')
+      expect(newSessionCalls).toBe(1)
+      expect(useAcpStore.getState().preparedSessions[key]).toBeUndefined()
+      const index = useAcpStore.getState().sessionIndex
+      expect(index.find((entry) => entry.id === 'sess-bot-warm')?.botHome).toBe(true)
+      expect(index.find((entry) => entry.id === 's-old-home')?.botHome).toBeUndefined()
+      expect(useAcpStore.getState().sessions['s-old-home']?.botHome).toBeUndefined()
+    })
   })
 
   describe('warm slot lifecycle', () => {

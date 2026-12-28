@@ -1,14 +1,13 @@
 import {
-  Bookmark,
+  BarChart3,
   Bot,
   GitBranch,
-  Globe,
   Info,
   Keyboard,
   KeyRound,
-  Monitor,
   Network,
   Plug,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Terminal,
@@ -24,8 +23,9 @@ export { appPrefSearchIndex } from './search-index'
 const RAIL_ICON_SIZE = 14
 
 /**
- * The Settings pages, in rail order. Preferences has no group, so the rail
- * shows it above the first group label.
+ * The Settings pages, in rail order. Preferences and Terminal have no group,
+ * keeping core workspace settings above the Agents and App groups without a
+ * redundant single-item group heading.
  */
 const APP_PREF_CATEGORIES: SettingsCategory[] = [
   {
@@ -36,18 +36,9 @@ const APP_PREF_CATEGORIES: SettingsCategory[] = [
   },
   {
     id: 'terminal',
-    group: 'Terminal',
     label: 'Terminal',
-    description: 'How terminals draw text, and what new terminals start with.',
+    description: 'How terminals draw text, default shell, saved profiles, and advanced options.',
     icon: <Terminal size={RAIL_ICON_SIZE} />
-  },
-  {
-    id: 'terminal-profiles',
-    group: 'Terminal',
-    label: 'Profiles',
-    description:
-      'Saved terminals with their own shell, arguments, folder and variables. Open one from the command palette.',
-    icon: <Bookmark size={RAIL_ICON_SIZE} />
   },
   {
     id: 'provider',
@@ -81,33 +72,31 @@ const APP_PREF_CATEGORIES: SettingsCategory[] = [
   {
     id: 'mcp-servers',
     group: 'Agents',
-    label: 'MCP servers',
-    description:
-      'Servers that new agent chats can use. Each enabled server is offered when a chat starts.',
+    label: 'MCP tools',
+    description: 'External MCP servers and tools that new agent chats can call.',
     icon: <Network size={RAIL_ICON_SIZE} />
   },
   {
-    id: 'browser',
+    id: 'controls',
     group: 'Agents',
-    label: 'Browser',
-    description:
-      'Which sites agents may browse without asking, and whether they keep logins between chats.',
-    icon: <Globe size={RAIL_ICON_SIZE} />
+    label: 'Controls & permissions',
+    description: 'Browser and desktop control rules, allowed sites and apps, and approval prompts.',
+    icon: <ShieldCheck size={RAIL_ICON_SIZE} />
   },
   {
-    id: 'comu',
+    id: 'usage',
     group: 'Agents',
-    label: 'Computer Use',
+    label: 'Usage',
     description:
-      'Which desktop apps agents may operate on this machine, virtual cursor settings, and OS permissions.',
-    icon: <Monitor size={RAIL_ICON_SIZE} />
+      'Historical token consumption, cache efficiency, and estimated cost across accounts.',
+    icon: <BarChart3 size={RAIL_ICON_SIZE} />
   },
   {
     id: 'troupe-mcp',
     group: 'App',
-    label: 'Trellis MCP',
+    label: 'External MCP access',
     description:
-      'Let other AI apps, such as Claude Code, Cursor or ChatGPT, start and watch chats in Trellis. See which AI is connected and what it did.',
+      'Expose Trellis as an MCP server so external AI apps like Claude Code, Cursor, or ChatGPT can connect and drive chats.',
     icon: <Plug size={RAIL_ICON_SIZE} />
   },
   {
@@ -137,13 +126,30 @@ const APP_PREF_CATEGORIES: SettingsCategory[] = [
 // that server (gh-1105), so About describes a different set of parts there.
 const WEB_ABOUT_DESCRIPTION = 'This Trellis server, logs for bug reports, and a full reset.'
 
+export interface AppPrefCategoryOptions {
+  /**
+   * Whether the Experimental page currently has any visible control.
+   * The desktop app always has the experimental Turbo Comu switch now, so
+   * Experimental defaults to visible on every runtime; callers may still hide
+   * it explicitly when a runtime has nothing to offer.
+   */
+  showExperimental?: boolean
+}
+
 /** Pages for the current runtime and display language. */
-export function appPrefCategories(language: AppLanguage = 'en'): SettingsCategory[] {
-  const runtimeCategories = isTauriContext()
-    ? APP_PREF_CATEGORIES
-    : APP_PREF_CATEGORIES.map((category) =>
-        category.id === 'about' ? { ...category, description: WEB_ABOUT_DESCRIPTION } : category
-      )
+export function appPrefCategories(
+  language: AppLanguage = 'en',
+  options?: AppPrefCategoryOptions
+): SettingsCategory[] {
+  const isDesktop = isTauriContext()
+  const showExperimental = options?.showExperimental ?? true
+  const runtimeCategories = APP_PREF_CATEGORIES.filter(
+    (category) => showExperimental || category.id !== 'experimental'
+  ).map((category) =>
+    !isDesktop && category.id === 'about'
+      ? { ...category, description: WEB_ABOUT_DESCRIPTION }
+      : category
+  )
 
   if (language === 'en') return runtimeCategories
 

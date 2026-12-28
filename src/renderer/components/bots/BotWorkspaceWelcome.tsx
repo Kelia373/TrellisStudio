@@ -58,6 +58,7 @@ export function BotWorkspaceWelcome({
   paneId
 }: BotWorkspaceWelcomeProps): React.JSX.Element {
   const bot = useBotWorkspaceStore((state) => state.bots.find((item) => item.slug === botSlug))
+  const draftHome = useBotWorkspaceStore((state) => state.draftHomeByBot[botSlug] === true)
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const [excerpt, setExcerpt] = useState<string | null>(null)
 
@@ -74,6 +75,18 @@ export function BotWorkspaceWelcome({
     }
   }, [botSlug])
 
+  // A home draft is consumed by its first send (which opens the chat and
+  // unmounts this welcome) or abandoned when the welcome goes away. Either way
+  // the pending marker must not leak onto a later blank chat for this bot.
+  useEffect(() => {
+    if (!draftHome) return
+    return () => {
+      if (useBotWorkspaceStore.getState().draftHomeByBot[botSlug] === true) {
+        useBotWorkspaceStore.getState().clearBotDraftHome(botSlug)
+      }
+    }
+  }, [draftHome, botSlug])
+
   if (!bot) {
     return (
       <div className="flex h-full flex-col items-center justify-center bg-background px-6 text-center">
@@ -83,6 +96,7 @@ export function BotWorkspaceWelcome({
   }
 
   const homeExists = chatsOfBot(sessionIndex, bot.slug).home !== null
+  const home = draftHome || !homeExists
 
   return (
     <div data-testid={`bot-welcome-${bot.slug}`} className="pointer-events-auto absolute inset-0">
@@ -93,7 +107,7 @@ export function BotWorkspaceWelcome({
           slug: bot.slug,
           name: bot.name,
           folderPath: bot.folderPath,
-          home: !homeExists,
+          home,
           binding: bot.engineBinding,
           permissionBias: bot.permissionBias
         }}

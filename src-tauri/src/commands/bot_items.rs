@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::bots::items::{
     AnswerRequest, BotItem, BotItemDetail, BotItems, CreateItemRequest, ItemAuthorKind,
-    ItemStatus, SetStatusRequest,
+    ItemStatus, SetStatusRequest, UpdateItemRequest,
 };
 
 fn items(data: &crate::remote::SharedLiveData) -> Result<BotItems, String> {
@@ -121,6 +121,33 @@ pub async fn bots_items_set_status(
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SnoozeCommand {
+    pub slug: String,
+    pub id: String,
+    pub snoozed_until: i64,
+}
+
+#[tauri::command]
+pub async fn bots_items_snooze(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
+    request: SnoozeCommand,
+) -> Result<BotItemDetail, String> {
+    let detail = items(&data)?
+        .snooze(
+            &request.slug,
+            &request.id,
+            request.snoozed_until,
+            ItemAuthorKind::Owner,
+            now_ms(),
+        )
+        .map_err(|error| error.to_string())?;
+    publish(&relay, &request.slug);
+    Ok(detail)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CommentCommand {
     pub slug: String,
     pub id: String,
@@ -200,6 +227,8 @@ pub struct CancelCommand {
     pub slug: String,
     pub id: String,
     #[serde(default)]
+    pub cancel_reason: Option<String>,
+    #[serde(default)]
     pub note: Option<String>,
 }
 
@@ -215,8 +244,57 @@ pub async fn bots_items_cancel(
             &request.id,
             ItemAuthorKind::Owner,
             now_ms(),
-            request.note.as_deref(),
+            request.cancel_reason.as_deref().or(request.note.as_deref()),
         )
+        .map_err(|error| error.to_string())?;
+    publish(&relay, &request.slug);
+    Ok(detail)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkCommand {
+    pub slug: String,
+    pub id: String,
+    pub links: Vec<serde_json::Value>,
+}
+
+#[tauri::command]
+pub async fn bots_items_link(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
+    request: LinkCommand,
+) -> Result<BotItemDetail, String> {
+    let detail = items(&data)?
+        .link(
+            &request.slug,
+            &request.id,
+            request.links,
+            ItemAuthorKind::Owner,
+            now_ms(),
+        )
+        .map_err(|error| error.to_string())?;
+    publish(&relay, &request.slug);
+    Ok(detail)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateItemCommand {
+    pub slug: String,
+    pub id: String,
+    #[serde(flatten)]
+    pub item: UpdateItemRequest,
+}
+
+#[tauri::command]
+pub async fn bots_items_update(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
+    request: UpdateItemCommand,
+) -> Result<BotItemDetail, String> {
+    let detail = items(&data)?
+        .update(&request.slug, &request.id, request.item, now_ms())
         .map_err(|error| error.to_string())?;
     publish(&relay, &request.slug);
     Ok(detail)

@@ -66,7 +66,10 @@ impl From<GitRunError> for DiffStatError {
 impl DiffStatError {
     /// Stable machine code shared by the Tauri `IpcResult` and the web `IpcBody`.
     pub fn code(&self) -> &'static str {
-        "GIT_DIFF_STAT_ERROR"
+        match self.0 {
+            GitRunError::NotAGitRepo => "NOT_A_GIT_REPO",
+            _ => "GIT_DIFF_STAT_ERROR",
+        }
     }
 }
 
@@ -98,6 +101,13 @@ pub fn git_get_diff_stat(cwd: &str) -> Result<GitDiffStat, DiffStatError> {
 }
 
 fn compute_diff_stat(cwd: &str) -> Result<GitDiffStat, DiffStatError> {
+    // Filesystem fast path: an existing directory with no `.git` marker in
+    // its ancestry is not a repository; return before spawning git.exe. A
+    // missing cwd still falls through to git so its spawn/unavailable error is
+    // preserved for callers.
+    if std::path::Path::new(cwd).is_dir() && !is_git_repo_path(cwd) {
+        return Err(GitRunError::NotAGitRepo.into());
+    }
     // Also the "is this a repository" check: fails for a non-repo cwd.
     let toplevel = git_stdout(
         cwd,

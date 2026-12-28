@@ -157,18 +157,64 @@ export function serializeTerminalsForProject(
 }
 
 /**
+ * Output-only changes (transcript/scrollback/detached output) are saved on a
+ * trailing throttle so a busy shell cannot serialize/extract scrollback on
+ * every chunk, while continuous output still checkpoints at least once per
+ * interval (crash safety). Structural changes still save immediately.
+ */
+export const TERMINAL_OUTPUT_AUTOSAVE_DELAY_MS = 1500
+
+/**
  * Hook to auto-save terminal layout for the active project
  * Subscribes to terminal store changes and triggers debounced writes
  */
 export function useTerminalAutoSave(): void {
   const hasInitialized = useRef(false)
   const activeProjectIdRef = useRef<string>('')
+  const outputSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeProjectId = useProjectStore((state) => state.activeProjectId)
 
   // Keep ref in sync with current activeProjectId
   activeProjectIdRef.current = activeProjectId
 
   useEffect(() => {
+    const persistCurrentLayout = (): void => {
+      const projectId = activeProjectIdRef.current
+      if (!projectId) return
+      const latest = useTerminalStore.getState()
+      const layout = serializeTerminalsForProject(
+        latest.terminals,
+        projectId,
+        latest.activeTerminalId
+      )
+      // NOTE: syncScrollbackToStore is already called in saveTerminalLayout
+      // before writing to disk, so we skip it here to avoid double writes.
+      // Use debounced write via API. Output beyond the host's value cap is
+      // trimmed oldest-first; the newest scrollback and transcript survive.
+      persistenceApi
+        .writeDebounced(PersistenceKeys.terminals(projectId), trimTerminalLayout(layout))
+        .catch((err: unknown) => {
+          console.error('Failed to auto-save terminal layout:', err)
+        })
+    }
+
+    const clearOutputSaveTimer = (): void => {
+      if (outputSaveTimerRef.current !== null) {
+        clearTimeout(outputSaveTimerRef.current)
+        outputSaveTimerRef.current = null
+      }
+    }
+
+    const scheduleOutputSave = (): void => {
+      if (outputSaveTimerRef.current !== null) return
+      outputSaveTimerRef.current = setTimeout(() => {
+        outputSaveTimerRef.current = null
+        if (isTerminalRestoreInProgress()) return
+        if (!activeProjectIdRef.current) return
+        persistCurrentLayout()
+      }, TERMINAL_OUTPUT_AUTOSAVE_DELAY_MS)
+    }
+
     // Subscribe to terminal store changes
     const unsubscribe = useTerminalStore.subscribe((state, prevState) => {
       // Skip the first state change (from restore)
@@ -185,69 +231,78 @@ export function useTerminalAutoSave(): void {
         return
       }
 
-      // Skip activity-only changes (hasActivity/lastActivityTimestamp) and reorderings
-      // These create new array refs but don't affect persisted layout
-      if (state.activeTerminalId === prevState.activeTerminalId) {
-        if (state.terminals.length === prevState.terminals.length) {
-          // Build ID sets to detect true structural changes (add/remove/reorder)
-          const prevIds = new Set(prevState.terminals.map((t) => t.id))
-          const nextIds = new Set(state.terminals.map((t) => t.id))
-          const added = state.terminals.filter((t) => !prevIds.has(t.id))
-          const removed = prevState.terminals.filter((t) => !nextIds.has(t.id))
-          // Check if any existing terminal changed its persisted-relevant fields
-          const changedFields = state.terminals.some((t) => {
-            const prev = prevState.terminals.find((p) => p.id === t.id)
-            if (!prev) return false
-            return (
-              t.name !== prev.name ||
-              t.shell !== prev.shell ||
-              t.cwd !== prev.cwd ||
-              t.projectId !== prev.projectId ||
-              t.isAppHidden !== prev.isAppHidden ||
-              t.appHiddenSince !== prev.appHiddenSince ||
-              t.kind !== prev.kind ||
-              t.agentId !== prev.agentId ||
-              t.agentName !== prev.agentName ||
-              t.agentProgram !== prev.agentProgram ||
-              JSON.stringify(t.agentArgs ?? []) !== JSON.stringify(prev.agentArgs ?? [])
-            )
-          })
-          if (added.length === 0 && removed.length === 0 && !changedFields) {
-            return
+      let structuralChanged = state.activeTerminalId !== prevState.activeTerminalId
+      let outputChanged = false
+
+      if (!structuralChanged && state.terminals.length !== prevState.terminals.length) {
+        structuralChanged = true
+      }
+
+      if (!structuralChanged) {
+        const prevById = new Map(prevState.terminals.map((t) => [t.id, t]))
+        const nextIds = new Set(state.terminals.map((t) => t.id))
+        for (const t of state.terminals) {
+          const prev = prevById.get(t.id)
+          if (!prev) {
+            structuralChanged = true
+            break
+          }
+          // Persisted-layout structural fields.
+          if (
+            t.name !== prev.name ||
+            t.shell !== prev.shell ||
+            t.cwd !== prev.cwd ||
+            t.projectId !== prev.projectId ||
+            t.isAppHidden !== prev.isAppHidden ||
+            t.appHiddenSince !== prev.appHiddenSince ||
+            t.kind !== prev.kind ||
+            t.agentId !== prev.agentId ||
+            t.agentName !== prev.agentName ||
+            t.agentProgram !== prev.agentProgram ||
+            JSON.stringify(t.agentArgs ?? []) !== JSON.stringify(prev.agentArgs ?? [])
+          ) {
+            structuralChanged = true
+            break
+          }
+          // Output-only changes that still affect the persisted transcript /
+          // scrollback (TM-3): schedule a throttled save instead of returning.
+          if (
+            t.transcript !== prev.transcript ||
+            t.transcriptTrimmed !== prev.transcriptTrimmed ||
+            t.pendingScrollback !== prev.pendingScrollback ||
+            t.detachedOutput !== prev.detachedOutput
+          ) {
+            outputChanged = true
           }
         }
+        if (!structuralChanged && prevState.terminals.some((p) => !nextIds.has(p.id))) {
+          structuralChanged = true
+        }
       }
+
+      if (!structuralChanged) {
+        if (outputChanged) scheduleOutputSave()
+        return
+      }
+
+      // A structural save includes the latest output; drop any pending timer.
+      clearOutputSaveTimer()
 
       if (isTerminalRestoreInProgress()) {
         return
       }
 
       // Only save if we have an active project (use ref to avoid stale closure)
-      const projectId = activeProjectIdRef.current
-      if (!projectId) {
+      if (!activeProjectIdRef.current) {
         return
       }
 
-      const layout = serializeTerminalsForProject(
-        state.terminals,
-        projectId,
-        state.activeTerminalId
-      )
-
-      // NOTE: syncScrollbackToStore is already called in saveTerminalLayout
-      // before writing to disk, so we skip it here to avoid double writes.
-
-      // Use debounced write via API. Output beyond the host's value cap is
-      // trimmed oldest-first; the newest scrollback and transcript survive.
-      persistenceApi
-        .writeDebounced(PersistenceKeys.terminals(projectId), trimTerminalLayout(layout))
-        .catch((err: unknown) => {
-          console.error('Failed to auto-save terminal layout:', err)
-        })
+      persistCurrentLayout()
     })
 
     return () => {
       unsubscribe()
+      clearOutputSaveTimer()
     }
   }, [])
 }

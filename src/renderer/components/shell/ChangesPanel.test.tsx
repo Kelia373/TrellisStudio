@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { getLog, addDiffTab, acpState, gitState } = vi.hoisted(() => ({
@@ -70,6 +70,9 @@ vi.mock('@/stores/git-status-store', () => ({
 }))
 vi.mock('@/stores/workspace-store/selectors', () => ({
   useWorkspaceActions: () => ({ addDiffTab })
+}))
+vi.mock('@/hooks/use-server-admits-remote-writes', () => ({
+  useServerAdmitsRemoteWrites: () => true
 }))
 
 import { useGitHistoryStore } from '@/stores/git-history-store'
@@ -161,6 +164,18 @@ describe('ChangesPanel', () => {
     expect(follows(generate, commit)).toBe(true)
   })
 
+  it('shows the resolved context branch until Git commit context reports the actual branch', () => {
+    // No commit context for this cwd yet: the actual resolved branch is visible.
+    render(<ChangesPanel cwd="/resolved-wt" contextBranch="feat/context" isVisible />)
+    expect(screen.getByText('feat/context')).toBeInTheDocument()
+
+    cleanup()
+    // Once commit context exists, its branch (including null = detached) wins.
+    render(<ChangesPanel cwd="/work" contextBranch="stale/context" isVisible />)
+    expect(screen.getByText('dev')).toBeInTheDocument()
+    expect(screen.queryByText('stale/context')).toBeNull()
+  })
+
   it('stacks header, commit box, filter, Change list, then the History section (no Stash list)', () => {
     render(<ChangesPanel cwd="/work" isVisible />)
 
@@ -195,6 +210,32 @@ describe('ChangesPanel', () => {
     await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Apply' })).toBeInTheDocument())
     expect(screen.getByRole('menuitem', { name: 'Pop' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Drop' })).toBeInTheDocument()
+  })
+
+  it('asks for confirmation before dropping a stash', async () => {
+    render(<ChangesPanel cwd="/work" isVisible />)
+
+    const openDrop = async (): Promise<void> => {
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Stashes (1)' }), { key: 'Enter' })
+      const menu = await screen.findByRole('menu')
+      const stash = within(menu).getByRole('menuitem', { name: /stash@\{0\}\s*wip/ })
+      act(() => stash.focus())
+      fireEvent.keyDown(stash, { key: 'ArrowRight' })
+      const drop = await screen.findByRole('menuitem', { name: 'Drop' })
+      act(() => drop.focus())
+      fireEvent.keyDown(drop, { key: 'Enter' })
+    }
+
+    await openDrop()
+    const cancelDialog = await screen.findByRole('alertdialog')
+    expect(gitState.stashDrop).not.toHaveBeenCalled()
+    fireEvent.click(within(cancelDialog).getByRole('button', { name: 'Cancel' }))
+    expect(gitState.stashDrop).not.toHaveBeenCalled()
+
+    await openDrop()
+    const confirmDialog = await screen.findByRole('alertdialog')
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Drop' }))
+    await waitFor(() => expect(gitState.stashDrop).toHaveBeenCalledWith('/work', 0))
   })
 
   it('scrolls the middle region on its own, apart from the header and the History section', () => {

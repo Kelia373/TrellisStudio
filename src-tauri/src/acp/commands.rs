@@ -33,6 +33,48 @@ pub fn acp_factory_key_status() -> bool {
     crate::acp::factory_key::configured()
 }
 
+/// Interrupted foreground turns (power loss / restart / crash) waiting for the
+/// user to continue or dismiss. Never auto-resumed to avoid burning tokens.
+#[tauri::command]
+pub fn acp_list_interrupted_sessions(
+) -> Result<IpcResult<Vec<crate::acp::session_recovery::InFlightTurnRecord>>, String> {
+    let Some(recovery) = crate::acp::session_recovery::installed() else {
+        return Ok(IpcResult::success(Vec::new()));
+    };
+    Ok(IpcResult::success(recovery.list_interrupted()))
+}
+
+/// Permanently dismiss one interrupted turn so its banner never reappears.
+#[tauri::command]
+pub fn acp_dismiss_interrupted_session(
+    session_id: String,
+    turn_id: String,
+) -> Result<IpcResult<()>, String> {
+    let Some(recovery) = crate::acp::session_recovery::installed() else {
+        return Ok(IpcResult::success(()));
+    };
+    recovery
+        .dismiss(&session_id, &turn_id)
+        .map_err(|error| error.to_string())?;
+    Ok(IpcResult::success(()))
+}
+
+/// The user clicked "Continue task": clear the old interruption marker so the
+/// banner cannot pop up again while the continuation turn runs.
+#[tauri::command]
+pub fn acp_consume_interrupted_session(
+    session_id: String,
+    turn_id: String,
+) -> Result<IpcResult<()>, String> {
+    let Some(recovery) = crate::acp::session_recovery::installed() else {
+        return Ok(IpcResult::success(()));
+    };
+    recovery
+        .consume(&session_id, &turn_id)
+        .map_err(|error| error.to_string())?;
+    Ok(IpcResult::success(()))
+}
+
 /// Validate a candidate through ACP before committing it to the host keychain.
 #[tauri::command]
 pub async fn acp_factory_key_save(
@@ -109,7 +151,9 @@ fn resolve_codex_probe_program(
         .unwrap_or_else(|_| crate::pty::manager::ResolvedProgram::new(candidate))
 }
 
-/// `codex login status` for one home. `None` uses the host default (`~/.codex`).
+/// `codex login status` for one Trellis-owned account home. A missing home is
+/// unavailable: this entrypoint never falls back to the host's old global
+/// `~/.codex` or inherited `CODEX_HOME`.
 /// `codex_bin` is the executable the managed adapter will run (`CODEX_PATH`);
 /// when it is absent the host `CODEX_PATH` is used, then `codex` on `PATH`.
 /// `project_path` is the project env `PATH`. A bare executable is resolved
@@ -122,8 +166,52 @@ pub(crate) async fn codex_login_status(
     codex_bin: Option<&str>,
     project_path: Option<&str>,
 ) -> CodexLoginProbe {
-    let home_for_file = codex_home.clone();
-    let mut command = codex_command(&["login", "status"], codex_home, codex_bin, project_path);
+    let managed = codex_home
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| {
+            let dir = std::path::Path::new(value);
+            crate::acp::cli_credential_lifecycle::account_id_from_dir(
+                crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+                dir,
+            )
+            .map(|id| (id, dir.to_path_buf()))
+        });
+    if let Some((account_id, dir)) = managed {
+        if let Err(error) = crate::acp::cli_credential_lifecycle::refresh_active(
+            crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+            &account_id,
+            &dir,
+        ) {
+            log::warn!("[acp] codex stored credential refresh failed: {error}");
+        }
+        return match crate::acp::cli_credential_lifecycle::load_file(
+            crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+            &account_id,
+            "auth",
+        ) {
+            Ok(Some(bytes)) => match std::str::from_utf8(&bytes) {
+                Ok(contents) => codex_login_file::login_from_auth_json(contents),
+                Err(_) => CodexLoginProbe::Unavailable,
+            },
+            Ok(None) => CodexLoginProbe::SignedOut,
+            Err(_) => CodexLoginProbe::Unavailable,
+        };
+    }
+    let Some(explicit_home) = codex_home
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    else {
+        return CodexLoginProbe::Unavailable;
+    };
+    let home_for_file = Some(explicit_home.clone());
+    let mut command = codex_command(
+        &["login", "status"],
+        Some(explicit_home),
+        codex_bin,
+        project_path,
+    );
     command
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
@@ -160,10 +248,43 @@ pub(crate) async fn codex_login_status(
 /// Arguments of a ChatGPT device login. The command never takes an API key.
 pub(crate) const CODEX_DEVICE_LOGIN_ARGS: &[&str] = &["login", "--device-auth"];
 
-/// `codex logout` for one home. `None` uses the host default. Output is
-/// discarded and never logged. `Ok` only on exit 0.
+/// Force Codex's file credential backend for one CLI invocation. Managed
+/// accounts also have `cli_auth_credentials_store = "file"` in their
+/// `config.toml`; this `-c` override also covers direct probes, external
+/// project-env homes, and older Codex versions where the user config is
+/// otherwise `auto`/keyring.
+pub(crate) const CODEX_FORCE_FILE_STORE_KEY: &str = "cli_auth_credentials_store";
+pub(crate) const CODEX_FORCE_FILE_STORE_VALUE: &str = "cli_auth_credentials_store=\"file\"";
+pub(crate) const CODEX_FORCE_FILE_STORE_ARGS: &[&str] = &["-c", CODEX_FORCE_FILE_STORE_VALUE];
+
+/// `codex logout` for one Trellis-owned account home. A missing home is
+/// refused so sign-out never falls back to the host's old global home. Output
+/// is discarded and never logged. `Ok` only on exit 0.
 pub(crate) async fn codex_logout(codex_home: Option<String>) -> Result<(), String> {
-    let mut command = codex_command(&["logout"], codex_home, None, None);
+    let Some(explicit_home) = codex_home
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    else {
+        return Err("A Codex account home is required to sign out".to_string());
+    };
+    let home_path = std::path::Path::new(&explicit_home);
+    if let Some(account_id) = crate::acp::cli_credential_lifecycle::account_id_from_dir(
+        crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+        home_path,
+    ) {
+        crate::acp::cli_credential_lifecycle::purge_credentials(
+            crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+            &account_id,
+            Some(home_path),
+        )
+        .map_err(|error| {
+            log::warn!("[acp] codex encrypted sign-out failed: {error}");
+            "Could not remove the Codex login from the OS credential store".to_string()
+        })?;
+        log::info!("[acp] codex encrypted login removed");
+        return Ok(());
+    }
+    let mut command = codex_command(&["logout"], Some(explicit_home), None, None);
     command
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
@@ -193,45 +314,43 @@ pub(crate) async fn codex_logout(codex_home: Option<String>) -> Result<(), Strin
 }
 
 /// ChatGPT device login in the caller's terminal (`troupe-server codex account
-/// login`). The CLI prints the code itself; Trellis never reads it.
+/// login`) on one Trellis-owned account home. The CLI prints the code itself;
+/// Trellis never reads it, and a missing home never falls back to the host
+/// global Codex home.
 pub(crate) fn run_codex_device_login(codex_home: Option<&std::path::Path>) -> Result<(), String> {
-    let home = match codex_home {
-        Some(dir) => Some(dir.to_str().ok_or_else(|| {
-            log::warn!("[acp] codex account home is not valid Unicode");
-            "The Codex account folder path is not supported".to_string()
-        })?),
+    let dir = codex_home
+        .filter(|dir| dir.is_absolute())
+        .and_then(|dir| dir.to_str())
+        .ok_or_else(|| {
+            log::warn!("[acp] codex account home is missing or not supported");
+            "A Codex account home is required for Codex sign-in".to_string()
+        })?;
+    let _lease = match crate::acp::cli_credential_lifecycle::account_id_from_dir(
+        crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+        std::path::Path::new(dir),
+    ) {
+        Some(account_id) => Some(
+            crate::acp::cli_credential_lifecycle::acquire(
+                crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+                &account_id,
+                std::path::Path::new(dir),
+            )
+            .map_err(|error| {
+                log::warn!("[acp] codex login credential folder unavailable: {error}");
+                "Could not prepare the Codex account credential folder".to_string()
+            })?,
+        ),
         None => None,
     };
-    if let Some(dir) = home {
-        if let Err(error) = std::fs::create_dir_all(dir) {
-            log::warn!(
-                "[acp] could not create Codex home before login: {:?}",
-                error.kind()
-            );
-            return Err("Could not create the Codex home folder".to_string());
-        }
+    if let Err(error) = std::fs::create_dir_all(dir) {
+        log::warn!(
+            "[acp] could not create Codex home before login: {:?}",
+            error.kind()
+        );
+        return Err("Could not create the Codex home folder".to_string());
     }
     let resolved = resolve_codex_program(None, None);
-    let mut command = std::process::Command::new(&resolved.program);
-    command
-        .args(&resolved.prepend_args)
-        .args(CODEX_DEVICE_LOGIN_ARGS);
-    let mut path_env = std::collections::HashMap::new();
-    crate::pty::env_refresh::apply_fresh_path(&mut path_env);
-    if let Some(path) = path_env
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("path"))
-        .map(|(_, value)| value.clone())
-    {
-        command.env("PATH", &path);
-        #[cfg(windows)]
-        command.env("Path", &path);
-    }
-    if let Some(dir) = home {
-        command.env("CODEX_HOME", dir);
-    }
-    command.env_remove("OPENAI_API_KEY");
-    command.env_remove("CODEX_ACCESS_TOKEN");
+    let mut command = codex_device_login_command(&resolved, dir);
     let status = command
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit())
@@ -257,6 +376,36 @@ pub(crate) fn run_codex_device_login(codex_home: Option<&std::path::Path>) -> Re
     }
 }
 
+/// Build the synchronous device-login command without running it, so the
+/// forced file-store override and credential scrub can be checked in tests.
+fn codex_device_login_command(
+    resolved: &crate::pty::manager::ResolvedProgram,
+    dir: &str,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(&resolved.program);
+    command
+        .args(&resolved.prepend_args)
+        .args(CODEX_FORCE_FILE_STORE_ARGS)
+        .args(CODEX_DEVICE_LOGIN_ARGS);
+    let mut path_env = std::collections::HashMap::new();
+    crate::pty::env_refresh::apply_fresh_path(&mut path_env);
+    if let Some(path) = path_env
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("path"))
+        .map(|(_, value)| value.clone())
+    {
+        command.env("PATH", &path);
+        #[cfg(windows)]
+        command.env("Path", &path);
+    }
+    command.env("CODEX_HOME", dir);
+    command.env_remove(crate::acp::codex_agent::CODEX_CONFIG_ENV);
+    command.env_remove("OPENAI_API_KEY");
+    command.env_remove("CODEX_ACCESS_TOKEN");
+    crate::process_util::strip_profile_env_from_command(&mut command);
+    command
+}
+
 /// `codex_bin` is `CODEX_PATH` from the agent env. When it is absent the host
 /// `CODEX_PATH` is used, then `codex` on `PATH`. `project_path` is the project
 /// env `PATH`. API credentials are removed so a host key is not treated as a
@@ -273,7 +422,9 @@ fn codex_command(
     crate::process_util::background_command_hygiene(&mut command);
     command
         .args(&resolved.prepend_args)
+        .args(CODEX_FORCE_FILE_STORE_ARGS)
         .args(args)
+        .env_remove(crate::acp::codex_agent::CODEX_CONFIG_ENV)
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_ACCESS_TOKEN");
     if !search_path.is_empty() {
@@ -565,11 +716,37 @@ pub fn acp_set_agent_idle_window(secs: Option<u64>) -> Result<(), String> {
     Ok(())
 }
 
+/// Expose the host-level full-access auto-approval switch to the desktop
+/// renderer. `session_id` is the live session; the host finds the live agent
+/// that owns it. See `AcpManager::set_session_full_access_for_session`.
+#[tauri::command]
+pub async fn acp_set_session_full_access(
+    manager: State<'_, Arc<AcpManager>>,
+    session_id: crate::acp::SessionId,
+    enabled: bool,
+) -> Result<(), String> {
+    manager
+        .set_session_full_access_for_session(session_id, enabled)
+        .await
+}
+
 /// The idle window the host is using now (`secs` plus `source`: `env`,
 /// `operator`, `setting`, or `default`).
 #[tauri::command]
 pub fn acp_get_agent_idle_window() -> crate::web::agent_reaper::AgentIdleWindowStatus {
     crate::web::agent_reaper::resolved_agent_idle_window()
+}
+
+/// Report the main canvas's focused session to the idle reaper (`None`: no
+/// live chat focused). The focused agent is never reaped; the previous focused
+/// agent keeps the 2-hour window (no extra setting).
+#[tauri::command]
+pub fn acp_set_focused_session(
+    manager: State<'_, Arc<AcpManager>>,
+    session_id: Option<crate::acp::SessionId>,
+) -> Result<(), String> {
+    manager.set_focused_session(session_id);
+    Ok(())
 }
 
 /// Desktop answer to a chat MCP install card. Only the `main` webview may
@@ -640,7 +817,10 @@ pub fn acp_answer_mcp_install(
         match manager.answer_mcp_install(&request_id, &session_id, parsed) {
             Ok(()) => IpcResult::success(()),
             Err(crate::acp::host_mcp::mcp_install::McpInstallAnswerError::NotFound) => {
-                IpcResult::error("no outstanding install for this requestId", "MCP_INSTALL_NOT_FOUND")
+                IpcResult::error(
+                    "no outstanding install for this requestId",
+                    "MCP_INSTALL_NOT_FOUND",
+                )
             }
             Err(crate::acp::host_mcp::mcp_install::McpInstallAnswerError::AlreadyResolved) => {
                 IpcResult::error(

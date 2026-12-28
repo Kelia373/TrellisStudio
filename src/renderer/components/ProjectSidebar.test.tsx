@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { resetDomTranslatorForTest, syncDocumentLanguage, translateText } from '@/lib/i18n'
 import { resetChatActivity, seedChatActivity } from '@/lib/test-utils/chat-activity'
 import { useGitStatusStore } from '@/stores/git-status-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -368,11 +369,11 @@ describe('ProjectSidebar', () => {
     const root = container.firstElementChild
     expect(root).not.toHaveClass('bg-background')
     expect(root).not.toHaveClass('bg-sidebar')
-    expect(screen.getByText('Projects')).toHaveClass('label-panel')
+    expect(screen.getByRole('heading', { name: 'Projects' })).toHaveClass('label-panel')
     // The same 20px section button as the Groups and Quick chats headers.
-    expect(screen.getByRole('button', { name: 'Add project or folder group' })).toHaveClass(
-      'size-5'
-    )
+    const addButton = screen.getByRole('button', { name: 'Add project or folder group' })
+    expect(addButton).toHaveClass('size-5', 'justify-center')
+    expect(addButton.firstElementChild).toHaveClass('inline-flex', 'items-center', 'justify-center')
   })
 
   it('keeps the active project row plain (Paper 10X5): no keycap, the same hover wash', () => {
@@ -825,7 +826,7 @@ describe('ProjectSidebar rail rows', () => {
     expect(screen.getAllByRole('button', { name: 'Add project or folder group' })).toHaveLength(1)
     expect(screen.queryByLabelText('Create new group folder')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Create new project from header')).not.toBeInTheDocument()
-    expect(screen.getByText('Projects')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Projects' })).toBeInTheDocument()
   })
 
   it('has no panel toggle in the Projects header (the Rail header owns them)', () => {
@@ -1140,7 +1141,7 @@ describe('ProjectSidebar: Mono-style alignment and groups', () => {
     it('shows only the Projects header, with its + menu, when there is no group', () => {
       renderWithRouter({ projects: railProjects.slice(0, 3) })
 
-      expect(screen.getByText('Projects')).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Projects' })).toBeInTheDocument()
       expect(screen.queryByText('Groups')).not.toBeInTheDocument()
       expect(screen.queryByTestId('rail-section-groups')).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'New group' })).not.toBeInTheDocument()
@@ -1154,25 +1155,26 @@ describe('ProjectSidebar: Mono-style alignment and groups', () => {
       expect(screen.getByRole('heading', { name: 'Groups' })).toBeInTheDocument()
       expect(screen.getByRole('heading', { name: 'Projects' })).toBeInTheDocument()
       // One Projects header: the sidebar's own steps aside.
-      expect(screen.getAllByText('Projects')).toHaveLength(1)
+      expect(screen.getAllByRole('heading', { name: 'Projects' })).toHaveLength(1)
       expect(screen.getByRole('button', { name: 'New group' })).toBeInTheDocument()
       expect(screen.getAllByRole('button', { name: 'Add project or folder group' })).toHaveLength(1)
     })
 
-    it('puts grouped projects under Groups and ungrouped ones under Projects', () => {
+    it('keeps the top-level Projects section above the inner Groups and ungrouped rows', () => {
       useProjectStore.setState({ groups: [group(false)] })
       renderWithRouter({ projects: railProjects.slice(0, 3) })
 
       const precedes = (a: Node, b: Node): boolean =>
         Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
-      const groupsHeader = screen.getByTestId('rail-section-groups')
       const projectsHeader = screen.getByTestId('rail-section-projects')
+      const groupsHeader = screen.getByTestId('rail-section-groups')
       const grouped = screen.getByTestId('grouped-projects-container')
       const ungrouped = screen.getByTestId('ungrouped-projects-container')
 
+      expect(precedes(projectsHeader, groupsHeader)).toBe(true)
       expect(precedes(groupsHeader, grouped)).toBe(true)
-      expect(precedes(grouped, projectsHeader)).toBe(true)
-      expect(precedes(projectsHeader, ungrouped)).toBe(true)
+      expect(precedes(grouped, ungrouped)).toBe(true)
+      expect(screen.getAllByRole('heading', { name: 'Projects' })).toHaveLength(1)
       expect(within(grouped).getByTestId('project-item-1')).toBeInTheDocument()
       expect(within(grouped).getByTestId('project-item-2')).toBeInTheDocument()
       expect(within(grouped).queryByTestId('project-item-3')).not.toBeInTheDocument()
@@ -1211,16 +1213,342 @@ describe('ProjectSidebar: Mono-style alignment and groups', () => {
       expect(onNewProject).toHaveBeenCalledTimes(1)
     })
 
-    it('keeps both header buttons Tab-reachable and the headers out of the tab order', () => {
+    it('keeps the section and group header buttons Tab-reachable', () => {
       useProjectStore.setState({ groups: [group(true)] })
       renderWithRouter({ projects: railProjects.slice(0, 3) })
 
-      for (const id of ['rail-section-groups', 'rail-section-projects']) {
-        const header = screen.getByTestId(id)
-        expect(header).not.toHaveAttribute('tabindex')
-        const button = within(header).getByRole('button')
-        expect(button).not.toHaveAttribute('tabindex', '-1')
+      const projectsHeader = screen.getByTestId('rail-section-projects')
+      expect(projectsHeader).not.toHaveAttribute('tabindex')
+      for (const name of ['Projects', 'Add project or folder group']) {
+        expect(within(projectsHeader).getByRole('button', { name })).not.toHaveAttribute(
+          'tabindex',
+          '-1'
+        )
       }
+      const groupsHeader = screen.getByTestId('rail-section-groups')
+      expect(groupsHeader).not.toHaveAttribute('tabindex')
+      expect(within(groupsHeader).getByRole('button', { name: 'New group' })).not.toHaveAttribute(
+        'tabindex',
+        '-1'
+      )
     })
+  })
+})
+
+describe('ProjectSidebar rail sections', () => {
+  const railProjects: Project[] = Array.from({ length: 4 }, (_, index) => ({
+    id: String(index + 1),
+    name: `Section Project ${index + 1}`,
+    color: 'blue',
+    path: `/repo/section-${index + 1}`
+  }))
+
+  beforeEach(() => {
+    localStorage.removeItem('trellis:rail-sections')
+    localStorage.removeItem('trellis:sidebar-active-tab')
+    useProjectStore.setState({ groups: [] })
+  })
+
+  afterEach(() => {
+    localStorage.removeItem('trellis:rail-sections')
+    localStorage.removeItem('trellis:sidebar-active-tab')
+  })
+
+  const sectionOrder = (container: HTMLElement): (string | null)[] =>
+    Array.from(container.querySelectorAll('[data-rail-section-block]')).map((node) =>
+      node.getAttribute('data-rail-section-block')
+    )
+
+  it('switches between Bots and Projects tabs, persists selection, and completely removes Older chats', () => {
+    const first = renderWithRouter({ projects: railProjects })
+
+    // Dual tab switcher is visible with proper ARIA roles
+    const tablist = screen.getByRole('tablist', { name: '侧边栏视图' })
+    expect(tablist).toBeInTheDocument()
+    const botsTab = screen.getByRole('tab', { name: 'Bots' })
+    const projectsTab = screen.getByRole('tab', { name: 'Projects' })
+    expect(projectsTab).toHaveAttribute('aria-selected', 'true')
+    expect(botsTab).toHaveAttribute('aria-selected', 'false')
+
+    // Projects tab shows Projects, Quick Chats and SSH; hides Bots and Older chats
+    expect(sectionOrder(first.container)).toEqual(['projects', 'quick-chats'])
+    expect(screen.getByRole('heading', { name: 'Projects' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Quick Chats' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Bots' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('older-chats-group')).not.toBeInTheDocument()
+
+    // Switch to Bots tab -> persists, shows Bots + Quick Chats only, hides Projects + SSH + Older chats
+    fireEvent.click(botsTab)
+    expect(botsTab).toHaveAttribute('aria-selected', 'true')
+    expect(projectsTab).toHaveAttribute('aria-selected', 'false')
+    expect(localStorage.getItem('trellis:sidebar-active-tab')).toBe('bots')
+    expect(sectionOrder(first.container)).toEqual(['bots', 'quick-chats'])
+    expect(screen.getByRole('heading', { name: 'Bots' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Quick Chats' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Projects' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('older-chats-group')).not.toBeInTheDocument()
+
+    // Remount restores the last active tab
+    first.unmount()
+    const remount = renderWithRouter({ projects: railProjects })
+    expect(screen.getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'true')
+    expect(sectionOrder(remount.container)).toEqual(['bots', 'quick-chats'])
+  })
+
+  it('renders active tab sections with collapse arrows and independent scroll bodies', () => {
+    const { container } = renderWithRouter({ projects: railProjects })
+
+    expect(screen.getByRole('heading', { name: 'Projects' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Quick Chats' })).toBeInTheDocument()
+    expect(sectionOrder(container)).toEqual(['projects', 'quick-chats'])
+
+    for (const name of ['Projects', 'Quick Chats']) {
+      const toggle = screen.getByRole('button', { name })
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      expect(toggle.querySelector('[data-termul-icon="ChevronDown"]')).toBeInTheDocument()
+    }
+    for (const id of ['projects', 'quick-chats']) {
+      const scroll = screen.getByTestId(`rail-section-scroll-${id}`)
+      expect(scroll).toHaveClass('min-h-0', 'flex-1', 'overflow-y-auto')
+      expect(container.querySelector(`[data-rail-section-block="${id}"]`)).toHaveClass(
+        'min-h-[72px]'
+      )
+    }
+  })
+
+  it('collapses a section with its arrow and remembers the state across remounts', () => {
+    const first = renderWithRouter({ projects: railProjects })
+    fireEvent.click(screen.getByRole('tab', { name: 'Bots' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Bots' }))
+    expect(screen.getByRole('button', { name: 'Bots' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('rail-section-scroll-bots')).not.toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem('trellis:rail-sections') ?? '{}').collapsed).toEqual({
+      bots: true,
+      projects: false,
+      'quick-chats': false
+    })
+    first.unmount()
+
+    renderWithRouter({ projects: railProjects })
+    const toggle = screen.getByRole('button', { name: 'Bots' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle.querySelector('[data-termul-icon="ChevronRight"]')).toBeInTheDocument()
+    expect(screen.queryByTestId('rail-section-scroll-bots')).not.toBeInTheDocument()
+  })
+
+  it('reorders sections by dragging a title and keeps that order locally', () => {
+    const first = renderWithRouter({ projects: railProjects })
+    const projectsTitle = screen.getByRole('button', { name: 'Projects' })
+    const quickHeader = screen.getByTestId('rail-section-quick chats')
+
+    fireEvent.dragStart(projectsTitle)
+    fireEvent.dragOver(quickHeader)
+    expect(quickHeader).toHaveAttribute('data-drop-target', 'true')
+    fireEvent.drop(quickHeader)
+
+    expect(sectionOrder(first.container)).toEqual(['quick-chats', 'projects'])
+    expect(JSON.parse(localStorage.getItem('trellis:rail-sections') ?? '{}').order).toEqual([
+      'bots',
+      'quick-chats',
+      'projects'
+    ])
+
+    first.unmount()
+
+    const remount = renderWithRouter({ projects: railProjects })
+    expect(sectionOrder(remount.container)).toEqual(['quick-chats', 'projects'])
+  })
+
+  it('drag-resizes sections from the divider and remembers the sizes locally', () => {
+    const first = renderWithRouter({ projects: railProjects })
+    const separator = screen.getByRole('separator', {
+      name: 'Resize Projects and Quick Chats sections'
+    })
+    fireEvent.mouseDown(separator, { clientY: 100 })
+    fireEvent.mouseMove(document, { clientY: 140 })
+    fireEvent.mouseUp(document)
+
+    expect(separator).toHaveAttribute('aria-valuenow', '460')
+    const stored = JSON.parse(localStorage.getItem('trellis:rail-sections') ?? '{}')
+    expect(stored.sizes).toEqual({ bots: 300, projects: 460, 'quick-chats': 160 })
+    expect(screen.getByTestId('rail-section-block-projects').style.flexGrow).toBe('460')
+    first.unmount()
+
+    const remount = renderWithRouter({ projects: railProjects })
+    expect(screen.getByTestId('rail-section-block-projects').style.flexGrow).toBe('460')
+    expect(
+      screen.getByRole('separator', { name: 'Resize Projects and Quick Chats sections' })
+    ).toHaveAttribute('aria-valuenow', '460')
+    expect(remount.container).toBeInTheDocument()
+  })
+
+  it('supports keyboard resizing from the section divider', () => {
+    renderWithRouter({ projects: railProjects })
+    const separator = screen.getByRole('separator', {
+      name: 'Resize Projects and Quick Chats sections'
+    })
+    fireEvent.keyDown(separator, { key: 'ArrowDown' })
+    expect(separator).toHaveAttribute('aria-valuenow', '436')
+    fireEvent.keyDown(separator, { key: 'ArrowUp' })
+    expect(separator).toHaveAttribute('aria-valuenow', '420')
+  })
+
+  it('hides the resize divider cleanly when a section is collapsed', () => {
+    const { container } = renderWithRouter({ projects: railProjects })
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+    expect(screen.getByRole('button', { name: 'Projects' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    )
+    expect(container.querySelector('hr')).toBeNull()
+    expect(screen.queryByTestId('rail-section-scroll-projects')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('separator', { name: 'Resize Projects and Quick Chats sections' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('keeps both sidebar Projects labels in English under zh-CN without affecting other surfaces', () => {
+    try {
+      render(
+        <MemoryRouter>
+          <TooltipProvider>
+            <ProjectSidebar {...defaultProps} projects={railProjects} />
+            <div data-testid="other-surface-projects">Projects</div>
+          </TooltipProvider>
+        </MemoryRouter>
+      )
+
+      syncDocumentLanguage('zh-CN')
+
+      const botsTab = screen.getByTestId('sidebar-tab-bots')
+      const projectsTab = screen.getByTestId('sidebar-tab-projects')
+      const projectsHeading = within(screen.getByTestId('rail-section-projects')).getByRole(
+        'heading'
+      )
+      const quickChatsHeading = within(screen.getByTestId('rail-section-quick chats')).getByRole(
+        'heading'
+      )
+
+      expect(botsTab).toHaveTextContent('Bots')
+      expect(projectsTab).toHaveTextContent('Projects')
+      expect(projectsTab).toHaveAttribute('data-i18n-ignore', 'true')
+      expect(projectsHeading).toHaveTextContent('Projects')
+      expect(projectsHeading).toHaveAttribute('data-i18n-ignore', 'true')
+      // Neighboring sidebar section and non-sidebar surfaces still localize to Chinese.
+      expect(quickChatsHeading).toHaveTextContent('快速对话')
+      expect(screen.getByTestId('other-surface-projects')).toHaveTextContent('项目')
+      expect(translateText('Projects', 'zh-CN')).toBe('项目')
+    } finally {
+      resetDomTranslatorForTest()
+    }
+  })
+
+  it('auto-switches from Bots tab to Projects tab when activeProjectId externally changes to a regular project', () => {
+    const view = render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <ProjectSidebar {...defaultProps} projects={railProjects} activeProjectId="bot:dev" />
+        </TooltipProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'true')
+    expect(sectionOrder(view.container)).toEqual(['bots', 'quick-chats'])
+
+    view.rerender(
+      <MemoryRouter>
+        <TooltipProvider>
+          <ProjectSidebar {...defaultProps} projects={railProjects} activeProjectId="2" />
+        </TooltipProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole('tab', { name: 'Projects' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'false')
+    expect(localStorage.getItem('trellis:sidebar-active-tab')).toBe('projects')
+    expect(sectionOrder(view.container)).toEqual(['projects', 'quick-chats'])
+  })
+
+  it('auto-switches from Projects tab to Bots tab when activeProjectId externally changes to a Bot or Bot group', () => {
+    const view = render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <ProjectSidebar {...defaultProps} projects={railProjects} activeProjectId="1" />
+        </TooltipProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole('tab', { name: 'Projects' })).toHaveAttribute('aria-selected', 'true')
+
+    view.rerender(
+      <MemoryRouter>
+        <TooltipProvider>
+          <ProjectSidebar {...defaultProps} projects={railProjects} activeProjectId="bot:dev" />
+        </TooltipProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Projects' })).toHaveAttribute('aria-selected', 'false')
+    expect(localStorage.getItem('trellis:sidebar-active-tab')).toBe('bots')
+    expect(sectionOrder(view.container)).toEqual(['bots', 'quick-chats'])
+
+    // Switch back to a project, then externally switch to a bot group -> also follows to Bots.
+    view.rerender(
+      <MemoryRouter>
+        <TooltipProvider>
+          <ProjectSidebar {...defaultProps} projects={railProjects} activeProjectId="2" />
+        </TooltipProvider>
+      </MemoryRouter>
+    )
+    expect(screen.getByRole('tab', { name: 'Projects' })).toHaveAttribute('aria-selected', 'true')
+
+    view.rerender(
+      <MemoryRouter>
+        <TooltipProvider>
+          <ProjectSidebar {...defaultProps} projects={railProjects} activeProjectId="group:crew" />
+        </TooltipProvider>
+      </MemoryRouter>
+    )
+    expect(screen.getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'true')
+    expect(localStorage.getItem('trellis:sidebar-active-tab')).toBe('bots')
+  })
+
+  it('keeps manually selected sidebar tab when activeProjectId is unchanged across re-renders or empty transitions', () => {
+    const view = render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <ProjectSidebar {...defaultProps} projects={[]} activeProjectId="1" />
+        </TooltipProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole('tab', { name: 'Projects' })).toHaveAttribute('aria-selected', 'true')
+
+    // User manually clicks Bots to browse while staying in project "1"
+    fireEvent.click(screen.getByRole('tab', { name: 'Bots' }))
+    expect(screen.getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'true')
+
+    // Async projects load completes while activeProjectId remains "1" -> must NOT snap back
+    view.rerender(
+      <MemoryRouter>
+        <TooltipProvider>
+          <ProjectSidebar {...defaultProps} projects={railProjects} activeProjectId="1" />
+        </TooltipProvider>
+      </MemoryRouter>
+    )
+    expect(screen.getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Projects' })).toHaveAttribute('aria-selected', 'false')
+    expect(sectionOrder(view.container)).toEqual(['bots', 'quick-chats'])
+
+    // Clearing activeProjectId to empty does not override the current tab
+    view.rerender(
+      <MemoryRouter>
+        <TooltipProvider>
+          <ProjectSidebar {...defaultProps} projects={railProjects} activeProjectId="" />
+        </TooltipProvider>
+      </MemoryRouter>
+    )
+    expect(screen.getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'true')
   })
 })

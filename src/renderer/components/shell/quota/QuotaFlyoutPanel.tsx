@@ -107,6 +107,8 @@ export interface QuotaFlyoutPanelProps {
   onManageAccounts: () => void
   /** Shown on touch/narrow drill-down view to return to the Level-1 list. */
   onBack?: () => void
+  /** Hide the footer action when rendered inline inside the Level-1 popover. */
+  hideFooter?: boolean
   className?: string
 }
 
@@ -122,6 +124,7 @@ export function QuotaFlyoutPanel({
   onRefresh,
   onManageAccounts,
   onBack,
+  hideFooter = false,
   className
 }: QuotaFlyoutPanelProps): React.JSX.Element {
   const tr = useT()
@@ -288,21 +291,25 @@ export function QuotaFlyoutPanel({
       )}
 
       {/* Footer Action */}
-      <div className={cn(MENU_SEPARATOR_CLASS, 'mx-0 my-0')} />
-      <div className="p-1">
-        <button
-          type="button"
-          onClick={onManageAccounts}
-          className={cn(
-            MENU_ITEM_CLASS,
-            'w-full justify-between text-secondary-foreground hover:bg-foreground/[0.06] hover:text-foreground',
-            FOCUS_RING_CLASS
-          )}
-        >
-          <span>{tr('Manage accounts…')}</span>
-          <ChevronRight size={13} className="shrink-0 text-muted-foreground" />
-        </button>
-      </div>
+      {!hideFooter && (
+        <>
+          <div className={cn(MENU_SEPARATOR_CLASS, 'mx-0 my-0')} />
+          <div className="p-1">
+            <button
+              type="button"
+              onClick={onManageAccounts}
+              className={cn(
+                MENU_ITEM_CLASS,
+                'w-full justify-between text-secondary-foreground hover:bg-foreground/[0.06] hover:text-foreground',
+                FOCUS_RING_CLASS
+              )}
+            >
+              <span>{tr('Manage accounts…')}</span>
+              <ChevronRight size={13} className="shrink-0 text-muted-foreground" />
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }

@@ -1,13 +1,12 @@
 import type { ClaudeAccountView, ClaudeRateLimit } from '@shared/types/claude-accounts.types'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Check, ExternalLink, Pin } from '@/components/icons'
+import { Check, ExternalLink } from '@/components/icons'
 import { toastAccountChoiceError } from '@/components/settings/provider/account-choice-error'
 import {
   type AccountReadiness,
   accountReadiness,
-  NOT_READY_REASON,
-  StatusDot
+  NOT_READY_REASON
 } from '@/components/settings/provider/account-status'
 import {
   DropdownMenu,
@@ -17,15 +16,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { Spinner } from '@/components/ui/spinner'
-import {
-  fiveHourUsage,
-  planLabel,
-  type UsageReading,
-  type UsageTone,
-  usageTone
-} from '@/lib/claude-usage-format'
-import { cn } from '@/lib/utils'
+import { fiveHourUsage, planLabel, type UsageReading, usageTone } from '@/lib/claude-usage-format'
 import {
   type ChatSwitchToast,
   chatSwitchToast,
@@ -34,18 +25,13 @@ import {
   switchProjectClaudeAccount
 } from '@/stores/claude-account-switch'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { AccountChipButton } from '../AccountChipTemplate'
 import { useChatClaudeAccount } from './use-chat-claude-account'
 import {
   type AccountChoice,
   type ProjectClaudeAccount,
   useProjectClaudeAccount
 } from './use-project-claude-account'
-
-const TONE_TEXT: Record<UsageTone, string> = {
-  normal: 'text-secondary-foreground',
-  warning: 'text-warning',
-  critical: 'text-destructive'
-}
 
 const DOT_TONE = { normal: 'ok', warning: 'warning', critical: 'critical' } as const
 
@@ -244,35 +230,15 @@ function AccountChip({
       }}
     >
       <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          disabled={switching}
-          aria-busy={switching}
-          className={cn(
-            'relative flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-2xs text-muted-foreground transition-colors ease-out',
-            "after:absolute after:-inset-1 after:content-['']",
-            'hover:text-foreground data-[state=open]:text-foreground disabled:opacity-60'
-          )}
-          aria-label={`${subject}: ${[name, ...segments.map(spoken)].join(', ')}. Change account`}
-        >
-          {switching ? (
-            <Spinner size={10} decorative />
-          ) : (
-            <StatusDot tone={signedOut ? 'signed-out' : DOT_TONE[tone]} />
-          )}
-          <span className="max-w-24 truncate">{name}</span>
-          {scope.chatOnly && (
-            <Pin size={11} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-          )}
-          {segments.map((segment, i) => (
-            <span key={segment.short} className="flex items-center gap-1.5 tabular-nums">
-              {i > 0 && <span aria-hidden>·</span>}
-              <span className={TONE_TEXT[segment.tone]}>
-                {segment.short} {segment.percent}%
-              </span>
-            </span>
-          ))}
-        </button>
+        <AccountChipButton
+          testId="claude-account-chip"
+          switching={switching}
+          name={name}
+          segments={segments}
+          dotTone={signedOut ? 'signed-out' : DOT_TONE[tone]}
+          pinned={scope.chatOnly}
+          ariaLabel={`${subject}: ${[name, ...segments.map(spoken)].join(', ')}. Change account`}
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">
         <DropdownMenuLabel>{scope.label}</DropdownMenuLabel>

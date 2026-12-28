@@ -59,6 +59,106 @@ pub(crate) fn usable_mcp_servers(
 /// shared pure policy in `bots::mcp` maps stored ids to wire names; `inherit`
 /// returns the input unchanged, while `isolated` keeps only selected servers
 /// (an empty selection yields zero external MCP servers).
+/// The servers a bot session actually gets: the global list through the bot's
+/// posture, then the bot's own `.trellis/bot-tools.json` servers merged in
+/// with private entries winning a same-name clash. The global registry is
+/// never written to.
+pub(super) fn bot_mcp_servers(
+    bot: Option<&crate::bots::SessionPackage>,
+    servers: Vec<McpServer>,
+    stored_entries: &[Value],
+) -> Vec<McpServer> {
+    let filtered = filter_bot_mcp_servers(bot, servers, stored_entries);
+    let Some(bot) = bot else {
+        return filtered;
+    };
+    let private = crate::bots::private_mcp::load_for_session(&bot.bot_dir);
+    merge_private_mcp_servers(filtered, &private)
+}
+
+/// Merge a bot's private servers over an already-filtered global list. A
+/// private server with the same name as a global one replaces it; the result
+/// keeps the globals' order first and appends the private entries in file
+/// order. Malformed private entries are skipped.
+pub(super) fn merge_private_mcp_servers(
+    servers: Vec<McpServer>,
+    private: &crate::bots::PrivateMcpConfig,
+) -> Vec<McpServer> {
+    use crate::bots::private_mcp::PrivateMcpTransport;
+    use agent_client_protocol::schema::v1::{EnvVariable, HttpHeader, McpServerHttp, McpServerSse, McpServerStdio};
+    let mut private_wire: Vec<McpServer> = Vec::new();
+    for server in &private.servers {
+        let name = server.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let wire = match server.resolved_transport() {
+            Some(PrivateMcpTransport::Stdio) => {
+                let Some(command) = server
+                    .command
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|command| !command.is_empty())
+                else {
+                    continue;
+                };
+                let env: Vec<EnvVariable> = server
+                    .env
+                    .iter()
+                    .map(|(key, value)| EnvVariable::new(key, value))
+                    .collect();
+                McpServer::Stdio(
+                    McpServerStdio::new(name.to_string(), command)
+                        .args(server.args.clone())
+                        .env(env),
+                )
+            }
+            Some(PrivateMcpTransport::Http | PrivateMcpTransport::Sse) => {
+                let Some(url) = server
+                    .url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                else {
+                    continue;
+                };
+                let headers: Vec<HttpHeader> = server
+                    .headers
+                    .iter()
+                    .map(|(key, value)| HttpHeader::new(key, value))
+                    .collect();
+                if matches!(
+                    server.resolved_transport(),
+                    Some(PrivateMcpTransport::Sse)
+                ) {
+                    McpServer::Sse(
+                        McpServerSse::new(name.to_string(), url.to_string()).headers(headers),
+                    )
+                } else {
+                    McpServer::Http(
+                        McpServerHttp::new(name.to_string(), url.to_string()).headers(headers),
+                    )
+                }
+            }
+            None => continue,
+        };
+        private_wire.push(wire);
+    }
+    if private_wire.is_empty() {
+        return servers;
+    }
+    let private_names: std::collections::HashSet<String> = private_wire
+        .iter()
+        .map(server_name_or_transport)
+        .collect();
+    let mut merged: Vec<McpServer> = servers
+        .into_iter()
+        .filter(|server| !private_names.contains(&server_name_or_transport(server)))
+        .collect();
+    merged.extend(private_wire);
+    merged
+}
+
 pub(super) fn filter_bot_mcp_servers(
     bot: Option<&crate::bots::SessionPackage>,
     servers: Vec<McpServer>,
@@ -341,6 +441,7 @@ pub(super) fn build_internal_plan_stdio(
     provisional_sid: &str,
     bot_memory: bool,
     bot_items: bool,
+    bot_composio: bool,
 ) -> Vec<McpServer> {
     let exe = std::env::current_exe().unwrap_or_else(|e| {
         log::warn!("[host-mcp] current_exe() failed ({e}); falling back to PATH lookup");
@@ -363,6 +464,12 @@ pub(super) fn build_internal_plan_stdio(
     }
     if bot_items {
         env.push(EnvVariable::new(crate::acp::host_mcp::ENV_BOT_ITEMS, "1"));
+    }
+    if bot_composio {
+        env.push(EnvVariable::new(
+            crate::acp::host_mcp::ENV_BOT_COMPOSIO,
+            "1",
+        ));
     }
     let stdio = McpServerStdio::new("troupe".to_string(), exe)
         .args(vec![crate::acp::host_mcp::CHILD_ARG.to_string()])
@@ -768,6 +875,9 @@ pub(super) struct AgentRuntimeProfile {
     /// How long the agent may take to exit after its protocol ends
     /// ([`agent_exit_grace`]).
     pub(super) exit_grace: Duration,
+    /// Optional bound on an `authenticate` round-trip (Antigravity uses it so
+    /// a dropped browser login cannot pin the dedicated login process).
+    pub(super) authenticate_timeout: Option<Duration>,
     /// The Antigravity ACP agent accepts `_meta.antigravity.systemPrompt.append`
     /// on `session/new`, so a bot's standing instructions go there instead of
     /// ahead of the first prompt.
@@ -914,6 +1024,7 @@ impl AgentRuntimeProfile {
             native_subagents: super::native_subagents::uses_native_subagents(config),
             init_timeout: super::initialize_timeout(config),
             exit_grace: super::agent_exit_grace(config),
+            authenticate_timeout: super::authenticate_timeout(config),
             antigravity_system_prompt: config
                 .config_id
                 .as_deref()

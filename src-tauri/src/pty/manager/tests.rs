@@ -162,6 +162,81 @@ async fn subscribe_from_keeps_the_head_when_eviction_emptied_the_log() {
     assert!(!replay.gap, "a cursor at the head has lost nothing");
 }
 
+/// TM-4: a kill requested while the window is hidden is queued and executed on
+/// the next visible transition for that exact terminal only (a sibling remains
+/// untouched and the closed terminal no longer shows up as preserved).
+#[tokio::test]
+async fn hidden_kill_is_queued_then_flushed_on_visibility_and_only_kills_the_target() {
+    let manager = crate::web::test_pty_manager();
+    let options = |cmd: &str| SpawnOptions {
+        project_id: Some("p".to_string()),
+        command_id: Some(cmd.to_string()),
+        ..Default::default()
+    };
+    let target = manager.spawn(options("hidden-target"), None).await.expect("target");
+    let sibling = manager.spawn(options("hidden-sibling"), None).await.expect("sibling");
+
+    manager.set_hidden(true);
+    manager.kill(&target.info.id).await.expect("deferred kill accepted");
+    let target_queued = manager.get(&target.info.id).is_some();
+    let still_preserved = manager
+        .list_preserved("p", None)
+        .iter()
+        .any(|entry| entry.info.id == target.info.id);
+
+    manager.set_hidden(false);
+    let target_gone = manager.get(&target.info.id).is_none();
+    let sibling_alive = manager.get(&sibling.info.id).is_some();
+    let listed_after = manager.list_preserved("p", None);
+
+    manager.force_kill(&target.info.id).await.ok();
+    manager.force_kill(&sibling.info.id).await.ok();
+
+    assert!(target_queued, "hidden kill must not drop the terminal immediately");
+    assert!(still_preserved, "deferred terminal stays tracked until visible");
+    assert!(target_gone, "deferred kill must run when the window becomes visible");
+    assert!(sibling_alive, "an unrelated sibling terminal must survive the flush");
+    assert!(
+        listed_after.iter().all(|entry| entry.info.id != target.info.id),
+        "killed terminal must not be restored as a preserved leftover"
+    );
+    assert!(
+        listed_after.iter().any(|entry| entry.info.id == sibling.info.id),
+        "sibling remains listed as preserved"
+    );
+}
+
+/// Force-kill still works while hidden and removes any deferred kill queued for
+/// that same terminal.
+#[tokio::test]
+async fn hidden_force_kill_supersedes_the_deferred_kill() {
+    let manager = crate::web::test_pty_manager();
+    let spawned = manager
+        .spawn(
+            SpawnOptions {
+                project_id: Some("p".to_string()),
+                command_id: Some("hidden-force".to_string()),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("spawn");
+
+    manager.set_hidden(true);
+    manager.kill(&spawned.info.id).await.expect("queued");
+    manager.force_kill(&spawned.info.id).await.expect("force kill");
+    let gone = manager.get(&spawned.info.id).is_none();
+    let queued_cleared = !manager.pending_kills.lock().contains(&spawned.info.id);
+
+    manager.set_hidden(false);
+    let still_gone = manager.get(&spawned.info.id).is_none();
+
+    assert!(gone, "force_kill bypasses the hidden deferral");
+    assert!(queued_cleared, "force_kill clears the queued hidden kill");
+    assert!(still_gone, "becoming visible cannot resurrect or error on it");
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn directly_executable_windows_accepts_only_image_formats() {
@@ -1080,6 +1155,28 @@ async fn terminal_set_observer_hears_each_change_of_the_project_once() {
         "spawn, first attach, last detach, kill; nothing for the loose terminal or the second viewer"
     );
     assert!(manager.terminal_set("proj-x").is_empty());
+}
+
+#[test]
+fn merge_environment_strips_launcher_real_profile_source_variables() {
+    let manager = crate::web::test_pty_manager();
+    let custom = HashMap::from([
+        ("TRELLIS_REAL_USERPROFILE".to_string(), r"C:\Users\real".to_string()),
+        ("trellis_real_extra".to_string(), "real-extra".to_string()),
+        ("VISIBLE_VALUE".to_string(), "kept".to_string()),
+    ]);
+    let merged = manager.merge_environment(Some(custom));
+    assert!(
+        merged
+            .keys()
+            .all(|key| !key.to_ascii_lowercase().starts_with("trellis_real_")),
+        "launcher real-profile sources leaked into a terminal env: {:?}",
+        merged.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        merged.get("VISIBLE_VALUE").map(String::as_str),
+        Some("kept")
+    );
 }
 
 /// `merge_environment` expands `$VAR` references in custom env against the

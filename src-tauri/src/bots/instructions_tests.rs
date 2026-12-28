@@ -254,13 +254,33 @@ fn legacy_native_memory_mode_still_loads_and_does_not_paste_the_trellis_memory_f
 }
 
 #[test]
-fn a_bot_with_no_files_yet_compiles_to_an_empty_package() {
+fn a_bot_with_no_files_yet_compiles_to_just_the_host_work_rules() {
     let dir = tempfile::tempdir().unwrap();
 
     let preview = compile(dir.path(), &meta(), None).unwrap();
 
-    assert_eq!(preview.instructions, "");
-    assert_eq!(preview.bytes, 0);
+    assert_eq!(preview.instructions, super::instructions::DEFAULT_WORK_RULES);
+    assert_eq!(preview.bytes, preview.instructions.len());
     assert!(preview.skills.is_empty());
     assert!(preview.sources.iter().all(|source| !source.included));
+}
+
+#[test]
+fn host_work_rules_require_items_item_id_mail_and_forbid_todos_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "SOUL.md", "work");
+
+    let preview = compile(dir.path(), &meta(), None).unwrap();
+
+    assert!(preview.instructions.contains("bot_item_add"));
+    assert!(preview.instructions.contains("item_id"));
+    assert!(preview.instructions.contains("bot_send"));
+    assert!(preview.instructions.contains("MEMORY.md"));
+    assert!(preview.instructions.contains("one item per task"));
+    assert!(preview.instructions.contains("Never write to-dos"));
+    assert!(preview.instructions.contains("thread_id"));
+    assert!(preview.instructions.contains("mail_id"));
+    assert!(preview.instructions.contains("bot-3"));
+    assert!(preview.instructions.contains("natural language"));
+    assert!(preview.instructions.contains("开发Bot"));
 }

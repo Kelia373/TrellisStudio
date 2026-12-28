@@ -13,25 +13,16 @@ const AUTH_FILE: &str = "auth.json";
 /// One info log per process when the probe first falls back to the file.
 static FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// The Codex home the CLI would use: the account home, else `CODEX_HOME`,
-/// else `~/.codex`.
+/// The Codex home the CLI would use: only an explicitly supplied, absolute
+/// account home. Never the host's `CODEX_HOME` or `~/.codex`.
 fn codex_home_dir(codex_home: Option<&str>) -> Option<PathBuf> {
     let explicit = codex_home
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    // An account home is always absolute (the store builds it). A relative
-    // one is not this account's file: never fall back to `~/.codex` for it.
-    if let Some(dir) = explicit {
-        return dir.is_absolute().then_some(dir);
-    }
-    std::env::var("CODEX_HOME")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| std::env::home_dir().map(|home| home.join(".codex")))
+    // A relative path is not this account's file: never fall back to an old
+    // global home for it.
+    explicit.filter(|dir| dir.is_absolute())
 }
 
 /// Login state from the auth file contents, as `codex login status` reports

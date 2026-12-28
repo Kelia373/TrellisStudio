@@ -24,6 +24,10 @@ use super::config::AgentConfig;
 pub const CODEX_ACP_CONFIG_ID: &str = "acp-registry:codex-acp";
 /// Codex home override. Unset means the host default (`~/.codex`).
 pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
+/// `codex-acp` reads this JSON object and merges it into the Codex session
+/// config. Managed spawns preserve explicit agent/project keys, ignore any
+/// ambient inherited value, and force the CLI credential store to `file`.
+pub(crate) const CODEX_CONFIG_ENV: &str = "CODEX_CONFIG";
 const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 const CODEX_ACCESS_TOKEN_ENV: &str = "CODEX_ACCESS_TOKEN";
 /// Set on the agent env only as a signal to the spawn path. The child
@@ -170,23 +174,28 @@ pub struct CodexAgentService {
     usage_cache: UsageCache,
     usage_probe: Arc<dyn usage::CodexUsageProbe>,
     usage_inflight: usage::UsageInflight,
+    /// Last confirmed login state per Account, so a true -> false transition is
+    /// recognized as a logout of the built-in Account.
+    login_seen: parking_lot::Mutex<HashMap<String, bool>>,
 }
 
 impl CodexAgentService {
-    /// Account store under the parent of `install_root` (the host state dir),
-    /// linking Account directories to the host Codex home.
+    /// Account store under the host state directory, linking Account
+    /// directories to the host Codex home. The state directory is explicit so
+    /// an ACP install-root override cannot move account state outside app data.
     #[must_use]
-    pub fn system(install_root: PathBuf) -> Self {
-        let store = install_root
-            .parent()
-            .zip(CodexAccountStore::host_shared_dir())
-            .map(|(state_dir, shared)| Arc::new(CodexAccountStore::new(state_dir, shared)));
-        if store.is_none() {
-            log::warn!(
-                "[codex-accounts] no home directory; only the built-in account is available"
-            );
-        }
-        Self::assemble(true, store, Arc::new(SystemCodexLoginProbe))
+    pub fn system(state_dir: PathBuf) -> Self {
+        crate::acp::cli_credential_lifecycle::cleanup_provider_state_dir(
+            &state_dir,
+            crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+        );
+        // Every Account, including the built-in default, lives under the
+        // Trellis state directory. When the host has no home directory the
+        // non-secret shared links fall back inside that same state dir.
+        let shared =
+            CodexAccountStore::host_shared_dir().unwrap_or_else(|| state_dir.join("shared"));
+        let store = Arc::new(CodexAccountStore::new(&state_dir, shared));
+        Self::assemble(true, Some(store), Arc::new(SystemCodexLoginProbe))
     }
 
     /// A service that does not select a Codex home. Used by unit-test managers.
@@ -207,6 +216,7 @@ impl CodexAgentService {
             usage_cache: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             usage_probe: Arc::new(usage::SystemCodexUsageProbe),
             usage_inflight: usage::UsageInflight::default(),
+            login_seen: parking_lot::Mutex::new(HashMap::new()),
         }
     }
 
@@ -240,8 +250,8 @@ impl CodexAgentService {
 
     /// Prepare `acp-registry:codex-acp` for the Project's Account. Returns
     /// `true` when this service applied a Codex home. A chat that follows
-    /// its Project uses this. A home that is not signed in fails before the
-    /// agent process starts.
+    /// its Project uses this. Every account, including the built-in default,
+    /// uses its Trellis-owned directory and fails if not signed in.
     pub async fn prepare_managed_config_for_project(
         &self,
         config: &mut AgentConfig,
@@ -268,7 +278,7 @@ impl CodexAgentService {
             return Ok(CodexLaunchAuth::Unmanaged);
         }
         let account = self.resolve_account(project_id, chat);
-        let (home, source) = effective_home(
+        let (mut home, source) = effective_home(
             &config.env,
             account.config_dir.as_deref(),
             CodexAccountStore::host_home_dir().as_deref(),
@@ -277,6 +287,22 @@ impl CodexAgentService {
             log::info!(
                 "[acp-codex] the project env CODEX_HOME overrides the project's linked Codex profile"
             );
+        }
+        if source == HomeSource::Host {
+            // A managed Codex spawn must never fall back to the host's global
+            // home or keyring because no Trellis-owned folder could be chosen.
+            log::warn!("[acp-codex] managed config rejected: no Trellis-owned Codex account home");
+            return Err(
+                "The Codex account has no Trellis-managed home. Choose a Codex account and retry."
+                    .to_string(),
+            );
+        }
+        // Trellis-owned Accounts prepare a managed `config.toml` that forces
+        // Codex's file credential store before any CLI/ACP process starts.
+        if source == HomeSource::Linked {
+            if let Some(store) = self.profile_store.as_ref() {
+                home = Some(store.prepare_config_dir(&account.account_id)?);
+            }
         }
         if let Some(dir) = &home {
             let dir = dir.to_str().ok_or_else(|| {
@@ -291,10 +317,9 @@ impl CodexAgentService {
                 return Err("Could not create the Codex home folder".to_string());
             }
         }
-        // The built-in Default account is the host Codex home. It does not
-        // require `codex login status`: an API key in the project env, and the
-        // in-app Codex sign-in gate, still work when the CLI is absent.
-        // A linked account or a project-env CODEX_HOME does require a login.
+        // Every managed Account, including the Trellis-owned built-in default,
+        // runs on its own directory and requires a confirmed login. Project
+        // env homes keep their own gate too.
         if source != HomeSource::Host {
             let codex_bin = config.env.get("CODEX_PATH").map(String::as_str);
             let project_path = project_path_override(&config.env);
@@ -335,6 +360,12 @@ impl CodexAgentService {
                     return Err(error);
                 }
             }
+            if source == HomeSource::Linked {
+                if let Err(error) = apply_managed_codex_config(&mut config.env) {
+                    log::warn!("[acp-codex] managed config rejected: {error}");
+                    return Err(error);
+                }
+            }
             // Managed homes must not inherit the host API key. The marker tells
             // the spawn path to env_remove the same names from the child.
             strip_api_credentials(&mut config.env);
@@ -370,6 +401,57 @@ impl CodexAgentService {
 fn strip_api_credentials(env: &mut HashMap<String, String>) {
     env.remove(OPENAI_API_KEY_ENV);
     env.remove(CODEX_ACCESS_TOKEN_ENV);
+}
+
+/// Merge the forced file credential store into the explicit agent/project
+/// `CODEX_CONFIG` JSON object. Every other key is preserved; a conflicting
+/// dotted store key or malformed JSON fails clearly instead of spawning a
+/// Codex whose configuration cannot be guaranteed. Ambient/inherited host
+/// `CODEX_CONFIG` is never read here.
+fn merged_codex_config_env(env: &HashMap<String, String>) -> Result<String, String> {
+    let raw = env
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(CODEX_CONFIG_ENV))
+        .map(|(_, value)| value.trim())
+        .filter(|value| !value.is_empty());
+    let mut object = match raw {
+        None => serde_json::Map::new(),
+        Some(value) => match serde_json::from_str::<serde_json::Value>(value) {
+            Ok(serde_json::Value::Object(object)) => object,
+            Ok(_) => {
+                return Err("The CODEX_CONFIG environment value must be a JSON object".to_string());
+            }
+            Err(_) => {
+                return Err("The CODEX_CONFIG environment value is not valid JSON".to_string());
+            }
+        },
+    };
+    let store_key = crate::acp::commands::CODEX_FORCE_FILE_STORE_KEY;
+    if object
+        .keys()
+        .any(|key| key.starts_with(&format!("{store_key}.")))
+    {
+        return Err(format!(
+            "The CODEX_CONFIG environment value overrides {store_key} in an unsupported way"
+        ));
+    }
+    object.insert(
+        store_key.to_string(),
+        serde_json::Value::String("file".to_string()),
+    );
+    serde_json::to_string(&serde_json::Value::Object(object))
+        .map_err(|_| "Could not prepare the Codex configuration override".to_string())
+}
+
+/// Apply [`merged_codex_config_env`] to a managed spawn's env map. Always
+/// inserts the canonical `CODEX_CONFIG`, which also overrides any ambient
+/// value inherited from the host process. Case variants in the agent env are
+/// removed so the exact canonical name is the one `codex-acp` reads.
+fn apply_managed_codex_config(env: &mut HashMap<String, String>) -> Result<(), String> {
+    let merged = merged_codex_config_env(env)?;
+    env.retain(|key, _| !key.eq_ignore_ascii_case(CODEX_CONFIG_ENV));
+    env.insert(CODEX_CONFIG_ENV.to_string(), merged);
+    Ok(())
 }
 
 /// The project env `PATH`, when one is set. The login probe merges it the

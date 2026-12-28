@@ -7,8 +7,10 @@ import {
   alignSessionModelProjection,
   withSessionModelOnIndex
 } from '@/components/chat/chat-input-bar-config'
+import { resolveReportedCacheUsage } from '@/components/chat/context-usage-estimator'
 import { stripHandoffPreamble } from '@/components/chat/handoff-summary'
 import { applyTerminalStream, type TerminalStreamFields } from '@/components/chat/terminal-output'
+import { isTerminalToolStatus, type TurnTelemetrySnapshot } from '@/components/chat/turn-telemetry'
 import type {
   ContentBlock,
   SessionId,
@@ -27,11 +29,13 @@ import {
   setCachedSessionPayload,
   unpinSessionPayload
 } from '@/lib/acp-history-persistence'
+import { isBotWakeTurnId, isOrcaItemWakeText } from '@/lib/bot-item-wake'
 import { splitReadOnlyGuard } from '@/lib/github-handoff/read-only-guard'
 import { logFrontendError } from '@/lib/log-api'
 import { markPlanTool, planEventHasList, plansAfterToolCall } from '@/lib/plan-session'
 import { wireBlocksToDisplay } from '@/lib/skills-wire-reverse'
 import { parseSubagentUpdate } from '@/lib/subagent-update'
+import { unconfirmedPromptStager } from '@/lib/unconfirmed-prompt-staging'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
 import { dismissSettledChildApprovals } from '../child-approvals'
 import { forgetComposerSession, persistComposerOptions } from '../composer-options'
@@ -64,16 +68,19 @@ import {
   bugReportCollectors,
   commitMessageCollectors,
   echoedWirePromptTurns,
+  forgetWakeTurnAgents,
   handoffOnlyTurnIds,
   historySeqWatermarks,
   isHistoryCoveredEvent,
   isHistoryCoveredToolEvent,
+  isWakeTurnAgent,
   liveSwitchSources,
   liveTurnReplaySeq,
   MAX_BUG_REPORT_RESPONSE_CHARS,
   MAX_COMMIT_MESSAGE_RESPONSE_CHARS,
   MAX_TERMINAL_ASSIST_RESPONSE_CHARS,
   nextSeq,
+  noteWakeTurnAgent,
   persistSession,
   rejectBugReportCollector,
   rejectCommitMessageCollector,
@@ -81,6 +88,14 @@ import {
   terminalAssistCollectors
 } from '../shared-state'
 import { appendSubagentChunk, withSubagentIngest } from '../subagent-transcript'
+import {
+  beginTurnTelemetry,
+  forgetTurnTelemetry,
+  trackTurnCacheUsage,
+  trackTurnModelChunk,
+  trackTurnToolEnd,
+  trackTurnToolStart
+} from '../turn-telemetry-state'
 import type {
   AcpSession,
   AcpState,
@@ -735,6 +750,7 @@ export function dropSessionBookkeeping(
   loadingOlderSessions.delete(sessionId)
   forgetHistoryHead(sessionId)
   historySeqWatermarks.delete(sessionId)
+  forgetWakeTurnAgents(sessionId)
   inFlightDurabilityProbes.delete(sessionId)
   untrimmableSessions.delete(sessionId)
   forgetRegistryMcpServers(sessionId)
@@ -752,7 +768,14 @@ export function dropSessionBookkeeping(
 
 export type SessionTranscriptState = Pick<
   AcpState,
-  'messages' | 'toolCalls' | 'agentSwitches' | 'commands' | 'commandsSeq' | 'sessionUsage' | 'plans'
+  | 'messages'
+  | 'toolCalls'
+  | 'agentSwitches'
+  | 'commands'
+  | 'commandsSeq'
+  | 'sessionUsage'
+  | 'turnTelemetry'
+  | 'plans'
 >
 
 /**
@@ -767,6 +790,7 @@ export function dropSessionTranscriptState(
   sessionId: SessionId
 ): SessionTranscriptState {
   dropSessionBookkeeping(sessionId)
+  forgetTurnTelemetry(sessionId)
   for (const call of state.toolCalls[sessionId] ?? []) {
     clampedToolCallIds.delete(clampLogKey(call.toolCallId))
   }
@@ -778,6 +802,7 @@ export function dropSessionTranscriptState(
     commands: dropRecordKey(state.commands, sessionId),
     commandsSeq: dropRecordKey(state.commandsSeq, sessionId),
     sessionUsage: dropRecordKey(state.sessionUsage, sessionId),
+    turnTelemetry: dropRecordKey(state.turnTelemetry ?? {}, sessionId),
     plans: dropRecordKey(state.plans, sessionId)
   }
 }
@@ -964,6 +989,21 @@ function coalesceSet(sessionId: SessionId, apply: (s: AcpState) => Partial<AcpSt
   coalesceClock.note(sessionId)
 }
 
+/** Store the latest turn telemetry snapshot, piggybacking the coalesce clock. */
+function publishTurnTelemetry(
+  sessionId: SessionId,
+  snapshot: TurnTelemetrySnapshot | null,
+  useCoalesce: boolean,
+  set: (apply: (s: AcpState) => Partial<AcpState>) => void
+): void {
+  if (!snapshot) return
+  const apply = (s: AcpState): Partial<AcpState> => ({
+    turnTelemetry: { ...(s.turnTelemetry ?? {}), [sessionId]: snapshot }
+  })
+  if (useCoalesce) coalesceSet(sessionId, apply)
+  else set(apply)
+}
+
 // Everything buffered flushes the moment the page is shown or hidden: a hidden
 // page's frames/timers throttle, and a returning user must see current text.
 if (typeof document !== 'undefined') {
@@ -977,6 +1017,7 @@ type TranscriptSliceState = Pick<
   | 'plans'
   | 'commands'
   | 'commandsSeq'
+  | 'turnTelemetry'
   | 'loadOlderMessages'
   | 'clearSessionBackfill'
   | '_onUserPrompt'
@@ -1023,6 +1064,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
   plans: {},
   commands: {},
   commandsSeq: {},
+  turnTelemetry: {},
 
   // --- Live window: scroll-up lazy-load -------------------------------------
 
@@ -1198,6 +1240,17 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
   },
 
   _onUserPrompt: (e, eventSeq) => {
+    // Ownership guard: a late echo from an agent the chat no longer runs on
+    // must not render into this session's transcript or arm its turn flags.
+    // The one exception is a background bot wake for this same session: the
+    // wake driver resumes the chat on its own private agent id, so the
+    // `[Orca:ITEMS]` / `bot-wake-*` prompt must be allowed through.
+    const owner = get().sessions[e.sessionId]
+    const promptText = (e.content ?? [])
+      .map((block) => (block.type === 'text' ? (block.text ?? '') : ''))
+      .join('')
+    const wakePrompt = isBotWakeTurnId(e.turnId) || isOrcaItemWakeText(promptText)
+    if (owner && owner.agentId !== e.agentId && !wakePrompt) return
     // AD-6: an echo citing a turn id is the host's proof it ACCEPTED that
     // command (the driver sequences it on acceptance). Both steps run before
     // the replay-coverage drop, since a history-covered echo is the same proof:
@@ -1209,6 +1262,12 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
       if (activeWirePromptTurns.get(e.sessionId) === e.turnId) {
         echoedWirePromptTurns.set(e.sessionId, e.turnId)
       }
+      unconfirmedPromptStager.clearForReceipt({
+        projectId: owner?.projectId ?? '',
+        sessionId: e.sessionId,
+        turnId: e.turnId,
+        agentId: e.agentId
+      })
       clearPromptReconcileForTurn(e.sessionId, e.turnId)
     }
     // CAP-3 replay contract: drop events the installed payload already covers.
@@ -1220,6 +1279,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
       handoffOnlyTurnIds.delete(e.turnId)
       return
     }
+    if (wakePrompt && owner) noteWakeTurnAgent(e.sessionId, e.agentId)
     // The echo carries the WIRE blocks (path-framed skills); normalize ONCE
     // here so both the trailing-blocks dedup (display vs display — the stored
     // optimistic message holds display blocks, and a raw wire-vs-display
@@ -1245,9 +1305,15 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
         content[0] = { ...first, text: stripped }
       }
     }
+    const now = Date.now()
+    const wakeDuplicateBefore = e.turnId
+      ? (get().messages[e.sessionId] ?? []).some((message) => message.id === `turn:${e.turnId}`)
+      : false
+    const wakeTelemetry =
+      wakePrompt && owner && !wakeDuplicateBefore ? beginTurnTelemetry(e.sessionId, now) : null
     set((s) => {
       const session = s.sessions[e.sessionId]
-      if (!session) return {}
+      if (!session || (session.agentId !== e.agentId && !wakePrompt)) return {}
       const list = s.messages[e.sessionId] ?? []
       const sameBlocks = (left: ContentBlock[], right: ContentBlock[]): boolean =>
         JSON.stringify(left) === JSON.stringify(right)
@@ -1263,28 +1329,35 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
             !message.subagentUpdate &&
             !message.id.startsWith(SWITCH_SPLICE_ID_PREFIX)
         )
-      const duplicate =
-        (e.turnId && list.some((message) => message.id === `turn:${e.turnId}`)) ||
-        (trailingUser && sameBlocks(trailingUser.blocks, content))
+      const duplicate = e.turnId
+        ? // A live echo that cites a turn id is identified by that id alone:
+          // the sending tab's optimistic bubble is `turn:<turnId>`. Matching
+          // blocks against an OLDER user message would drop a genuinely new
+          // repeated prompt (e.g. "continue"/"是") from another client or a
+          // reloaded observer and leave its activeTurn unset (#98 CH-1). The
+          // block fallback remains only for the legacy no-turnId protocol.
+          list.some((message) => message.id === `turn:${e.turnId}`)
+        : Boolean(trailingUser && sameBlocks(trailingUser.blocks, content))
       // Issue #838: a live `user_prompt` echo means a turn is running — the
       // sending tab set `activeTurn` itself, but a second device (or a
       // reloaded tab that reconnected mid-turn) only sees this echo. Mark the
       // turn active whenever the session is not already busy so the spinner,
       // stop button, and queue flush work everywhere. Do NOT clear it here:
       // `_onPromptComplete`/`scheduleTurnEnd` own the close.
-      const markTurnActive =
-        !duplicate &&
-        !sessionTurnBusy(session) &&
-        // Replayed echoes are history, not liveness proof: a dead turn's
-        // persisted open user message must not re-arm the busy flags.
-        !session.replaying &&
-        session.status !== 'closed'
+      const markTurnActive = wakePrompt
+        ? !duplicate && !session.replaying
+        : !duplicate &&
+          !sessionTurnBusy(session) &&
+          // Replayed echoes are history, not liveness proof: a dead turn's
+          // persisted open user message must not re-arm the busy flags.
+          !session.replaying &&
+          session.status !== 'closed'
       const message: ChatMessage = {
         id: e.turnId ? `turn:${e.turnId}` : newId('msg'),
         role: 'user',
         blocks: content,
         streaming: false,
-        timestamp: Date.now(),
+        timestamp: now,
         seq: nextSeq(),
         hostSeq: eventSeq,
         ...(guarded.guard ? { readOnlyGuard: guarded.guard } : {}),
@@ -1293,11 +1366,15 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
       if (duplicate) return {}
       return {
         messages: { ...s.messages, [e.sessionId]: [...list, message] },
+        ...(wakeTelemetry
+          ? { turnTelemetry: { ...(s.turnTelemetry ?? {}), [e.sessionId]: wakeTelemetry } }
+          : {}),
         sessions: markTurnActive
           ? {
               ...s.sessions,
               [e.sessionId]: {
                 ...session,
+                ...(wakePrompt && session.status === 'closed' ? { status: 'active' as const } : {}),
                 activeTurn: true,
                 openTurnId: e.turnId ? `turn:${e.turnId}` : session.openTurnId
               }
@@ -1308,6 +1385,12 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
   },
 
   _onMessageChunk: (e, eventSeq) => {
+    // Ownership guard (also repeated at the coalesced apply below): events
+    // from a replaced agent must not feed collectors or grow this transcript.
+    // A tracked background bot-wake agent is allowed for this session.
+    const owner = get().sessions[e.sessionId]
+    const wakeAgent = isWakeTurnAgent(e.sessionId, e.agentId)
+    if (owner && owner.agentId !== e.agentId && !wakeAgent) return
     const commitCollector = commitMessageCollectors.get(e.sessionId)
     if (commitCollector) {
       if (e.role === 'agent' && e.content.type === 'text' && typeof e.content.text === 'string') {
@@ -1355,20 +1438,40 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
       // attach replay rebuilds, so it follows the tool-event coverage rule.
       if (isHistoryCoveredToolEvent(e.sessionId, eventSeq)) return
       const replaySeq = liveTurnReplaySeq(e.sessionId, eventSeq)
-      const applyChild = (s: AcpState): Partial<AcpState> =>
-        appendSubagentChunk(s, { ...e, parentToolCallId }, replaySeq)
+      const applyChild = (s: AcpState): Partial<AcpState> => {
+        const sess = s.sessions[e.sessionId]
+        if (!sess || (sess.agentId !== e.agentId && !wakeAgent)) return {}
+        return appendSubagentChunk(s, { ...e, parentToolCallId }, replaySeq)
+      }
       if (useCoalesce) coalesceSet(e.sessionId, applyChild)
       else set(applyChild)
       return
     }
     // CAP-3 replay contract: drop chunks the installed payload already covers.
     if (isHistoryCoveredEvent(e.sessionId, eventSeq)) return
+    // Turn telemetry: only real main-agent body/thought chunks count toward
+    // TTFT / output tokens / model-active spans (subagent chunks returned above).
+    if (e.role === 'agent' || e.role === 'thought') {
+      publishTurnTelemetry(
+        e.sessionId,
+        trackTurnModelChunk(e.sessionId, e.content, Date.now()),
+        useCoalesce,
+        set
+      )
+    }
     const apply = (s: AcpState): Partial<AcpState> => {
       const sess = s.sessions[e.sessionId]
-      // Drop chunks for unknown or already-closed sessions (no orphan state) —
+      // Drop chunks for unknown/closed sessions (no orphan state) —
       // unless a session/load replay is in flight: the session stays 'closed'
       // until the load IPC resolves, but its replayed chunks must land.
-      if (!sess || (sess.status === 'closed' && !sess.replaying)) return {}
+      // Re-check ownership here: a coalesced chunk queued before an agent
+      // switch/reopen must not land in the replaced agent's transcript.
+      if (
+        !sess ||
+        (sess.agentId !== e.agentId && !wakeAgent) ||
+        (sess.status === 'closed' && !sess.replaying && !wakeAgent)
+      )
+        return {}
       const role = e.role as MessageRole
       // F-2 sibling: bound non-text block payloads (image/resource base64) at
       // ingest — the host forwards blocks verbatim and unbounded.
@@ -1386,6 +1489,14 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
       // source) nor merge into a restored (never-streaming) bubble, so
       // replayed content can never splice into it.
       const serverReplayWindow = isServerHistoryMode() && Boolean(sess.replaying)
+      // In server-history mode restored bubbles are never streaming, so a
+      // replay-window chunk must not splice into an idle history reply. A
+      // live continuation of an OPEN turn restored mid-stream (attachLiveTurn
+      // sets openTurnId + replaying:'streaming') has already passed the
+      // handler-top seq dedupe and belongs to that turn's trailing bubble, so
+      // it merges like the desktop path instead of splitting into a second
+      // bubble (#98 CH-4).
+      const liveServerReplayContinuation = serverReplayWindow && Boolean(sess.openTurnId)
       // First replayed chunk: the agent is re-streaming the full conversation,
       // which supersedes the locally persisted mirror. Replace the transcript
       // (avoids duplicating history) and let later chunks append after it.
@@ -1459,7 +1570,9 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
         Boolean(last) &&
         last?.role === role &&
         !last?.id.startsWith(SWITCH_SPLICE_ID_PREFIX) &&
-        (last?.streaming || (!serverReplayWindow && hasActiveAssistantTail(list, role))) &&
+        (last?.streaming ||
+          ((!serverReplayWindow || liveServerReplayContinuation) &&
+            hasActiveAssistantTail(list, role))) &&
         !toolIntervened(tools, last!)
       if (
         last &&
@@ -1528,6 +1641,13 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     const replaySeq = liveTurnReplaySeq(e.sessionId, eventSeq)
     const session = get().sessions[e.sessionId]
     const useCoalesce = !session?.replaying
+    // Turn telemetry: a new tool call closes the model run and opens a tool span.
+    publishTurnTelemetry(
+      e.sessionId,
+      trackTurnToolStart(e.sessionId, e.toolCall.toolCallId, Date.now()),
+      useCoalesce,
+      set
+    )
     const apply = (s: AcpState): Partial<AcpState> => {
       // Same guard as message chunks: never grow maps for unknown/closed sessions.
       if (!acceptsSessionTranscriptEvents(s.sessions[e.sessionId])) return {}
@@ -1610,6 +1730,16 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     dismissSettledChildApprovals(get, set, e.sessionId, e.update)
     const session = get().sessions[e.sessionId]
     const useCoalesce = !session?.replaying
+    // Turn telemetry: a terminal update closes the tool's active span; an
+    // in-flight update keeps an unseen call's span open.
+    publishTurnTelemetry(
+      e.sessionId,
+      isTerminalToolStatus(e.update.status)
+        ? trackTurnToolEnd(e.sessionId, e.update.toolCallId, Date.now())
+        : trackTurnToolStart(e.sessionId, e.update.toolCallId, Date.now()),
+      useCoalesce,
+      set
+    )
     const apply = (s: AcpState): Partial<AcpState> => {
       if (!acceptsSessionTranscriptEvents(s.sessions[e.sessionId])) return {}
       const list = s.toolCalls[e.sessionId] ?? []
@@ -1840,13 +1970,27 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
           sessionUsage: { ...s.sessionUsage, [e.sessionId]: withRateLimit(prev, reportedLimit) }
         }
       }
-      const baselineUsed = prev && prev.used > 0 ? prev.baselineUsed : e.used
+      // Command Code sends its first `usage_update` only after the first turn
+      // finished, so the first report already includes the conversation. Only
+      // a report that lands on a still-empty session (OpenCode-style
+      // bootstrap on session/new) is a static baseline; once the session has
+      // a real user message, the first report's `used` is real conversation
+      // usage, not a prefix to subtract.
+      const hasRealUserMessage = (s.messages[e.sessionId] ?? []).some(
+        (message) => message.role === 'user' && !message.subagentUpdate
+      )
+      const baselineUsed =
+        prev && prev.used > 0 ? prev.baselineUsed : hasRealUserMessage ? 0 : e.used
+      const cacheUsage = resolveReportedCacheUsage(e)
       const next: SessionUsage = {
         used: e.used,
         size: e.size,
         baselineUsed,
         updatedAt: Date.now(),
-        source: 'reported'
+        source: 'reported',
+        cacheReadTokens: cacheUsage.cacheReadTokens,
+        uncachedInputTokens: cacheUsage.uncachedInputTokens,
+        cacheHitRate: cacheUsage.cacheHitRate
       }
       if (e.cost && Number.isFinite(e.cost.amount) && e.cost.amount > 0 && e.cost.currency) {
         next.cost = { amount: e.cost.amount, currency: e.cost.currency }
@@ -1857,5 +2001,19 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
         sessionUsage: { ...s.sessionUsage, [e.sessionId]: next }
       }
     })
+    // A real cache report also lands on the in-flight/last turn snapshot; the
+    // bridge no-ops when there is no turn or the report carries no cache data.
+    if (
+      reportsTokens &&
+      (e.cacheReadTokens != null || e.uncachedInputTokens != null || e.cacheHitRate != null) &&
+      acceptsSessionTranscriptEvents(get().sessions[e.sessionId])
+    ) {
+      const snapshot = trackTurnCacheUsage(e.sessionId, e)
+      if (snapshot) {
+        set((s) => ({
+          turnTelemetry: { ...(s.turnTelemetry ?? {}), [e.sessionId]: snapshot }
+        }))
+      }
+    }
   }
 })

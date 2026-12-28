@@ -1,18 +1,30 @@
 /**
- * Settings → Experimental → Model API providers: the endpoints the
- * experimental OpenCode channel can run a model channel through.
+ * Settings → Accounts → API accounts: endpoints (OpenAI-compatible or
+ * Anthropic) authenticated by API key and paired with a locally installed,
+ * protocol-compatible coding agent.
  *
- * A provider is an endpoint plus a model list; its key goes to the host vault
- * and is never read back (the row shows whether one is stored). "Test" asks the
- * host whether it could start the channel right now — the answer covers the
- * OpenCode version, the stored key and whether the isolated config is writable.
+ * Layout discipline:
+ * - `+ Add API account` stays anchored in the left column aligned with every
+ *   OAuth group above, whether 0, 1 or N API accounts exist (zero jump).
+ * - Each account's coding agent selector lives in the left column aligned with
+ *   OAuth groups' `Agent: ...` slot (single account inline beside the `API`
+ *   badge; multiple accounts in a crisp per-account mapping stack), leaving
+ *   the right-side cards spacious for Base URL, quota/balance, health & Test.
+ * - Left column includes the shared usage timestamp + refresh trigger that
+ *   refreshes generic API quota/balance across all saved API accounts.
  */
 
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Edit, KeyRound, Plus, Trash2 } from '@/components/icons'
-import { SettingsEmptyState } from '@/components/settings/SettingsEmptyState'
-import { SettingsCard, SettingsGroup } from '@/components/settings/SettingsGroup'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
+import {
+  AlertCircle,
+  Check,
+  ExternalLink,
+  MoreHorizontal,
+  Plus,
+  RefreshCw
+} from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -22,6 +34,13 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -31,46 +50,77 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
+import { Spinner } from '@/components/ui/spinner'
+import { useSupportedAcpAgentCatalog } from '@/hooks/use-resolved-supported-acp-agents'
+import { useAgentIconCatalog } from '@/lib/agents/agent-icon-catalog'
+import { sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
 import {
+  getInstalledCompatibleAgents,
+  type SupportedAcpAgentEntry
+} from '@/lib/agents/supported-acp-agents'
+import {
+  type ApiProviderHealth,
   type ApiProviderKind,
+  type ApiProviderOutcome,
   type ApiProviderView,
+  COMPATIBLE_PROVIDER_AGENT_IDS,
+  checkApiProviderHealth,
+  DEFAULT_PROVIDER_AGENT_ID,
   deleteApiProvider,
-  discoverModels,
   listApiProviders,
   PROVIDER_KIND_LABEL,
-  readinessMessage,
-  saveApiProvider,
-  verifyApiProvider
+  providerAgentLabel,
+  providerAgentOptionLabel,
+  saveApiProvider
 } from '@/lib/api-providers'
+import { cn } from '@/lib/utils'
+import { useAcpStore } from '@/stores/acp-store'
+import { useAppLanguage } from '@/stores/app-settings-store'
+import { useQuotaStore } from '@/stores/quota-store'
+import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import type { AppLanguage } from '@/types/settings'
+import { SETTINGS_SPLIT_GROUP_CLASS } from '../SettingsGroup'
+import { ApiProviderQuotaView } from './ApiProviderQuotaView'
+import type { ApiProviderQuota } from './api-provider-quota'
+import { ProviderAccountRow } from './ProviderAccountRow'
+import {
+  ProviderAccountsCard,
+  ProviderCardSkeleton,
+  ProviderErrorCard
+} from './ProviderSectionChrome'
 
-/** The editor's fields, as typed. Models are one per line. */
-interface ProviderDraft {
+/** The slimmed editor draft: endpoint, protocol, paired installed agent, and write-only key. */
+export interface ProviderDraft {
   id?: string
   name: string
   kind: ApiProviderKind
   baseUrl: string
-  models: string
-  defaultModel: string
   apiKey: string
   hasApiKey: boolean
   /** An explicit "remove the stored key": an empty field alone keeps it. */
   clearKey: boolean
+  /** The locally installed compatible coding agent id (empty when none is installed). */
+  agentId: string
+  /** Existing saved models preserved transparently on edit; omitted on new accounts. */
+  models?: string[]
+  /** Existing default model preserved transparently on edit; omitted on new accounts. */
+  defaultModel?: string | null
+}
+
+interface HealthVerdict {
+  ok: boolean
+  message: string
 }
 
 const EMPTY_DRAFT: ProviderDraft = {
   name: '',
   kind: 'openai-compatible',
   baseUrl: '',
-  models: '',
-  defaultModel: '',
   apiKey: '',
   hasApiKey: false,
-  clearKey: false
+  clearKey: false,
+  agentId: ''
 }
-
-/** Radix Select reserves the empty string: "no default" needs a value. */
-const NO_DEFAULT = '__none__'
 
 /** A saved provider as an editable draft. The key field always starts empty. */
 export function draftOf(provider: ApiProviderView): ProviderDraft {
@@ -79,85 +129,273 @@ export function draftOf(provider: ApiProviderView): ProviderDraft {
     name: provider.name,
     kind: provider.kind,
     baseUrl: provider.baseUrl,
-    models: provider.models.join('\n'),
-    defaultModel: provider.defaultModel ?? '',
     apiKey: '',
     hasApiKey: provider.hasApiKey,
-    clearKey: false
+    clearKey: false,
+    agentId: (provider.effectiveAgentId ?? provider.agentId ?? '').trim(),
+    models: provider.models,
+    defaultModel: provider.defaultModel ?? null
   }
 }
 
-/** One model per line, trimmed, blanks dropped. */
-function modelsOf(draft: ProviderDraft): string[] {
-  return draft.models
-    .split('\n')
-    .map((model) => model.trim())
-    .filter(Boolean)
-}
-
 /**
- * What the dialog refuses before a round-trip, mirroring the host's own checks:
- * a name, an http(s) URL, and a default that is one of the listed models.
+ * Client-side validation mirroring the host: a non-empty name and an http(s)
+ * base URL. Models are optional and no longer collected in the dialog.
  */
-export function draftErrors(draft: ProviderDraft): Record<string, string> {
+export function draftErrors(
+  draft: Pick<ProviderDraft, 'name' | 'baseUrl'>
+): Record<string, string> {
   const errors: Record<string, string> = {}
   if (!draft.name.trim()) errors.name = 'A provider needs a name.'
   if (!/^https?:\/\/.+/.test(draft.baseUrl.trim())) {
     errors.baseUrl = 'The base URL must start with http:// or https://.'
   }
-  const models = modelsOf(draft)
-  if (models.length === 0) errors.models = 'List the models this endpoint serves, one per line.'
-  if (draft.defaultModel.trim() && !models.includes(draft.defaultModel.trim())) {
-    errors.defaultModel = 'The default model must be one of the listed models.'
-  }
   return errors
 }
 
+/** Choose a valid installed agent id for `kind`, preferring `current`, then OpenCode, then first. */
+function pickInstalledAgentId(
+  installed: readonly SupportedAcpAgentEntry[],
+  current?: string | null
+): string {
+  const trimmed = current?.trim() ?? ''
+  if (trimmed && installed.some((entry) => entry.id === trimmed)) return trimmed
+  if (installed.some((entry) => entry.id === DEFAULT_PROVIDER_AGENT_ID)) {
+    return DEFAULT_PROVIDER_AGENT_ID
+  }
+  return installed[0]?.id ?? ''
+}
+
+/** Human-readable list of protocol-compatible agent names, for empty-state guidance only. */
+function protocolCompatibleNames(kind: ApiProviderKind, language: AppLanguage): string {
+  const sep = language === 'zh-CN' ? '、' : ', '
+  return (COMPATIBLE_PROVIDER_AGENT_IDS[kind] ?? []).map((id) => providerAgentLabel(id)).join(sep)
+}
+
+/** Format the live API health handshake verdict for clear display in both EN and zh-CN. */
+export function formatHealthVerdict(
+  outcome: ApiProviderOutcome<ApiProviderHealth>,
+  language: AppLanguage
+): HealthVerdict {
+  const zh = language === 'zh-CN'
+  if (outcome.ok && outcome.data?.ok) {
+    const { latencyMs, modelCount } = outcome.data
+    if (typeof modelCount === 'number') {
+      return {
+        ok: true,
+        message: zh
+          ? `连接成功（延迟 ${latencyMs} ms · 检测到 ${modelCount} 个模型）`
+          : `Connected (${latencyMs} ms · ${modelCount} ${modelCount === 1 ? 'model' : 'models'} detected)`
+      }
+    }
+    return {
+      ok: true,
+      message: zh ? `连接成功（延迟 ${latencyMs} ms）` : `Connected (${latencyMs} ms)`
+    }
+  }
+
+  const data = outcome.data
+  const statusCode = data?.statusCode
+  const rawMessage = data?.message || outcome.message || ''
+
+  if (statusCode === 401) {
+    return {
+      ok: false,
+      message: zh
+        ? 'API 密钥无效（HTTP 401），请检查密钥与协议类型。'
+        : 'Invalid API key (HTTP 401). Check your key and protocol.'
+    }
+  }
+  if (statusCode === 403) {
+    return {
+      ok: false,
+      message: zh
+        ? '访问被拒绝（HTTP 403），当前密钥无权访问该端点。'
+        : 'Access denied (HTTP 403). This key lacks permission for this endpoint.'
+    }
+  }
+  if (statusCode === 404) {
+    return {
+      ok: false,
+      message: zh
+        ? '端点不存在（HTTP 404），请检查 Base URL 路径。'
+        : 'Endpoint not found (HTTP 404). Check the base URL path.'
+    }
+  }
+  if (typeof statusCode === 'number') {
+    return {
+      ok: false,
+      message: zh
+        ? `连接失败（HTTP ${statusCode}），请检查 Base URL 与 API 密钥。`
+        : rawMessage || `Provider answered with HTTP ${statusCode}. Check the base URL and API key.`
+    }
+  }
+  if (/timed out/i.test(rawMessage)) {
+    return {
+      ok: false,
+      message: zh ? '连接超时，请检查 Base URL、网络或代理设置。' : rawMessage
+    }
+  }
+  if (/could not reach/i.test(rawMessage)) {
+    return {
+      ok: false,
+      message: zh ? '无法连接到该地址，请检查 Base URL、网络或代理设置。' : rawMessage
+    }
+  }
+  if (/no api key/i.test(rawMessage)) {
+    return {
+      ok: false,
+      message: zh ? '未检测到可用 API 密钥，请填写后再测试。' : rawMessage
+    }
+  }
+  return {
+    ok: false,
+    message: rawMessage || (zh ? '无法连接到该 API 端点。' : 'Could not reach the API endpoint.')
+  }
+}
+
+function useSanitizedOpenCodeIcon(): string | null {
+  const catalog = useAgentIconCatalog()
+  return useMemo(() => {
+    const entry = catalog.byKey('acp:opencode')
+    return entry ? sanitizeInlineAgentSvg(entry.svg) : null
+  }, [catalog])
+}
+
 export function OpenCodeProviderSettings(): React.JSX.Element {
+  const titleId = useId()
+  const language = useAppLanguage()
+  const agentConfigs = useAcpStore((s) => s.agentConfigs)
+  const { entries: catalogEntries, checking: catalogChecking } =
+    useSupportedAcpAgentCatalog(agentConfigs)
+  const setAppPage = useSettingsModalStore((s) => s.setAppPage)
+  const iconSvg = useSanitizedOpenCodeIcon()
+
   const [providers, setProviders] = useState<ApiProviderView[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [editor, setEditor] = useState<ProviderDraft | null>(null)
-  const [busyId, setBusyId] = useState<string | null>(null)
-  /** The last Test verdict per provider id. */
-  const [verdicts, setVerdicts] = useState<Record<string, string>>({})
+  const [removing, setRemoving] = useState<ApiProviderView | null>(null)
+  const [removeBusy, setRemoveBusy] = useState(false)
+  const [agentBusyId, setAgentBusyId] = useState<string | null>(null)
+  /** The last live health-check verdict per saved provider id. */
+  const [verdicts, setVerdicts] = useState<Record<string, HealthVerdict>>({})
+  /** Generic quota / balance state is shared with the Rail quota popover. */
+  const quotas = useQuotaStore((s) => s.api.quotas)
+  const refreshApiQuotas = useQuotaStore((s) => s.refreshApiQuotas)
+  const removeApiQuota = useQuotaStore((s) => s.removeApiQuota)
+  const [refreshingQuota, setRefreshingQuota] = useState(false)
+  const [lastQuotaCheckedAt, setLastQuotaCheckedAt] = useState<number | null>(null)
+  const quotaRequestRef = useRef(0)
+
+  const refreshAccounts = useCallback(
+    async (list: readonly ApiProviderView[], options: { probeHealth: boolean }): Promise<void> => {
+      quotaRequestRef.current += 1
+      const requestId = quotaRequestRef.current
+      if (list.length === 0) {
+        await refreshApiQuotas([])
+        setLastQuotaCheckedAt(null)
+        setRefreshingQuota(false)
+        return
+      }
+      setRefreshingQuota(true)
+      const [quotaEntries, healthEntries] = await Promise.all([
+        refreshApiQuotas(list),
+        options.probeHealth
+          ? Promise.all(
+              list.map(async (provider) => {
+                const outcome = await checkApiProviderHealth({
+                  providerId: provider.id,
+                  kind: provider.kind,
+                  baseUrl: provider.baseUrl
+                })
+                return [provider.id, outcome] as const
+              })
+            )
+          : Promise.resolve([])
+      ])
+      if (quotaRequestRef.current !== requestId) return
+      const next: Record<string, ApiProviderQuota> = quotaEntries
+      let earliest: number | null = null
+      for (const quota of Object.values(next)) {
+        if (quota.checkedAt && quota.checkedAt > 0) {
+          earliest = earliest === null ? quota.checkedAt : Math.min(earliest, quota.checkedAt)
+        }
+      }
+      if (options.probeHealth) {
+        const nextVerdicts: Record<string, HealthVerdict> = {}
+        const discovered = new Map<string, string[]>()
+        for (const [id, outcome] of healthEntries) {
+          nextVerdicts[id] = formatHealthVerdict(outcome, language)
+          if (outcome.ok && outcome.data?.ok && outcome.data.models?.length) {
+            discovered.set(id, outcome.data.models)
+          }
+        }
+        setVerdicts((current) => ({ ...current, ...nextVerdicts }))
+        if (discovered.size > 0) {
+          setProviders((current) =>
+            current.map((provider) => {
+              if (provider.models.length > 0) return provider
+              const models = discovered.get(provider.id)
+              if (!models) return provider
+              return {
+                ...provider,
+                models,
+                defaultModel: provider.defaultModel ?? models[0] ?? null
+              }
+            })
+          )
+        }
+      }
+      setLastQuotaCheckedAt(earliest ?? Date.now())
+      setRefreshingQuota(false)
+    },
+    [language, refreshApiQuotas]
+  )
 
   const refresh = useCallback(async (): Promise<void> => {
     const outcome = await listApiProviders()
     setLoading(false)
     if (!outcome.ok) {
-      toast.error('Could not read the API providers', { description: outcome.message })
+      setLoadError(outcome.message ?? 'Could not read the API accounts')
+      toast.error('Could not read the API accounts', { description: outcome.message })
       return
     }
-    setProviders(outcome.data ?? [])
-  }, [])
+    setLoadError(null)
+    const loaded = outcome.data ?? []
+    setProviders(loaded)
+    useQuotaStore.getState().setApiProviders(loaded)
+    void refreshAccounts(loaded, { probeHealth: false })
+  }, [refreshAccounts])
 
   useEffect(() => {
     void refresh()
   }, [refresh])
 
-  const test = async (provider: ApiProviderView): Promise<void> => {
-    setBusyId(provider.id)
-    const outcome = await verifyApiProvider(provider.id)
-    setBusyId(null)
-    const text = outcome.ok && outcome.data ? readinessMessage(outcome.data) : outcome.message
-    setVerdicts((current) => ({ ...current, [provider.id]: text ?? 'Not ready.' }))
-  }
+  const openAgentsSettings = useCallback(() => {
+    setEditor(null)
+    setAppPage('ai-agents')
+  }, [setAppPage])
 
-  const remove = async (provider: ApiProviderView): Promise<void> => {
-    setBusyId(provider.id)
-    const outcome = await deleteApiProvider(provider.id)
-    setBusyId(null)
+  const confirmRemove = async (): Promise<void> => {
+    if (!removing) return
+    const target = removing
+    setRemoveBusy(true)
+    const outcome = await deleteApiProvider(target.id)
+    setRemoveBusy(false)
     if (!outcome.ok) {
-      toast.error(`Could not delete ${provider.name}`, { description: outcome.message })
+      toast.error(`Could not delete ${target.name}`, { description: outcome.message })
       return
     }
+    setRemoving(null)
     setVerdicts((current) => {
       const next = { ...current }
-      delete next[provider.id]
+      delete next[target.id]
       return next
     })
+    removeApiQuota(target.id)
     await refresh()
-    toast.success(`Deleted ${provider.name} and its key`)
+    toast.success(`Deleted ${target.name} and its key`)
   }
 
   const save = async (draft: ProviderDraft): Promise<boolean> => {
@@ -166,169 +404,550 @@ export function OpenCodeProviderSettings(): React.JSX.Element {
       name: draft.name.trim(),
       kind: draft.kind,
       baseUrl: draft.baseUrl.trim(),
-      models: modelsOf(draft),
-      defaultModel: draft.defaultModel.trim() || null,
+      ...(draft.id ? { models: draft.models ?? [], defaultModel: draft.defaultModel ?? null } : {}),
+      ...(draft.agentId.trim() ? { agentId: draft.agentId.trim() } : {}),
       // Omitted keeps the stored key; an explicit clear sends the empty string.
       apiKey: draft.clearKey ? '' : draft.apiKey ? draft.apiKey : undefined
     })
     if (!outcome.ok) {
-      toast.error('Could not save the provider', { description: outcome.message })
+      toast.error('Could not save the API account', { description: outcome.message })
       return false
     }
     await refresh()
     return true
   }
 
-  const addButton = (
-    <Button type="button" variant="secondary" size="xs" onClick={() => setEditor(EMPTY_DRAFT)}>
-      <Plus size={12} /> Add provider
+  const changeAgent = async (provider: ApiProviderView, agentId: string): Promise<void> => {
+    const installed = getInstalledCompatibleAgents(catalogEntries, provider.kind)
+    if (!installed.some((entry) => entry.id === agentId)) return
+    const currentAgent = (provider.effectiveAgentId ?? provider.agentId ?? '').trim()
+    if (agentId === currentAgent) return
+    setAgentBusyId(provider.id)
+    // Optimistic update; a refused save restores the previous body cleanly.
+    setProviders((current) =>
+      current.map((item) =>
+        item.id === provider.id ? { ...item, agentId, effectiveAgentId: agentId } : item
+      )
+    )
+    let outcome: Awaited<ReturnType<typeof saveApiProvider>>
+    try {
+      outcome = await saveApiProvider({
+        id: provider.id,
+        name: provider.name,
+        kind: provider.kind,
+        baseUrl: provider.baseUrl,
+        models: provider.models,
+        defaultModel: provider.defaultModel ?? null,
+        agentId,
+        // Omitted keeps the stored key.
+        apiKey: undefined
+      })
+    } catch (error) {
+      outcome = { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+    setAgentBusyId(null)
+    if (!outcome.ok) {
+      setProviders((current) => current.map((item) => (item.id === provider.id ? provider : item)))
+      toast.error(`Could not change the agent for ${provider.name}`, {
+        description: outcome.message
+      })
+      return
+    }
+    const saved = outcome.data
+    setProviders((current) =>
+      current.map((item) =>
+        item.id === provider.id
+          ? { ...item, ...(saved ?? {}), agentId, effectiveAgentId: agentId }
+          : item
+      )
+    )
+    toast.success(`${provider.name} now runs on ${providerAgentLabel(agentId)}`)
+  }
+
+  const failed = !loading && loadError !== null && providers.length === 0
+  const isEmpty = !loading && !failed && providers.length === 0
+  const addButton = !failed && (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      data-testid="add-api-account-button"
+      onClick={() => setEditor(EMPTY_DRAFT)}
+    >
+      <Plus />
+      Add API account
     </Button>
   )
 
-  if (loading && providers.length === 0) return <div className="contents" />
-
   return (
     <div className="contents">
-      {providers.length === 0 && !loading ? (
-        <SettingsEmptyState
-          icon={<KeyRound size={20} />}
-          title="No API providers"
-          description="Add an OpenAI-compatible or Anthropic provider. Its models appear in the chat model picker."
-          action={addButton}
-        />
-      ) : (
-        <SettingsGroup
-          title={providers.length === 1 ? '1 provider' : `${providers.length} providers`}
-          description="Keys go to this host's vault. A reply only ever says whether one is stored."
-          actions={addButton}
+      {loading && (
+        <section
+          data-testid="api-accounts-settings"
+          aria-label="API accounts"
+          className={SETTINGS_SPLIT_GROUP_CLASS}
         >
-          <SettingsCard>
-            {providers.map((provider) => (
-              <ProviderRow
-                key={provider.id}
-                provider={provider}
-                busy={busyId === provider.id}
-                verdict={verdicts[provider.id]}
-                onEdit={() => setEditor(draftOf(provider))}
-                onTest={() => void test(provider)}
-                onDelete={() => void remove(provider)}
-              />
-            ))}
-          </SettingsCard>
-        </SettingsGroup>
+          <div className="@[52rem]/settings:pt-0.5" />
+          <div className="flex min-w-0 flex-col gap-2.5">
+            <ProviderCardSkeleton rows={1} label="Loading API accounts…" />
+          </div>
+        </section>
       )}
+
+      {failed && (
+        <section
+          data-testid="api-accounts-settings"
+          aria-label="API accounts"
+          className={SETTINGS_SPLIT_GROUP_CLASS}
+        >
+          <div className="@[52rem]/settings:pt-0.5" />
+          <div className="flex min-w-0 flex-col gap-2.5">
+            <ProviderErrorCard
+              title="API accounts are not available right now"
+              description="Could not load saved API accounts. Existing chats keep running."
+              onRetry={() => {
+                setLoading(true)
+                void refresh()
+              }}
+            />
+          </div>
+        </section>
+      )}
+
+      {isEmpty && (
+        <section
+          data-testid="api-accounts-settings"
+          data-empty="true"
+          aria-label="API accounts"
+          className={SETTINGS_SPLIT_GROUP_CLASS}
+        >
+          <div
+            data-slot="api-accounts-left-column"
+            className="flex min-w-0 flex-col items-start gap-2.5 @[52rem]/settings:pt-0.5"
+          >
+            <div data-slot="provider-group-row-4" className="flex min-w-0 flex-nowrap items-center">
+              {addButton}
+            </div>
+          </div>
+          <div className="hidden @[52rem]/settings:block" />
+        </section>
+      )}
+
+      {!loading && !failed && providers.length > 0 && (
+        <section
+          aria-labelledby={titleId}
+          data-testid="api-accounts-settings"
+          className={SETTINGS_SPLIT_GROUP_CLASS}
+        >
+          {/* Shared left column aligned identically with OAuth ProviderGroup */}
+          <div
+            data-slot="api-accounts-left-column"
+            className="flex min-w-0 flex-col gap-2.5 @[52rem]/settings:pt-0.5"
+          >
+            {/* Row 1: identity & count */}
+            <div
+              data-slot="provider-group-row-1"
+              className="flex min-w-0 flex-nowrap items-center gap-2"
+            >
+              {iconSvg && (
+                <span
+                  aria-hidden="true"
+                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-foreground/[0.04] text-foreground/90 ring-1 ring-inset ring-foreground/[0.08] [&_svg]:size-3.5"
+                  // biome-ignore lint/security/noDangerouslySetInnerHtml: bundled icon SVG sanitized via sanitizeInlineAgentSvg (DOMPurify)
+                  dangerouslySetInnerHTML={{ __html: iconSvg }}
+                />
+              )}
+              <h3
+                id={titleId}
+                title="API accounts"
+                className="min-w-0 truncate whitespace-nowrap text-sm font-medium leading-5 tracking-[-0.01em] text-foreground"
+              >
+                API accounts
+              </h3>
+              <span className="ml-auto shrink-0 whitespace-nowrap text-xs tabular-nums leading-4 text-muted-foreground">
+                {providers.length === 1 ? '1 account' : `${providers.length} accounts`}
+              </span>
+            </div>
+
+            {/* Row 2: left-column interactive agent pairing (no duplicate API pill) */}
+            {providers.length === 1 ? (
+              <div
+                data-slot="provider-group-row-2"
+                className="flex min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden"
+              >
+                <LeftColumnAgentPicker
+                  provider={providers[0]}
+                  catalogEntries={catalogEntries}
+                  catalogChecking={catalogChecking}
+                  disabled={agentBusyId === providers[0].id}
+                  saving={agentBusyId === providers[0].id}
+                  onChange={(agentId) => void changeAgent(providers[0], agentId)}
+                  onOpenAgents={openAgentsSettings}
+                />
+              </div>
+            ) : (
+              <div
+                data-testid="api-accounts-left-agent-list"
+                className="flex min-w-0 flex-col gap-1.5"
+              >
+                {providers.map((provider) => (
+                  <div
+                    key={provider.id}
+                    className="flex min-w-0 items-center justify-between gap-2"
+                  >
+                    <span
+                      title={provider.name}
+                      className="min-w-0 truncate text-xs leading-4 text-muted-foreground"
+                    >
+                      {provider.name}
+                    </span>
+                    <LeftColumnAgentPicker
+                      provider={provider}
+                      catalogEntries={catalogEntries}
+                      catalogChecking={catalogChecking}
+                      disabled={agentBusyId === provider.id}
+                      saving={agentBusyId === provider.id}
+                      compact
+                      onChange={(agentId) => void changeAgent(provider, agentId)}
+                      onOpenAgents={openAgentsSettings}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Primary action */}
+            <div
+              data-slot="provider-group-row-action"
+              className="flex min-w-0 flex-nowrap items-center gap-2 pt-0.5"
+            >
+              {addButton}
+            </div>
+          </div>
+
+          {/* Right column: clean API account cards with footer usage refresh */}
+          <div className="flex min-w-0 flex-col gap-2.5">
+            <ProviderAccountsCard
+              lastChecked={lastQuotaCheckedAt}
+              refreshing={refreshingQuota}
+              onRefresh={() => void refreshAccounts(providers, { probeHealth: true })}
+              refreshLabel="Refresh API accounts usage"
+            >
+              {providers.map((provider) => (
+                <ApiAccountRow
+                  key={provider.id}
+                  provider={provider}
+                  agentSaving={agentBusyId === provider.id}
+                  verdict={verdicts[provider.id]}
+                  quota={quotas[provider.id]}
+                  onEdit={() => setEditor(draftOf(provider))}
+                  onRequestDelete={() => setRemoving(provider)}
+                />
+              ))}
+            </ProviderAccountsCard>
+          </div>
+        </section>
+      )}
+
       {editor && (
         <ProviderDialog
           key={editor.id ?? 'add'}
           draft={editor}
+          catalogEntries={catalogEntries}
+          catalogChecking={catalogChecking}
+          language={language}
           onSave={save}
           onClose={() => setEditor(null)}
+          onOpenAgents={openAgentsSettings}
         />
       )}
+
+      <ConfirmDialog
+        isOpen={removing !== null}
+        title={removing ? `Delete ${removing.name}?` : 'Delete API account?'}
+        message="Trellis removes this API account and its saved key from this host. Its chat history stays."
+        confirmLabel="Delete"
+        variant="danger"
+        isLoading={removeBusy}
+        onConfirm={() => void confirmRemove()}
+        onCancel={() => setRemoving(null)}
+      />
     </div>
   )
 }
 
-/** One saved provider: its endpoint, and whether a key is stored. */
-function ProviderRow({
+/** Interactive installed compatible agent selector placed in the left column. */
+function LeftColumnAgentPicker({
   provider,
-  busy,
-  verdict,
-  onEdit,
-  onTest,
-  onDelete
+  catalogEntries,
+  catalogChecking,
+  disabled,
+  saving,
+  compact = false,
+  onChange,
+  onOpenAgents
 }: {
   provider: ApiProviderView
-  busy: boolean
-  verdict?: string
-  onEdit: () => void
-  onTest: () => void
-  onDelete: () => void
+  catalogEntries: readonly SupportedAcpAgentEntry[]
+  catalogChecking: boolean
+  disabled: boolean
+  saving: boolean
+  compact?: boolean
+  onChange: (agentId: string) => void
+  onOpenAgents: () => void
 }): React.JSX.Element {
-  const meta = [PROVIDER_KIND_LABEL[provider.kind], provider.defaultModel]
-    .filter(Boolean)
-    .join(' · ')
+  const installedAgents = useMemo(
+    () => getInstalledCompatibleAgents(catalogEntries, provider.kind),
+    [catalogEntries, provider.kind]
+  )
+  const value = (provider.effectiveAgentId ?? provider.agentId ?? '').trim()
+
+  if (catalogChecking && installedAgents.length === 0) {
+    return (
+      <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-muted/80 px-1.5 text-xs leading-4 text-muted-foreground">
+        <Spinner size={11} decorative />
+        <span>Checking…</span>
+      </span>
+    )
+  }
+
+  if (installedAgents.length === 0) {
+    return (
+      <button
+        type="button"
+        onClick={onOpenAgents}
+        data-testid={`api-provider-no-agent-${provider.id}`}
+        className="inline-flex h-6 min-w-0 shrink items-center gap-1 rounded-md bg-warning/10 px-1.5 text-xs leading-4 text-warning ring-1 ring-inset ring-warning/25 transition-colors duration-150 ease-out hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+      >
+        <AlertCircle size={11} aria-hidden="true" className="shrink-0" />
+        <span className="truncate">No compatible agent</span>
+        <ExternalLink size={10} aria-hidden="true" className="shrink-0 opacity-80" />
+      </button>
+    )
+  }
+
+  const hasCurrent = installedAgents.some((entry) => entry.id === value)
+
   return (
-    <div className="flex flex-col gap-1 py-3 pl-4 pr-2.5">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-medium leading-4 text-foreground">
-            {provider.name}
-          </div>
-          <div
-            className="fade-end mt-0.5 text-xs leading-4 text-muted-foreground"
-            title={`${provider.baseUrl} · ${meta}`}
-          >
-            <span className="font-mono">{provider.baseUrl}</span>
-            <span> · {meta}</span>
-          </div>
-        </div>
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {provider.hasApiKey ? 'Key saved' : 'No key'}
-        </span>
-        <Button
-          type="button"
-          size="xs"
-          variant="secondary"
-          disabled={busy}
-          onClick={onTest}
-          aria-label={`Test ${provider.name}`}
-        >
-          Test
-        </Button>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          className="size-7 text-muted-foreground"
-          onClick={onEdit}
-          aria-label={`Edit ${provider.name}`}
-          title="Edit"
-        >
-          <Edit size={14} />
-        </Button>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          className="size-7 text-muted-foreground"
-          disabled={busy}
-          onClick={onDelete}
-          aria-label={`Delete ${provider.name}`}
-          title="Delete"
-        >
-          <Trash2 size={14} />
-        </Button>
-      </div>
-      {verdict && (
-        <p className="text-xs leading-4 text-muted-foreground" role="status">
-          {verdict}
-        </p>
+    <span
+      className={cn(
+        'inline-flex h-6 min-w-0 items-center gap-1 rounded-md bg-muted/80 px-1.5 text-xs leading-4 text-secondary-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.06] hover:text-foreground',
+        compact ? 'shrink-0' : 'shrink'
       )}
-    </div>
+    >
+      {saving && <Spinner size={11} decorative />}
+      {!compact && <span className="shrink-0 text-muted-foreground">Agent:</span>}
+      <Select value={hasCurrent ? value : undefined} onValueChange={onChange} disabled={disabled}>
+        <SelectTrigger
+          aria-label={`Agent for ${provider.name}`}
+          className="h-auto w-auto min-w-0 gap-1 rounded-none border-0 bg-transparent p-0 text-xs font-medium leading-4 text-foreground shadow-none focus-visible:ring-0 disabled:opacity-60"
+        >
+          <SelectValue placeholder="Choose agent" />
+        </SelectTrigger>
+        <SelectContent>
+          {installedAgents.map((entry) => (
+            <SelectItem key={entry.id} value={entry.id}>
+              {providerAgentOptionLabel(entry.id)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </span>
   )
 }
 
-/** The add/edit dialog: the endpoint, its models, and a write-only key field. */
+/** Row action menu (⋯) matching OAuth accounts: Edit + danger Delete. */
+function ApiAccountActionsMenu({
+  accountName,
+  disabled,
+  onEdit,
+  onDelete
+}: {
+  accountName: string
+  disabled: boolean
+  onEdit: () => void
+  onDelete: () => void
+}): React.JSX.Element {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label={`Actions for ${accountName}`}
+          disabled={disabled}
+          className="text-muted-foreground data-[state=open]:bg-foreground/[0.06] data-[state=open]:text-foreground"
+        >
+          <MoreHorizontal size={14} />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-40">
+        <DropdownMenuItem onSelect={onEdit}>Edit</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={onDelete}
+          className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+        >
+          Delete
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** One saved API account rendered with the shared ProviderAccountRow chrome. */
+function ApiAccountRow({
+  provider,
+  agentSaving,
+  verdict,
+  quota,
+  onEdit,
+  onRequestDelete
+}: {
+  provider: ApiProviderView
+  agentSaving: boolean
+  verdict?: HealthVerdict
+  quota?: ApiProviderQuota
+  onEdit: () => void
+  onRequestDelete: () => void
+}): React.JSX.Element {
+  const busy = agentSaving
+  const modelCount = provider.models.length
+  const modelCountLabel = modelCount === 1 ? '1 model' : `${modelCount} models`
+  const meta = `${provider.hasApiKey ? 'Key saved' : 'No key'} · ${PROVIDER_KIND_LABEL[provider.kind]}`
+
+  return (
+    <ProviderAccountRow
+      testId={`api-provider-${provider.id}`}
+      accountName={provider.name}
+      isDefault={false}
+      tone={provider.hasApiKey ? 'ok' : 'signed-out'}
+      badges={
+        <span className="shrink-0 whitespace-nowrap rounded-md bg-foreground/[0.05] px-1.5 py-0.5 text-xs font-medium leading-4 text-secondary-foreground ring-1 ring-inset ring-border/75">
+          API
+        </span>
+      }
+      meta={meta}
+      body={
+        <div className="flex min-w-0 flex-col gap-1">
+          <span
+            title={provider.baseUrl}
+            className="min-w-0 truncate font-mono text-xs leading-4 text-secondary-foreground"
+          >
+            {provider.baseUrl}
+          </span>
+          {modelCount > 0 && (
+            <div className="flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
+              <span className="shrink-0 tabular-nums">{modelCountLabel}</span>
+              {provider.defaultModel && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    title={provider.defaultModel}
+                    className="min-w-0 truncate rounded bg-muted/80 px-1.5 py-0.5 font-mono text-xs leading-none text-secondary-foreground"
+                  >
+                    {provider.defaultModel}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+          <ApiProviderQuotaView quota={quota} />
+          {verdict && (
+            <div
+              role="status"
+              className={cn(
+                'mt-1 flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs leading-4',
+                verdict.ok
+                  ? 'border-success/25 bg-success/10 text-success'
+                  : 'border-destructive/25 bg-destructive/10 text-destructive'
+              )}
+            >
+              {verdict.ok ? (
+                <Check size={12} aria-hidden="true" className="shrink-0" />
+              ) : (
+                <AlertCircle size={12} aria-hidden="true" className="shrink-0" />
+              )}
+              <span className="min-w-0 break-words">{verdict.message}</span>
+            </div>
+          )}
+        </div>
+      }
+      menu={
+        <ApiAccountActionsMenu
+          accountName={provider.name}
+          disabled={busy}
+          onEdit={onEdit}
+          onDelete={onRequestDelete}
+        />
+      }
+    />
+  )
+}
+
+/** Slimmed add/edit dialog: endpoint, protocol + installed compatible agent, key, and live health check. */
 function ProviderDialog({
   draft,
+  catalogEntries,
+  catalogChecking,
+  language,
   onSave,
-  onClose
+  onClose,
+  onOpenAgents
 }: {
   draft: ProviderDraft
+  catalogEntries: readonly SupportedAcpAgentEntry[]
+  catalogChecking: boolean
+  language: AppLanguage
   onSave: (draft: ProviderDraft) => Promise<boolean>
   onClose: () => void
+  onOpenAgents: () => void
 }): React.JSX.Element {
   const fieldId = useId()
-  const [form, setForm] = useState<ProviderDraft>(draft)
+  const [form, setForm] = useState<ProviderDraft>(() => ({
+    ...draft,
+    agentId: pickInstalledAgentId(
+      getInstalledCompatibleAgents(catalogEntries, draft.kind),
+      draft.agentId
+    )
+  }))
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
-  const [discovering, setDiscovering] = useState(false)
-  const models = modelsOf(form)
+  const [testingHealth, setTestingHealth] = useState(false)
+  const [healthVerdict, setHealthVerdict] = useState<HealthVerdict | null>(null)
 
-  const update = (patch: Partial<ProviderDraft>): void => {
+  const installedAgents = useMemo(
+    () => getInstalledCompatibleAgents(catalogEntries, form.kind),
+    [catalogEntries, form.kind]
+  )
+  const checkingAgents = catalogChecking && catalogEntries.length === 0
+
+  // Keep the selected agent aligned with the live installed catalog as it resolves.
+  useEffect(() => {
+    if (checkingAgents) return
+    setForm((current) => {
+      const nextAgent = pickInstalledAgentId(installedAgents, current.agentId || draft.agentId)
+      return nextAgent === current.agentId ? current : { ...current, agentId: nextAgent }
+    })
+  }, [checkingAgents, installedAgents, draft.agentId])
+
+  const update = (patch: Partial<ProviderDraft>, resetHealth = false): void => {
     setForm((current) => ({ ...current, ...patch }))
     setErrors({})
+    if (resetHealth) setHealthVerdict(null)
+  }
+
+  /** Switching protocol keeps a still-installed compatible body or picks the first installed one. */
+  const changeKind = (kind: ApiProviderKind): void => {
+    const nextInstalled = getInstalledCompatibleAgents(catalogEntries, kind)
+    setForm((current) => ({
+      ...current,
+      kind,
+      agentId: pickInstalledAgentId(nextInstalled, current.agentId)
+    }))
+    setErrors({})
+    setHealthVerdict(null)
   }
 
   const submit = async (): Promise<void> => {
@@ -341,40 +960,43 @@ function ProviderDialog({
     if (saved) onClose()
   }
 
-  /**
-   * Ask the provider for its model list. A saved provider uses its stored key;
-   * a new one sends the key once. A failure is a toast, not a dead end: the
-   * user can still type the ids.
-   */
-  const discover = async (): Promise<void> => {
+  const testHealth = async (): Promise<void> => {
     const baseUrl = form.baseUrl.trim()
-    if (!baseUrl) {
-      toast.error('Add the base URL first')
+    if (!/^https?:\/\/.+/.test(baseUrl)) {
+      setErrors((current) => ({
+        ...current,
+        baseUrl: 'The base URL must start with http:// or https://.'
+      }))
+      setHealthVerdict({
+        ok: false,
+        message:
+          language === 'zh-CN'
+            ? '请先填写以 http:// 或 https:// 开头的 Base URL。'
+            : 'The base URL must start with http:// or https://.'
+      })
       return
     }
-    const useStoredKey = Boolean(form.id) && form.hasApiKey && !form.apiKey
-    if (!useStoredKey && !form.apiKey) {
-      toast.error('Add the API key first')
+    const typedKey = form.apiKey.trim()
+    const canUseStoredKey = Boolean(form.id) && form.hasApiKey && !form.clearKey
+    if (!typedKey && !canUseStoredKey) {
+      setHealthVerdict({
+        ok: false,
+        message:
+          language === 'zh-CN'
+            ? '请先填写 API 密钥再测试连接。'
+            : 'Enter an API key first to test the connection.'
+      })
       return
     }
-    setDiscovering(true)
-    const outcome = await discoverModels(
-      useStoredKey && form.id
-        ? { providerId: form.id }
-        : { kind: form.kind, baseUrl, apiKey: form.apiKey }
-    )
-    setDiscovering(false)
-    if (!outcome.ok) {
-      toast.error('Could not read the models', { description: outcome.message })
-      return
-    }
-    const found = outcome.data ?? []
-    if (found.length === 0) {
-      toast.error('The provider returned no models')
-      return
-    }
-    update({ models: found.join('\n') })
-    toast.success(found.length === 1 ? 'Found 1 model' : `Found ${found.length} models`)
+    setTestingHealth(true)
+    const outcome = await checkApiProviderHealth({
+      kind: form.kind,
+      baseUrl,
+      ...(typedKey ? { apiKey: typedKey } : {}),
+      ...(form.id && !form.clearKey ? { providerId: form.id } : {})
+    })
+    setTestingHealth(false)
+    setHealthVerdict(formatHealthVerdict(outcome, language))
   }
 
   const errorText = (key: string): React.JSX.Element | null =>
@@ -384,14 +1006,15 @@ function ProviderDialog({
       </p>
     ) : null
 
+  const supportedNames = protocolCompatibleNames(form.kind, language)
+
   return (
-    <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="max-w-lg">
+    <Dialog open onOpenChange={(next) => !next && !saving && onClose()}>
+      <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto overscroll-contain">
         <DialogHeader>
-          <DialogTitle>{draft.id ? 'Edit provider' : 'New provider'}</DialogTitle>
+          <DialogTitle>{draft.id ? 'Edit API account' : 'New API account'}</DialogTitle>
           <DialogDescription>
-            Trellis stores the endpoint and the models; OpenCode 2.x runs the model channel with
-            them.
+            Save an API endpoint, verify connectivity, and pair it with an installed coding agent.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
@@ -409,23 +1032,82 @@ function ProviderDialog({
             />
             {errorText('name')}
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor={`${fieldId}-kind`} className="text-xs">
-              API
-            </Label>
-            <Select
-              value={form.kind}
-              onValueChange={(value) => update({ kind: value as ApiProviderKind })}
-            >
-              <SelectTrigger id={`${fieldId}-kind`} className="h-9">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="openai-compatible">OpenAI-compatible</SelectItem>
-                <SelectItem value="anthropic">Anthropic</SelectItem>
-              </SelectContent>
-            </Select>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor={`${fieldId}-kind`} className="text-xs">
+                API
+              </Label>
+              <Select
+                value={form.kind}
+                onValueChange={(value) => changeKind(value as ApiProviderKind)}
+              >
+                <SelectTrigger id={`${fieldId}-kind`} className="h-9">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="openai-compatible">OpenAI-compatible</SelectItem>
+                  <SelectItem value="anthropic">Anthropic</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${fieldId}-agent`} className="text-xs">
+                Coding agent
+              </Label>
+              {checkingAgents ? (
+                <div className="flex h-9 items-center gap-2 rounded-lg border border-field-border bg-card px-3 text-xs text-muted-foreground">
+                  <Spinner size={12} decorative />
+                  <span>Checking installed agents…</span>
+                </div>
+              ) : installedAgents.length > 0 ? (
+                <Select value={form.agentId} onValueChange={(value) => update({ agentId: value })}>
+                  <SelectTrigger id={`${fieldId}-agent`} className="h-9">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {installedAgents.map((entry) => (
+                      <SelectItem key={entry.id} value={entry.id}>
+                        {providerAgentOptionLabel(entry.id)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <div
+                  data-testid="api-dialog-no-compatible-agents"
+                  className="flex h-9 items-center justify-between gap-2 rounded-lg border border-border bg-muted/45 px-2.5 text-xs text-muted-foreground"
+                >
+                  <span className="truncate">No compatible agent</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    onClick={onOpenAgents}
+                    className="shrink-0"
+                  >
+                    Go to Agents
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
+
+          {!checkingAgents && installedAgents.length === 0 ? (
+            <div className="-mt-1.5 flex items-start gap-2 rounded-lg border border-warning/25 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-warning">
+              <AlertCircle size={13} aria-hidden="true" className="mt-0.5 shrink-0" />
+              <div className="min-w-0 flex-1">
+                {language === 'zh-CN'
+                  ? `当前协议尚未安装兼容智能体（支持 ${supportedNames}）。请先前往「设置 → 智能体」安装后再搭配使用。`
+                  : `No installed agent supports ${PROVIDER_KIND_LABEL[form.kind]} yet (compatible: ${supportedNames}). Install one in Settings → Agents.`}
+              </div>
+            </div>
+          ) : (
+            <p className="-mt-2 text-xs leading-relaxed text-muted-foreground">
+              Only locally installed agents compatible with this API protocol are listed.
+            </p>
+          )}
+
           <div className="space-y-1.5">
             <Label htmlFor={`${fieldId}-url`} className="text-xs">
               Base URL
@@ -433,65 +1115,17 @@ function ProviderDialog({
             <Input
               id={`${fieldId}-url`}
               value={form.baseUrl}
-              onChange={(event) => update({ baseUrl: event.target.value })}
+              onChange={(event) => update({ baseUrl: event.target.value }, true)}
               placeholder="https://api.example.com/v1"
-              className="h-9 font-mono"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              className="h-9 font-mono text-xs"
               aria-invalid={Boolean(errors.baseUrl)}
             />
             {errorText('baseUrl')}
           </div>
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-3">
-              <Label htmlFor={`${fieldId}-models`} className="text-xs">
-                Models
-              </Label>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={discovering}
-                onClick={() => void discover()}
-              >
-                {discovering ? 'Discovering…' : 'Discover models'}
-              </Button>
-            </div>
-            <Textarea
-              id={`${fieldId}-models`}
-              value={form.models}
-              onChange={(event) => update({ models: event.target.value })}
-              placeholder={'gpt-5\ngpt-5-mini'}
-              rows={3}
-              aria-invalid={Boolean(errors.models)}
-              className="font-mono text-xs"
-            />{' '}
-            <p className="text-xs text-muted-foreground">
-              One model id per line. Discover fills this from the provider.
-            </p>
-            {errorText('models')}
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor={`${fieldId}-default`} className="text-xs">
-              Default model <span className="font-normal text-muted-foreground">(optional)</span>
-            </Label>
-            <Select
-              value={form.defaultModel || NO_DEFAULT}
-              onValueChange={(value) => update({ defaultModel: value === NO_DEFAULT ? '' : value })}
-              disabled={models.length === 0}
-            >
-              <SelectTrigger id={`${fieldId}-default`} className="h-9">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NO_DEFAULT}>First listed model</SelectItem>
-                {models.map((model) => (
-                  <SelectItem key={model} value={model}>
-                    {model}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {errorText('defaultModel')}
-          </div>
+
           <div className="space-y-1.5">
             <Label htmlFor={`${fieldId}-key`} className="text-xs">
               API key{' '}
@@ -503,11 +1137,14 @@ function ProviderDialog({
               id={`${fieldId}-key`}
               type="password"
               autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
               value={form.clearKey ? '' : form.apiKey}
-              onChange={(event) => update({ apiKey: event.target.value, clearKey: false })}
+              onChange={(event) => update({ apiKey: event.target.value, clearKey: false }, true)}
               disabled={form.clearKey}
               placeholder={form.hasApiKey ? 'Unchanged' : 'sk-…'}
-              className="h-9 font-mono"
+              className="h-9 font-mono text-xs"
             />
             <p className="text-xs text-muted-foreground">
               Stored in this host&apos;s vault, never shown again. Leaving the field empty keeps a
@@ -519,18 +1156,66 @@ function ProviderDialog({
                 size="xs"
                 variant={form.clearKey ? 'destructive' : 'ghost'}
                 aria-pressed={form.clearKey}
-                onClick={() => update({ clearKey: !form.clearKey, apiKey: '' })}
+                onClick={() => update({ clearKey: !form.clearKey, apiKey: '' }, true)}
               >
                 {form.clearKey ? 'Key will be removed' : 'Remove saved key'}
               </Button>
             )}
           </div>
+
+          <div className="space-y-2 border-t-[0.5px] border-border pt-3">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-muted-foreground">
+                Verify the endpoint and API key before saving.
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                disabled={testingHealth || saving}
+                onClick={() => void testHealth()}
+              >
+                {testingHealth ? (
+                  <>
+                    <Spinner size={12} decorative />
+                    Testing…
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw size={12} />
+                    Test connection
+                  </>
+                )}
+              </Button>
+            </div>
+            {healthVerdict && (
+              <div
+                role="status"
+                data-testid="api-health-verdict"
+                className={cn(
+                  'flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed',
+                  healthVerdict.ok
+                    ? 'border-success/25 bg-success/10 text-success'
+                    : 'border-destructive/25 bg-destructive/10 text-destructive'
+                )}
+              >
+                {healthVerdict.ok ? (
+                  <Check size={13} aria-hidden="true" className="mt-0.5 shrink-0" />
+                ) : (
+                  <AlertCircle size={13} aria-hidden="true" className="mt-0.5 shrink-0" />
+                )}
+                <span className="min-w-0 flex-1 break-words tabular-nums">
+                  {healthVerdict.message}
+                </span>
+              </div>
+            )}
+          </div>
         </div>
         <DialogFooter>
-          <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
+          <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button type="button" onClick={() => void submit()} disabled={saving}>
+          <Button type="button" size="sm" onClick={() => void submit()} disabled={saving}>
             {saving ? 'Saving…' : 'Save'}
           </Button>
         </DialogFooter>

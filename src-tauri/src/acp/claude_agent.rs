@@ -4,22 +4,36 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::atomic_file;
-use super::claude_accounts::{AccountResolution, ClaudeAccountStore};
+use super::claude_accounts::{AccountResolution, ClaudeAccountStore, BUILTIN_ACCOUNT_ID};
 use super::config::resolve_runtime_executable;
 use super::credentials;
 
 const MIN_NODE_MAJOR: u64 = 22;
 const CLAUDE_PACKAGE_PREFIX: &str = "@agentclientprotocol/claude-agent-acp@";
 const API_KEY_ACCOUNT: &str = "acp.claude-agent.api-key";
-/// Legacy keychain account for the auth-mode preference. Kept for one-time
-/// migration reads; the mode file is authoritative once it exists.
+/// Test-only name used to prove the old global auth-mode entry is neither
+/// read, migrated nor deleted by the host.
+#[cfg(test)]
 const AUTH_MODE_ACCOUNT: &str = "acp.claude-agent.auth-mode";
 /// Non-secret auth-mode preference file in the host state dir (sibling of
 /// `acp-registry-binaries`). Not a secret — it must not live in the keychain,
 /// or hosts without a working keychain cannot even launch `claude-code` mode.
 const AUTH_MODE_FILE_NAME: &str = "claude-auth-mode";
 const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+const ANTHROPIC_AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
+const CLAUDE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
+/// Set on the agent env only as a signal to the spawn path. The child command
+/// removes this marker and inherited Claude credential variables from its own
+/// environment. Value `"1"` removes every Claude credential (Claude Code login
+/// mode); value `"api-key"` removes inherited tokens but keeps the managed
+/// `ANTHROPIC_API_KEY` that the host injects from its Trellis credential store.
+pub(crate) const STRIP_CLAUDE_CREDENTIALS: &str = "TERMUL_STRIP_CLAUDE_CREDENTIALS";
+pub(crate) const STRIPPED_CLAUDE_CREDENTIALS: &[&str] = &[
+    ANTHROPIC_API_KEY_ENV,
+    ANTHROPIC_AUTH_TOKEN_ENV,
+    CLAUDE_OAUTH_TOKEN_ENV,
+];
 
 mod accounts;
 mod cli;
@@ -228,15 +242,12 @@ pub fn claude_status(
     Option<&'static str>,
 ) {
     use crate::acp::catalog::SupportedAcpAgentStatus;
-    match claude_runtime_block(
-        runtimes.node_major,
-        runtimes.npm,
-        runtimes.claude_cli,
-    ) {
+    match claude_runtime_block(runtimes.node_major, runtimes.npm, runtimes.claude_cli) {
         None => (clear_status, None),
-        Some(
-            block @ (ClaudeRuntimeBlock::NodeTooOld | ClaudeRuntimeBlock::NpmMissing),
-        ) => (SupportedAcpAgentStatus::NeedsRuntime, Some(claude_unavailable_reason(block))),
+        Some(block @ (ClaudeRuntimeBlock::NodeTooOld | ClaudeRuntimeBlock::NpmMissing)) => (
+            SupportedAcpAgentStatus::NeedsRuntime,
+            Some(claude_unavailable_reason(block)),
+        ),
         Some(block @ ClaudeRuntimeBlock::CliMissing) => (
             SupportedAcpAgentStatus::ManualInstall,
             Some(claude_unavailable_reason(block)),
@@ -363,12 +374,15 @@ impl ConfigDirSource {
     }
 }
 
-/// The `CLAUDE_CONFIG_DIR` a managed Claude agent runs with, and so the one
-/// its auth preflight must check: the agent env's own value over the linked
-/// Account dir. `None` is the host's own dir. A blank env value counts as
-/// unset. The preflight probe and the agent run with different working
-/// directories, so an env value that cannot resolve to an absolute path is
-/// ignored in favor of the next source.
+/// Remove every inherited/client Claude credential from a managed env.
+fn strip_claude_credentials(env: &mut std::collections::HashMap<String, String>) {
+    for name in STRIPPED_CLAUDE_CREDENTIALS {
+        env.remove(*name);
+    }
+}
+
+/// Config directory of a managed Claude agent. Kept here beside the account
+/// logic so the effective-source tests stay in this module.
 fn effective_config_dir(
     env: &std::collections::HashMap<String, String>,
     linked_dir: Option<&Path>,
@@ -468,6 +482,10 @@ pub struct ClaudeAuthStatus {
 pub struct ClaudeAgentService {
     credentials: Arc<dyn ClaudeCredentialStore>,
     install_root: Option<PathBuf>,
+    /// Host state directory for the account store and auth-mode file. Kept
+    /// separate from `install_root`: an ACP install-root override must not
+    /// move host state outside the app data directory.
+    state_dir: Option<PathBuf>,
     runtime_probe: Arc<dyn ClaudeRuntimeProbe>,
     /// Claude Accounts of this host state dir; `None` without host state.
     // Not named `accounts`: CodeQL treats that word as secret data.
@@ -480,18 +498,20 @@ pub struct ClaudeAgentService {
 
 impl ClaudeAgentService {
     #[must_use]
-    pub fn system(install_root: PathBuf) -> Self {
-        let store = install_root
-            .parent()
-            .zip(ClaudeAccountStore::host_shared_dir())
-            .map(|(state_dir, shared)| Arc::new(ClaudeAccountStore::new(state_dir, shared)));
-        if store.is_none() {
-            log::warn!(
-                "[claude-accounts] no home directory; only the built-in account is available"
-            );
-        }
+    pub fn system(state_dir: PathBuf, install_root: PathBuf) -> Self {
+        crate::acp::cli_credential_lifecycle::cleanup_provider_state_dir(
+            &state_dir,
+            crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+        );
+        // Every Account, including the built-in default, lives under the
+        // Trellis state directory. Without a host home the non-secret shared
+        // links fall back inside that same state dir.
+        let shared =
+            ClaudeAccountStore::host_shared_dir().unwrap_or_else(|| state_dir.join("shared"));
+        let store = Some(Arc::new(ClaudeAccountStore::new(&state_dir, shared)));
         let mut service = Self::new_with_runtime(
             Arc::new(SystemClaudeCredentialStore),
+            Some(state_dir),
             Some(install_root),
             Arc::new(SystemClaudeRuntimeProbe),
         );
@@ -504,13 +524,71 @@ impl ClaudeAgentService {
     #[must_use]
     pub fn state_dir(&self) -> Option<&Path> {
         self.profile_store.as_ref()?;
-        self.install_root.as_deref()?.parent()
+        self.state_dir.as_deref()
+    }
+
+    /// Materialize the Account's encrypted Claude credential for a managed
+    /// launch, holding it only for the returned lease.
+    pub(crate) fn acquire_launch_lease(
+        &self,
+        auth: &ClaudeLaunchAuth,
+    ) -> Result<Option<crate::acp::cli_credential_lifecycle::CredentialLease>, String> {
+        let ClaudeLaunchAuth::Account(id) = auth else {
+            return Ok(None);
+        };
+        let dir = self
+            .account_store()?
+            .ensure_config_dir(id)
+            .ok_or_else(|| "The Claude account folder path is not supported".to_string())?;
+        crate::acp::cli_credential_lifecycle::acquire(
+            crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+            id,
+            &dir,
+        )
+        .map(Some)
+        .map_err(|error| {
+            log::warn!("[claude-accounts] could not prepare the credential folder: {error}");
+            "Could not prepare the Claude account credential folder".to_string()
+        })
+    }
+
+    /// Acquire a lease for a Claude sign-in CLI. The login writes its
+    /// credential file into the restricted Account directory; dropping the
+    /// lease after the CLI exits captures it encrypted and removes plaintext.
+    pub(crate) fn acquire_sign_in_lease(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::acp::cli_credential_lifecycle::CredentialLease>, String> {
+        let Some(dir) = self.account_store()?.ensure_config_dir(id) else {
+            return Ok(None);
+        };
+        if crate::acp::cli_credential_lifecycle::account_id_from_dir(
+            crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+            &dir,
+        )
+        .is_none()
+        {
+            return Ok(None);
+        }
+        crate::acp::cli_credential_lifecycle::acquire(
+            crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+            id,
+            &dir,
+        )
+        .map(Some)
+        .map_err(|error| {
+            log::warn!(
+                "[claude-accounts] could not prepare the sign-in credential folder: {error}"
+            );
+            "Could not prepare the Claude account credential folder".to_string()
+        })
     }
 
     #[must_use]
     pub fn without_host_state() -> Self {
         Self::new_with_runtime(
             Arc::new(SystemClaudeCredentialStore),
+            None,
             None,
             Arc::new(SystemClaudeRuntimeProbe),
         )
@@ -523,11 +601,16 @@ impl ClaudeAgentService {
         install_root: Option<PathBuf>,
         runtime_probe: Arc<dyn ClaudeRuntimeProbe>,
     ) -> Self {
-        Self::new_with_runtime(credentials, install_root, runtime_probe)
+        let state_dir = install_root
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        Self::new_with_runtime(credentials, state_dir, install_root, runtime_probe)
     }
 
     fn new_with_runtime(
         credentials: Arc<dyn ClaudeCredentialStore>,
+        state_dir: Option<PathBuf>,
         install_root: Option<PathBuf>,
         runtime_probe: Arc<dyn ClaudeRuntimeProbe>,
     ) -> Self {
@@ -537,6 +620,7 @@ impl ClaudeAgentService {
                 install_root: install_root.clone(),
             }),
             install_root,
+            state_dir,
             runtime_probe,
             profile_store: None,
             usage_cache: UsageCache::default(),
@@ -549,14 +633,13 @@ impl ClaudeAgentService {
         // A missing/unavailable keychain degrades the key-derived fields
         // instead of erroring, so headless operators can still inspect the
         // auth mode and CLI state.
-        let (api_key_configured, keychain_available) =
-            match self.credentials.get(API_KEY_ACCOUNT) {
-                Ok(key) => (key.is_some_and(|key| !key.trim().is_empty()), true),
-                Err(error) => {
-                    log::warn!("[acp-claude] keychain probe failed; reporting unavailable: {error}");
-                    (false, false)
-                }
-            };
+        let (api_key_configured, keychain_available) = match self.credentials.get(API_KEY_ACCOUNT) {
+            Ok(key) => (key.is_some_and(|key| !key.trim().is_empty()), true),
+            Err(error) => {
+                log::warn!("[acp-claude] keychain probe failed; reporting unavailable: {error}");
+                (false, false)
+            }
+        };
         Ok(ClaudeAuthStatus {
             auth_mode,
             api_key_configured,
@@ -566,22 +649,37 @@ impl ClaudeAgentService {
         })
     }
 
+    /// The default Account's Trellis-owned config directory, when this host
+    /// has an Account store.
+    fn default_account_dir(&self) -> Option<PathBuf> {
+        self.profile_store
+            .as_ref()
+            .and_then(|store| store.ensure_config_dir(BUILTIN_ACCOUNT_ID))
+    }
+
     /// Resolve Claude CLI installation and read its documented auth-status
-    /// exit code. The CLI's JSON output is discarded and never logged.
+    /// exit code for the default Trellis account directory. The CLI's JSON
+    /// output is discarded and never logged.
     pub async fn setup_status(&self) -> Result<ClaudeAuthStatus, String> {
         let mut status = self.status()?;
         let path = super::config::runtime_resolution_path();
         status.cli_installed = resolve_runtime_executable("claude", &path).is_some();
         if status.cli_installed {
-            status.cli_authenticated = self.runtime_probe.cli_authentication_status(None).await?;
+            let dir = self.default_account_dir();
+            status.cli_authenticated = self
+                .runtime_probe
+                .cli_authentication_status(dir.as_deref())
+                .await?;
         }
         Ok(status)
     }
 
     /// Run Anthropic's interactive `claude auth login` in the caller's
-    /// terminal. Trellis never installs or updates the external Claude CLI.
+    /// terminal for the default Trellis account directory. Trellis never
+    /// updates the external Claude CLI and never uses the host global home.
     pub fn run_cli_login(&self) -> Result<(), String> {
-        self.run_cli_login_in(None)
+        let dir = self.default_account_dir();
+        self.run_cli_login_in(dir.as_deref())
     }
 
     /// [`run_cli_login`](Self::run_cli_login) for one Claude config directory
@@ -598,12 +696,38 @@ impl ClaudeAgentService {
         let mut command = std::process::Command::new(cli.program);
         if let Some(dir) = config_dir {
             command.env(CLAUDE_CONFIG_DIR_ENV, dir);
+        } else {
+            command.env_remove(CLAUDE_CONFIG_DIR_ENV);
         }
+        for name in STRIPPED_CLAUDE_CREDENTIALS {
+            command.env_remove(*name);
+        }
+        command.env_remove(STRIP_CLAUDE_CREDENTIALS);
+        crate::process_util::strip_profile_env_from_command(&mut command);
+        let _lease = match config_dir.and_then(|dir| {
+            crate::acp::cli_credential_lifecycle::account_id_from_dir(
+                crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+                dir,
+            )
+            .map(|id| (id, dir.to_path_buf()))
+        }) {
+            Some((id, dir)) => Some(
+                crate::acp::cli_credential_lifecycle::acquire(
+                    crate::acp::cli_credential_lifecycle::CliProvider::Claude,
+                    &id,
+                    &dir,
+                )
+                .map_err(|error| {
+                    log::warn!("[acp-claude] CLI login credential folder unavailable: {error}");
+                    "Could not prepare the Claude account credential folder".to_string()
+                })?,
+            ),
+            None => None,
+        };
         let status = command
             .args(cli.prepend_args)
             .args(["auth", "login"])
             .env("PATH", path)
-            .env_remove(ANTHROPIC_API_KEY_ENV)
             .stdin(std::process::Stdio::inherit())
             .stdout(std::process::Stdio::inherit())
             .stderr(std::process::Stdio::inherit())
@@ -620,23 +744,17 @@ impl ClaudeAgentService {
         }
     }
 
-    /// The non-secret auth-mode preference file: `<state dir>/claude-auth-mode`,
-    /// a sibling of the `acp-registry-binaries` install root. `None` for
-    /// `without_host_state()` services, which always run the default mode.
+    /// The non-secret auth-mode preference file: `<state dir>/claude-auth-mode`.
+    /// The state dir is explicit and independent of the ACP install-root
+    /// override. `None` for `without_host_state()` services, which always run
+    /// the default mode.
     fn mode_file_path(&self) -> Option<PathBuf> {
-        Some(
-            self.install_root
-                .as_ref()?
-                .parent()?
-                .join(AUTH_MODE_FILE_NAME),
-        )
+        Some(self.state_dir.as_ref()?.join(AUTH_MODE_FILE_NAME))
     }
 
-    /// Resolve the auth mode from the host-state preference file. When the
-    /// file is absent, fall back to the legacy keychain account once and
-    /// migrate a valid value into the file; a keychain read failure there is
-    /// treated as unset (default `claude-code`, not persisted) so a recovered
-    /// keychain can still migrate the true preference.
+    /// Resolve the auth mode from the host-state preference file only. A
+    /// missing file means the default `claude-code` mode: old global keychain
+    /// entries are never read, migrated or deleted.
     pub fn auth_mode(&self) -> Result<ClaudeAuthMode, String> {
         let Some(path) = self.mode_file_path() else {
             return Ok(ClaudeAuthMode::ClaudeCode);
@@ -653,7 +771,7 @@ impl ClaudeAgentService {
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.legacy_auth_mode(&path)
+                Ok(ClaudeAuthMode::ClaudeCode)
             }
             Err(error) => {
                 log::warn!(
@@ -669,66 +787,8 @@ impl ClaudeAgentService {
         }
     }
 
-    /// One-time fallback for hosts whose preference predates the mode file:
-    /// read the legacy keychain account, migrate a valid value into the file
-    /// (the file is authoritative afterward), and treat a keychain failure as
-    /// unset without persisting that default.
-    fn legacy_auth_mode(&self, path: &Path) -> Result<ClaudeAuthMode, String> {
-        match self.credentials.get(AUTH_MODE_ACCOUNT) {
-            Ok(Some(value)) => {
-                let value = value.trim();
-                let mode = match parse_auth_mode(value) {
-                    Ok(mode) => mode,
-                    Err(error) => {
-                        log::warn!(
-                            "[acp-claude] legacy auth mode keychain account {AUTH_MODE_ACCOUNT} is invalid: {error}"
-                        );
-                        return Err(error);
-                    }
-                };
-                // Migrate create-if-absent: a concurrent `set_auth_mode` may
-                // have written the file since the caller observed it absent.
-                // The file is authoritative once it exists, so the migration
-                // write must fail rather than clobber it.
-                match atomic_file::create_new(path, value.as_bytes()) {
-                    Ok(()) => {
-                        log::info!(
-                            "[acp-claude] auth mode migrated from OS keychain to {}",
-                            path.display()
-                        );
-                        // The file is now authoritative; drop the legacy
-                        // keychain value so a stale entry cannot re-migrate.
-                        if let Err(error) = self.credentials.delete(AUTH_MODE_ACCOUNT) {
-                            log::warn!(
-                                "[acp-claude] legacy auth mode keychain cleanup failed: {error}"
-                            );
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                        // A concurrent writer won — resolve through the now-
-                        // existing file (parse, or its invalid-content error).
-                        return self.auth_mode();
-                    }
-                    Err(error) => log::warn!(
-                        "[acp-claude] auth mode migration write failed path={} error={error}",
-                        path.display()
-                    ),
-                }
-                Ok(mode)
-            }
-            Ok(None) => Ok(ClaudeAuthMode::ClaudeCode),
-            Err(error) => {
-                log::warn!(
-                    "[acp-claude] auth mode keychain probe failed; using default: {error}"
-                );
-                Ok(ClaudeAuthMode::ClaudeCode)
-            }
-        }
-    }
-
-    /// Persist the auth mode to the host-state file (atomic replace), then
-    /// best-effort delete the legacy keychain account — the file is
-    /// authoritative once it exists.
+    /// Persist the auth mode to the host-state file (atomic replace). The old
+    /// global keychain auth-mode account is never touched.
     pub fn set_auth_mode(&self, mode: ClaudeAuthMode) -> Result<(), String> {
         let value = match mode {
             ClaudeAuthMode::ClaudeCode => "claude-code",
@@ -745,14 +805,7 @@ impl ClaudeAgentService {
             "Could not save Claude auth preference".to_string()
         });
         match &result {
-            Ok(()) => {
-                log::info!("[acp-claude] auth mode set to {value}");
-                if let Err(error) = self.credentials.delete(AUTH_MODE_ACCOUNT) {
-                    log::warn!(
-                        "[acp-claude] legacy auth mode keychain cleanup failed: {error}"
-                    );
-                }
-            }
+            Ok(()) => log::info!("[acp-claude] auth mode set to {value}"),
             Err(error) => log::warn!("[acp-claude] auth mode set to {value} failed: {error}"),
         }
         result
@@ -859,7 +912,10 @@ impl ClaudeAgentService {
                         return Err(error);
                     }
                 }
-                config.env.remove(ANTHROPIC_API_KEY_ENV);
+                strip_claude_credentials(&mut config.env);
+                config
+                    .env
+                    .insert(STRIP_CLAUDE_CREDENTIALS.to_string(), "1".to_string());
                 match &config_dir {
                     Some(dir) => {
                         let dir = dir.to_str().ok_or_else(|| {
@@ -887,7 +943,15 @@ impl ClaudeAgentService {
             }
             Ok(ClaudeAuthMode::ApiKey) => match self.credentials.get(API_KEY_ACCOUNT) {
                 Ok(Some(key)) if !key.trim().is_empty() => {
+                    // Keep the managed host key, but never leak inherited
+                    // Claude auth tokens or a client-supplied key.
+                    config.env.remove(ANTHROPIC_API_KEY_ENV);
+                    config.env.remove(ANTHROPIC_AUTH_TOKEN_ENV);
+                    config.env.remove(CLAUDE_OAUTH_TOKEN_ENV);
                     config.env.insert(ANTHROPIC_API_KEY_ENV.to_string(), key);
+                    config
+                        .env
+                        .insert(STRIP_CLAUDE_CREDENTIALS.to_string(), "api-key".to_string());
                     Ok(ClaudeLaunchAuth::Fixed)
                 }
                 Ok(_) => {

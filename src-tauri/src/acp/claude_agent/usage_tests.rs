@@ -75,17 +75,25 @@ fn host(fail_work: bool) -> (Host, String) {
 }
 
 #[tokio::test]
-async fn each_account_is_read_with_its_own_config_dir() {
+async fn each_account_is_read_with_its_own_trellis_config_dir() {
     let (h, work) = host(false);
+    let default_dir = h.accounts.ensure_config_dir("default").unwrap();
+    let work_dir = h.accounts.config_dir(&work).unwrap();
     let usage = h.service.accounts_usage(false).await.unwrap();
     let percents: Vec<(&str, f64)> = usage
         .iter()
         .map(|u| (u.account_id.as_str(), u.windows[0].percent))
         .collect();
-    assert_eq!(percents, vec![("default", 10.0), (work.as_str(), 80.0)]);
+    assert_eq!(percents, vec![("default", 80.0), (work.as_str(), 80.0)]);
     let mut calls = h.probe.calls.lock().clone();
     calls.sort();
-    assert_eq!(calls, vec![None, h.accounts.config_dir(&work)]);
+    let mut expected = vec![Some(default_dir), Some(work_dir)];
+    expected.sort();
+    assert_eq!(calls, expected);
+    assert!(
+        calls.iter().all(|dir| dir.is_some()),
+        "no account probes the host global config dir: {calls:?}"
+    );
 }
 
 #[tokio::test]

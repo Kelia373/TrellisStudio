@@ -8,11 +8,16 @@ import {
   ChatRowTrail,
   type ProjectChatEntry
 } from '@/components/sidebar/project-chat-row'
+import { RAIL_SECTION_BUTTON_CLASS } from '@/components/sidebar/rail-section-header'
 import {
-  RAIL_SECTION_BUTTON_CLASS,
-  RailSectionHeader
-} from '@/components/sidebar/rail-section-header'
-import { FIELD_FOCUS_CLASS, FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
+  RailSectionBlock,
+  type RailSectionLayoutProps
+} from '@/components/sidebar/rail-sections/RailSectionBlock'
+import {
+  FIELD_FOCUS_CLASS,
+  FOCUS_RING_CLASS,
+  SIDEBAR_SCROLL_CLASS
+} from '@/components/ui/panel-styles'
 import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
 import { olderChats, quickSessions, UNTITLED_HOST_TITLE } from '@/lib/acp-history-persistence'
 import { isContextMenuKey, openContextMenuFrom } from '@/lib/context-menu-key'
@@ -248,6 +253,10 @@ interface SectionProps {
   edgeInset?: boolean
   deleteTitle: string
   deleteMessage: (title: string) => string
+  /** Accessible label of the chat list when it differs from the header title. */
+  listLabel?: string
+  /** Shared rail-sections stack layout for top-level Quick Chats. */
+  sectionLayout?: RailSectionLayoutProps
   /** A `+` on the header that starts a new chat. The section then shows when it is empty. */
   onNew?: { label: string; run: () => void }
 }
@@ -267,6 +276,8 @@ function UnassignedSection({
   edgeInset = false,
   deleteTitle,
   deleteMessage,
+  listLabel,
+  sectionLayout,
   onNew
 }: SectionProps): React.JSX.Element | null {
   const collapsed = useRailCollapsed()
@@ -301,7 +312,7 @@ function UnassignedSection({
 
   const listProps = {
     chats,
-    label,
+    label: listLabel ?? label,
     openId,
     rename,
     editingId,
@@ -317,9 +328,11 @@ function UnassignedSection({
     onRequestDelete: (entry: ProjectChatEntry) => setDeleteId(entry.id)
   }
 
-  const rows = open && chats.length > 0 ? <ChatList {...listProps} /> : null
+  const sectionCollapsed = startClosed ? !open : (sectionLayout?.collapsed ?? !open)
+  const visibleOpen = startClosed ? open : !sectionCollapsed
+  const rows = visibleOpen && chats.length > 0 ? <ChatList {...listProps} /> : null
   // A rename started from a collapsed icon has to stay in the expanded peek.
-  const peek = open ? (
+  const peek = visibleOpen ? (
     <RailHoverPanel open={peekOpen || editingId !== null} onOpenChange={setPeekOpen}>
       <RailHoverPanelTrigger asChild>
         <div id={listId}>{rows}</div>
@@ -333,9 +346,30 @@ function UnassignedSection({
     </RailHoverPanel>
   ) : null
 
-  return (
-    <div className={cn('flex shrink-0 flex-col', edgeInset && 'px-2')} data-testid={testId}>
-      {startClosed ? (
+  const deleteDialog = (
+    <ConfirmDialog
+      isOpen={deleteTarget !== null}
+      title={deleteTitle}
+      message={deleteTarget ? deleteMessage(deleteTarget.title || UNTITLED_HOST_TITLE) : ''}
+      confirmLabel="Delete"
+      variant="danger"
+      onConfirm={() => {
+        if (!deleteTarget) return
+        const id = deleteTarget.id
+        setDeleteId(null)
+        void useAcpStore.getState().deleteHistorySession(id)
+        const view = useQuickChatStore.getState().view
+        if (view.mode === 'chat' && view.sessionId === id) {
+          leaveQuickChatView('rail.no-project-chats.delete')
+        }
+      }}
+      onCancel={() => setDeleteId(null)}
+    />
+  )
+
+  if (startClosed) {
+    return (
+      <div className={cn('flex shrink-0 flex-col', edgeInset && 'px-2')} data-testid={testId}>
         <button
           type="button"
           className={cn(
@@ -364,9 +398,38 @@ function UnassignedSection({
             </span>
           )}
         </button>
-      ) : (
-        <RailSectionHeader label={label}>
-          {onNew && (
+        {/* A long "Show more" list scrolls inside the section, so the Rail keeps its rows. */}
+        {collapsed ? (
+          peek
+        ) : (
+          <div
+            id={listId}
+            className={cn(
+              'min-h-0 max-h-80 overflow-y-auto overflow-x-hidden',
+              SIDEBAR_SCROLL_CLASS,
+              edgeInset && '-mr-1'
+            )}
+          >
+            {rows}
+          </div>
+        )}
+        {deleteDialog}
+      </div>
+    )
+  }
+
+  return (
+    <>
+      <RailSectionBlock
+        id="quick-chats"
+        label={label}
+        testId={testId}
+        collapsed={sectionCollapsed}
+        onToggleCollapse={sectionLayout?.onToggleCollapse ?? (() => setOpen((value) => !value))}
+        drag={sectionLayout?.drag}
+        style={sectionLayout?.style}
+        actions={
+          onNew ? (
             <RailTooltip label={onNew.label}>
               <button
                 type="button"
@@ -375,51 +438,40 @@ function UnassignedSection({
                 aria-label={onNew.label}
                 data-testid={`${testId}-new`}
               >
-                <Plus size={14} />
+                <span
+                  data-centered-icon
+                  className="inline-flex size-full items-center justify-center leading-none"
+                >
+                  <Plus size={14} />
+                </span>
               </button>
             </RailTooltip>
-          )}
-        </RailSectionHeader>
-      )}
-      {/* A long "Show more" list scrolls inside the section, so the Rail keeps its rows. */}
-      {collapsed ? (
-        peek
-      ) : (
-        <div id={listId} className="min-h-0 overflow-y-auto max-h-80">
-          {rows}
-        </div>
-      )}
-      <ConfirmDialog
-        isOpen={deleteTarget !== null}
-        title={deleteTitle}
-        message={deleteTarget ? deleteMessage(deleteTarget.title || UNTITLED_HOST_TITLE) : ''}
-        confirmLabel="Delete"
-        variant="danger"
-        onConfirm={() => {
-          if (!deleteTarget) return
-          const id = deleteTarget.id
-          setDeleteId(null)
-          void useAcpStore.getState().deleteHistorySession(id)
-          const view = useQuickChatStore.getState().view
-          if (view.mode === 'chat' && view.sessionId === id) {
-            leaveQuickChatView('rail.no-project-chats.delete')
-          }
-        }}
-        onCancel={() => setDeleteId(null)}
-      />
-    </div>
+          ) : undefined
+        }
+      >
+        {collapsed ? peek : <div id={listId}>{rows}</div>}
+      </RailSectionBlock>
+      {deleteDialog}
+    </>
   )
 }
 
 /** Quick chats under Projects. The header `+` starts one, so the header shows with no chats. */
-export function QuickChatsGroup(): React.JSX.Element | null {
+export interface QuickChatsGroupProps {
+  /** Shared rail-sections stack layout for the top-level Quick Chats section. */
+  layout?: RailSectionLayoutProps
+}
+
+export function QuickChatsGroup({ layout }: QuickChatsGroupProps = {}): React.JSX.Element | null {
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const chats = useMemo(() => newestFirst(quickSessions(sessionIndex)), [sessionIndex])
   return (
     <UnassignedSection
-      label="Quick chats"
+      label="Quick Chats"
+      listLabel="Quick chats"
       chats={chats}
       rename
+      sectionLayout={layout}
       testId="quick-chats-group"
       onNew={{
         label: 'New quick chat',

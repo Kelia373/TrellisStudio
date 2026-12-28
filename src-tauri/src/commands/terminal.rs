@@ -88,6 +88,12 @@ fn in_progress_error<T>(kind: &str) -> IpcResult<T> {
 /// idle (no output events to piggyback the check on).
 pub(crate) const ATTACH_FORWARDER_GENERATION_CHECK_MS: u64 = 250;
 
+/// Visible raw-byte marker sent when the desktop attach forwarder lags and the
+/// broadcast channel drops output batches. Same wording/coloring as the web
+/// client's gap frame marker so both transports show the loss to the user.
+pub(crate) const DESKTOP_ATTACH_LAG_NOTICE: &str =
+    "\x1b[33m\r\n[output lag — some bytes were dropped]\r\n\x1b[0m";
+
 /// Tracked desktop attach forwarders: terminal_id → (token, abort handle).
 /// Exactly one live forwarder per terminal — a re-attach aborts the
 /// predecessor; rotate/revoke terminate it via the claim generation bump.
@@ -259,12 +265,19 @@ pub(crate) fn attach_terminal(
                                 break; // renderer channel gone
                             }
                         }
-                        // Desktop's raw-bytes channel has no gap framing
-                        // (deferred parity decision) — keep streaming.
+                        // The desktop raw-bytes channel has no gap frame type:
+                        // write the same visible lag marker the web path renders
+                        // and keep streaming after it.
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                             log::warn!(
                                 "[terminal-attach] output receiver lagged by {skipped} for {forwarder_id}"
                             );
+                            if on_data
+                                .send(Response::new(DESKTOP_ATTACH_LAG_NOTICE.as_bytes().to_vec()))
+                                .is_err()
+                            {
+                                break; // renderer channel gone
+                            }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }

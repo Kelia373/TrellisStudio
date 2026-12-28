@@ -79,6 +79,14 @@ export function segmentClass(active: boolean): string {
 }
 
 /**
+ * Stable, slim vertical scroller for left and right sidebar panels
+ * (`.sidebar-scroll` in `index.css`): reserves a constant 8px scrollbar gutter
+ * (`scrollbar-gutter: stable`) with a 4px visual pill so toggling overflow
+ * never shifts trailing timestamps or action icons horizontally.
+ */
+export const SIDEBAR_SCROLL_CLASS = 'sidebar-scroll'
+
+/**
  * Bordered on/off toggle (option pills, multi-select answers). Pressed is a
  * foreground wash, not a keycap: it also sits on popover and card surfaces.
  * Shape and size stay at the call site.

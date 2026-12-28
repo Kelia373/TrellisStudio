@@ -113,6 +113,7 @@ fn every_host_tool_input_schema_types_its_array_items() {
         agent_id: "agent-1".to_string(),
             bot_memory: false,
             bot_items: false,
+            bot_composio: false,
     }));
 
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -151,7 +152,7 @@ fn a_bot_bound_session_lists_the_memory_tools_and_a_plain_one_does_not() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     for (bot_memory, bot_items, expected_memory, expected_items) in [
         (true, false, 2_usize, 0_usize),
-        (false, true, 0, 7),
+        (false, true, 0, 10),
         (false, false, 0, 0),
     ] {
         let tools = runtime.block_on(list_tools(ChildConfig {
@@ -161,6 +162,7 @@ fn a_bot_bound_session_lists_the_memory_tools_and_a_plain_one_does_not() {
             agent_id: "agent".into(),
             bot_memory,
             bot_items,
+            bot_composio: false,
         }));
         let names: Vec<&str> = tools.iter().filter_map(|tool| tool["name"].as_str()).collect();
         let memory: Vec<&str> = names

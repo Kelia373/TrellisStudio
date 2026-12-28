@@ -93,9 +93,11 @@ export const OPTIMISTIC_THOUGHT_LEVEL_ID = 'thought_level'
 
 /**
  * Paint the first frame of a cold launcher with the value the user or bot
- * expects before the agent's advertised options arrive: a missing model list
- * and thought-level option are synthesized from the pending selection. Once
- * the real advertised options land, the overlay reconciles them silently.
+ * expects before the agent's advertised options arrive: a missing thought-level
+ * option is synthesized from the pending selection. A model list is never
+ * fabricated: when the agent advertises no models the selector must show its
+ * install, initialization-failure or no-models state instead of a fake model.
+ * Once the real advertised options land, the overlay reconciles them silently.
  */
 export function optimisticLauncherDisplay(input: {
   models: SessionModelState | null | undefined
@@ -106,17 +108,8 @@ export function optimisticLauncherDisplay(input: {
   models: SessionModelState | null
   configOptions: SessionConfigOption[]
 } {
-  let models = input.models ?? null
   let configOptions = input.configOptions
   const usable = configOptions.filter(isUsableConfigOption)
-  const usableModel = resolveModelOption(partitionConfigOptions(usable).model, models).option
-  const modelId = input.modelId?.trim()
-  if (!usableModel && modelId) {
-    models = {
-      currentModelId: modelId,
-      availableModels: [{ modelId, name: modelId }]
-    }
-  }
   const thoughtLevel = input.thoughtLevel?.trim()
   if (!partitionConfigOptions(usable).thoughtLevel && thoughtLevel) {
     configOptions = [
@@ -131,7 +124,7 @@ export function optimisticLauncherDisplay(input: {
       }
     ]
   }
-  return { models, configOptions }
+  return { models: input.models ?? null, configOptions }
 }
 
 /** Paint pending selections on top of live or cached option state. */

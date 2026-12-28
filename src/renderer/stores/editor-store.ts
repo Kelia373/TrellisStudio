@@ -12,6 +12,7 @@ import {
 import { flushEditorContent } from '@/lib/editor-content-flush'
 import { fileNeedsAttention } from '@/lib/editor-file-attention'
 import { detectLanguage, type EditorViewMode, normalizeViewMode } from '@/lib/editor-file-kind'
+import { hasPendingEditorContent } from '@/lib/editor-pending-content'
 import { markEditorSelfSave } from '@/lib/editor-self-save'
 import { logFrontendError } from '@/lib/log-api'
 import { scheduleGitStatusRefreshForPath } from '@/lib/schedule-git-status-refresh'
@@ -462,7 +463,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         const bufferUnchanged = current.content === snapshotContent
         updatedFiles.set(path, {
           ...current,
-          originalContent: current.content,
+          // The disk now holds exactly `snapshotContent`, not whatever the
+          // user typed while the write was in flight. Keeping the buffer as
+          // the "original" would let an edit back to that buffer mark the file
+          // clean while disk still holds the older snapshot (unsaved edits
+          // then skipped by auto-save/close). Dirty is the buffer-vs-snapshot
+          // comparison; contentHash stays the saved snapshot's hash.
+          originalContent: snapshotContent,
           isDirty: !bufferUnchanged,
           lastModified: Date.now(),
           operationStatus: 'saved',
@@ -520,7 +527,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { openFiles } = get()
     const dirtyPaths: string[] = []
     openFiles.forEach((file, path) => {
-      if (file.isDirty) dirtyPaths.push(path)
+      // A mounted editor whose 300 ms debounce has not reached the store yet
+      // is unsaved too: saveFile() flushes it first, then writes the result.
+      if (file.isDirty || hasPendingEditorContent(path)) dirtyPaths.push(path)
     })
 
     for (const path of dirtyPaths) {
@@ -686,11 +695,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   hasDirtyFiles: (): boolean => {
-    return Array.from(get().openFiles.values()).some(fileNeedsAttention)
+    return Array.from(get().openFiles).some(
+      ([path, file]) => fileNeedsAttention(file) || hasPendingEditorContent(path)
+    )
   },
 
   getDirtyFileCount: (): number => {
-    return Array.from(get().openFiles.values()).filter(fileNeedsAttention).length
+    return Array.from(get().openFiles).filter(
+      ([path, file]) => fileNeedsAttention(file) || hasPendingEditorContent(path)
+    ).length
   },
 
   getOpenFilePaths: (): string[] => {

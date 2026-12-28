@@ -59,6 +59,7 @@ export type NewChatReason =
   | 'command-palette-quick'
   | 'mobile-drawer-quick'
   | 'onboarding'
+  | 'automations-empty'
 
 export interface OpenNewChatRequest {
   /** The pane the launcher opens in; absent means the focused pane. */

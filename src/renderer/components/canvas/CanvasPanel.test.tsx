@@ -182,17 +182,21 @@ describe('CanvasPanel', () => {
     expect(screen.queryByTitle(/Canvas —/)).toBeNull()
   })
 
-  it('shows why a mount failed instead of an iframe', () => {
+  it('shows why a mount failed instead of an iframe and offers to try again', () => {
+    const openCanvas = vi.fn().mockResolvedValue(true)
     setPhase({
       kind: 'failed',
       code: 'BUNDLE_PIN_MISMATCH',
       message: 'Bundle mismatch.',
       mountSeq: 4
     })
+    useCanvasStore.setState({ openCanvas })
     renderPanel()
 
     expect(screen.getByTestId('canvas-mount-failed').textContent).toBe('Bundle mismatch.')
     expect(screen.queryByTitle(/Canvas —/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(openCanvas).toHaveBeenCalledWith(PROJECT, DOC)
   })
 
   it('shows a canvas open in another window with a Take back that opens it here', async () => {

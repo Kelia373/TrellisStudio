@@ -72,17 +72,17 @@ fn host_entry_to_desktop_maps_renderer_shape() {
         started_by: None,
     };
     let desktop = host_entry_to_desktop(entry);
-    assert_eq!(desktop.id, "s-1");
-    assert_eq!(desktop.agent_id, "runtime-1");
-    assert_eq!(desktop.agent_config_id.as_deref(), Some("claude"));
-    assert_eq!(desktop.title, "Chat");
-    assert_eq!(desktop.cwd, "/work");
-    assert_eq!(desktop.project_id, "p-1");
-    assert_eq!(desktop.created_at, 10);
-    assert_eq!(desktop.last_activity_at, 20);
-    assert_eq!(desktop.message_count, 3);
+    assert_eq!(desktop.base.id, "s-1");
+    assert_eq!(desktop.base.agent_id, "runtime-1");
+    assert_eq!(desktop.base.agent_config_id.as_deref(), Some("claude"));
+    assert_eq!(desktop.base.title, "Chat");
+    assert_eq!(desktop.base.cwd, "/work");
+    assert_eq!(desktop.base.project_id, "p-1");
+    assert_eq!(desktop.base.created_at, 10);
+    assert_eq!(desktop.base.last_activity_at, 20);
+    assert_eq!(desktop.base.message_count, 3);
     assert!(matches!(
-        desktop.status,
+        desktop.base.status,
         crate::acp::ChatHistoryStatus::Active
     ));
 
@@ -119,15 +119,15 @@ fn host_entry_to_desktop_maps_renderer_shape() {
         started_by: None,
     };
     let desktop = host_entry_to_desktop(bare);
-    assert_eq!(desktop.agent_id, "");
+    assert_eq!(desktop.base.agent_id, "");
     assert!(
-        desktop.agent_config_id.is_none(),
+        desktop.base.agent_config_id.is_none(),
         "non config: namespace must not surface as agentConfigId"
     );
-    assert_eq!(desktop.title, "Untitled Chat");
-    assert_eq!(desktop.project_id, "");
+    assert_eq!(desktop.base.title, "Untitled Chat");
+    assert_eq!(desktop.base.project_id, "");
     assert!(matches!(
-        desktop.status,
+        desktop.base.status,
         crate::acp::ChatHistoryStatus::Error
     ));
 }
@@ -184,6 +184,293 @@ fn host_entry_to_desktop_model_keys_match_ws_entry_serialization() {
         assert!(json.get("modelId").is_none());
         assert!(json.get("modelName").is_none());
     }
+}
+
+fn host_index_fixture(session_id: &str) -> crate::acp::SessionIndexEntry {
+    crate::acp::SessionIndexEntry {
+        storage_key: format!("key-{session_id}"),
+        session_id: session_id.to_string(),
+        stable_agent_namespace: Some("config:claude".to_string()),
+        runtime_agent_id: Some("runtime-1".to_string()),
+        project_id: Some("p-1".to_string()),
+        cwd: "/work".to_string(),
+        title: Some("Chat".to_string()),
+        title_source: None,
+        created_at: 10,
+        last_activity_at: 20,
+        status: crate::acp::PersistedSessionStatus::Active,
+        message_count: 3,
+        tool_count: 1,
+        last_seq: 5,
+        discovered: false,
+        resume_eligible: true,
+        worktree_path: None,
+        worktree_branch: None,
+        model_id: Some("claude-opus".to_string()),
+        model_name: Some("Claude Opus".to_string()),
+        log_epoch: Some("epoch-1".to_string()),
+        continued_from: None,
+        kind: crate::acp::session_persistence::SessionKind::Project,
+        quick_chat_id: None,
+        started_by: None,
+        bot_slug: None,
+        bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
+    }
+}
+
+/// #125: the desktop IPC list must carry the five optional bot/ref layering
+/// fields in the same camelCase shape as the WS `SessionIndexEntry` wire type,
+/// while omitting absent values (especially `archivedAt`). Checked on real
+/// non-empty group, ordinary, and archived records through the converter.
+#[test]
+fn host_entry_to_desktop_preserves_bot_layering_in_ipc_json() {
+    use crate::acp::session_persistence::BotSessionKind;
+
+    let mut group = host_index_fixture("s-group");
+    group.title = Some("Group build".to_string());
+    group.cwd = "/work/group".to_string();
+    group.continued_from = Some("parent-session".to_string());
+    group.started_by = Some("parent-session".to_string());
+    group.bot_slug = Some("writer".to_string());
+    group.bot_home = Some(false);
+    group.bot_session_kind = Some(BotSessionKind::Group);
+    group.ref_id = Some("group:g1".to_string());
+    let group_ws = serde_json::to_value(&group).unwrap();
+    let group_json = serde_json::to_value(host_entry_to_desktop(group)).unwrap();
+    assert_eq!(
+        group_json,
+        serde_json::json!({
+            "id": "s-group",
+            "agentId": "runtime-1",
+            "agentConfigId": "claude",
+            "title": "Group build",
+            "cwd": "/work/group",
+            "projectId": "p-1",
+            "createdAt": 10,
+            "lastActivityAt": 20,
+            "messageCount": 3,
+            "status": "active",
+            "discovered": false,
+            "modelId": "claude-opus",
+            "modelName": "Claude Opus",
+            "continuedFrom": "parent-session",
+            "startedBy": "parent-session",
+            "botSlug": "writer",
+            "botHome": false,
+            "botSessionKind": "group",
+            "refId": "group:g1"
+        })
+    );
+    for key in ["botSlug", "botHome", "botSessionKind", "refId"] {
+        assert_eq!(
+            group_json[key], group_ws[key],
+            "layering key {key} matches the WS serialization"
+        );
+    }
+    for key in [
+        "archivedAt",
+        "archived_at",
+        "bot_slug",
+        "bot_home",
+        "bot_session_kind",
+        "ref_id",
+    ] {
+        assert!(
+            group_json.get(key).is_none(),
+            "group must omit {key}: {group_json}"
+        );
+    }
+
+    let mut ordinary = host_index_fixture("s-ordinary");
+    ordinary.title = Some("Ordinary chat".to_string());
+    ordinary.cwd = "/work/chat".to_string();
+    ordinary.runtime_agent_id = Some("runtime-ordinary".to_string());
+    ordinary.stable_agent_namespace = None;
+    ordinary.created_at = 30;
+    ordinary.last_activity_at = 40;
+    ordinary.message_count = 0;
+    ordinary.model_id = None;
+    ordinary.model_name = None;
+    let ordinary_json = serde_json::to_value(host_entry_to_desktop(ordinary)).unwrap();
+    assert_eq!(
+        ordinary_json,
+        serde_json::json!({
+            "id": "s-ordinary",
+            "agentId": "runtime-ordinary",
+            "title": "Ordinary chat",
+            "cwd": "/work/chat",
+            "projectId": "p-1",
+            "createdAt": 30,
+            "lastActivityAt": 40,
+            "messageCount": 0,
+            "status": "active",
+            "discovered": false
+        })
+    );
+    for key in [
+        "botSlug",
+        "botHome",
+        "botSessionKind",
+        "refId",
+        "archivedAt",
+    ] {
+        assert!(
+            ordinary_json.get(key).is_none(),
+            "ordinary must omit {key}: {ordinary_json}"
+        );
+    }
+
+    let mut archived = host_index_fixture("s-archived");
+    archived.title = Some("Archived group chat".to_string());
+    archived.cwd = "/work/archive".to_string();
+    archived.status = crate::acp::PersistedSessionStatus::Closed;
+    archived.model_id = None;
+    archived.model_name = None;
+    archived.continued_from = None;
+    archived.started_by = None;
+    archived.bot_slug = Some("reviewer".to_string());
+    archived.bot_home = Some(true);
+    archived.bot_session_kind = Some(BotSessionKind::Group);
+    archived.ref_id = Some("group:g1".to_string());
+    archived.archived_at = Some(1_700_000_000_000);
+    let archived_json = serde_json::to_value(host_entry_to_desktop(archived)).unwrap();
+    assert_eq!(
+        archived_json,
+        serde_json::json!({
+            "id": "s-archived",
+            "agentId": "runtime-1",
+            "agentConfigId": "claude",
+            "title": "Archived group chat",
+            "cwd": "/work/archive",
+            "projectId": "p-1",
+            "createdAt": 10,
+            "lastActivityAt": 20,
+            "messageCount": 3,
+            "status": "closed",
+            "discovered": false,
+            "botSlug": "reviewer",
+            "botHome": true,
+            "botSessionKind": "group",
+            "refId": "group:g1",
+            "archivedAt": 1_700_000_000_000u64
+        })
+    );
+}
+
+/// #125: end-to-end through isolated temp `SessionPersistence` registration and
+/// `list_sessions` into `host_entry_to_desktop` + the `IpcResult` JSON envelope.
+#[tokio::test]
+async fn persisted_group_ordinary_archived_entries_reach_desktop_ipc_json() {
+    use crate::acp::session_persistence::{
+        BotSessionKind, SessionPersistence, SessionRegistration,
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "termul-commands-acp-history-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let persistence = SessionPersistence::open(root.join("sessions"))
+        .await
+        .unwrap();
+    let registrations = [
+        SessionRegistration {
+            session_id: "ipc-group".to_string(),
+            runtime_agent_id: Some("agent-group".to_string()),
+            project_id: Some("p-group".to_string()),
+            cwd: cwd.clone(),
+            bot_slug: Some("writer".to_string()),
+            bot_home: Some(false),
+            bot_session_kind: Some(BotSessionKind::Group),
+            ref_id: Some("group:g1".to_string()),
+            ..Default::default()
+        },
+        SessionRegistration {
+            session_id: "ipc-ordinary".to_string(),
+            runtime_agent_id: Some("agent-ordinary".to_string()),
+            project_id: Some("p-ordinary".to_string()),
+            cwd: cwd.clone(),
+            ..Default::default()
+        },
+        SessionRegistration {
+            session_id: "ipc-archived".to_string(),
+            runtime_agent_id: Some("agent-archived".to_string()),
+            project_id: Some("p-archived".to_string()),
+            cwd,
+            bot_slug: Some("reviewer".to_string()),
+            bot_home: Some(true),
+            bot_session_kind: Some(BotSessionKind::Group),
+            ref_id: Some("group:g2".to_string()),
+            archived_at: Some(42),
+            ..Default::default()
+        },
+    ];
+    for registration in registrations {
+        let session_id = registration.session_id.clone();
+        persistence
+            .register_session(registration)
+            .await
+            .unwrap_or_else(|error| panic!("register {session_id}: {error}"));
+    }
+    let sessions = persistence
+        .list_sessions()
+        .into_iter()
+        .map(host_entry_to_desktop)
+        .collect();
+    let ipc = serde_json::to_value(IpcResult::success(DesktopChatHistoryList {
+        sessions,
+        legacy_import_complete: false,
+    }))
+    .unwrap();
+    let rows = ipc["data"]["sessions"]
+        .as_array()
+        .expect("IPC sessions array");
+    let find = |id: &str| {
+        rows.iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("missing IPC row {id}: {ipc}"))
+    };
+
+    let group = find("ipc-group");
+    assert_eq!(group["botSlug"], "writer");
+    assert_eq!(group["botHome"], false);
+    assert_eq!(group["botSessionKind"], "group");
+    assert_eq!(group["refId"], "group:g1");
+    assert_eq!(group["status"], "active");
+    assert_eq!(group["projectId"], "p-group");
+    assert!(
+        group.get("archivedAt").is_none(),
+        "group must omit archivedAt: {group}"
+    );
+    assert!(group.get("bot_slug").is_none());
+
+    let ordinary = find("ipc-ordinary");
+    for key in [
+        "botSlug",
+        "botHome",
+        "botSessionKind",
+        "refId",
+        "archivedAt",
+    ] {
+        assert!(
+            ordinary.get(key).is_none(),
+            "ordinary must omit {key}: {ordinary}"
+        );
+    }
+
+    let archived = find("ipc-archived");
+    assert_eq!(archived["archivedAt"], 42);
+    assert_eq!(archived["botSlug"], "reviewer");
+    assert_eq!(archived["botHome"], true);
+    assert_eq!(archived["botSessionKind"], "group");
+    assert_eq!(archived["refId"], "group:g2");
+
+    persistence.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -577,4 +864,12 @@ fn a_refused_commit_maps_to_a_stable_code_prefix() {
         git::commit_failure_text(CommitFailure::Failed("Nothing staged to commit".to_string())),
         "Nothing staged to commit"
     );
+}
+
+#[test]
+fn reveal_in_file_manager_command_rejects_missing_path() {
+    let missing = std::env::temp_dir().join("trellis-command-reveal-missing-1a2b3c");
+    let error = super::misc::reveal_in_file_manager(missing.to_string_lossy().into_owned())
+        .expect_err("missing path must be rejected before spawning a file manager");
+    assert!(error.contains("BOT_INVALID_INPUT"), "unexpected error: {error}");
 }

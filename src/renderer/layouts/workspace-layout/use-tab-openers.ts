@@ -8,19 +8,24 @@ import { getActiveWorkingCopy, reportUnresolvedWorkingCopy } from '@/lib/active-
 import { launchAgentInPane } from '@/lib/agent-launch'
 import { BUILT_IN_AGENTS } from '@/lib/agents/agent-registry'
 import { newUserBrowserTabId } from '@/lib/browser-api'
+import { t } from '@/lib/i18n/translator'
 import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { openProjectCanvas } from '@/lib/open-project-canvas'
 import { committedPaneProject } from '@/lib/pane-target'
 import { openTerminalFromProfile, spawnTerminalInPane } from '@/lib/terminal-spawn'
+import { workspaceContextKey } from '@/lib/workspace-context'
+import { useWorkspaceContext } from '@/lib/workspace-context-store'
 import {
   parseWorkspaceTarget,
+  projectTargetId,
   resolveWorkspaceCapabilities,
   workspaceTargetId
 } from '@/lib/workspace-target'
 import { getDefaultCwdForProject } from '@/lib/worktree-context'
 import { useDefaultShell } from '@/stores/app-settings-store'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
+import { useGitSheetStore } from '@/stores/git-sheet-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import type { Project } from '@/types/project'
 import type { TerminalProfile } from '@/types/settings'
@@ -73,6 +78,8 @@ export function useTabOpeners({
   const capabilities = resolveWorkspaceCapabilities(workspaceTarget, {
     project: activeProject
   })
+  const context = useWorkspaceContext(workspaceTarget, activeProject ?? null)
+  const contextKey = workspaceContextKey(context)
   const workspaceTargetKey = workspaceTargetId(workspaceTarget)
 
   // The palette command resolves the project's `.figcraft` document (first
@@ -83,13 +90,19 @@ export function useTabOpeners({
   const handleOpenCanvas = useCallback(() => {
     setIsCommandPaletteOpen(false)
     if (!activeProjectId) return
+    const projectId = projectTargetId(activeProjectId)
+    if (!projectId) {
+      // Bot/group virtual workspaces have no registered project canvas root.
+      toast.error(t('Open a project first'))
+      return
+    }
     leaveQuickChatView(SOURCE)
     const projectPath = activeProject?.path
     if (!projectPath) {
       toast.error('The active project has no root folder to search for a .figcraft document.')
       return
     }
-    void openProjectCanvas(activeProjectId, projectPath)
+    void openProjectCanvas(projectId, projectPath)
   }, [activeProjectId, activeProject?.path, setIsCommandPaletteOpen])
 
   // Terminal creation callbacks - defined before keyboard shortcut useEffect
@@ -126,9 +139,21 @@ export function useTabOpeners({
   const handleLaunchAgent = useCallback(async () => {
     const paneId = useWorkspaceStore.getState().activePaneId
     if (!paneId || !activeProjectId) return
+    // During a slow project switch the visible pane still belongs to the
+    // previous project: spawning an agent for the selected project would land
+    // in a pane that no longer shows it. Wait for the committed workspace.
+    if (committedPaneProject(paneId) !== workspaceTargetKey) {
+      void logFrontendError({
+        level: 'info',
+        source: SOURCE,
+        message: `Launch Agent skipped in pane ${paneId}: project ${activeProjectId} is not on screen yet`
+      })
+      toast.info('The project is still opening. Try again in a moment.')
+      return
+    }
     leaveQuickChatView(SOURCE)
     const cwd = capabilities.persistEditorState
-      ? getDefaultCwdForProject(activeProjectId)
+      ? resolveWorkingCopyCwd(activeProjectId, 'Launching an agent')
       : capabilities.cwd
     if (!cwd) return
     const result = await launchAgentInPane(
@@ -144,7 +169,13 @@ export function useTabOpeners({
     if (!result.success) {
       toast.error(result.error || 'Failed to launch agent')
     }
-  }, [activeProjectId, activeProject?.envVars, capabilities.cwd, capabilities.persistEditorState])
+  }, [
+    activeProjectId,
+    activeProject?.envVars,
+    capabilities.cwd,
+    capabilities.persistEditorState,
+    workspaceTargetKey
+  ])
 
   const handleAddTerminal = useCallback(
     (paneId: string | undefined, shell?: ShellInfo) => {
@@ -222,16 +253,41 @@ export function useTabOpeners({
   const handleAddGitTab = useCallback(
     (paneId?: string) => {
       const resolvedPaneId = paneId ?? useWorkspaceStore.getState().activePaneId
-      if (resolvedPaneId && activeProject?.path) {
-        const cwd = resolveWorkingCopyCwd(activeProjectId, 'Opening Git')
-        if (!cwd) return
-        leaveQuickChatView(SOURCE)
-        // Reuse-by-(type, cwd): activating the existing tab instead of
-        // minting `git-${randomUUID()}` per click (QA: 4 clicks → 4 tabs).
-        useWorkspaceStore.getState().addGitTab(cwd, resolvedPaneId)
+      if (!resolvedPaneId) return
+      // During a slow switch the visible pane still belongs to the previous
+      // workspace: never open a Git tab against its cwd in the old tree.
+      if (committedPaneProject(resolvedPaneId) !== workspaceTargetKey) {
+        void logFrontendError({
+          level: 'info',
+          source: SOURCE,
+          message: `Git tab skipped in pane ${resolvedPaneId}: project ${activeProjectId} is not on screen yet`
+        })
+        return
       }
+      if (context.state === 'unresolved') {
+        reportUnresolvedWorkingCopy(context.projectId ?? '', context.workingCopy)
+        toast.error('This worktree is no longer available', {
+          description: 'Opening Git is blocked while Trellis refreshes the worktree list.'
+        })
+        return
+      }
+      if (context.state !== 'resolved' || !context.canViewChanges || !context.directory) {
+        return
+      }
+      leaveQuickChatView(SOURCE)
+      // Reuse-by-(type, cwd): activating the existing tab instead of
+      // minting `git-${randomUUID()}` per click (QA: 4 clicks → 4 tabs).
+      useWorkspaceStore.getState().addGitTab(context.directory, resolvedPaneId)
     },
-    [activeProject?.path, activeProjectId]
+    [
+      activeProjectId,
+      context.canViewChanges,
+      context.directory,
+      context.state,
+      context.projectId,
+      context.workingCopy,
+      workspaceTargetKey
+    ]
   )
 
   // Ctrl+Shift+Alt+T: open a default-shell terminal in the active pane at the
@@ -258,29 +314,69 @@ export function useTabOpeners({
     return () => window.removeEventListener(WORKTREE_EVENTS.OPEN_TERMINAL, onOpenTerminal)
   }, [activeProjectId, handleCreateTerminalInPane])
 
-  // Close the mobile Git Changes sheet if the active project loses its path
-  // or changes from the one it opened on (its cwd is a snapshot); also on
-  // unmount so a remount starts cold like the old local state did.
+  // Close the mobile Git Changes sheet if the resolved workspace context
+  // changes from the one it opened on (its cwd is a snapshot), loses its
+  // associated project/worktree, or the component unmounts; a remount starts
+  // cold like the old local state did.
   useEffect(() => {
-    const moved = gitSheetProjectId && activeProject?.id !== gitSheetProjectId
-    if (gitSheetOpen && (!activeProject?.path || moved)) closeGitSheet()
-  }, [gitSheetOpen, gitSheetProjectId, activeProject?.id, activeProject?.path, closeGitSheet])
+    if (!gitSheetOpen) return
+    const sheet = useGitSheetStore.getState()
+    const moved = Boolean(gitSheetProjectId && context.projectId !== gitSheetProjectId)
+    const contextMoved = Boolean(sheet.contextKey && sheet.contextKey !== contextKey)
+    const lostContext = !context.canViewChanges || !context.directory
+    if (moved || contextMoved || lostContext) closeGitSheet()
+  }, [
+    gitSheetOpen,
+    gitSheetProjectId,
+    contextKey,
+    context.projectId,
+    context.canViewChanges,
+    context.directory,
+    closeGitSheet
+  ])
   useEffect(() => () => closeGitSheet(), [closeGitSheet])
 
   const handleAddGitHistoryTab = useCallback(
     (paneId?: string) => {
       const resolvedPaneId = paneId ?? useWorkspaceStore.getState().activePaneId
       if (!resolvedPaneId) return
-      // Resolve the default cwd (the main project root) so the history view
-      // reflects the full repo, not a transient worktree binding.
-      const resolvedCwd = getDefaultCwdForProject(activeProjectId)
-      if (!resolvedCwd) return
+      if (committedPaneProject(resolvedPaneId) !== workspaceTargetKey) {
+        void logFrontendError({
+          level: 'info',
+          source: SOURCE,
+          message: `Git History tab skipped in pane ${resolvedPaneId}: project ${activeProjectId} is not on screen yet`
+        })
+        return
+      }
+      if (context.state === 'unresolved' && workspaceTarget.kind !== 'project') {
+        // A Bot/group History tab is only allowed while its associated
+        // project/worktree context still resolves; an unresolved worktree must
+        // not silently open against the project path. Ordinary project targets
+        // keep the whole-repo History behavior below.
+        reportUnresolvedWorkingCopy(context.projectId ?? '', context.workingCopy)
+        toast.error('This worktree is no longer available', {
+          description: 'Opening History is blocked while Trellis refreshes the worktree list.'
+        })
+        return
+      }
+      // Resolve the real project root (never a virtual workspace id) so the
+      // history view reflects the full repo, not a transient worktree binding.
+      const root = context.project?.path?.trim()
+      if (!root) return
       leaveQuickChatView(SOURCE)
       // Reuse-by-(type, cwd): repeated opens activate the existing
       // git-history tab for this repo instead of stacking duplicates.
-      useWorkspaceStore.getState().addGitHistoryTab(resolvedCwd, resolvedPaneId)
+      useWorkspaceStore.getState().addGitHistoryTab(root, resolvedPaneId)
     },
-    [activeProjectId]
+    [
+      activeProjectId,
+      context.project?.path,
+      context.projectId,
+      context.state,
+      context.workingCopy,
+      workspaceTarget.kind,
+      workspaceTargetKey
+    ]
   )
 
   return {

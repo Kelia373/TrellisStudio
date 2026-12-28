@@ -2,7 +2,7 @@ import { PersistenceKeys } from '@shared/types/persistence.types'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { acpApi } from '@/lib/api'
+import { acpApi, shellApi } from '@/lib/api'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { DEFAULT_APP_SETTINGS } from '@/types/settings'
@@ -32,6 +32,7 @@ vi.mock('@/lib/api', () => ({
     setSessionNewTimeout: vi.fn().mockResolvedValue({ success: true }),
     setSessionReopenTimeout: vi.fn().mockResolvedValue({ success: true }),
     setAgentIdleWindow: vi.fn().mockResolvedValue(undefined),
+    setGroupMaxHops: vi.fn().mockResolvedValue(undefined),
     getAgentIdleWindow: vi.fn().mockResolvedValue({ secs: 1800, source: 'default' }),
     getSubagentSettings: vi
       .fn()
@@ -84,7 +85,19 @@ vi.mock('@/lib/tauri-updater-api', () => ({
 // are gated with isTauriContext(). Mutable ref defaults to desktop so the
 // existing control tests keep running in desktop mode; the web-mode tests
 // flip it.
-const { tauriRef } = vi.hoisted(() => ({ tauriRef: { current: true as boolean } }))
+const { tauriRef, mockToastError } = vi.hoisted(() => ({
+  tauriRef: { current: true as boolean },
+  mockToastError: vi.fn()
+}))
+
+vi.mock('sonner', () => ({
+  toast: {
+    error: mockToastError,
+    success: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn()
+  }
+}))
 
 vi.mock('@/lib/tauri-runtime', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/tauri-runtime')>()),
@@ -357,6 +370,83 @@ describe('AppPreferences idle chat window', () => {
       expect(useAppSettingsStore.getState().settings.agentIdleWindowSecs).toBe(7200)
       expect(acpApi.setAgentIdleWindow).toHaveBeenCalledWith(7200)
     })
+  })
+
+  it('saves and pushes a positive group chat bot reply limit', async () => {
+    renderPage()
+    goTo('Agents')
+    fireEvent.click(await screen.findByRole('button', { name: 'Increase group chat limit' }))
+
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(7)
+      expect(acpApi.setGroupMaxHops).toHaveBeenCalledWith(7)
+    })
+  })
+
+  it('keeps the old group chat limit and reports an apply failure', async () => {
+    vi.mocked(acpApi.setGroupMaxHops).mockRejectedValueOnce(new Error('host refused'))
+    renderPage()
+    goTo('Agents')
+    fireEvent.click(await screen.findByRole('button', { name: 'Increase group chat limit' }))
+
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(6)
+      expect(screen.getByRole('alert')).toHaveTextContent('host refused')
+      expect(mockToastError).toHaveBeenCalledWith(
+        'Could not save group chat limit',
+        expect.objectContaining({ description: expect.stringContaining('host refused') })
+      )
+    })
+    expect(mockWrite).not.toHaveBeenCalledWith(PersistenceKeys.appSettings, expect.anything())
+  })
+
+  it('rolls back the host and reports a failed settings write', async () => {
+    vi.mocked(acpApi.setGroupMaxHops).mockResolvedValue(undefined)
+    mockWrite.mockResolvedValueOnce({
+      success: false,
+      code: 'STORE_IO_FAILED',
+      error: 'disk full'
+    })
+    renderPage()
+    goTo('Agents')
+    fireEvent.click(await screen.findByRole('button', { name: 'Increase group chat limit' }))
+
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(6)
+      expect(acpApi.setGroupMaxHops).toHaveBeenNthCalledWith(1, 7)
+      expect(acpApi.setGroupMaxHops).toHaveBeenNthCalledWith(2, 6)
+      expect(screen.getByRole('alert')).toHaveTextContent('disk full')
+    })
+    expect(mockToastError).toHaveBeenCalledWith(
+      'Could not save group chat limit',
+      expect.objectContaining({ description: expect.stringContaining('disk full') })
+    )
+  })
+
+  it('reports a failed Reset Settings instead of pretending defaults were applied', async () => {
+    const previous = { ...DEFAULT_APP_SETTINGS, groupMaxHops: 9 }
+    useAppSettingsStore.setState({ settings: previous, isLoaded: true })
+    mockWrite.mockResolvedValueOnce({
+      success: false,
+      code: 'STORE_IO_FAILED',
+      error: 'disk full'
+    })
+    renderPage()
+    goTo('About')
+    fireEvent.click(screen.getByRole('button', { name: 'Reset settings' }))
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: 'Reset settings' })).toHaveLength(2)
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reset settings' })[1] as HTMLElement)
+
+    await waitFor(() => {
+      expect(mockToastError).toHaveBeenCalledWith(
+        'Could not reset settings',
+        expect.objectContaining({ description: expect.stringContaining('disk full') })
+      )
+    })
+    expect(useAppSettingsStore.getState().settings.groupMaxHops).toBe(9)
+    expect(acpApi.setGroupMaxHops).not.toHaveBeenCalled()
   })
 })
 
@@ -702,5 +792,51 @@ describe.each([
       PersistenceKeys.appSettings,
       expect.objectContaining({ terminalScreenReaderMode: false })
     )
+  })
+})
+
+describe('AppPreferences Wave 2 UX polish', () => {
+  beforeEach(() => {
+    tauriRef.current = true
+    vi.clearAllMocks()
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+  })
+
+  it('expands the theme picker inline without closing Settings and applies clicked themes immediately', async () => {
+    renderPage()
+    goTo('Preferences')
+
+    const toggle = await screen.findByRole('button', { name: 'Change theme' })
+    expect(screen.queryByTestId('inline-theme-picker')).toBeNull()
+
+    fireEvent.click(toggle)
+    expect(useSettingsModalStore.getState().view).toBe('app')
+    expect(screen.getByTestId('inline-theme-picker')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('inline-theme-option-dracula'))
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.colorTheme).toBe('dracula')
+      expect(useAppSettingsStore.getState().settings.appearanceMode).toBe('dark')
+    })
+    expect(useSettingsModalStore.getState().view).toBe('app')
+  })
+
+  it('fetches available shells only once when Terminal and Profiles are merged', async () => {
+    renderPage()
+    goTo('Terminal')
+    await screen.findByLabelText('Default shell')
+    expect(screen.getByText('No terminal profiles')).toBeInTheDocument()
+    expect(shellApi.getAvailableShells).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders localized zoom shortcut copy without English "and" in zh-CN', async () => {
+    useAppSettingsStore.setState({
+      settings: { ...DEFAULT_APP_SETTINGS, language: 'zh-CN' },
+      isLoaded: true
+    })
+    renderPage()
+
+    const desc = await screen.findByText(/Ctrl\+=、Ctrl\+- 和 Ctrl\+0/)
+    expect(desc.textContent).not.toContain(' and ')
   })
 })

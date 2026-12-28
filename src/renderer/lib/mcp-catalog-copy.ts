@@ -10,6 +10,8 @@ import type {
   McpCatalogState,
   McpCatalogStatus
 } from '@shared/types/mcp-catalog.types'
+import { translateText } from '@/lib/i18n'
+import type { AppLanguage } from '@/types/settings'
 
 export const MCP_CATALOG_STATE_LABEL: Record<McpCatalogState, string> = {
   installable: 'Installable',
@@ -80,18 +82,42 @@ export function mcpCatalogReasonText(reason: McpCatalogReason): string {
   }
 }
 
-const count = new Intl.NumberFormat('en-US')
-const dateTime = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' })
-const timeOfDay = new Intl.DateTimeFormat('en-US', { timeStyle: 'short' })
-
-export function mcpCatalogUpdatedText(updatedAt: string | null): string {
-  return updatedAt === null
-    ? 'No catalog is loaded yet.'
-    : `Updated ${dateTime.format(new Date(updatedAt))}.`
+function localeFor(language: AppLanguage): string {
+  return language === 'zh-CN' ? 'zh-CN' : 'en-US'
 }
 
-export function mcpCatalogSampleText(status: McpCatalogStatus): string | null {
+export function formatCatalogNumber(value: number, language: AppLanguage = 'en'): string {
+  return new Intl.NumberFormat(localeFor(language)).format(value)
+}
+
+export function mcpCatalogStateLabel(state: McpCatalogState, language: AppLanguage = 'en'): string {
+  return translateText(MCP_CATALOG_STATE_LABEL[state], language)
+}
+
+export function mcpCatalogUpdatedText(
+  updatedAt: string | null,
+  language: AppLanguage = 'en'
+): string {
+  if (updatedAt === null) {
+    return language === 'zh-CN' ? '尚未加载目录。' : 'No catalog is loaded yet.'
+  }
+  const formatted = new Intl.DateTimeFormat(localeFor(language), {
+    dateStyle: 'medium',
+    timeStyle: 'short'
+  }).format(new Date(updatedAt))
+  return language === 'zh-CN' ? `更新于 ${formatted}。` : `Updated ${formatted}.`
+}
+
+export function mcpCatalogSampleText(
+  status: McpCatalogStatus,
+  language: AppLanguage = 'en'
+): string | null {
   if (!status.sample) return null
+  if (language === 'zh-CN') {
+    const next =
+      status.sync.state === 'disabled' ? '开启同步以加载完整目录。' : '同步完成后将替换为完整目录。'
+    return `当前展示的是随应用内置的小型示例目录，而非完整注册表。${next}`
+  }
   const next =
     status.sync.state === 'disabled'
       ? 'Turn on sync to load the full catalog.'
@@ -99,16 +125,31 @@ export function mcpCatalogSampleText(status: McpCatalogStatus): string | null {
   return `This is the small sample bundled with this build, not the full registry. ${next}`
 }
 
-export function mcpCatalogSyncText(status: McpCatalogStatus, now = new Date()): string | null {
+export function mcpCatalogSyncText(
+  status: McpCatalogStatus,
+  now = new Date(),
+  language: AppLanguage = 'en'
+): string | null {
   const { sync } = status
+  const locale = localeFor(language)
+  const dateTime = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
+  const timeOfDay = new Intl.DateTimeFormat(locale, { timeStyle: 'short' })
   switch (sync.state) {
     case 'disabled':
-      return 'Sync is off. No catalog request leaves this host.'
+      return language === 'zh-CN'
+        ? '目录同步已关闭，不会从本机发出目录请求。'
+        : 'Sync is off. No catalog request leaves this host.'
     case 'idle':
-      return status.sample ? null : 'Up to date.'
+      if (status.sample) return null
+      return language === 'zh-CN' ? '已是最新。' : 'Up to date.'
     case 'syncing':
+      if (language === 'zh-CN') {
+        return sync.full
+          ? `正在下载完整注册表… 已获取 ${formatCatalogNumber(sync.fetched, language)} 个服务器。`
+          : '正在检查更新…'
+      }
       return sync.full
-        ? `Downloading the full registry… ${count.format(sync.fetched)} servers so far.`
+        ? `Downloading the full registry… ${formatCatalogNumber(sync.fetched, language)} servers so far.`
         : 'Checking for updates…'
     case 'failed': {
       const retryAt = new Date(sync.retryAt)
@@ -116,12 +157,20 @@ export function mcpCatalogSyncText(status: McpCatalogStatus, now = new Date()): 
         retryAt.toDateString() === now.toDateString()
           ? timeOfDay.format(retryAt)
           : dateTime.format(retryAt)
-      return `Sync failed: ${sync.error.replace(/\.$/, '')}. Retrying at ${when}.`
+      const detail = sync.error.replace(/\.$/, '')
+      return language === 'zh-CN'
+        ? `同步失败：${detail}。将于 ${when} 重试。`
+        : `Sync failed: ${detail}. Retrying at ${when}.`
     }
   }
 }
 
-export function mcpCatalogSyncErrorText(code: string): string {
+export function mcpCatalogSyncErrorText(code: string, language: AppLanguage = 'en'): string {
+  if (language === 'zh-CN') {
+    return code === 'FORBIDDEN'
+      ? '仅主机所有者可更改目录同步设置。'
+      : '无法更改目录同步设置，请重试。'
+  }
   return code === 'FORBIDDEN'
     ? 'Only the host can change catalog sync.'
     : "Couldn't change catalog sync. Try again."
@@ -133,4 +182,8 @@ export const MCP_INSTALL_BLOCK_TEXT: Record<McpInstallBlock, string> = {
   'view-only': "This connection can't make changes on the host, so it can't install servers.",
   'no-project': 'Open a project to install servers. This server saves MCP servers per project.',
   loading: 'Install is available once your MCP servers have loaded.'
+}
+
+export function mcpInstallBlockText(block: McpInstallBlock, language: AppLanguage = 'en'): string {
+  return translateText(MCP_INSTALL_BLOCK_TEXT[block], language)
 }

@@ -284,7 +284,7 @@ function applyCssVariables(
       appearance === 'light' ? darkenHex(muted, 0.08) : lightenHex(muted, 0.12)
     ),
     '--search-match-active': readableTokens['--warning'],
-    ...componentTokenVars(chrome?.tokens)
+    ...componentTokenVars(chrome?.tokens, appearance)
   }
 
   for (const [key, value] of Object.entries(vars)) {

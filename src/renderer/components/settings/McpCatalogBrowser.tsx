@@ -6,7 +6,7 @@ import {
 } from '@shared/types/mcp-catalog.types'
 import { useId, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { ChevronDown, ExternalLink, Search } from '@/components/icons'
+import { ArrowRight, ChevronDown, ExternalLink, Search, X } from '@/components/icons'
 import { CatalogGrid, type CatalogInstall } from '@/components/settings/McpCatalogCard'
 import { McpCatalogInstallDialog } from '@/components/settings/McpCatalogInstallDialog'
 import {
@@ -19,7 +19,7 @@ import { SettingsNotice } from '@/components/settings/SettingsNotice'
 import { SettingsSwitchRow } from '@/components/settings/SettingsSwitchRow'
 import { type StatusTone, StatusWord } from '@/components/settings/StatusWord'
 import { Button } from '@/components/ui/button'
-import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
+import { FOCUS_RING_CLASS, QUIET_ICON_BUTTON_CLASS } from '@/components/ui/panel-styles'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { useMcpCatalogInstall } from '@/hooks/use-mcp-catalog-install'
@@ -31,18 +31,22 @@ import {
 } from '@/hooks/use-mcp-catalog-status'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
 import { openerApi } from '@/lib/api'
+import { useT } from '@/lib/i18n'
 import {
-  MCP_INSTALL_BLOCK_TEXT,
+  formatCatalogNumber,
   type McpInstallBlock,
   mcpCatalogSampleText,
   mcpCatalogSyncErrorText,
   mcpCatalogSyncText,
-  mcpCatalogUpdatedText
+  mcpCatalogUpdatedText,
+  mcpInstallBlockText
 } from '@/lib/mcp-catalog-copy'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
+import { useAppLanguage } from '@/stores/app-settings-store'
 import { useProjectStore } from '@/stores/project-store'
+import type { AppLanguage } from '@/types/settings'
 
 const SYNC_TONE: Record<McpCatalogSync['state'], StatusTone> = {
   disabled: 'muted',
@@ -51,9 +55,68 @@ const SYNC_TONE: Record<McpCatalogSync['state'], StatusTone> = {
   failed: 'danger'
 }
 
-const count = new Intl.NumberFormat('en-US')
+interface CuratedTopic {
+  query: string
+  label: string
+  category: string
+  description: string
+}
 
-function summary(results: McpCatalogResults): string {
+const CURATED_TOPICS: readonly CuratedTopic[] = [
+  {
+    query: 'github',
+    label: 'GitHub',
+    category: 'Code & PRs',
+    description: 'Repositories, pull requests, issues, and code search.'
+  },
+  {
+    query: 'playwright',
+    label: 'Playwright',
+    category: 'Browser',
+    description: 'Browser automation, DOM inspection, and end-to-end testing.'
+  },
+  {
+    query: 'filesystem',
+    label: 'Filesystem',
+    category: 'Local files',
+    description: 'Structured file reads, edits, and directory search.'
+  },
+  {
+    query: 'postgres',
+    label: 'PostgreSQL',
+    category: 'Database',
+    description: 'Inspect database schemas and run read-only SQL queries.'
+  },
+  {
+    query: 'context7',
+    label: 'Context7',
+    category: 'Docs',
+    description: 'Up-to-date library documentation and API references.'
+  },
+  {
+    query: 'linear',
+    label: 'Linear',
+    category: 'Issues',
+    description: 'Track issues, projects, and sprint updates from chat.'
+  }
+]
+
+const QUICK_FILTER_CHIPS: ReadonlyArray<{ query: string; label: string }> = [
+  { query: 'github', label: 'GitHub' },
+  { query: 'playwright', label: 'Playwright' },
+  { query: 'filesystem', label: 'Filesystem' },
+  { query: 'postgres', label: 'Postgres' },
+  { query: 'context7', label: 'Context7' },
+  { query: 'docker', label: 'Docker' },
+  { query: 'notion', label: 'Notion' },
+  { query: 'figma', label: 'Figma' }
+]
+
+function summary(results: McpCatalogResults, language: AppLanguage): string {
+  const formatted = formatCatalogNumber(results.total, language)
+  if (language === 'zh-CN') {
+    return results.query ? `找到 ${formatted} 个匹配` : `共 ${formatted} 个服务器`
+  }
   const noun = results.query
     ? results.total === 1
       ? 'match'
@@ -61,7 +124,7 @@ function summary(results: McpCatalogResults): string {
     : results.total === 1
       ? 'server'
       : 'servers'
-  return `${count.format(results.total)} ${noun}`
+  return `${formatted} ${noun}`
 }
 
 function openLink(url: string, failure: string): void {
@@ -86,6 +149,7 @@ function PlaceholderLine({ line, bar }: { line: string; bar: string }): React.JS
  * sample note, a long sync error), which is why the card sits below the list.
  */
 function CatalogSourcePlaceholder(): React.JSX.Element {
+  const t = useT()
   return (
     <SettingsCard aria-busy="true" data-testid="mcp-catalog-source-placeholder">
       <div aria-hidden className="flex flex-col gap-1 px-4 py-3">
@@ -99,8 +163,8 @@ function CatalogSourcePlaceholder(): React.JSX.Element {
       <div aria-hidden>
         <SettingsSwitchRow
           id="mcp-catalog-sync"
-          label="Keep the catalog up to date"
-          description="The host downloads the official MCP Registry and checks it for changes."
+          label={t('Keep the catalog up to date')}
+          description={t('The host downloads the official MCP Registry and checks it for changes.')}
           checked
           disabled
           onToggle={() => {}}
@@ -111,33 +175,35 @@ function CatalogSourcePlaceholder(): React.JSX.Element {
 }
 
 function CatalogSource({ state, setSync }: McpCatalogStatusHandle): React.JSX.Element {
+  const t = useT()
+  const language = useAppLanguage()
   if (state.status === 'loading') return <CatalogSourcePlaceholder />
   if (state.status === 'unavailable') {
     return (
       <p className="text-xs text-muted-foreground">
-        Trellis couldn't check where the catalog comes from.
+        {t("Trellis couldn't check where the catalog comes from.")}
       </p>
     )
   }
   const { catalog, requested } = state
-  const sample = mcpCatalogSampleText(catalog)
-  const sync = mcpCatalogSyncText(catalog)
+  const sample = mcpCatalogSampleText(catalog, language)
+  const sync = mcpCatalogSyncText(catalog, new Date(), language)
   return (
     <SettingsCard>
       <div className="flex flex-col gap-1 px-4 py-3 text-xs text-muted-foreground">
         <p className="text-xs font-medium text-foreground">
-          From the{' '}
+          {language === 'zh-CN' ? '数据来源：' : 'From the '}
           <Button
             type="button"
             variant="link"
             className="h-auto gap-1 p-0 text-xs"
-            onClick={() => openLink(MCP_REGISTRY_URL, "Couldn't open the MCP Registry link.")}
+            onClick={() => openLink(MCP_REGISTRY_URL, t("Couldn't open the MCP Registry link."))}
           >
-            official MCP Registry
+            {t('official MCP Registry')}
             <ExternalLink size={12} aria-hidden />
           </Button>
         </p>
-        <p>{mcpCatalogUpdatedText(catalog.updatedAt)}</p>
+        <p>{mcpCatalogUpdatedText(catalog.updatedAt, language)}</p>
         {sample && <p>{sample}</p>}
         {sync && (
           <StatusWord
@@ -150,13 +216,13 @@ function CatalogSource({ state, setSync }: McpCatalogStatusHandle): React.JSX.El
       </div>
       <SettingsSwitchRow
         id="mcp-catalog-sync"
-        label="Keep the catalog up to date"
-        description="The host downloads the official MCP Registry and checks it for changes."
+        label={t('Keep the catalog up to date')}
+        description={t('The host downloads the official MCP Registry and checks it for changes.')}
         checked={requested ?? catalog.sync.state !== 'disabled'}
         disabled={requested !== null}
         onToggle={(enabled) => {
           void setSync(enabled).then((result) => {
-            if (!result.success) toast.error(mcpCatalogSyncErrorText(result.code))
+            if (!result.success) toast.error(mcpCatalogSyncErrorText(result.code, language))
           })
         }}
       />
@@ -165,14 +231,18 @@ function CatalogSource({ state, setSync }: McpCatalogStatusHandle): React.JSX.El
 }
 
 /**
- * "From the catalog": a search well, the matching servers as a grid of cards,
- * Load more under the grid, and the card that says where the catalog comes
- * from and whether it stays up to date.
+ * Search-first MCP catalog discovery: shows curated developer starter topics
+ * immediately with zero stall on mount, searches the official MCP Registry on
+ * demand, and offers an explicit "Browse full catalog" toggle when wanted.
  */
 export function McpCatalogBrowser(): React.JSX.Element {
+  const t = useT()
+  const language = useAppLanguage()
   const visible = useSettingsSectionVisible()
   const [query, setQuery] = useState('')
-  const search = useMcpCatalogSearch(query, visible)
+  const [browseAll, setBrowseAll] = useState(false)
+  const [installableOnly, setInstallableOnly] = useState(false)
+  const search = useMcpCatalogSearch(query, visible, { allowEmptyQuery: browseAll })
   const { state, canLoadMore, loadMore, retry } = search
   const status = useMcpCatalogStatus(visible)
   useSearchFollowsCatalog(status.state.status === 'ready' ? status.state.catalog : null, search)
@@ -204,63 +274,207 @@ export function McpCatalogBrowser(): React.JSX.Element {
     state.status === 'ready' ? state.results : state.status === 'loading' ? state.previous : null
   const more = state.status === 'ready' ? state.more : 'idle'
 
+  const displayRows = useMemo(() => {
+    if (!results) return []
+    if (!installableOnly) return results.rows
+    return results.rows.filter((row) => row.state === 'installable' || installed.has(row.name))
+  }, [installableOnly, installed, results])
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const catalogTotal = status.state.status === 'ready' ? status.state.catalog.servers : null
+
   return (
     <SettingsGroup
-      title="From the catalog"
+      title={t('From the catalog')}
+      description={t(
+        'Search the official MCP Registry by tool name or workflow, or pick a common developer integration below.'
+      )}
       layout="stacked"
-      meta={results ? <span aria-live="polite">{summary(results)}</span> : undefined}
-      footnote={block && <span id={hintId}>{MCP_INSTALL_BLOCK_TEXT[block]}</span>}
+      meta={results ? <span aria-live="polite">{summary(results, language)}</span> : undefined}
+      footnote={block && <span id={hintId}>{mcpInstallBlockText(block, language)}</span>}
     >
-      {/* The source card is not above the search box: its height depends on the
-          status, which arrives after first paint and changes while the page is
-          open (sample note, sync progress, a sync error of any length), so above
-          the box it would push the box and the list down. */}
-      <div className="relative">
-        <Search
-          size={14}
-          aria-hidden
-          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-        />
-        <input
-          type="text"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          maxLength={MCP_CATALOG_MAX_QUERY_CHARS}
-          placeholder="Search the MCP catalog"
-          aria-label="Search the MCP catalog"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          enterKeyHint="search"
-          className={cn(
-            'h-8 w-full rounded-md border-0 bg-muted pl-8 pr-8 text-xs font-medium text-foreground placeholder:text-muted-foreground',
-            'pointer-coarse:h-11 pointer-coarse:text-base',
-            FOCUS_RING_CLASS
+      {/* Search well + quick filter chips */}
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[220px] flex-1">
+            <Search
+              size={14}
+              aria-hidden
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+            />
+            <input
+              type="text"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value)
+              }}
+              maxLength={MCP_CATALOG_MAX_QUERY_CHARS}
+              placeholder={t('Search the MCP catalog')}
+              aria-label={t('Search the MCP catalog')}
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="search"
+              className={cn(
+                'h-8 w-full rounded-md border-[0.5px] border-field-border bg-card pl-8 pr-8 text-xs font-medium text-foreground placeholder:text-muted-foreground',
+                'pointer-coarse:h-11 pointer-coarse:text-base',
+                FOCUS_RING_CLASS
+              )}
+            />
+            {state.status === 'loading' && results !== null ? (
+              <Spinner
+                size={13}
+                label={t('Searching')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2"
+              />
+            ) : query ? (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label={t('Clear search')}
+                className={cn(
+                  QUIET_ICON_BUTTON_CLASS,
+                  'absolute right-1 top-1/2 flex size-6 -translate-y-1/2'
+                )}
+              >
+                <X size={13} />
+              </button>
+            ) : null}
+          </div>
+
+          {state.status !== 'idle' && (
+            <button
+              type="button"
+              aria-pressed={installableOnly}
+              onClick={() => setInstallableOnly((prev) => !prev)}
+              className={cn(
+                'inline-flex h-8 shrink-0 items-center rounded-md border-[0.5px] px-2.5 text-xs font-medium transition-colors duration-150 ease-out',
+                installableOnly
+                  ? 'border-foreground/20 bg-foreground/10 text-foreground'
+                  : 'border-border bg-card text-secondary-foreground hover:bg-foreground/[0.04] hover:text-foreground',
+                FOCUS_RING_CLASS
+              )}
+            >
+              {t('Installable only')}
+            </button>
           )}
-        />
-        {state.status === 'loading' && results !== null && (
-          <Spinner
-            size={13}
-            label="Searching"
-            className="absolute right-2.5 top-1/2 -translate-y-1/2"
-          />
-        )}
+        </div>
+
+        <fieldset
+          className="flex flex-wrap items-center gap-1.5 border-0 p-0"
+          aria-label={t('Popular topics')}
+        >
+          {QUICK_FILTER_CHIPS.map((chip) => {
+            const active = normalizedQuery === chip.query
+            return (
+              <button
+                key={chip.query}
+                type="button"
+                onClick={() => {
+                  setBrowseAll(false)
+                  setQuery(active ? '' : chip.query)
+                }}
+                className={cn(
+                  'inline-flex h-6 items-center rounded-md px-2 text-xs font-medium transition-colors duration-150 ease-out',
+                  active
+                    ? 'bg-foreground/10 text-foreground'
+                    : 'bg-muted/70 text-secondary-foreground hover:bg-foreground/[0.06] hover:text-foreground',
+                  FOCUS_RING_CLASS
+                )}
+              >
+                {chip.label}
+              </button>
+            )
+          })}
+          {browseAll && normalizedQuery.length === 0 ? (
+            <button
+              type="button"
+              onClick={() => setBrowseAll(false)}
+              className={cn(
+                'ml-auto inline-flex h-6 items-center rounded-md px-2 text-xs text-muted-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.04] hover:text-foreground',
+                FOCUS_RING_CLASS
+              )}
+            >
+              {t('Back to curated')}
+            </button>
+          ) : null}
+        </fieldset>
       </div>
 
-      {state.status === 'too-many-terms' ? (
+      {state.status === 'idle' ? (
+        <div data-testid="mcp-catalog-curated" className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {CURATED_TOPICS.map((topic) => (
+              <button
+                key={topic.query}
+                type="button"
+                onClick={() => {
+                  setBrowseAll(false)
+                  setQuery(topic.query)
+                }}
+                className={cn(
+                  'group flex items-start justify-between gap-3 p-3.5 text-left transition-colors duration-150 ease-out hover:bg-foreground/[0.03]',
+                  SETTINGS_CARD_CLASS,
+                  FOCUS_RING_CLASS
+                )}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium text-foreground">
+                      {topic.label}
+                    </span>
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-px text-3xs text-muted-foreground">
+                      {t(topic.category)}
+                    </span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-xs leading-4 text-muted-foreground">
+                    {t(topic.description)}
+                  </p>
+                </div>
+                <ArrowRight
+                  size={14}
+                  aria-hidden="true"
+                  className="mt-0.5 shrink-0 text-muted-foreground transition-colors duration-150 ease-out group-hover:text-foreground"
+                />
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
+            <span>
+              {catalogTotal !== null
+                ? language === 'zh-CN'
+                  ? `官方注册表共收录 ${formatCatalogNumber(catalogTotal, language)} 个服务器，建议优先按关键词检索。`
+                  : `${formatCatalogNumber(catalogTotal, language)} servers indexed in the official registry. Search above for best results.`
+                : t('Search above or pick a starter integration to query the official registry.')}
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="text-secondary-foreground"
+              onClick={() => setBrowseAll(true)}
+            >
+              {t('Browse full catalog')}
+            </Button>
+          </div>
+        </div>
+      ) : state.status === 'too-many-terms' ? (
         <SettingsNotice tone="warning">
-          Search with {MCP_CATALOG_MAX_QUERY_TERMS} words or fewer.
+          {language === 'zh-CN'
+            ? `请使用不超过 ${MCP_CATALOG_MAX_QUERY_TERMS} 个关键词进行搜索。`
+            : `Search with ${MCP_CATALOG_MAX_QUERY_TERMS} words or fewer.`}
         </SettingsNotice>
       ) : state.status === 'failed' ? (
         <SettingsNotice
           tone="danger"
           action={
             <Button type="button" size="xs" variant="secondary" onClick={retry}>
-              Try again
+              {t('Try again')}
             </Button>
           }
         >
-          Trellis couldn't load the MCP catalog.
+          {t("Trellis couldn't load the MCP catalog.")}
         </SettingsNotice>
       ) : results === null ? (
         <div
@@ -270,25 +484,45 @@ export function McpCatalogBrowser(): React.JSX.Element {
           )}
         >
           <Spinner size={13} decorative />
-          Loading the catalog…
+          {t('Loading the catalog…')}
         </div>
       ) : (
         <>
           {results.updatedAt === null ? (
             <SettingsNotice tone="warning">
-              No catalog is loaded yet, so there is nothing to browse.
+              {t('No catalog is loaded yet, so there is nothing to browse.')}
             </SettingsNotice>
-          ) : results.rows.length === 0 ? (
+          ) : displayRows.length === 0 ? (
             <div className={cn('flex flex-col items-center gap-3 px-4 py-8', SETTINGS_CARD_CLASS)}>
-              <p className="text-xs text-muted-foreground">No servers match "{results.query}".</p>
-              <Button type="button" size="xs" variant="secondary" onClick={() => setQuery('')}>
-                Clear search
-              </Button>
+              <p className="text-xs text-muted-foreground">
+                {installableOnly && results.rows.length > 0
+                  ? t('No installable servers in the current results.')
+                  : language === 'zh-CN'
+                    ? `没有匹配“${results.query}”的服务器。`
+                    : `No servers match "${results.query}".`}
+              </p>
+              <div className="flex items-center gap-2">
+                {installableOnly && results.rows.length > 0 && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => setInstallableOnly(false)}
+                  >
+                    {t('Show all results')}
+                  </Button>
+                )}
+                {results.query && (
+                  <Button type="button" size="xs" variant="secondary" onClick={() => setQuery('')}>
+                    {t('Clear search')}
+                  </Button>
+                )}
+              </div>
             </div>
           ) : (
             <div aria-busy={state.status === 'loading'}>
               <CatalogGrid
-                rows={results.rows}
+                rows={displayRows}
                 install={cardInstall}
                 onNearEnd={canLoadMore && more === 'idle' ? loadMore : undefined}
               />
@@ -296,7 +530,7 @@ export function McpCatalogBrowser(): React.JSX.Element {
           )}
           {results.nextCursor !== null && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              {canLoadMore && more === 'loading' && <Spinner size={13} label="Loading more" />}
+              {canLoadMore && more === 'loading' && <Spinner size={13} label={t('Loading more')} />}
               {canLoadMore && more !== 'loading' && (
                 <Button
                   type="button"
@@ -305,15 +539,16 @@ export function McpCatalogBrowser(): React.JSX.Element {
                   className="text-secondary-foreground"
                   onClick={loadMore}
                 >
-                  {more === 'failed' ? 'Try again' : 'Load more'}
+                  {more === 'failed' ? t('Try again') : t('Load more')}
                   {more !== 'failed' && <ChevronDown size={12} />}
                 </Button>
               )}
               <span>
-                Showing {count.format(results.rows.length)} of {count.format(results.total)}.
-                {!canLoadMore && ' Search to narrow the list.'}
+                {language === 'zh-CN'
+                  ? `已显示 ${formatCatalogNumber(results.rows.length, language)} / ${formatCatalogNumber(results.total, language)} 项。${!canLoadMore ? ' 请输入关键词缩小范围。' : ''}`
+                  : `Showing ${formatCatalogNumber(results.rows.length, language)} of ${formatCatalogNumber(results.total, language)}.${!canLoadMore ? ' Search to narrow the list.' : ''}`}
               </span>
-              {more === 'failed' && <span>Couldn't load more servers.</span>}
+              {more === 'failed' && <span>{t("Couldn't load more servers.")}</span>}
             </div>
           )}
         </>
@@ -325,7 +560,7 @@ export function McpCatalogBrowser(): React.JSX.Element {
           syncOff
             ? () => {
                 void status.setSync(true).then((result) => {
-                  if (!result.success) toast.error(mcpCatalogSyncErrorText(result.code))
+                  if (!result.success) toast.error(mcpCatalogSyncErrorText(result.code, language))
                 })
               }
             : null

@@ -38,7 +38,7 @@ function npxDamagedCacheBin(message: string): string | null {
 /** True when the error looks like a damaged npx cache rather than a dead npx. */
 function isNpxCacheDamage(message: string, command?: string): boolean {
   return (
-    command === 'npx' &&
+    isNpxLauncher(command) &&
     (npxDamagedCacheBin(message) !== null ||
       NPX_ENTRY_MANIFEST_PATTERN.test(message) ||
       NPM_MISSING_DEP_PATTERN.test(message))
@@ -47,6 +47,54 @@ function isNpxCacheDamage(message: string, command?: string): boolean {
 
 const NPX_CACHE_REPAIR_GUIDANCE =
   'The npx cache may be incomplete. Run `npm config get cache`, rename the `_npx` directory there as a backup, then retry.'
+
+// npm writes its cache under _cacache, its debug logs under _logs, and npx's
+// package trees under _npx. A locked-down or contended Windows profile can
+// report EPERM/EACCES (permission) or EBUSY (another process holds the folder)
+// while npx starts. Recognize only actual npm diagnostics for those cache
+// folders on the npx launcher; never rewrite unrelated EPERM/EBUSY errors.
+const NPM_ERROR_OUTPUT_PATTERN = /\bnpm\s+(?:error|err!)/i
+const NPM_CACHE_FOLDER_PATTERN = /\b_(?:cacache|logs|npx)\b/i
+const NPM_BUSY_PATTERN = /\bEBUSY\b|resource busy or locked/i
+const NPM_PERMISSION_PATTERN = /\b(?:EPERM|EACCES)\b|operation not permitted|permission denied/i
+
+export const NPM_CACHE_PERMISSION_MESSAGE =
+  'npm could not write to its local cache (cache files, logs, or npx packages) because this account does not have permission. Close other Node.js/npm processes, run `npm cache verify` in a terminal, then try again. If it still fails, check that your user can write to the folder printed by `npm config get cache`, then retry.'
+
+export const NPM_CACHE_BUSY_MESSAGE =
+  "npm's local cache is busy or locked by another Node.js/npm process (cache files, logs, or npx packages). Close other terminals or apps running npm/npx, wait a moment, then try again."
+
+type NpmCacheFailure = 'permission' | 'busy'
+
+/** True for the npx launcher itself, including an absolute Windows npx.cmd. */
+function isNpxLauncher(command?: string): boolean {
+  const trimmed = command?.trim()
+  if (!trimmed) return false
+  const base = trimmed
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    ?.replace(/\.(?:cmd|bat|exe)$/i, '')
+    .toLowerCase()
+  return base === 'npx'
+}
+
+/**
+ * npm cache permission/busy failure, or null. An omitted command is accepted
+ * for callers without launcher context; an explicit non-npx command is not.
+ */
+function npmCacheFailure(message: string, command?: string): NpmCacheFailure | null {
+  if (command?.trim() && !isNpxLauncher(command)) return null
+  if (!NPM_ERROR_OUTPUT_PATTERN.test(message)) return null
+  if (!NPM_CACHE_FOLDER_PATTERN.test(message)) return null
+  if (NPM_BUSY_PATTERN.test(message)) return 'busy'
+  if (NPM_PERMISSION_PATTERN.test(message)) return 'permission'
+  return null
+}
+
+function npmCacheFailureDetail(failure: NpmCacheFailure): string {
+  return failure === 'busy' ? NPM_CACHE_BUSY_MESSAGE : NPM_CACHE_PERMISSION_MESSAGE
+}
 
 /** Server/client rate-limit or HTTP/2 "slow down" (e.g. NGHTTP2_ENHANCE_YOUR_CALM). */
 const RATE_LIMIT_PATTERN =
@@ -87,6 +135,8 @@ export function formatAcpSpawnError(raw: unknown, config?: Pick<AgentConfig, 'co
   // The desktop host's `ACP_AGENT_UNAVAILABLE:` / `ACP_INVALID_AGENT_CONFIG:`
   // transport prefixes are not user-visible text.
   const message = definiteSpawnRejectionMessage(raw)
+  const cacheFailure = npmCacheFailure(message, config?.command)
+  if (cacheFailure) return npmCacheFailureDetail(cacheFailure)
   const npxCacheDamage = isNpxCacheDamage(message, config?.command)
   if (!ENOENT_PATTERN.test(message) && !npxCacheDamage) return message
 
@@ -97,7 +147,7 @@ export function formatAcpSpawnError(raw: unknown, config?: Pick<AgentConfig, 'co
   // The same partial tree can instead fail inside the package — a missing
   // optional/platform dependency or an absent module — where the vendor's own
   // "npm install -g" advice would not repair the cache npx reuses.
-  if (config?.command === 'npx') {
+  if (isNpxLauncher(config?.command)) {
     if (NPX_ENTRY_MANIFEST_PATTERN.test(message)) {
       return `npm could not read package.json in its npx cache entry for this agent. ${NPX_CACHE_REPAIR_GUIDANCE}`
     }
@@ -130,7 +180,7 @@ export function formatAcpSpawnError(raw: unknown, config?: Pick<AgentConfig, 'co
     }
   }
 
-  if (config?.command === 'npx') {
+  if (isNpxLauncher(config?.command)) {
     return 'Could not run npx. Install Node.js and ensure npx is on your PATH, then try again.'
   }
   if (config?.command === 'uvx') {
@@ -444,7 +494,8 @@ const TIMEOUT_PATTERN = /timed out|timeout/i
  *
  * Classification is deterministic and order-sensitive (P4):
  *   multi-auth → agent-auth-required → definite spawn rejection → provider
- *   code → spawn (ENOENT) → transport → auth → timeout → unknown.
+ *   code → spawn (ENOENT or npm cache permission/busy) → transport → auth →
+ *   timeout → unknown.
  *
  * The explicit `agent_auth_required` wire code / `ACP_AUTH_REQUIRED` message
  * prefix is checked BEFORE the wording heuristics: an auth-required reply may
@@ -530,6 +581,14 @@ export function classifySetupError(
       label: PROVIDER_ERROR_LABELS[providerCode],
       detail: describeProviderFailure(providerCode, rawErrorMessage(raw)),
       providerCode
+    }
+  }
+  const cacheFailure = npmCacheFailure(message, config?.command)
+  if (cacheFailure) {
+    return {
+      category: 'spawn',
+      label: SETUP_ERROR_LABELS.spawn,
+      detail: npmCacheFailureDetail(cacheFailure)
     }
   }
   if (ENOENT_PATTERN.test(message) || isNpxCacheDamage(message, config?.command)) {

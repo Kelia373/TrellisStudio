@@ -272,6 +272,14 @@ describe('spawnTerminalInPane across a project switch', () => {
     mockWorkspace.parkedTrees = { 'proj-1': { root: leaf } }
     const result = await spawnTerminalInPane('pane-1', 'proj-1', '/test/worktree')
     expect(result.success).toBe(true)
+    expect(mockAddTerminal).toHaveBeenCalledWith(
+      'Terminal 1',
+      'proj-1',
+      'bash',
+      '/test/worktree',
+      undefined,
+      { activate: false }
+    )
     expect(mockAddTabToPane).not.toHaveBeenCalled()
     expect(mockAddTabToParkedPane).toHaveBeenCalledWith('proj-1', 'pane-1', {
       type: 'terminal',

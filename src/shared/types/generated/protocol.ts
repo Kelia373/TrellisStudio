@@ -1386,6 +1386,7 @@ export type WsRequestType =
   | 'stop_subagent'
   | 'set_config_option'
   | 'set_mode'
+  | 'set_session_full_access'
   | 'set_model'
   | 'respond_permission'
   | 'answer_question'
@@ -1527,6 +1528,7 @@ export const WsRequestTypeValues = [
   'stop_subagent',
   'set_config_option',
   'set_mode',
+  'set_session_full_access',
   'set_model',
   'respond_permission',
   'answer_question',

@@ -1,6 +1,18 @@
+import { useState } from 'react'
 import { BotAvatar } from '@/components/bots/BotAvatar'
 import { BotContextMenuContent } from '@/components/bots/BotContextMenu'
-import { Chat, ChevronDown, ChevronRight, Home, Loader2 } from '@/components/icons'
+import { RestartMainChatDialog } from '@/components/bots/RestartMainChatDialog'
+import { ActivityStatusMark } from '@/components/chat/activity-row/ActivityStatusRow'
+import {
+  Chat,
+  ChevronDown,
+  ChevronRight,
+  Home,
+  Loader2,
+  MessageSquare,
+  RotateCcw,
+  Trash2
+} from '@/components/icons'
 import {
   RailChatGroup,
   RailChatItem,
@@ -9,14 +21,17 @@ import {
   RailChatTitle,
   RailShowMore
 } from '@/components/shell/rail/rail-chats'
-import { RAIL_LABEL_FADE_CLASS } from '@/components/shell/rail/rail-motion'
 import { useChatLiveState } from '@/components/shell/use-project-chats'
-import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { type BotChatEntry, chatLabel } from '@/lib/bot-chats'
 import type { BotView } from '@/lib/bots-api'
 import { isContextMenuKey, openContextMenuFrom } from '@/lib/context-menu-key'
-import { formatRailRelativeTime } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
 import { ChatRowTrail } from '../project-chat-row'
 
@@ -34,7 +49,8 @@ function BotChatRow({
   lastActivityAt,
   icon,
   active,
-  onOpen
+  onOpen,
+  menu
 }: {
   index: number
   title: string
@@ -43,43 +59,101 @@ function BotChatRow({
   icon: React.ReactNode
   active: boolean
   onOpen: () => void
+  menu: React.ReactNode
 }): React.JSX.Element {
   const { liveState } = useChatLiveState(sessionId)
   return (
-    <RailChatItem index={index}>
-      <RailChatRow
-        open={active}
-        aria-label={title}
-        onClick={onOpen}
-        className="group/bot-chat h-7 gap-2 px-2"
-      >
-        <span
-          data-rail-icon-column
-          aria-hidden="true"
-          className={cn(
-            'relative inline-flex size-3.5 shrink-0 items-center justify-center transition-colors duration-150 ease-out',
-            active
-              ? 'text-foreground'
-              : 'text-muted-foreground group-hover/bot-chat:text-foreground'
-          )}
-        >
-          {icon}
-        </span>
-        <RailChatTitle
-          className={cn(
-            'transition-colors duration-150 ease-out',
-            active
-              ? 'font-medium text-foreground'
-              : 'text-muted-foreground group-hover/bot-chat:text-foreground'
-          )}
-        >
-          {title}
-        </RailChatTitle>
-        <span className="flex shrink-0 items-center">
-          <ChatRowTrail variant="rail" liveState={liveState} lastActivityAt={lastActivityAt} />
-        </span>
-      </RailChatRow>
-    </RailChatItem>
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <RailChatItem index={index}>
+          <RailChatRow
+            open={active}
+            aria-label={title}
+            onClick={onOpen}
+            className="group/bot-chat h-7 gap-2 px-2"
+          >
+            <span
+              data-rail-icon-column
+              aria-hidden="true"
+              className={cn(
+                'relative inline-flex size-3.5 shrink-0 items-center justify-center transition-colors duration-150 ease-out',
+                active
+                  ? 'text-foreground'
+                  : 'text-muted-foreground group-hover/bot-chat:text-foreground'
+              )}
+            >
+              {icon}
+            </span>
+            <RailChatTitle
+              className={cn(
+                'transition-colors duration-150 ease-out',
+                active
+                  ? 'font-medium text-foreground'
+                  : 'text-muted-foreground group-hover/bot-chat:text-foreground'
+              )}
+            >
+              {title}
+            </RailChatTitle>
+            <span className="flex shrink-0 items-center">
+              {liveState === 'running' ? (
+                <ActivityStatusMark status="running" size={12} decorative={false} label="Running" />
+              ) : (
+                <ChatRowTrail
+                  variant="rail"
+                  liveState={liveState}
+                  lastActivityAt={lastActivityAt}
+                />
+              )}
+            </span>
+          </RailChatRow>
+        </RailChatItem>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="w-40">{menu}</ContextMenuContent>
+    </ContextMenu>
+  )
+}
+
+function MainChatMenuItems({
+  busy,
+  onOpen,
+  onRestart
+}: {
+  busy: boolean
+  onOpen: () => void
+  onRestart: () => void
+}): React.JSX.Element {
+  return (
+    <>
+      <ContextMenuItem disabled={busy} onSelect={onOpen}>
+        <MessageSquare className="mr-2 size-3.5 shrink-0" />
+        Open chat
+      </ContextMenuItem>
+      <ContextMenuItem disabled={busy} onSelect={onRestart}>
+        <RotateCcw className="mr-2 size-3.5 shrink-0" />
+        Restart
+      </ContextMenuItem>
+    </>
+  )
+}
+
+function OtherChatMenuItems({
+  onOpen,
+  onDelete
+}: {
+  onOpen: () => void
+  onDelete: () => void
+}): React.JSX.Element {
+  return (
+    <>
+      <ContextMenuItem onSelect={onOpen}>
+        <MessageSquare className="mr-2 size-3.5 shrink-0" />
+        Open chat
+      </ContextMenuItem>
+      <ContextMenuItem variant="destructive" onSelect={onDelete}>
+        <Trash2 className="mr-2 size-3.5 shrink-0" />
+        Delete chat
+      </ContextMenuItem>
+    </>
   )
 }
 
@@ -89,6 +163,8 @@ export interface BotTreeItemProps {
   expanded: boolean
   active: boolean
   busy: boolean
+  /** A bound session is running or a dispatched mail is being processed. */
+  working?: boolean
   /** Paused bots stay listed, dimmed, with every child chat folded away. */
   paused: boolean
   /** Number of open needs_you items for the Rail subtitle badge. */
@@ -96,6 +172,7 @@ export interface BotTreeItemProps {
   openChatId: string | null
   onToggle: () => void
   onSelectBot: () => void
+  onRestartMainChat: () => void
   onNewChat: () => void
   onToggleEnabled: () => void
   onOpenSettings: () => void
@@ -103,6 +180,7 @@ export interface BotTreeItemProps {
   onCopyPath: () => void
   onRequestDelete: () => void
   onOpenChat: (sessionId: string) => void
+  onDeleteChat: (sessionId: string) => void
   onStartHome: () => void
 }
 
@@ -117,11 +195,13 @@ export function BotTreeItem({
   expanded,
   active,
   busy,
+  working = false,
   paused,
   needsYou = 0,
   openChatId,
   onToggle,
   onSelectBot,
+  onRestartMainChat,
   onNewChat,
   onToggleEnabled,
   onOpenSettings,
@@ -129,16 +209,18 @@ export function BotTreeItem({
   onCopyPath,
   onRequestDelete,
   onOpenChat,
+  onDeleteChat,
   onStartHome
 }: BotTreeItemProps): React.JSX.Element {
   const listId = `bot-chats-${bot.slug}`
   const total = chats.chats.length + 1
   const chatTotal = chats.chats.length + (chats.home ? 1 : 0)
-  const newest = Math.max(
-    chats.home?.lastActivityAt ?? 0,
-    ...chats.chats.map((c) => c.lastActivityAt)
-  )
-  const time = newest > 0 ? formatRailRelativeTime(newest) : ''
+  const [restartConfirmOpen, setRestartConfirmOpen] = useState(false)
+  const requestRestartMainChat = (): void => setRestartConfirmOpen(true)
+  const confirmRestartMainChat = (): void => {
+    setRestartConfirmOpen(false)
+    onRestartMainChat()
+  }
 
   return (
     <div data-testid={`bot-item-${bot.slug}`} className="flex flex-col">
@@ -198,34 +280,40 @@ export function BotTreeItem({
               <span className="flex items-center gap-1 truncate text-xs leading-4 text-muted-foreground">
                 {paused ? (
                   'Paused'
-                ) : needsYou > 0 ? (
-                  <span
-                    data-testid={`bot-needs-you-${bot.slug}`}
-                    className="font-medium text-orange-500 dark:text-orange-400"
-                  >
-                    {needsYou === 1 ? '1 needs you' : `${needsYou} need you`}
-                  </span>
                 ) : (
                   <>
                     {busy ? (
                       <Loader2 size={10} className="shrink-0 animate-spin" aria-hidden="true" />
+                    ) : working ? (
+                      <span
+                        data-testid={`bot-working-${bot.slug}`}
+                        className="inline-flex shrink-0 items-center"
+                      >
+                        <ActivityStatusMark
+                          status="running"
+                          size={12}
+                          decorative={false}
+                          label={`${bot.name} is working`}
+                        />
+                      </span>
                     ) : null}
-                    {busy ? 'Starting…' : chatCountLabel(chatTotal)}
+                    {needsYou > 0 ? (
+                      <span
+                        data-testid={`bot-needs-you-${bot.slug}`}
+                        className="font-medium text-orange-500 dark:text-orange-400"
+                      >
+                        {needsYou === 1 ? '1 needs you' : `${needsYou} need you`}
+                      </span>
+                    ) : busy ? (
+                      'Starting…'
+                    ) : (
+                      chatCountLabel(chatTotal)
+                    )}
                   </>
                 )}
               </span>
             </span>
-            <span className="relative flex shrink-0 items-center gap-1">
-              {time ? (
-                <span
-                  className={cn(
-                    'pointer-events-none text-2xs tabular-nums text-muted-foreground',
-                    RAIL_LABEL_FADE_CLASS
-                  )}
-                >
-                  {time}
-                </span>
-              ) : null}
+            <span className="relative flex shrink-0 items-center">
               {!paused ? (
                 <button
                   type="button"
@@ -255,6 +343,7 @@ export function BotTreeItem({
         <BotContextMenuContent
           bot={bot}
           busy={busy}
+          onRestartMainChat={requestRestartMainChat}
           onNewChat={onNewChat}
           onToggleEnabled={onToggleEnabled}
           onOpenSettings={onOpenSettings}
@@ -266,7 +355,7 @@ export function BotTreeItem({
       {expanded && !paused ? (
         <div
           id={listId}
-          className="mt-0.5 ml-6 border-l border-border/50 pl-2.5 animate-fade-in motion-reduce:animate-none"
+          className="mt-0.5 ml-3 border-l border-border/50 pl-1.5 animate-fade-in motion-reduce:animate-none"
         >
           <RailChatGroup total={total} className="pb-0.5">
             <RailChatList aria-label={`${bot.name} chats`}>
@@ -279,28 +368,50 @@ export function BotTreeItem({
                   icon={<Home size={13} />}
                   active={active && openChatId === chats.home.id}
                   onOpen={() => onOpenChat(chats.home ? chats.home.id : '')}
+                  menu={
+                    <MainChatMenuItems
+                      busy={busy}
+                      onOpen={() => onOpenChat(chats.home ? chats.home.id : '')}
+                      onRestart={requestRestartMainChat}
+                    />
+                  }
                 />
               ) : (
-                <RailChatItem index={0}>
-                  <RailChatRow
-                    aria-label="Start the main chat"
-                    disabled={busy}
-                    aria-busy={busy || undefined}
-                    onClick={onStartHome}
-                    className="group/bot-chat h-7 gap-2 px-2"
-                  >
-                    <span
-                      data-rail-icon-column
-                      aria-hidden="true"
-                      className="relative inline-flex size-3.5 shrink-0 items-center justify-center text-muted-foreground transition-colors duration-150 ease-out group-hover/bot-chat:text-foreground"
-                    >
-                      {busy ? <Loader2 size={13} className="animate-spin" /> : <Home size={13} />}
-                    </span>
-                    <RailChatTitle className="text-muted-foreground transition-colors duration-150 ease-out group-hover/bot-chat:text-foreground">
-                      Main chat
-                    </RailChatTitle>
-                  </RailChatRow>
-                </RailChatItem>
+                <ContextMenu>
+                  <ContextMenuTrigger asChild>
+                    <RailChatItem index={0}>
+                      <RailChatRow
+                        aria-label="Start the main chat"
+                        disabled={busy}
+                        aria-busy={busy || undefined}
+                        onClick={onStartHome}
+                        className="group/bot-chat h-7 gap-2 px-2"
+                      >
+                        <span
+                          data-rail-icon-column
+                          aria-hidden="true"
+                          className="relative inline-flex size-3.5 shrink-0 items-center justify-center text-muted-foreground transition-colors duration-150 ease-out group-hover/bot-chat:text-foreground"
+                        >
+                          {busy ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Home size={13} />
+                          )}
+                        </span>
+                        <RailChatTitle className="text-muted-foreground transition-colors duration-150 ease-out group-hover/bot-chat:text-foreground">
+                          Main chat
+                        </RailChatTitle>
+                      </RailChatRow>
+                    </RailChatItem>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent className="w-40">
+                    <MainChatMenuItems
+                      busy={busy}
+                      onOpen={onStartHome}
+                      onRestart={requestRestartMainChat}
+                    />
+                  </ContextMenuContent>
+                </ContextMenu>
               )}
               {chats.chats.map((entry, offset) => (
                 <BotChatRow
@@ -312,6 +423,12 @@ export function BotTreeItem({
                   icon={<Chat size={13} />}
                   active={active && openChatId === entry.id}
                   onOpen={() => onOpenChat(entry.id)}
+                  menu={
+                    <OtherChatMenuItems
+                      onOpen={() => onOpenChat(entry.id)}
+                      onDelete={() => onDeleteChat(entry.id)}
+                    />
+                  }
                 />
               ))}
             </RailChatList>
@@ -319,6 +436,12 @@ export function BotTreeItem({
           </RailChatGroup>
         </div>
       ) : null}
+      <RestartMainChatDialog
+        open={restartConfirmOpen}
+        botName={bot.name}
+        onCancel={() => setRestartConfirmOpen(false)}
+        onConfirm={confirmRestartMainChat}
+      />
     </div>
   )
 }

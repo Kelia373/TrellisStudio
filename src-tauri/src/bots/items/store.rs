@@ -3,19 +3,20 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use chrono::TimeZone;
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 
 use super::journal;
 use super::types::{
     AnswerRequest, BotItem, BotItemDetail, BotItemEvent, CreateItemRequest, ItemAsk,
-    ItemAuthorKind, ItemError, ItemEventKind, ItemStatus, SetStatusRequest,
+    ItemAuthorKind, ItemError, ItemEventKind, ItemStatus, SetStatusRequest, UpdateItemRequest,
 };
 
 pub const DB_FILE_NAME: &str = "bot_items.sqlite";
 
 /// Append-only schema migrations, one per `user_version`.
-const MIGRATIONS: &[&str] = &[r#"
+pub(super) const MIGRATIONS: &[&str] = &[r#"
 CREATE TABLE bot_item (
     id TEXT PRIMARY KEY,
     bot_slug TEXT NOT NULL,
@@ -126,6 +127,58 @@ ALTER TABLE bot_dispatch_queue_v3 RENAME TO bot_dispatch_queue;
 CREATE INDEX idx_bot_dispatch_queue_pending
     ON bot_dispatch_queue(status, priority, created_at);
 CREATE INDEX idx_bot_group_message_item ON bot_group_message(item_id);
+"#, r#"
+CREATE TABLE bot_group_retry (
+    group_id TEXT NOT NULL,
+    source_message_id TEXT NOT NULL,
+    target_bot_slug TEXT NOT NULL,
+    session_id TEXT,
+    session_created INTEGER NOT NULL DEFAULT 0 CHECK (session_created IN (0, 1)),
+    reason TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, source_message_id, target_bot_slug),
+    CHECK (
+        (session_created = 1 AND session_id IS NOT NULL AND length(session_id) > 0)
+        OR (session_created = 0 AND session_id IS NULL)
+    )
+);
+CREATE INDEX idx_bot_group_retry_source
+    ON bot_group_retry(source_message_id, target_bot_slug);
+"#, r#"
+ALTER TABLE bot_mail ADD COLUMN request_id TEXT;
+ALTER TABLE bot_mail ADD COLUMN request_fingerprint TEXT;
+ALTER TABLE bot_mail ADD COLUMN submission_queued INTEGER;
+ALTER TABLE bot_mail ADD COLUMN submission_escalated_item_id TEXT;
+CREATE UNIQUE INDEX idx_bot_mail_request_id
+    ON bot_mail(from_bot_slug, request_id)
+    WHERE request_id IS NOT NULL;
+"#, r#"
+ALTER TABLE bot_mail ADD COLUMN origin_session_id TEXT;
+"#, r#"
+ALTER TABLE bot_mail ADD COLUMN target_chat_mode TEXT;
+ALTER TABLE bot_mail ADD COLUMN target_session_id TEXT;
+"#, r#"
+ALTER TABLE bot_dispatch_queue ADD COLUMN not_before_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bot_mail ADD COLUMN cancel_reason TEXT;
+"#, r#"
+ALTER TABLE bot_item ADD COLUMN number INTEGER;
+ALTER TABLE bot_item ADD COLUMN session_id TEXT;
+ALTER TABLE bot_item ADD COLUMN session_title TEXT;
+ALTER TABLE bot_item ADD COLUMN cancel_reason TEXT;
+UPDATE bot_item SET number = (
+    SELECT COUNT(*) FROM bot_item AS earlier
+    WHERE earlier.created_at < bot_item.created_at
+       OR (earlier.created_at = bot_item.created_at AND earlier.id <= bot_item.id)
+);
+UPDATE bot_item SET number = 1 WHERE number IS NULL;
+CREATE UNIQUE INDEX idx_bot_item_number ON bot_item(number);
+ALTER TABLE bot_item_event ADD COLUMN author_name TEXT;
+ALTER TABLE bot_item_event ADD COLUMN author_slug TEXT;
+"#, r#"
+ALTER TABLE bot_item ADD COLUMN snoozed_until INTEGER;
+"#, r#"
+ALTER TABLE bot_item ADD COLUMN handoff_to_bot_slug TEXT;
 "#];
 
 /// Open (or create) the shared `bot_items.sqlite` database, configuring WAL
@@ -185,6 +238,29 @@ impl BotItems {
             .map_err(|_| ItemError::Db("bot item store lock poisoned".to_string()))
     }
 
+    /// Event author identity: bot events carry the bot's display name + slug;
+    /// owner events name the owner; system events stay anonymous.
+    fn author_identity(
+        &self,
+        author: ItemAuthorKind,
+        slug: &str,
+    ) -> (Option<String>, Option<String>) {
+        match author {
+            ItemAuthorKind::Bot => {
+                let app_data = self.bots_root.parent().unwrap_or(&self.bots_root);
+                let name = crate::bots::Bots::new(app_data)
+                    .get(slug)
+                    .ok()
+                    .map(|view| view.meta.name.trim().to_string())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| slug.to_string());
+                (Some(name), Some(slug.to_string()))
+            }
+            ItemAuthorKind::Owner => (Some("Owner".to_string()), None),
+            ItemAuthorKind::System => (None, None),
+        }
+    }
+
     /// Verify the slug is well formed and its bot directory exists.
     pub fn ensure_bot(&self, slug: &str) -> Result<String, ItemError> {
         let slug = crate::bots::BotSlug::parse(slug.trim())
@@ -233,6 +309,21 @@ impl BotItems {
                 "a needs_you item needs an ask".to_string(),
             ));
         }
+        let snoozed_until = if status == ItemStatus::Snoozed {
+            let until = request.snoozed_until.filter(|until| *until > now_ms);
+            if until.is_none() {
+                log::warn!(
+                    "[bots::items] create rejected code={} reason=snooze_without_future_time",
+                    ItemError::InvalidInput(String::new()).code()
+                );
+                return Err(ItemError::InvalidInput(
+                    "a snoozed item needs a future snoozedUntil timestamp".to_string(),
+                ));
+            }
+            until
+        } else {
+            None
+        };
         validate_links(&request.links)?;
         let closed_at = status.is_closed().then_some(now_ms);
         let id = new_id();
@@ -245,6 +336,12 @@ impl BotItems {
             .group_id
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+        let parent_item_id = request.parent_item_id;
+        if parent_item_id.is_some_and(|number| number <= 0) {
+            return Err(ItemError::InvalidInput(
+                "parentItemId must be a positive item number".to_string(),
+            ));
+        }
         let worktree_path = request
             .worktree_path
             .map(|value| value.trim().to_string())
@@ -253,16 +350,32 @@ impl BotItems {
             .worktree_branch
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+        let session_id = request
+            .session_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let session_title = request
+            .session_title
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let (author_name, author_slug) = self.author_identity(author, &slug);
 
         let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let number: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(number), 0) + 1 FROM bot_item",
+            [],
+            |row| row.get(0),
+        )?;
         tx.execute(
-            "INSERT INTO bot_item (id, bot_slug, title, done_means, description, status,
-                waiting_note, pending_ask_json, links_json, group_id, worktree_path,
-                worktree_branch, created_at, updated_at, closed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)",
+            "INSERT INTO bot_item (id, number, bot_slug, title, done_means, description, status,
+                waiting_note, pending_ask_json, links_json, session_id, session_title,
+                group_id, parent_item_id, worktree_path, worktree_branch, snoozed_until,
+                created_at, updated_at, closed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18, ?19)",
             params![
                 id,
+                number,
                 slug,
                 title,
                 done_means,
@@ -271,9 +384,13 @@ impl BotItems {
                 waiting_note,
                 pending_json,
                 links_json,
+                session_id,
+                session_title,
                 group_id,
+                parent_item_id,
                 worktree_path,
                 worktree_branch,
+                snoozed_until,
                 now_ms,
                 closed_at,
             ],
@@ -282,16 +399,44 @@ impl BotItems {
             &tx,
             &id,
             author,
-            ItemEventKind::Status,
+            author_name.as_deref(),
+            author_slug.as_deref(),
+            ItemEventKind::Created,
             "created",
             now_ms,
         )?;
         if let Some(ask) = &pending_ask {
             let body = serde_json::to_string(ask)?;
-            insert_event(&tx, &id, author, ItemEventKind::Ask, &body, now_ms)?;
+            insert_event(
+                &tx,
+                &id,
+                author,
+                author_name.as_deref(),
+                author_slug.as_deref(),
+                ItemEventKind::Ask,
+                &body,
+                now_ms,
+            )?;
+        }
+        if let Some(until) = snoozed_until {
+            insert_event(
+                &tx,
+                &id,
+                author,
+                author_name.as_deref(),
+                author_slug.as_deref(),
+                ItemEventKind::Status,
+                &format!("created -> snoozed / 暂缓至 {}", format_snooze_time(until)),
+                now_ms,
+            )?;
         }
         tx.commit()?;
         drop(conn);
+        log::info!(
+            "[bots::items] created #{number} {id} bot={slug} status={} author={}",
+            status.as_str(),
+            author.as_str()
+        );
         let item = self
             .get(&slug, &id)?
             .map(|detail| detail.item)
@@ -322,7 +467,19 @@ impl BotItems {
             Some(status) => stmt.query_map(params![slug, status.as_str()], read_item)?,
             None => stmt.query_map(params![slug], read_item)?,
         };
-        rows.map(|row| row?).collect()
+        let list: Vec<BotItem> = rows
+            .map(|row| row?)
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|item| status != Some(ItemStatus::NeedsYou) || !item.is_handed_off())
+            .collect();
+        log::debug!(
+            "[bots::items] list bot={} filter={} count={}",
+            slug,
+            status.map_or("all", ItemStatus::as_str),
+            list.len()
+        );
+        Ok(list)
     }
 
     /// All items belonging to a collaboration group across every bot.
@@ -365,6 +522,33 @@ impl BotItems {
         .transpose()
     }
 
+    /// Whether a dispatch queue or mail row still carries in-flight work for
+    /// this item. Used by the live preamble to flag stale `in_progress` items.
+    pub fn has_active_task_for_item(&self, item_id: &str) -> Result<bool, ItemError> {
+        let conn = self.conn()?;
+        let active: i64 = conn.query_row(
+            "SELECT (
+                EXISTS(
+                    SELECT 1 FROM bot_dispatch_queue q
+                    LEFT JOIN bot_mail m ON m.id = q.mail_id
+                    WHERE q.status IN ('queued', 'claimed')
+                      AND (m.item_id = ?1
+                        OR EXISTS(
+                            SELECT 1 FROM bot_group_message gm
+                            WHERE gm.id = q.mail_id AND gm.item_id = ?1
+                        ))
+                )
+                OR EXISTS(
+                    SELECT 1 FROM bot_mail m
+                    WHERE m.item_id = ?1 AND m.status IN ('queued', 'delivered')
+                )
+            )",
+            params![item_id],
+            |row| row.get(0),
+        )?;
+        Ok(active != 0)
+    }
+
     /// One item and its event stream.
     pub fn get(&self, slug: &str, id: &str) -> Result<Option<BotItemDetail>, ItemError> {
         let slug = self.ensure_bot(slug)?;
@@ -377,8 +561,10 @@ impl BotItems {
         Ok(Some(BotItemDetail { item, events }))
     }
 
-    /// Change item status following the small state machine: closed items are
-    /// immutable; open items may move to any open state, done or cancelled.
+    /// Change item status following the small state machine: open items may
+    /// move to any open state, done or cancelled; closed items may only be
+    /// reopened as planned/in_progress. Cancelling always needs a non-empty
+    /// `cancelReason`. Optional `comment` appends a comment event.
     pub fn set_status(
         &self,
         slug: &str,
@@ -389,9 +575,9 @@ impl BotItems {
     ) -> Result<BotItemDetail, ItemError> {
         let slug = self.ensure_bot(slug)?;
         let status = request.status;
-        if status.is_closed() {
+        if status == ItemStatus::Done {
             return Err(ItemError::InvalidInput(
-                "use the done or cancel action to close an item".to_string(),
+                "use the done action to close an item".to_string(),
             ));
         }
         if status == ItemStatus::NeedsYou && request.pending_ask.is_none() {
@@ -429,21 +615,111 @@ impl BotItems {
             .worktree_branch
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
-        let closed_at = status.is_closed().then_some(now_ms);
+        let comment = request
+            .comment
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| validate_optional_text("comment", text, 4000))
+            .transpose()?;
+        let cancel_reason = request
+            .cancel_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| validate_optional_text("cancel_reason", text, 2000))
+            .transpose()?;
+        if status == ItemStatus::Cancelled && cancel_reason.is_none() {
+            return Err(ItemError::InvalidInput(
+                "cancelling an item needs a non-empty cancelReason".to_string(),
+            ));
+        }
+        let snoozed_until = if status == ItemStatus::Snoozed {
+            let until = request.snoozed_until.filter(|until| *until > now_ms);
+            if until.is_none() {
+                log::warn!(
+                    "[bots::items] status rejected item={id} code={} reason=snooze_without_future_time",
+                    ItemError::InvalidInput(String::new()).code()
+                );
+                return Err(ItemError::InvalidInput(
+                    "a snoozed item needs a future snoozedUntil timestamp".to_string(),
+                ));
+            }
+            until
+        } else {
+            None
+        };
+        let (author_name, author_slug) = self.author_identity(author, &slug);
+        let clear_handoff = matches!(
+            status,
+            ItemStatus::Planned | ItemStatus::InProgress | ItemStatus::NeedsYou
+        );
         let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = live_item(&tx, &slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))?;
+        let closed_at = status.is_closed().then_some(now_ms);
+        let mut reopened = false;
+        let mut newly_cancelled = false;
+        let mut changed = current.status != status || request.pending_ask.is_some();
+
         if current.status.is_closed() {
-            return Err(ItemError::Closed(format!(
-                "item {id} is closed ({})",
-                current.status.as_str()
-            )));
-        }
-        if current.status == status && request.pending_ask.is_none() {
+            if !matches!(status, ItemStatus::Planned | ItemStatus::InProgress) {
+                return Err(ItemError::Closed(format!(
+                    "item {id} is closed ({}); reopen it as planned or in_progress first",
+                    current.status.as_str()
+                )));
+            }
+            tx.execute(
+                "UPDATE bot_item SET status = ?1, snoozed_until = NULL, waiting_note = ?2, pending_ask_json = NULL,
+                    closed_at = NULL, cancel_reason = NULL, updated_at = ?3,
+                    group_id = COALESCE(?4, group_id),
+                    worktree_path = COALESCE(?5, worktree_path),
+                    worktree_branch = COALESCE(?6, worktree_branch),
+                    handoff_to_bot_slug = NULL
+                 WHERE id = ?7",
+                params![
+                    status.as_str(),
+                    waiting_note,
+                    now_ms,
+                    group_id,
+                    worktree_path,
+                    worktree_branch,
+                    id
+                ],
+            )?;
+            let body = format!("{} -> {}", current.status.as_str(), status.as_str());
+            insert_event(
+                &tx,
+                id,
+                author,
+                author_name.as_deref(),
+                author_slug.as_deref(),
+                ItemEventKind::Status,
+                &body,
+                now_ms,
+            )?;
+            if let Some(comment) = comment.as_deref() {
+                insert_event(
+                    &tx,
+                    id,
+                    author,
+                    author_name.as_deref(),
+                    author_slug.as_deref(),
+                    ItemEventKind::Comment,
+                    comment,
+                    now_ms,
+                )?;
+            }
+            reopened = true;
+            changed = true;
+        } else if current.status == status
+            && request.pending_ask.is_none()
+            && status != ItemStatus::Snoozed
+        {
             // Idempotent status write still refreshes waiting note and optional binding.
             tx.execute(
-                "UPDATE bot_item SET waiting_note = ?1, updated_at = ?2,
+                "UPDATE bot_item SET waiting_note = ?1, snoozed_until = NULL, updated_at = ?2,
                     group_id = COALESCE(?3, group_id),
                     worktree_path = COALESCE(?4, worktree_path),
                     worktree_branch = COALESCE(?5, worktree_branch)
@@ -457,43 +733,170 @@ impl BotItems {
                     id
                 ],
             )?;
+            if let Some(comment) = comment.as_deref() {
+                insert_event(
+                    &tx,
+                    id,
+                    author,
+                    author_name.as_deref(),
+                    author_slug.as_deref(),
+                    ItemEventKind::Comment,
+                    comment,
+                    now_ms,
+                )?;
+            }
         } else {
+            if current.status == ItemStatus::NeedsYou
+                && current.pending_ask.is_some()
+                && status == ItemStatus::Waiting
+            {
+                return Err(ItemError::InvalidInput(
+                    "Item waits on the owner's answer and stays needs_you; post a comment instead."
+                        .to_string(),
+                ));
+            }
             tx.execute(
-                "UPDATE bot_item SET status = ?1, waiting_note = ?2, pending_ask_json = ?3,
-                    closed_at = ?4, updated_at = ?5,
-                    group_id = COALESCE(?6, group_id),
-                    worktree_path = COALESCE(?7, worktree_path),
-                    worktree_branch = COALESCE(?8, worktree_branch)
-                 WHERE id = ?9",
+                "UPDATE bot_item SET status = ?1, snoozed_until = ?11, waiting_note = ?2, pending_ask_json = ?3,
+                    closed_at = ?4, cancel_reason = ?5, updated_at = ?6,
+                    group_id = COALESCE(?7, group_id),
+                    worktree_path = COALESCE(?8, worktree_path),
+                    worktree_branch = COALESCE(?9, worktree_branch),
+                    handoff_to_bot_slug = CASE WHEN ?12 THEN NULL ELSE handoff_to_bot_slug END
+                 WHERE id = ?10",
                 params![
                     status.as_str(),
                     waiting_note,
                     pending_json,
                     closed_at,
+                    cancel_reason,
                     now_ms,
                     group_id,
                     worktree_path,
                     worktree_branch,
-                    id
+                    id,
+                    snoozed_until,
+                    clear_handoff,
                 ],
             )?;
-            let body = format!("{} -> {}", current.status.as_str(), status.as_str());
-            insert_event(&tx, id, author, ItemEventKind::Status, &body, now_ms)?;
+            let body = if status == ItemStatus::Cancelled {
+                format!(
+                    "{} -> cancelled: {}",
+                    current.status.as_str(),
+                    cancel_reason.as_deref().unwrap_or("")
+                )
+            } else if status == ItemStatus::Snoozed {
+                format!(
+                    "{} -> snoozed / 暂缓至 {}",
+                    current.status.as_str(),
+                    format_snooze_time(snoozed_until.unwrap_or(now_ms))
+                )
+            } else {
+                format!("{} -> {}", current.status.as_str(), status.as_str())
+            };
+            insert_event(
+                &tx,
+                id,
+                author,
+                author_name.as_deref(),
+                author_slug.as_deref(),
+                ItemEventKind::Status,
+                &body,
+                now_ms,
+            )?;
             if let Some(ask) = &request.pending_ask {
                 insert_event(
                     &tx,
                     id,
                     author,
+                    author_name.as_deref(),
+                    author_slug.as_deref(),
                     ItemEventKind::Ask,
                     &serde_json::to_string(ask)?,
                     now_ms,
                 )?;
             }
+            if let Some(comment) = comment.as_deref() {
+                insert_event(
+                    &tx,
+                    id,
+                    author,
+                    author_name.as_deref(),
+                    author_slug.as_deref(),
+                    ItemEventKind::Comment,
+                    comment,
+                    now_ms,
+                )?;
+            }
+            newly_cancelled = status == ItemStatus::Cancelled;
+            changed = true;
         }
         tx.commit()?;
         drop(conn);
-        self.get(&slug, id)?
-            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
+        let detail = self
+            .get(&slug, id)?
+            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))?;
+        log::info!(
+            "[bots::items] status item={} bot={} {} -> {} author={} snoozed_until={:?}",
+            detail.item.id,
+            slug,
+            current.status.as_str(),
+            detail.item.status.as_str(),
+            author.as_str(),
+            detail.item.snoozed_until
+        );
+        if newly_cancelled {
+            journal::archive_closed(
+                &self.bots_root,
+                &slug,
+                &detail.item,
+                ItemStatus::Cancelled,
+                now_ms,
+            )?;
+            crate::bots::worktree_lifecycle::cleanup_after_item_close(&detail.item);
+            if author == ItemAuthorKind::Owner {
+                crate::bots::dispatch::notify_item_action(
+                    &self.bots_root,
+                    &slug,
+                    id,
+                    &detail.item.title,
+                    "cancel",
+                    cancel_reason.as_deref(),
+                    false,
+                    now_ms,
+                );
+            }
+            crate::bots::dispatch::notify_item_closed(&slug, id, now_ms);
+        } else if reopened || (changed && author == ItemAuthorKind::Owner) {
+            let transition = format!(
+                "{} -> {}",
+                current.status.as_str(),
+                detail.item.status.as_str()
+            );
+            if author == ItemAuthorKind::Owner && detail.item.status != ItemStatus::Snoozed {
+                crate::bots::dispatch::notify_item_action(
+                    &self.bots_root,
+                    &slug,
+                    id,
+                    &detail.item.title,
+                    "set_status",
+                    Some(&transition),
+                    detail.item.status != ItemStatus::NeedsYou,
+                    now_ms,
+                );
+            }
+        } else if comment.is_some() && author == ItemAuthorKind::Owner {
+            crate::bots::dispatch::notify_item_action(
+                &self.bots_root,
+                &slug,
+                id,
+                &detail.item.title,
+                "comment",
+                comment.as_deref(),
+                detail.item.status != ItemStatus::Snoozed,
+                now_ms,
+            );
+        }
+        Ok(detail)
     }
 
     /// Bind (or clear) the managed worktree attached to an open item.
@@ -567,13 +970,148 @@ impl BotItems {
         let current = live_item(&tx, &slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))?;
         let _ = current;
-        insert_event(&tx, id, author, ItemEventKind::Comment, body, now_ms)?;
+        let (author_name, author_slug) = self.author_identity(author, &slug);
+        insert_event(
+            &tx,
+            id,
+            author,
+            author_name.as_deref(),
+            author_slug.as_deref(),
+            ItemEventKind::Comment,
+            body,
+            now_ms,
+        )?;
         tx.execute(
             "UPDATE bot_item SET updated_at = ?1 WHERE id = ?2",
             params![now_ms, id],
         )?;
         tx.commit()?;
         drop(conn);
+        log::info!(
+            "[bots::items] comment item={id} bot={slug} author={} chars={}",
+            author.as_str(),
+            body.chars().count()
+        );
+        if author == ItemAuthorKind::Owner {
+            crate::bots::dispatch::notify_item_action(
+                &self.bots_root,
+                &slug,
+                id,
+                &current.title,
+                "comment",
+                Some(body),
+                true,
+                now_ms,
+            );
+        }
+        self.get(&slug, id)?
+            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
+    }
+
+    /// Edit an open item's title, description or completion criteria. Closed
+    /// items refuse direct edits until reopened as planned/in_progress.
+    pub fn update(
+        &self,
+        slug: &str,
+        id: &str,
+        request: UpdateItemRequest,
+        now_ms: i64,
+    ) -> Result<BotItemDetail, ItemError> {
+        let slug = self.ensure_bot(slug)?;
+        let title = request
+            .title
+            .as_deref()
+            .map(validate_title)
+            .transpose()?;
+        let done_means = request
+            .done_means
+            .as_deref()
+            .map(|text| validate_optional_text("done_means", text, 500))
+            .transpose()?;
+        let description = request
+            .description
+            .as_deref()
+            .map(|text| validate_optional_text("description", text, 20_000))
+            .transpose()?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let current = live_item(&tx, &slug, id)?
+            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))?;
+        if current.status.is_closed() {
+            return Err(ItemError::Closed(format!(
+                "item {id} is closed ({}); reopen it as planned or in_progress before editing",
+                current.status.as_str()
+            )));
+        }
+        tx.execute(
+            "UPDATE bot_item SET title = COALESCE(?1, title),
+                done_means = COALESCE(?2, done_means),
+                description = COALESCE(?3, description),
+                updated_at = ?4
+             WHERE id = ?5",
+            params![title, done_means, description, now_ms, id],
+        )?;
+        tx.commit()?;
+        drop(conn);
+        log::info!("[bots::items] updated item={id} bot={slug}");
+        self.get(&slug, id)?
+            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
+    }
+
+    /// Append links to an item and record a `linked` audit event.
+    pub fn link(
+        &self,
+        slug: &str,
+        id: &str,
+        links: Vec<Value>,
+        author: ItemAuthorKind,
+        now_ms: i64,
+    ) -> Result<BotItemDetail, ItemError> {
+        let slug = self.ensure_bot(slug)?;
+        if links.is_empty() {
+            return Err(ItemError::InvalidInput(
+                "linking an item needs at least one link".to_string(),
+            ));
+        }
+        validate_links(&links)?;
+        let (author_name, author_slug) = self.author_identity(author, &slug);
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let current = live_item(&tx, &slug, id)?
+            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))?;
+        if current.status.is_closed() {
+            return Err(ItemError::Closed(format!(
+                "item {id} is closed ({}); reopen it before linking resources",
+                current.status.as_str()
+            )));
+        }
+        let mut all_links = current.links.clone();
+        all_links.extend(links.iter().cloned());
+        validate_links(&all_links)?;
+        let link_total = all_links.len();
+        let links_json = serde_json::to_string(&all_links)?;
+        let event_body = serde_json::to_string(&links)?;
+        tx.execute(
+            "UPDATE bot_item SET links_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![links_json, now_ms, id],
+        )?;
+        insert_event(
+            &tx,
+            id,
+            author,
+            author_name.as_deref(),
+            author_slug.as_deref(),
+            ItemEventKind::Linked,
+            &event_body,
+            now_ms,
+        )?;
+        tx.commit()?;
+        drop(conn);
+        log::info!(
+            "[bots::items] linked item={id} bot={slug} author={} links={}",
+            author.as_str(),
+            link_total
+        );
         self.get(&slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
     }
@@ -581,6 +1119,17 @@ impl BotItems {
     /// Answer the pending ask, write an `answer` event and move the item back
     /// to `in_progress`. A parked automation approval linked to this item is
     /// decided (Allow/Deny) and its run resumes.
+    ///
+    /// A trusted group-chat round-limit escalation item is an action:
+    /// Keep going appends a context note carrying the original trigger body
+    /// and enqueues only the still-member original targets; Stop closes the
+    /// item and records a no-mention system note. Never touches unrelated
+    /// queued work, member cursors or a bot's enabled/paused setting. The item
+    /// transition, audit events, group note and queue rows commit in one
+    /// IMMEDIATE transaction, so a retry or restart can never replay a partial
+    /// action. Ordinary items that happen to carry a `bot_group` link keep the
+    /// normal answer path, and only an explicit Keep going / Stop choice
+    /// triggers the action.
     pub fn answer(
         &self,
         slug: &str,
@@ -591,7 +1140,7 @@ impl BotItems {
     ) -> Result<BotItemDetail, ItemError> {
         let slug = self.ensure_bot(slug)?;
         let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = live_item(&tx, &slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))?;
         if current.status.is_closed() {
@@ -611,33 +1160,191 @@ impl BotItems {
             Some(link) => Some((link, approval_decision(ask, option_index, &answer_text)?)),
             None => None,
         };
-        insert_event(
-            &tx,
-            id,
-            author,
-            ItemEventKind::Answer,
-            &answer_text,
-            now_ms,
-        )?;
-        tx.execute(
-            "UPDATE bot_item SET status = ?1, pending_ask_json = NULL, waiting_note = NULL,
-                updated_at = ?2 WHERE id = ?3",
-            params![ItemStatus::InProgress.as_str(), now_ms, id],
-        )?;
-        insert_event(
-            &tx,
-            id,
-            ItemAuthorKind::System,
-            ItemEventKind::Status,
-            &format!(
-                "{} -> {}",
-                ItemStatus::NeedsYou.as_str(),
-                ItemStatus::InProgress.as_str()
-            ),
-            now_ms,
-        )?;
+
+        let escalation_link = trusted_group_escalation(&tx, &current, ask)?;
+        let escalation_action = escalation_link.as_ref().and_then(|_| {
+            explicit_group_escalation_action(ask, option_index, &answer_text)
+        });
+        let handled_by_group_action = escalation_action.is_some();
+        let mut notify_group: Option<String> = None;
+        let mut stopped_item: Option<BotItem> = None;
+
+        match escalation_action {
+            Some(GroupEscalationAction::Stop) => {
+                let link = escalation_link.as_ref().expect("action came from link");
+                if link.group_id.is_empty() {
+                    return Err(ItemError::InvalidInput(
+                        "this group escalation link is missing its group_id; cannot stop it safely"
+                            .to_string(),
+                    ));
+                }
+                let group_exists: i64 = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM bot_group WHERE id = ?1)",
+                    params![link.group_id],
+                    |row| row.get(0),
+                )?;
+                if group_exists != 0 {
+                    let message_time = next_group_message_time(&tx, &link.group_id, now_ms)?;
+                    let body = format!(
+                        "Owner stopped group escalation item {id}. This escalation is closed; no further bot wake-ups were scheduled for it."
+                    );
+                    crate::bots::groups::store::insert_message_raw(
+                        &tx,
+                        &link.group_id,
+                        crate::bots::groups::GroupSenderKind::System,
+                        None,
+                        &body,
+                        &[],
+                        Some(id),
+                        message_time,
+                    )
+                    .map_err(|error| ItemError::Db(error.detail()))?;
+                    notify_group = Some(link.group_id.clone());
+                }
+                insert_event(
+                    &tx,
+                    id,
+                    author,
+                    None,
+                    None,
+                    ItemEventKind::Answer,
+                    &answer_text,
+                    now_ms,
+                )?;
+                tx.execute(
+                    "UPDATE bot_item SET status = ?1, pending_ask_json = NULL, waiting_note = NULL,
+                        closed_at = ?2, updated_at = ?2, cancel_reason = ?4 WHERE id = ?3",
+                    params![
+                        ItemStatus::Cancelled.as_str(),
+                        now_ms,
+                        id,
+                        "Owner stopped group escalation"
+                    ],
+                )?;
+                insert_event(
+                    &tx,
+                    id,
+                    ItemAuthorKind::System,
+                    None,
+                    None,
+                    ItemEventKind::Status,
+                    &format!(
+                        "{} -> {}",
+                        ItemStatus::NeedsYou.as_str(),
+                        ItemStatus::Cancelled.as_str()
+                    ),
+                    now_ms,
+                )?;
+                let mut closed = current.clone();
+                closed.status = ItemStatus::Cancelled;
+                closed.pending_ask = None;
+                closed.waiting_note = None;
+                closed.cancel_reason = Some("Owner stopped group escalation".to_string());
+                closed.closed_at = Some(now_ms);
+                closed.updated_at = now_ms;
+                stopped_item = Some(closed);
+            }
+            Some(GroupEscalationAction::KeepGoing) => {
+                let link = escalation_link.as_ref().expect("action came from link");
+                let plan = prepare_group_keep_going(&tx, &current, link)?;
+                let message_time = next_group_message_time(&tx, &link.group_id, now_ms)?;
+                let body = format!(
+                    "{}\n\n[Owner answered group escalation {id}: {}. Continue the group conversation.]",
+                    plan.source_body,
+                    answer_text.trim()
+                );
+                let note = crate::bots::groups::store::insert_message_raw(
+                    &tx,
+                    &link.group_id,
+                    crate::bots::groups::GroupSenderKind::System,
+                    None,
+                    &body,
+                    &plan.targets,
+                    Some(id),
+                    message_time,
+                )
+                .map_err(|error| ItemError::Db(error.detail()))?;
+                for target in &plan.targets {
+                    crate::bots::dispatch::store::insert_queue_tx(
+                        &tx,
+                        crate::bots::dispatch::DispatchKind::Group,
+                        &note.id,
+                        target,
+                        0,
+                        message_time,
+                    )
+                    .map_err(|error| ItemError::Db(error.detail()))?;
+                }
+                insert_event(
+                    &tx,
+                    id,
+                    author,
+                    None,
+                    None,
+                    ItemEventKind::Answer,
+                    &answer_text,
+                    now_ms,
+                )?;
+                tx.execute(
+                    "UPDATE bot_item SET status = ?1, pending_ask_json = NULL, waiting_note = NULL,
+                        updated_at = ?2 WHERE id = ?3",
+                    params![ItemStatus::InProgress.as_str(), now_ms, id],
+                )?;
+                insert_event(
+                    &tx,
+                    id,
+                    ItemAuthorKind::System,
+                    None,
+                    None,
+                    ItemEventKind::Status,
+                    &format!(
+                        "{} -> {}",
+                        ItemStatus::NeedsYou.as_str(),
+                        ItemStatus::InProgress.as_str()
+                    ),
+                    now_ms,
+                )?;
+                notify_group = Some(link.group_id.clone());
+            }
+            None => {
+                insert_event(
+                    &tx,
+                    id,
+                    author,
+                    None,
+                    None,
+                    ItemEventKind::Answer,
+                    &answer_text,
+                    now_ms,
+                )?;
+                tx.execute(
+                    "UPDATE bot_item SET status = ?1, pending_ask_json = NULL, waiting_note = NULL,
+                        updated_at = ?2 WHERE id = ?3",
+                    params![ItemStatus::InProgress.as_str(), now_ms, id],
+                )?;
+                insert_event(
+                    &tx,
+                    id,
+                    ItemAuthorKind::System,
+                    None,
+                    None,
+                    ItemEventKind::Status,
+                    &format!(
+                        "{} -> {}",
+                        ItemStatus::NeedsYou.as_str(),
+                        ItemStatus::InProgress.as_str()
+                    ),
+                    now_ms,
+                )?;
+            }
+        }
         tx.commit()?;
         drop(conn);
+        log::info!(
+            "[bots::items] answered item={id} bot={slug} author={} chars={}",
+            author.as_str(),
+            answer_text.chars().count()
+        );
         // Resolve a parked automation approval outside the item transaction.
         if let Some(((run_id, node_id), approved)) = pending_decision {
             if let Some(service) = crate::automation::service::installed() {
@@ -649,18 +1356,129 @@ impl BotItems {
                             approved,
                         ) {
                             log::warn!(
-                                "[bots] item {id} answer could not resume automation approval: {error}"
+                                "[bots::items] item {id} answer could not resume automation approval: {error}"
                             );
                         }
                     }
                     Err(error) => {
-                        log::warn!("[bots] item {id} has an invalid approval node id: {error}");
+                        log::warn!("[bots::items] item {id} has an invalid approval node id: {error}");
                     }
                 }
             }
         }
-        self.get(&slug, id)?
-            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
+        if let Some(closed) = stopped_item {
+            crate::bots::worktree_lifecycle::cleanup_after_item_close(&closed);
+            crate::bots::dispatch::notify_item_closed(&slug, id, now_ms);
+        }
+        if let Some(group_id) = notify_group {
+            crate::bots::dispatch::notify_group_escalation_answered(&group_id, now_ms);
+        }
+        if author == ItemAuthorKind::Owner && !handled_by_group_action {
+            crate::bots::dispatch::notify_item_action(
+                &self.bots_root,
+                &slug,
+                id,
+                &current.title,
+                "answer",
+                Some(&answer_text),
+                true,
+                now_ms,
+            );
+        }
+        let detail = self
+            .get(&slug, id)?
+            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))?;
+        Ok(detail)
+    }
+
+    /// Snooze an item until a future epoch-millisecond timestamp. The item
+    /// automatically returns to `in_progress` and wakes its bot when due.
+    pub fn snooze(
+        &self,
+        slug: &str,
+        id: &str,
+        snoozed_until: i64,
+        author: ItemAuthorKind,
+        now_ms: i64,
+    ) -> Result<BotItemDetail, ItemError> {
+        self.set_status(
+            slug,
+            id,
+            SetStatusRequest {
+                status: ItemStatus::Snoozed,
+                snoozed_until: Some(snoozed_until),
+                waiting_note: None,
+                pending_ask: None,
+                group_id: None,
+                worktree_path: None,
+                worktree_branch: None,
+                cancel_reason: None,
+                comment: None,
+            },
+            author,
+            now_ms,
+        )
+    }
+
+    /// Return every due `snoozed` item to `in_progress`, record a status event
+    /// and wake its bot through the installed dispatcher (`[Orca:ITEMS]`).
+    pub fn wake_due_snoozed(&self, now_ms: i64) -> Result<Vec<BotItem>, ItemError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let due: Vec<BotItem> = {
+            let mut stmt = tx.prepare(
+                "SELECT * FROM bot_item
+                 WHERE status = 'snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= ?1
+                 ORDER BY snoozed_until, id",
+            )?;
+            let rows = stmt.query_map(params![now_ms], read_item)?;
+            rows.map(|row| row?).collect::<Result<Vec<_>, _>>()?
+        };
+        let mut woken = Vec::new();
+        for item in due {
+            tx.execute(
+                "UPDATE bot_item SET status = ?1, snoozed_until = NULL, updated_at = ?2
+                 WHERE id = ?3 AND status = 'snoozed'",
+                params![ItemStatus::InProgress.as_str(), now_ms, item.id],
+            )?;
+            insert_event(
+                &tx,
+                &item.id,
+                ItemAuthorKind::System,
+                None,
+                None,
+                ItemEventKind::Status,
+                "snoozed -> in_progress / 暂缓到期自动唤醒",
+                now_ms,
+            )?;
+            let mut next = item;
+            next.status = ItemStatus::InProgress;
+            next.snoozed_until = None;
+            next.updated_at = now_ms;
+            woken.push(next);
+        }
+        tx.commit()?;
+        drop(conn);
+        for item in &woken {
+            log::info!(
+                "[bots::items] snooze due woke #{} {} bot={} at={}",
+                item.number,
+                item.id,
+                item.bot_slug,
+                now_ms
+            );
+            crate::bots::dispatch::notify_item_action(
+                &self.bots_root,
+                &item.bot_slug,
+                &item.id,
+                &item.title,
+                "snooze_due",
+                Some("暂缓到期，自动恢复执行"),
+                true,
+                now_ms,
+            );
+        }
+        Ok(woken)
     }
 
     /// Close an item as done, archive a dated journal line, and return it.
@@ -671,7 +1489,21 @@ impl BotItems {
         author: ItemAuthorKind,
         now_ms: i64,
     ) -> Result<BotItemDetail, ItemError> {
+        self.done_with_session(slug, id, author, now_ms, None)
+    }
+
+    /// Close an item as done. `closing_session_id` is the bot's live turn
+    /// session when the bot itself closed the item, and must stay alive.
+    pub fn done_with_session(
+        &self,
+        slug: &str,
+        id: &str,
+        author: ItemAuthorKind,
+        now_ms: i64,
+        closing_session_id: Option<&str>,
+    ) -> Result<BotItemDetail, ItemError> {
         let slug = self.ensure_bot(slug)?;
+        let (author_name, author_slug) = self.author_identity(author, &slug);
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
         let current = live_item(&tx, &slug, id)?
@@ -683,12 +1515,21 @@ impl BotItems {
             )));
         }
         tx.execute(
-            "UPDATE bot_item SET status = ?1, pending_ask_json = NULL, waiting_note = NULL,
+            "UPDATE bot_item SET status = ?1, snoozed_until = NULL, pending_ask_json = NULL, waiting_note = NULL,
                 closed_at = ?2, updated_at = ?2 WHERE id = ?3",
             params![ItemStatus::Done.as_str(), now_ms, id],
         )?;
         let body = format!("{} -> {}", current.status.as_str(), ItemStatus::Done.as_str());
-        insert_event(&tx, id, author, ItemEventKind::Status, &body, now_ms)?;
+        insert_event(
+            &tx,
+            id,
+            author,
+            author_name.as_deref(),
+            author_slug.as_deref(),
+            ItemEventKind::Status,
+            &body,
+            now_ms,
+        )?;
         tx.commit()?;
         drop(conn);
         let mut item = current;
@@ -697,9 +1538,118 @@ impl BotItems {
         item.waiting_note = None;
         item.closed_at = Some(now_ms);
         item.updated_at = now_ms;
-        journal::archive_done(&self.bots_root, &slug, &item, now_ms)?;
+        journal::archive_closed(&self.bots_root, &slug, &item, ItemStatus::Done, now_ms)?;
         crate::bots::worktree_lifecycle::cleanup_after_item_close(&item);
-        crate::bots::dispatch::notify_item_closed(&slug, id, now_ms);
+        log::info!(
+            "[bots::items] closed item={} bot={slug} status=done author={}",
+            item.id,
+            author.as_str()
+        );
+        if author == ItemAuthorKind::Owner {
+            crate::bots::dispatch::notify_item_action(
+                &self.bots_root,
+                &slug,
+                id,
+                &item.title,
+                "done",
+                None,
+                false,
+                now_ms,
+            );
+        }
+        crate::bots::dispatch::notify_item_closed_from(
+            &slug,
+            id,
+            now_ms,
+            closing_session_id.map(str::to_string),
+        );
+        self.get(&slug, id)?
+            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
+    }
+
+    /// Record that a delegated child item was handed back to the upstream
+    /// dispatching bot. Exposes `handoff_to_bot_slug` on the child and writes a
+    /// comment onto the parent item's timeline when the parent still exists.
+    pub fn record_handoff(
+        &self,
+        slug: &str,
+        id: &str,
+        to_bot_slug: &str,
+        summary: Option<&str>,
+        author: ItemAuthorKind,
+        now_ms: i64,
+    ) -> Result<BotItemDetail, ItemError> {
+        let slug = self.ensure_bot(slug)?;
+        let to_bot_slug = to_bot_slug.trim();
+        if to_bot_slug.is_empty() {
+            return Err(ItemError::InvalidInput(
+                "a handoff needs an upstream bot slug".to_string(),
+            ));
+        }
+        let summary = summary
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| validate_optional_text("handoff_summary", text, 2000))
+            .transpose()?;
+        let (author_name, author_slug) = self.author_identity(author, &slug);
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = live_item(&tx, &slug, id)?
+            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))?;
+        tx.execute(
+            "UPDATE bot_item SET handoff_to_bot_slug = ?1, updated_at = ?2 WHERE id = ?3",
+            params![to_bot_slug, now_ms, id],
+        )?;
+        let handoff_line = match summary.as_deref() {
+            Some(summary) => format!("已转交 @{to_bot_slug}：{summary}"),
+            None => format!("已转交 @{to_bot_slug}"),
+        };
+        insert_event(
+            &tx,
+            id,
+            author,
+            author_name.as_deref(),
+            author_slug.as_deref(),
+            ItemEventKind::Comment,
+            &handoff_line,
+            now_ms,
+        )?;
+        if let Some(parent_number) = current.parent_item_id {
+            let parent = tx
+                .query_row(
+                    "SELECT * FROM bot_item WHERE number = ?1",
+                    params![parent_number],
+                    read_item,
+                )
+                .optional()?
+                .transpose()?;
+            if let Some(parent) = parent {
+                let parent_line =
+                    format!("子事项 #{} {} {handoff_line}", current.number, current.title);
+                insert_event(
+                    &tx,
+                    &parent.id,
+                    author,
+                    author_name.as_deref(),
+                    author_slug.as_deref(),
+                    ItemEventKind::Comment,
+                    &parent_line,
+                    now_ms,
+                )?;
+                tx.execute(
+                    "UPDATE bot_item SET updated_at = ?1 WHERE id = ?2",
+                    params![now_ms, parent.id],
+                )?;
+            }
+        }
+        tx.commit()?;
+        drop(conn);
+        log::info!(
+            "[bots::items] handoff item={} bot={slug} to={to_bot_slug} parent={:?} author={}",
+            current.id,
+            current.parent_item_id,
+            author.as_str()
+        );
         self.get(&slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
     }
@@ -713,10 +1663,29 @@ impl BotItems {
         now_ms: i64,
         note: Option<&str>,
     ) -> Result<BotItemDetail, ItemError> {
+        self.cancel_with_session(slug, id, author, now_ms, note, None)
+    }
+
+    /// Close an item as cancelled. `closing_session_id` is the bot's live turn
+    /// session when the bot itself cancelled the item, and must stay alive.
+    pub fn cancel_with_session(
+        &self,
+        slug: &str,
+        id: &str,
+        author: ItemAuthorKind,
+        now_ms: i64,
+        note: Option<&str>,
+        closing_session_id: Option<&str>,
+    ) -> Result<BotItemDetail, ItemError> {
         let slug = self.ensure_bot(slug)?;
         let note = note
-            .map(|text| validate_optional_text("cancel_note", text, 2000))
-            .transpose()?;
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| {
+                ItemError::InvalidInput("cancelling an item needs a non-empty cancelReason".to_string())
+            })?;
+        let note = validate_optional_text("cancel_reason", note, 2000)?;
+        let (author_name, author_slug) = self.author_identity(author, &slug);
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
         let current = live_item(&tx, &slug, id)?
@@ -728,21 +1697,61 @@ impl BotItems {
             )));
         }
         tx.execute(
-            "UPDATE bot_item SET status = ?1, pending_ask_json = NULL, waiting_note = NULL,
-                closed_at = ?2, updated_at = ?2 WHERE id = ?3",
-            params![ItemStatus::Cancelled.as_str(), now_ms, id],
+            "UPDATE bot_item SET status = ?1, snoozed_until = NULL, pending_ask_json = NULL, waiting_note = NULL,
+                closed_at = ?2, updated_at = ?2, cancel_reason = ?4 WHERE id = ?3",
+            params![ItemStatus::Cancelled.as_str(), now_ms, id, note],
         )?;
-        let body = note
-            .filter(|text| !text.is_empty())
-            .map(|text| format!("{} -> cancelled: {text}", current.status.as_str()))
-            .unwrap_or_else(|| {
-                format!("{} -> {}", current.status.as_str(), ItemStatus::Cancelled.as_str())
-            });
-        insert_event(&tx, id, author, ItemEventKind::Status, &body, now_ms)?;
+        let body = format!("{} -> cancelled: {note}", current.status.as_str());
+        insert_event(
+            &tx,
+            id,
+            author,
+            author_name.as_deref(),
+            author_slug.as_deref(),
+            ItemEventKind::Status,
+            &body,
+            now_ms,
+        )?;
         tx.commit()?;
         drop(conn);
-        crate::bots::worktree_lifecycle::cleanup_after_item_close(&current);
-        crate::bots::dispatch::notify_item_closed(&slug, id, now_ms);
+        let mut closed = current.clone();
+        closed.status = ItemStatus::Cancelled;
+        closed.pending_ask = None;
+        closed.waiting_note = None;
+        closed.cancel_reason = Some(note.clone());
+        closed.closed_at = Some(now_ms);
+        closed.updated_at = now_ms;
+        journal::archive_closed(
+            &self.bots_root,
+            &slug,
+            &closed,
+            ItemStatus::Cancelled,
+            now_ms,
+        )?;
+        crate::bots::worktree_lifecycle::cleanup_after_item_close(&closed);
+        log::info!(
+            "[bots::items] closed item={} bot={slug} status=cancelled author={}",
+            closed.id,
+            author.as_str()
+        );
+        if author == ItemAuthorKind::Owner {
+            crate::bots::dispatch::notify_item_action(
+                &self.bots_root,
+                &slug,
+                id,
+                &closed.title,
+                "cancel",
+                Some(note.as_str()),
+                false,
+                now_ms,
+            );
+        }
+        crate::bots::dispatch::notify_item_closed_from(
+            &slug,
+            id,
+            now_ms,
+            closing_session_id.map(str::to_string),
+        );
         self.get(&slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
     }
@@ -793,21 +1802,27 @@ fn events_for(conn: &Connection, item_id: &str) -> Result<Vec<BotItemEvent>, Ite
     rows.map(|row| row?).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_event(
     conn: &Connection,
     item_id: &str,
     author: ItemAuthorKind,
+    author_name: Option<&str>,
+    author_slug: Option<&str>,
     kind: ItemEventKind,
     body: &str,
     now_ms: i64,
 ) -> Result<(), ItemError> {
     conn.execute(
-        "INSERT INTO bot_item_event (id, item_id, author_kind, kind, body, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO bot_item_event
+         (id, item_id, author_kind, author_name, author_slug, kind, body, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             new_id(),
             item_id,
             author.as_str(),
+            author_name,
+            author_slug,
             kind.as_str(),
             body,
             now_ms
@@ -843,6 +1858,15 @@ fn validate_optional_text(field: &str, text: &str, max: usize) -> Result<String,
         )));
     }
     Ok(text.to_string())
+}
+
+/// Human-readable local `YYYY-MM-DD HH:mm` for a snooze deadline/event.
+fn format_snooze_time(timestamp_ms: i64) -> String {
+    chrono::Local
+        .timestamp_millis_opt(timestamp_ms)
+        .single()
+        .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| timestamp_ms.to_string())
 }
 
 fn validate_links(links: &[Value]) -> Result<(), ItemError> {
@@ -923,6 +1947,248 @@ fn approval_decision(
     })
 }
 
+struct GroupEscalationLink {
+    group_id: String,
+    source_message_id: Option<String>,
+    targets: Option<Vec<String>>,
+    marked_round_limit: bool,
+}
+
+struct KeepGoingPlan {
+    targets: Vec<String>,
+    source_body: String,
+}
+
+enum GroupEscalationAction {
+    KeepGoing,
+    Stop,
+}
+
+fn group_escalation_link(links: &[Value]) -> Option<GroupEscalationLink> {
+    let link = links.iter().find(|link| {
+        link.get("kind").and_then(Value::as_str) == Some("bot_group")
+    })?;
+    let group_id = link
+        .get("group_id")
+        .or_else(|| link.get("groupId"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let source_message_id = link
+        .get("source_message_id")
+        .or_else(|| link.get("sourceMessageId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let targets = link
+        .get("targets")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+        });
+    let marked_round_limit = link
+        .get("escalation")
+        .and_then(Value::as_str)
+        == Some("group_round_limit");
+    Some(GroupEscalationLink {
+        group_id,
+        source_message_id,
+        targets,
+        marked_round_limit,
+    })
+}
+
+/// Keep an escalation answer note after every existing message in the group
+/// even if the caller's clock moved backwards or a test uses a small timestamp;
+/// the member cursors still point at the escalation note and must see the new
+/// answer note in their incremental feed.
+fn next_group_message_time(
+    tx: &Connection,
+    group_id: &str,
+    now_ms: i64,
+) -> Result<i64, ItemError> {
+    let latest: Option<i64> = tx.query_row(
+        "SELECT MAX(created_at) FROM bot_group_message WHERE group_id = ?1",
+        params![group_id],
+        |row| row.get(0),
+    )?;
+    Ok(latest
+        .map(|latest| now_ms.max(latest.saturating_add(1)))
+        .unwrap_or(now_ms))
+}
+
+fn option_action(text: &str) -> Option<GroupEscalationAction> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "keep going" | "continue" | "继续" => Some(GroupEscalationAction::KeepGoing),
+        "stop" | "stop thread" | "停止" => Some(GroupEscalationAction::Stop),
+        _ => None,
+    }
+}
+
+fn ask_has_round_limit_options(ask: &ItemAsk) -> bool {
+    let keep = ask
+        .options
+        .iter()
+        .any(|option| matches!(option_action(option), Some(GroupEscalationAction::KeepGoing)));
+    let stop = ask
+        .options
+        .iter()
+        .any(|option| matches!(option_action(option), Some(GroupEscalationAction::Stop)));
+    keep && stop
+}
+
+/// Only a system-created immediate round-limit item with the explicit Keep
+/// going / Stop choices may run group side effects. Ordinary items that carry
+/// a `bot_group` link (or a link with missing evidence) stay on the normal
+/// answer path. Older real escalation items are still recognizable by the
+/// system-created question text, and their missing evidence is then refused
+/// instead of guessed.
+fn trusted_group_escalation(
+    tx: &Connection,
+    item: &BotItem,
+    ask: Option<&ItemAsk>,
+) -> Result<Option<GroupEscalationLink>, ItemError> {
+    let Some(link) = group_escalation_link(&item.links) else {
+        return Ok(None);
+    };
+    let created_by_system: i64 = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bot_item_event
+                       WHERE item_id = ?1
+                         AND ((kind = 'created' AND body = 'created'
+                               AND author_kind = 'system')
+                           OR (kind = 'status' AND body = 'created'
+                               AND author_kind = 'system')))",
+        params![item.id],
+        |row| row.get(0),
+    )?;
+    if created_by_system == 0 {
+        return Ok(None);
+    }
+    let Some(ask) = ask else {
+        return Ok(None);
+    };
+    if !ask_has_round_limit_options(ask) {
+        return Ok(None);
+    }
+    let question = ask.question.to_ascii_lowercase();
+    let legacy_round_limit =
+        question.contains("consecutive bot replies") && question.contains("continue the group or stop");
+    if link.marked_round_limit || legacy_round_limit {
+        Ok(Some(link))
+    } else {
+        Ok(None)
+    }
+}
+
+/// An action requires an explicit Keep going / Stop choice (option index or an
+/// answer equal to one of the ask's options ignoring case). Arbitrary free
+/// text never acts as "continue".
+fn explicit_group_escalation_action(
+    ask: Option<&ItemAsk>,
+    option_index: Option<u32>,
+    answer_text: &str,
+) -> Option<GroupEscalationAction> {
+    let ask = ask?;
+    let chosen = if let Some(index) = option_index {
+        ask.options.get(index as usize)
+    } else {
+        let answer = answer_text.trim();
+        ask.options
+            .iter()
+            .find(|option| option.trim().eq_ignore_ascii_case(answer))
+    }?;
+    option_action(chosen)
+}
+
+/// Validate that a group escalation item carries explicit source/target
+/// evidence, then narrow the stored targets to members that are still in the
+/// group and fetch the exact trigger body for the resumed context. Missing
+/// evidence is refused instead of inferred from group history.
+fn prepare_group_keep_going(
+    tx: &Connection,
+    item: &BotItem,
+    link: &GroupEscalationLink,
+) -> Result<KeepGoingPlan, ItemError> {
+    if link.group_id.is_empty() {
+        return Err(ItemError::InvalidInput(
+            "this group escalation link is missing its group_id; cannot resume it safely"
+                .to_string(),
+        ));
+    }
+    if let Some(item_group) = item.group_id.as_deref() {
+        if item_group != link.group_id {
+            return Err(ItemError::InvalidInput(
+                "this group escalation link no longer matches the item's group; refusing to guess"
+                    .to_string(),
+            ));
+        }
+    }
+    let group_exists: i64 = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bot_group WHERE id = ?1)",
+        params![link.group_id],
+        |row| row.get(0),
+    )?;
+    if group_exists == 0 {
+        return Err(ItemError::InvalidInput(format!(
+            "group {} no longer exists; cannot resume this escalation",
+            link.group_id
+        )));
+    }
+    let Some(source_message_id) = link.source_message_id.as_deref() else {
+        return Err(ItemError::InvalidInput(
+            "this group escalation link is missing its trigger message; refusing to guess which targets to wake"
+                .to_string(),
+        ));
+    };
+    let source: Option<(String, String)> = tx
+        .query_row(
+            "SELECT group_id, body FROM bot_group_message WHERE id = ?1",
+            params![source_message_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let (source_body, source_group) = match source {
+        Some((group_id, body)) if group_id == link.group_id => (body, group_id),
+        _ => {
+            return Err(ItemError::InvalidInput(
+                "the trigger message for this group escalation is missing or belongs to another group; refusing to guess"
+                    .to_string(),
+            ));
+        }
+    };
+    debug_assert_eq!(source_group, link.group_id);
+    let Some(raw_targets) = link.targets.as_ref() else {
+        return Err(ItemError::InvalidInput(
+            "this group escalation link is missing its original target list; refusing to guess whom to wake"
+                .to_string(),
+        ));
+    };
+    let mut valid = Vec::new();
+    for raw in raw_targets {
+        let target = raw.trim().trim_start_matches('@');
+        if target.is_empty() || valid.iter().any(|existing| existing == target) {
+            continue;
+        }
+        let is_member: i64 = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_group_member WHERE group_id = ?1 AND bot_slug = ?2)",
+            params![link.group_id, target],
+            |row| row.get(0),
+        )?;
+        if is_member != 0 {
+            valid.push(target.to_string());
+        }
+    }
+    Ok(KeepGoingPlan {
+        targets: valid,
+        source_body,
+    })
+}
+
 fn parse_decision_word(text: &str) -> Option<bool> {
     let normalized = text.trim().to_ascii_lowercase();
     match normalized.as_str() {
@@ -934,20 +2200,26 @@ fn parse_decision_word(text: &str) -> Option<bool> {
 
 fn read_item(row: &Row<'_>) -> rusqlite::Result<Result<BotItem, ItemError>> {
     let id: String = row.get("id")?;
+    let number: Option<i64> = row.get("number").unwrap_or(None);
     let bot_slug: String = row.get("bot_slug")?;
     let title: String = row.get("title")?;
     let done_means: String = row.get("done_means")?;
     let description: String = row.get("description")?;
     let status: String = row.get("status")?;
+    let snoozed_until: Option<i64> = row.get("snoozed_until").unwrap_or(None);
     let waiting_note: Option<String> = row.get("waiting_note")?;
     let pending_ask_json: Option<String> = row.get("pending_ask_json")?;
     let links_json: String = row.get("links_json")?;
+    let session_id: Option<String> = row.get("session_id").unwrap_or(None);
+    let session_title: Option<String> = row.get("session_title").unwrap_or(None);
+    let cancel_reason: Option<String> = row.get("cancel_reason").unwrap_or(None);
     let created_at: i64 = row.get("created_at")?;
     let updated_at: i64 = row.get("updated_at")?;
     let closed_at: Option<i64> = row.get("closed_at")?;
     let group_id: Option<String> = row.get("group_id")?;
     let parent_item_id: Option<i64> = row.get("parent_item_id")?;
     let locked_bot_slug: Option<String> = row.get("locked_bot_slug")?;
+    let handoff_to_bot_slug: Option<String> = row.get("handoff_to_bot_slug").unwrap_or(None);
     let worktree_path: Option<String> = row.get("worktree_path")?;
     let worktree_branch: Option<String> = row.get("worktree_branch")?;
     Ok((|| {
@@ -958,20 +2230,26 @@ fn read_item(row: &Row<'_>) -> rusqlite::Result<Result<BotItem, ItemError>> {
         let links = serde_json::from_str::<Vec<Value>>(&links_json)?;
         Ok(BotItem {
             id,
+            number: number.unwrap_or(0),
             bot_slug,
             title,
             done_means,
             description,
             status,
+            snoozed_until,
             waiting_note,
             pending_ask,
             links,
+            session_id,
+            session_title,
+            cancel_reason,
             created_at,
             updated_at,
             closed_at,
             group_id,
             parent_item_id,
             locked_bot_slug,
+            handoff_to_bot_slug,
             worktree_path,
             worktree_branch,
         })
@@ -982,6 +2260,8 @@ fn read_event(row: &Row<'_>) -> rusqlite::Result<Result<BotItemEvent, ItemError>
     let id: String = row.get("id")?;
     let item_id: String = row.get("item_id")?;
     let author_kind: String = row.get("author_kind")?;
+    let author_name: Option<String> = row.get("author_name").unwrap_or(None);
+    let author_slug: Option<String> = row.get("author_slug").unwrap_or(None);
     let kind: String = row.get("kind")?;
     let body: String = row.get("body")?;
     let created_at: i64 = row.get("created_at")?;
@@ -990,6 +2270,8 @@ fn read_event(row: &Row<'_>) -> rusqlite::Result<Result<BotItemEvent, ItemError>
             id,
             item_id,
             author_kind: ItemAuthorKind::parse(&author_kind)?,
+            author_name,
+            author_slug,
             kind: ItemEventKind::parse(&kind)?,
             body,
             created_at,

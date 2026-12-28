@@ -219,11 +219,9 @@ function DeleteItem({
 
 function ModeFieldControl({
   field,
-  agentName,
   onSelect
 }: {
   field: ProfileModeField
-  agentName: string
   onSelect: (modeId: string) => Promise<void>
 }): React.JSX.Element {
   switch (field.kind) {
@@ -233,8 +231,7 @@ function ModeFieldControl({
           session={field.session}
           disabled={false}
           onSelect={onSelect}
-          label="Mode"
-          agentName={agentName}
+          label="Permission mode"
         />
       )
     case 'loading':
@@ -384,11 +381,7 @@ export function ProfileRow({
           ) : null}
           {installed ? (
             <FieldRow label="Mode">
-              <ModeFieldControl
-                field={picker.modeField}
-                agentName={agentName}
-                onSelect={picker.onSetMode}
-              />
+              <ModeFieldControl field={picker.modeField} onSelect={picker.onSetMode} />
             </FieldRow>
           ) : null}
           <ApprovalsField

@@ -127,6 +127,31 @@ describe('ProviderSettings', () => {
     expect(screen.getByText('2 accounts')).toBeInTheDocument()
   })
 
+  it('renders a decluttered left header and places usage refresh inside the right card footer', async () => {
+    render(<ProviderSettings />)
+    await screen.findByTestId('claude-account-default')
+    const section = screen.getByRole('heading', { name: 'Claude Code' }).closest('section')
+    expect(section).not.toBeNull()
+    const row1 = section?.querySelector<HTMLElement>('[data-slot="provider-group-row-1"]')
+    const actionRow = section?.querySelector<HTMLElement>('[data-slot="provider-group-row-action"]')
+    const cardFooter = section?.querySelector<HTMLElement>('[data-slot="provider-card-footer"]')
+    expect(row1).not.toBeNull()
+    expect(actionRow).not.toBeNull()
+    expect(cardFooter).not.toBeNull()
+    expect(row1).toHaveTextContent('Claude Code')
+    expect(row1).toHaveTextContent('2 accounts')
+    expect(row1).toHaveClass('flex-nowrap')
+    expect(row1).not.toHaveClass('flex-wrap')
+    expect(section).not.toHaveTextContent('Agent: Claude Code')
+    expect(section?.querySelector('[data-slot="provider-group-row-3"]')).toBeNull()
+    expect(cardFooter).toHaveTextContent('Updated just now')
+    expect(
+      within(cardFooter as HTMLElement).getByRole('button', { name: 'Refresh Claude Code usage' })
+    ).toBeInTheDocument()
+    const add = within(actionRow as HTMLElement).getByRole('button', { name: 'Add account' })
+    expect(add.querySelector('svg')).not.toBeNull()
+  })
+
   it('opens a row to show every window', async () => {
     render(<ProviderSettings />)
     const toggle = await screen.findByRole('button', { name: 'Show all limits for Personal' })
@@ -303,16 +328,15 @@ describe('ProviderSettings', () => {
     expect(api.setDefault).not.toHaveBeenCalled()
   })
 
-  it('with one account: a hint for a second account instead of the switch, one Add account', async () => {
+  it('with one account: omits repeated second-account noise and keeps one Add account button', async () => {
     api.list.mockResolvedValue({
       ...SNAPSHOT,
       accounts: [SNAPSHOT.accounts[0]],
       projectAccounts: {}
     })
     render(<ProviderSettings />)
-    expect(await screen.findByTestId('claude-second-account-hint')).toHaveTextContent(
-      'Add a second account to keep work and personal apart.'
-    )
+    await screen.findByTestId('claude-account-default')
+    expect(screen.queryByTestId('claude-second-account-hint')).not.toBeInTheDocument()
     expect(screen.getByText('1 account')).toBeInTheDocument()
     expect(
       screen.queryByRole('switch', { name: 'Switch accounts automatically' })
@@ -374,7 +398,6 @@ describe('ProviderSettings', () => {
       const items = await screen.findAllByRole('menuitem')
       expect(items.map((item) => item.textContent)).toEqual([
         'Make defaultSign in to it first',
-        'Sign in',
         'Rename',
         'Remove'
       ])
@@ -393,9 +416,7 @@ describe('ProviderSettings', () => {
         screen.queryByText('Choose an account per project in Project settings → Accounts.')
       ).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Actions for Personal' })).not.toBeInTheDocument()
-      openMenu('Work')
-      const items = await screen.findAllByRole('menuitem')
-      expect(items.map((item) => item.textContent)).toEqual(['Make defaultSign in to it first'])
+      expect(screen.queryByRole('button', { name: 'Actions for Work' })).not.toBeInTheDocument()
       expect(api.startLinkLogin).not.toHaveBeenCalled()
     })
 

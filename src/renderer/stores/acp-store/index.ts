@@ -104,6 +104,7 @@ import {
   dropHiddenToolCalls,
   dropPlanForSession,
   dropRecordKey,
+  finalizeStreaming,
   normalizeUserMessages,
   partitionTranscriptTurns,
   plainLastError,
@@ -117,8 +118,11 @@ import {
 import { setLaunchPlaceholderNotedListener, setLiveLaunchSessionLookup } from './live-turn'
 import { syncPendingPrompts } from './pending-permission-sync'
 import {
+  activeWirePromptTurns,
+  echoedWirePromptTurns,
   historySeqWatermarks,
   isCurrentRecoveryGeneration,
+  nextSeq,
   rebaseSeqCounter,
   sessionReopenGenerations
 } from './shared-state'
@@ -128,7 +132,7 @@ import { createImportSlice } from './slices/import-sessions'
 import { createLaunchSlice } from './slices/launch'
 import { createMcpSlice } from './slices/mcp'
 import { createMiscSlice } from './slices/misc'
-import { createPromptSlice } from './slices/prompt'
+import { createPromptSlice, flushNextQueuedPrompt } from './slices/prompt'
 import { reconcilePromptAfterRecovery, resendPendingPrompts } from './slices/prompt-reconcile'
 import {
   createSessionSlice,
@@ -136,7 +140,7 @@ import {
   recoverNotedLaunchChats
 } from './slices/session'
 import { createSwitchSlice } from './slices/switch'
-import { appendBlocks, createTranscriptSlice } from './slices/transcript'
+import { appendBlocks, createTranscriptSlice, flushCoalescedSync } from './slices/transcript'
 import { subagentChunkText, withSubagentIngest, withSubagentText } from './subagent-transcript'
 import type {
   AcpSession,
@@ -166,6 +170,7 @@ export {
   _resetInFlightPromotionsForTesting,
   _resetLiveSwitchSourcesForTesting,
   _resetPromptReconcileForTesting,
+  _resetWakeTurnAgentsForTesting,
   isEphemeralAcpSession,
   persistComposerOptions,
   renewAgentCredentials,
@@ -251,6 +256,9 @@ let listenersInitialized = false
 
 let teardown: Array<() => void> = []
 
+const DEGRADED_RECOVERY_MESSAGE =
+  'This session could not be fully re-synced; events emitted while disconnected may be missing. Send a new message or reload this chat to reconnect.'
+
 /**
  * Subscribe the store to all ACP backend events. Idempotent: a second call is a
  * no-op until the returned teardown runs. Returns a teardown that detaches all
@@ -270,26 +278,50 @@ async function installTransportRecovery(
     isCurrentRecoveryGeneration(recovery.sessionId, reopenGeneration)
   if ('degraded' in recovery) {
     if (!recoveryIsCurrent()) return
+    // Live chunks buffered before the degraded notice must land (and then be
+    // finalized) before streaming flags are cleared (#98 CH-6).
+    flushCoalescedSync()
     useAcpStore.setState((state) => {
       const session = state.sessions[recovery.sessionId]
+      const degradedRecoverySessions: Record<SessionId, true> = {
+        ...state.degradedRecoverySessions,
+        [recovery.sessionId]: true
+      }
+      const resyncingSessions = dropRecordKey(state.resyncingSessions, recovery.sessionId)
+      if (!session) return { degradedRecoverySessions, resyncingSessions }
       return {
-        degradedRecoverySessions: {
-          ...state.degradedRecoverySessions,
-          [recovery.sessionId]: true
-        },
-        sessions: session
-          ? {
-              ...state.sessions,
-              [recovery.sessionId]: {
-                ...session,
-                ...plainLastError(
-                  'This session could not be fully re-synced; events emitted while disconnected may be missing.'
-                )
-              }
-            }
-          : state.sessions
+        degradedRecoverySessions,
+        resyncingSessions,
+        // Finalize every streaming bubble: this subscription lost its live
+        // stream and no terminator may arrive. Keep the transcript (including
+        // a still-pending optimistic prompt and its command state) intact.
+        messages: finalizeStreaming(state.messages, recovery.sessionId),
+        sessions: {
+          ...state.sessions,
+          [recovery.sessionId]: {
+            ...session,
+            activeTurn: false,
+            openTurnId: null,
+            replaying: null,
+            agentWorking: false,
+            ...plainLastError(DEGRADED_RECOVERY_MESSAGE)
+          }
+        }
       }
     })
+    // A queued prompt was never dispatched, so it is safe to try once the
+    // chat is idle — UNLESS an earlier prompt command is still awaiting
+    // confirmation (pending-reconcile). That command keeps its SAME turn id
+    // and is drained/flushed only after it resolves, so a newer prompt can
+    // neither duplicate it nor overtake it out of order.
+    const after = useAcpStore.getState()
+    if (
+      after.sessions[recovery.sessionId] &&
+      !after.promptCommandStates[recovery.sessionId] &&
+      (after.promptQueues[recovery.sessionId]?.length ?? 0) > 0
+    ) {
+      flushNextQueuedPrompt(useAcpStore.setState, recovery.sessionId)
+    }
     void logFrontendError({
       level: 'warn',
       source: 'acp.recovery',
@@ -493,15 +525,73 @@ async function installTransportRecovery(
   // session may have been torn down or replaced while the snapshot was in
   // flight (captured generation no longer matches).
   if (!recoveryIsCurrent()) return
+  // Drain any coalesced live-chunk closures BEFORE the snapshot replaces the
+  // transcript: otherwise a closure buffered before the snapshot could fire
+  // afterwards and append/merge stale text into the new transcript (#98 CH-6).
+  flushCoalescedSync()
   historySeqWatermarks.set(recovery.sessionId, recovery.watermark)
   rebaseSeqCounter(recovery.watermark)
+  const replacing = normalizedMessages.length > 0
+  // An unconfirmed local prompt (waiting for its receipt/echo) is not in the
+  // host snapshot yet. Replacing the transcript with the snapshot must not
+  // make that optimistic bubble vanish: keep it at the tail unless the
+  // snapshot already carries this turn's user_prompt echo / terminator (the
+  // matching evidence), or the snapshot's own transcript already has its
+  // `turn:<id>` bubble. Cross-session events never touch this session's turn.
+  const recoveryWireTurnId = activeWirePromptTurns.get(recovery.sessionId)
+  const localPendingBubble =
+    replacing && recoveryWireTurnId
+      ? (useAcpStore.getState().messages[recovery.sessionId] ?? []).find(
+          (message) => message.role === 'user' && message.id === `turn:${recoveryWireTurnId}`
+        )
+      : undefined
+  const snapshotSettledTurn =
+    recoveryWireTurnId !== undefined &&
+    recovery.events.some((event) => {
+      const payload = event.payload
+      if (typeof payload !== 'object' || payload === null || !('turnId' in payload)) return false
+      if ((payload as Record<string, unknown>).turnId !== recoveryWireTurnId) return false
+      return event.type === 'user_prompt' || event.type === 'prompt_complete'
+    })
+  const preservedPendingBubble =
+    localPendingBubble &&
+    !snapshotSettledTurn &&
+    !installedMessages.some((message) => message.id === localPendingBubble.id)
+      ? { ...localPendingBubble, seq: nextSeq() }
+      : null
+  // The snapshot is the full durable log tail: its last turn boundary tells
+  // whether a prompt turn / unprompted work is still live on the host. A
+  // settled snapshot must clear any stale local running/streaming flags a
+  // disconnect, reload or abnormal exit left behind.
+  let snapshotTurnOpen = false
+  let snapshotWorking: boolean | undefined
+  let snapshotSawActivity = false
+  for (const event of recovery.events) {
+    if (event.type === 'user_prompt') {
+      snapshotTurnOpen = true
+      snapshotSawActivity = true
+    } else if (event.type === 'prompt_complete') {
+      snapshotTurnOpen = false
+      snapshotSawActivity = true
+    } else if (event.type === 'session_closed') {
+      snapshotTurnOpen = false
+      snapshotWorking = false
+      snapshotSawActivity = true
+    } else if (event.type === 'agent_working') {
+      const payload = event.payload as Record<string, unknown>
+      snapshotWorking = payload.working === true
+      snapshotSawActivity = true
+    }
+  }
+  const clearActive = snapshotSawActivity && !snapshotTurnOpen
+  const clearWorking = clearActive && snapshotWorking !== true
+
   useAcpStore.setState((current) => {
     // Re-check at commit time, alongside the acceptsSessionTranscriptEvents
     // gating used by the live-event reducers, so a generation flip racing
     // this install can never resurrect the old session incarnation.
     if (!recoveryIsCurrent()) return {}
     const session = current.sessions[recovery.sessionId]
-    const replacing = normalizedMessages.length > 0
     const splicedMessages = (current.messages[recovery.sessionId] ?? []).filter((m) =>
       m.id.startsWith(SWITCH_SPLICE_ID_PREFIX)
     )
@@ -515,13 +605,27 @@ async function installTransportRecovery(
       session && recoveredModels
         ? alignSessionModelProjection({ ...session, models: recoveredModels })
         : session
+    const settledSession =
+      recoveredSession && snapshotSawActivity
+        ? {
+            ...recoveredSession,
+            ...(clearActive ? { activeTurn: false, openTurnId: null } : {}),
+            ...(clearWorking ? { agentWorking: false } : {})
+          }
+        : recoveredSession
     return {
       messages: replacing
         ? {
             ...current.messages,
-            [recovery.sessionId]: [...splicedMessages, ...installedMessages]
+            [recovery.sessionId]: [
+              ...splicedMessages,
+              ...installedMessages,
+              ...(preservedPendingBubble ? [preservedPendingBubble] : [])
+            ]
           }
-        : current.messages,
+        : clearActive
+          ? finalizeStreaming(current.messages, recovery.sessionId)
+          : current.messages,
       toolCalls: replacing
         ? {
             ...current.toolCalls,
@@ -554,10 +658,10 @@ async function installTransportRecovery(
             )
           }
         : {}),
-      sessions: recoveredSession
+      sessions: settledSession
         ? {
             ...current.sessions,
-            [recovery.sessionId]: { ...recoveredSession, ...plainLastError(null) }
+            [recovery.sessionId]: { ...settledSession, ...plainLastError(null) }
           }
         : current.sessions
     }
@@ -834,6 +938,41 @@ export function initAcpEventListeners(): () => void {
 }
 
 // --- Selectors -------------------------------------------------------------
+
+/**
+ * Reconcile local turn/streaming state against a full host `chat_activity`
+ * snapshot (subscribe, reconnect, renderer reload). The host snapshot is
+ * authoritative for which confirmed turns are still running: a session the
+ * host reports idle must not keep a stale local `activeTurn`, `openTurnId`,
+ * `agentWorking` or a residual streaming tail. An unconfirmed optimistic
+ * prompt still owned by this renderer (`promptCommandStates`) stays untouched
+ * until its command resolves.
+ */
+export function reconcileChatActivitySnapshot(
+  records: Readonly<Record<string, { busy?: boolean } | undefined>>
+): void {
+  const state = useAcpStore.getState()
+  const pending = state.promptCommandStates ?? {}
+  let messages = state.messages
+  const sessions = { ...state.sessions }
+  let changed = false
+  for (const [id, session] of Object.entries(sessions)) {
+    if (!session) continue
+    if (records[id]?.busy) continue
+    const localBusy = Boolean(session.activeTurn || session.openTurnId || session.agentWorking)
+    const streaming = (messages[id] ?? []).some((message) => message.streaming)
+    if (!localBusy && !streaming) continue
+    if (localBusy && pending[id]) continue
+    if (localBusy) {
+      sessions[id] = { ...session, activeTurn: false, openTurnId: null, agentWorking: false }
+      activeWirePromptTurns.delete(id)
+      echoedWirePromptTurns.delete(id)
+    }
+    if (streaming) messages = finalizeStreaming(messages, id)
+    changed = true
+  }
+  if (changed) useAcpStore.setState({ sessions, messages })
+}
 
 export const useAcpSession = (sessionId: SessionId | null): AcpSession | null =>
   useAcpStore((s) => (sessionId ? (s.sessions[sessionId] ?? null) : null))

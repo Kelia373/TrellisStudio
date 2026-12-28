@@ -45,18 +45,34 @@ import type {
   WorktreeInfo,
   WorktreeProgressEvent
 } from '@shared/types/worktree.types'
-import type { ApiProviderView, ChannelReadiness, SaveApiProviderInput } from './api-providers'
 import type {
+  ApiProviderHealth,
+  ApiProviderQuota,
+  ApiProviderView,
+  ChannelReadiness,
+  CheckApiProviderHealthInput,
+  SaveApiProviderInput
+} from './api-providers'
+import type {
+  BotConnectorsConfig,
   BotFile,
+  BotMemoryChangelogEntry,
+  BotMemoryEntry,
   BotMemoryTopic,
   BotSkillEntry,
   BotSkillFile,
   BotView,
+  ComposioOAuthLink,
+  ComposioStatus,
+  ConnectorStatus,
   InjectionPreview,
+  PrivateMcpConfig,
+  PrivateMcpServer,
   SaveBotInput
 } from './bots-api'
 import {
   bodyToResult,
+  deleteJson,
   getJson,
   ipcFailureError,
   networkError,
@@ -669,6 +685,9 @@ export const webServerApiProviders = {
   verify(providerId: string): Promise<IpcResult<ChannelReadiness>> {
     return postJson<ChannelReadiness>('/api-providers/verify', { providerId })
   },
+  checkHealth(input: CheckApiProviderHealthInput): Promise<IpcResult<ApiProviderHealth>> {
+    return postJson<ApiProviderHealth>('/api-providers/check-health', input)
+  },
   discover(input: {
     providerId?: string
     kind?: string
@@ -676,6 +695,9 @@ export const webServerApiProviders = {
     apiKey?: string
   }): Promise<IpcResult<{ models: string[] }>> {
     return postJson<{ models: string[] }>('/api-providers/discover-models', input)
+  },
+  fetchQuota(providerId: string): Promise<IpcResult<ApiProviderQuota>> {
+    return postJson<ApiProviderQuota>('/api-providers/quota', { providerId })
   }
 }
 
@@ -725,6 +747,32 @@ export const webServerBots = {
   memoryTopics(slug: string): Promise<IpcResult<BotMemoryTopic[]>> {
     return getJson<BotMemoryTopic[]>(`/bots/${encodeURIComponent(slug)}/memory`)
   },
+  listMemoryEntries(slug: string): Promise<IpcResult<BotMemoryEntry[]>> {
+    return getJson<BotMemoryEntry[]>(`/bots/${encodeURIComponent(slug)}/memory/entries`)
+  },
+  addMemoryEntry(slug: string, content: string): Promise<IpcResult<BotMemoryEntry>> {
+    return postJson<BotMemoryEntry>(`/bots/${encodeURIComponent(slug)}/memory/entries`, {
+      content
+    })
+  },
+  updateMemoryEntry(slug: string, id: string, content: string): Promise<IpcResult<BotMemoryEntry>> {
+    return postJson<BotMemoryEntry>(`/bots/${encodeURIComponent(slug)}/memory/entries/update`, {
+      id,
+      content
+    })
+  },
+  deleteMemoryEntry(slug: string, id: string): Promise<IpcResult<{ deleted: boolean }>> {
+    return postJson<{ deleted: boolean }>(
+      `/bots/${encodeURIComponent(slug)}/memory/entries/delete`,
+      { id }
+    )
+  },
+  memoryChangelog(slug: string): Promise<IpcResult<BotMemoryChangelogEntry[]>> {
+    return getJson<BotMemoryChangelogEntry[]>(`/bots/${encodeURIComponent(slug)}/memory/changelog`)
+  },
+  openMemoryFile(slug: string): Promise<IpcResult<{ path: string }>> {
+    return postJson<{ path: string }>(`/bots/${encodeURIComponent(slug)}/memory/open-file`, {})
+  },
   skills(slug: string): Promise<IpcResult<BotSkillEntry[]>> {
     return getJson<BotSkillEntry[]>(`/bots/${encodeURIComponent(slug)}/skills`)
   },
@@ -735,6 +783,43 @@ export const webServerBots = {
   },
   writeSkill(slug: string, name: string, content: string): Promise<IpcResult<BotSkillFile>> {
     return postJson<BotSkillFile>(`/bots/${encodeURIComponent(slug)}/skill`, { name, content })
+  },
+  readPrivateMcp(slug: string): Promise<IpcResult<PrivateMcpConfig>> {
+    return getJson<PrivateMcpConfig>(`/bots/${encodeURIComponent(slug)}/private-mcp`)
+  },
+  savePrivateMcp(slug: string, servers: PrivateMcpServer[]): Promise<IpcResult<PrivateMcpConfig>> {
+    return postJson<PrivateMcpConfig>(`/bots/${encodeURIComponent(slug)}/private-mcp`, { servers })
+  },
+  connectorsStatus(refresh: boolean): Promise<IpcResult<ConnectorStatus[]>> {
+    const query = refresh ? '?refresh=true' : ''
+    return getJson<ConnectorStatus[]>(`/bots/connectors/status${query}`)
+  },
+  readConnectors(slug: string): Promise<IpcResult<BotConnectorsConfig>> {
+    return getJson<BotConnectorsConfig>(`/bots/${encodeURIComponent(slug)}/connectors`)
+  },
+  saveConnectors(
+    slug: string,
+    config: BotConnectorsConfig
+  ): Promise<IpcResult<BotConnectorsConfig>> {
+    return postJson<BotConnectorsConfig>(`/bots/${encodeURIComponent(slug)}/connectors`, config)
+  },
+  composioStatus(): Promise<IpcResult<ComposioStatus>> {
+    return getJson<ComposioStatus>('/bots/composio/status')
+  },
+  saveComposioKey(apiKey: string): Promise<IpcResult<ComposioStatus>> {
+    return postJson<ComposioStatus>('/bots/composio/key', { apiKey })
+  },
+  deleteComposioKey(): Promise<IpcResult<ComposioStatus>> {
+    return deleteJson<ComposioStatus>('/bots/composio/key')
+  },
+  startComposioOAuth(
+    appSlug: string,
+    authConfigId?: string
+  ): Promise<IpcResult<ComposioOAuthLink>> {
+    return postJson<ComposioOAuthLink>('/bots/composio/oauth/start', {
+      appSlug,
+      ...(authConfigId ? { authConfigId } : {})
+    })
   },
   preview(slug: string, projectRoot?: string): Promise<IpcResult<InjectionPreview>> {
     const query = projectRoot ? `?projectRoot=${encodeURIComponent(projectRoot)}` : ''

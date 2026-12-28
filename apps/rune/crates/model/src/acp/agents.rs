@@ -327,6 +327,7 @@ impl State {
             if dead {
                 session.status = SessionStatus::Error;
             }
+            finalize_streaming(self.messages.get_mut(&session.id));
             session.last_error = message.map(|message| Some(message.to_owned()));
             session.last_error_code = Some(detail.code);
             session.last_error_data = detail.data.clone().map(Some);
@@ -375,6 +376,7 @@ impl State {
                 used: 0.0,
                 size: 0.0,
                 baseline_used: 0.0,
+                cache: Default::default(),
                 cost: None,
                 rate_limit: None,
                 updated_at: None,
@@ -499,10 +501,12 @@ impl State {
             if session.status != SessionStatus::Error {
                 session.status = SessionStatus::Closed;
                 session.active_turn = false;
+                session.agent_working = Some(false);
                 session.open_turn_id = None;
                 session.replaying = Some(None);
                 session.rest.insert("switching".into(), Value::Null);
             }
+            finalize_streaming(self.messages.get_mut(id));
             retired.push(id.clone());
             if self.messages.get(id).is_none_or(Vec::is_empty) {
                 emptied.push(id.clone());

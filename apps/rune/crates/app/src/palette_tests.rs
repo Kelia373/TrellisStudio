@@ -103,7 +103,7 @@ fn computer_use_settings_is_a_navigation_command_and_opens_its_page() {
     });
     rt.frame(0.016);
     assert!(rt.state.overlays.is_open(crate::settings_view::APP));
-    assert_eq!(rt.state.settings_page().id, crate::settings_comu::PAGE);
+    assert_eq!(rt.state.settings_page().id, "controls");
 }
 
 #[test]

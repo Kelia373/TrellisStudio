@@ -31,6 +31,8 @@ pub enum SecretScope {
     Mcp,
     /// `provider:<provider_id>:api_key` — an OpenCode API provider key.
     Provider,
+    /// `composio:global:api_key` — the host's Composio API key.
+    Composio,
 }
 
 /// The MCP owner that every server can read, after its own id.
@@ -46,6 +48,7 @@ impl SecretScope {
             Self::Automation => "automation",
             Self::Mcp => "mcp",
             Self::Provider => "provider",
+            Self::Composio => "composio",
         }
     }
 
@@ -56,6 +59,7 @@ impl SecretScope {
             "automation" => Some(Self::Automation),
             "mcp" => Some(Self::Mcp),
             "provider" => Some(Self::Provider),
+            "composio" => Some(Self::Composio),
             _ => None,
         }
     }

@@ -28,7 +28,7 @@ function useGitViewShowing(projectId: string | null, cwd: string): boolean {
   )
   const { cwd: columnCwd } = useColumnWorkingCopy(project)
   const lastTab = useLastColumnTab(projectId ?? '')
-  const sidePanelVisible = useSidePanelVisible()
+  const sidePanelVisible = useSidePanelVisible(projectId ?? '')
   const sheetOnCwd = useGitSheetStore(
     (state) => state.open && state.cwd !== '' && normalizePath(state.cwd) === normalizePath(cwd)
   )

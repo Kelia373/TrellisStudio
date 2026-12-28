@@ -12915,7 +12915,10 @@
        "size": 200000,
        "baselineUsed": 1000,
        "updatedAt": 1700000001000,
-       "source": "reported"
+       "source": "reported",
+       "cacheReadTokens": null,
+       "uncachedInputTokens": null,
+       "cacheHitRate": null
       }
      },
      "sessionIndex": [],
@@ -12996,6 +12999,9 @@
        "baselineUsed": 1000,
        "updatedAt": 1700000002000,
        "source": "reported",
+       "cacheReadTokens": null,
+       "uncachedInputTokens": null,
+       "cacheHitRate": null,
        "cost": {
         "amount": 0.25,
         "currency": "USD"
@@ -13080,6 +13086,9 @@
        "baselineUsed": 1000,
        "updatedAt": 1700000003000,
        "source": "reported",
+       "cacheReadTokens": null,
+       "uncachedInputTokens": null,
+       "cacheHitRate": null,
        "rateLimit": {
         "status": "allowed",
         "resetsAt": 10
@@ -13160,6 +13169,9 @@
        "baselineUsed": 1000,
        "updatedAt": 1700000004000,
        "source": "reported",
+       "cacheReadTokens": null,
+       "uncachedInputTokens": null,
+       "cacheHitRate": null,
        "rateLimit": {
         "status": "rejected",
         "resetsAt": 20
@@ -13236,6 +13248,9 @@
        "baselineUsed": 1000,
        "updatedAt": 1700000004000,
        "source": "reported",
+       "cacheReadTokens": null,
+       "uncachedInputTokens": null,
+       "cacheHitRate": null,
        "rateLimit": {
         "status": "rejected",
         "resetsAt": 20
@@ -13312,6 +13327,9 @@
        "baselineUsed": 1000,
        "updatedAt": 1700000004000,
        "source": "reported",
+       "cacheReadTokens": null,
+       "uncachedInputTokens": null,
+       "cacheHitRate": null,
        "rateLimit": {
         "status": "rejected",
         "resetsAt": 20
@@ -13512,6 +13530,9 @@
        "baselineUsed": 10,
        "updatedAt": 1700000002000,
        "source": "reported",
+       "cacheReadTokens": null,
+       "uncachedInputTokens": null,
+       "cacheHitRate": null,
        "rateLimit": {
         "status": "allowed"
        }
@@ -13587,7 +13608,10 @@
        "size": 100,
        "baselineUsed": 10,
        "updatedAt": 1700000003000,
-       "source": "reported"
+       "source": "reported",
+       "cacheReadTokens": null,
+       "uncachedInputTokens": null,
+       "cacheHitRate": null
       }
      },
      "sessionIndex": [],
@@ -13664,6 +13688,9 @@
        "baselineUsed": 10,
        "updatedAt": 1700000004000,
        "source": "reported",
+       "cacheReadTokens": null,
+       "uncachedInputTokens": null,
+       "cacheHitRate": null,
        "rateLimit": {
         "status": "rejected"
        }
@@ -13742,7 +13769,10 @@
        "size": 100,
        "baselineUsed": 10,
        "updatedAt": 1700000005000,
-       "source": "reported"
+       "source": "reported",
+       "cacheReadTokens": null,
+       "uncachedInputTokens": null,
+       "cacheHitRate": null
       }
      },
      "sessionIndex": [],
@@ -26944,8 +26974,8 @@
        "projectId": "p1",
        "status": "active",
        "title": null,
-       "activeTurn": false,
-       "openTurnId": null,
+       "activeTurn": true,
+       "openTurnId": "turn:t1",
        "modes": null,
        "models": null,
        "configOptions": [],
@@ -26967,12 +26997,7 @@
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
      "agentStatus": {},
-     "turnEndNotices": {
-      "s1": {
-       "seq": 1,
-       "stopReason": "end_turn"
-      }
-     },
+     "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
@@ -50822,7 +50847,7 @@
           "text": "work"
          }
         ],
-        "streaming": true,
+        "streaming": false,
         "timestamp": 1,
         "seq": 2
        }
@@ -51914,7 +51939,7 @@
           "text": "work"
          }
         ],
-        "streaming": true,
+        "streaming": false,
         "timestamp": 1,
         "seq": 2
        }
@@ -52455,7 +52480,7 @@
           "text": "work"
          }
         ],
-        "streaming": true,
+        "streaming": false,
         "timestamp": 1,
         "seq": 2
        }
@@ -52930,6 +52955,7 @@
        "configOptions": [],
        "lastError": null,
        "createdAt": 1,
+       "agentWorking": false,
        "replaying": null,
        "switching": null
       },
@@ -52947,6 +52973,7 @@
        "configOptions": [],
        "lastError": null,
        "createdAt": 1,
+       "agentWorking": false,
        "replaying": null,
        "switching": null
       },
@@ -53005,7 +53032,7 @@
           "text": "work"
          }
         ],
-        "streaming": true,
+        "streaming": false,
         "timestamp": 1,
         "seq": 2
        }
@@ -53162,6 +53189,7 @@
        "configOptions": [],
        "lastError": null,
        "createdAt": 1,
+       "agentWorking": false,
        "replaying": null,
        "switching": null
       },
@@ -53179,6 +53207,7 @@
        "configOptions": [],
        "lastError": null,
        "createdAt": 1,
+       "agentWorking": false,
        "replaying": null,
        "switching": null
       },
@@ -53237,7 +53266,7 @@
           "text": "work"
          }
         ],
-        "streaming": true,
+        "streaming": false,
         "timestamp": 1,
         "seq": 2
        }
@@ -53963,6 +53992,7 @@
        "configOptions": [],
        "lastError": null,
        "createdAt": 1,
+       "agentWorking": false,
        "replaying": null,
        "switching": null
       },
@@ -54269,6 +54299,7 @@
        "configOptions": [],
        "lastError": null,
        "createdAt": 1,
+       "agentWorking": false,
        "replaying": null,
        "switching": null
       }
@@ -54645,7 +54676,8 @@
         }
        ],
        "lastError": null,
-       "createdAt": 1
+       "createdAt": 1,
+       "hostFullAccess": false
       }
      },
      "messages": {
@@ -68928,7 +68960,8 @@
        },
        "configOptions": [],
        "lastError": null,
-       "createdAt": 1
+       "createdAt": 1,
+       "hostFullAccess": false
       }
      },
      "messages": {
@@ -71390,6 +71423,7 @@
        "configOptions": [],
        "lastError": null,
        "createdAt": 1,
+       "agentWorking": false,
        "replaying": null
       }
      },
@@ -74022,6 +74056,7 @@
        "configOptions": [],
        "lastError": null,
        "createdAt": 1,
+       "agentWorking": false,
        "replaying": null,
        "switching": null
       }
@@ -158975,27 +159010,14 @@
     "ids": [],
     "effects": [
      {
-      "kind": "deleteAgentSession",
-      "agentId": "agent-gone",
+      "kind": "deleteSessionPayload",
       "sessionId": "s8"
      },
      {
       "kind": "log",
       "level": "warn",
       "source": "acp.deleteHistorySession",
-      "message": "session/delete failed for s8: unsupported"
-     },
-     {
-      "kind": "deleteSessionPayload",
-      "sessionId": "s8"
-     },
-     {
-      "kind": "closeChatTab",
-      "sessionId": "s8"
-     },
-     {
-      "kind": "deleteSessionTempFiles",
-      "sessionId": "s8"
+      "message": "failed to delete session history"
      }
     ],
     "state": {
@@ -159075,6 +159097,10 @@
       },
       {
        "id": "s3"
+      },
+      {
+       "id": "s8",
+       "agentId": "agent-gone"
       }
      ],
      "pendingPermissions": {
@@ -164911,7 +164937,8 @@
        },
        "configOptions": [],
        "lastError": null,
-       "createdAt": 1
+       "createdAt": 1,
+       "hostFullAccess": false
       }
      },
      "messages": {
@@ -165655,7 +165682,8 @@
        },
        "configOptions": [],
        "lastError": null,
-       "createdAt": 1
+       "createdAt": 1,
+       "hostFullAccess": false
       }
      },
      "messages": {
@@ -166611,7 +166639,8 @@
        },
        "configOptions": [],
        "lastError": null,
-       "createdAt": 1
+       "createdAt": 1,
+       "hostFullAccess": false
       }
      },
      "messages": {
@@ -167444,7 +167473,8 @@
        },
        "configOptions": [],
        "lastError": null,
-       "createdAt": 1
+       "createdAt": 1,
+       "hostFullAccess": false
       }
      },
      "messages": {
@@ -169803,7 +169833,8 @@
        },
        "configOptions": [],
        "lastError": null,
-       "createdAt": 1
+       "createdAt": 1,
+       "hostFullAccess": false
       }
      },
      "messages": {
@@ -186928,7 +186959,8 @@
        "lastError": null,
        "lastErrorCode": null,
        "createdAt": 5,
-       "replaying": null
+       "replaying": null,
+       "agentWorking": false
       }
      },
      "messages": {
@@ -187042,7 +187074,8 @@
        "lastError": null,
        "lastErrorCode": null,
        "createdAt": 5,
-       "replaying": null
+       "replaying": null,
+       "agentWorking": false
       }
      },
      "messages": {
@@ -192656,7 +192689,8 @@
        "lastError": null,
        "lastErrorCode": null,
        "createdAt": 5,
-       "replaying": null
+       "replaying": null,
+       "agentWorking": false
       }
      },
      "messages": {
@@ -192770,7 +192804,8 @@
        "lastError": null,
        "lastErrorCode": null,
        "createdAt": 5,
-       "replaying": null
+       "replaying": null,
+       "agentWorking": false
       }
      },
      "messages": {
@@ -220267,6 +220302,7 @@
      "action": "_onUserPrompt",
      "args": [
       {
+       "agentId": "agent-1",
        "sessionId": "s1",
        "turnId": "id-1",
        "content": [
@@ -220534,6 +220570,7 @@
      "action": "_onUserPrompt",
      "args": [
       {
+       "agentId": "agent-1",
        "sessionId": "s1",
        "turnId": "t9",
        "content": [
@@ -220583,6 +220620,20 @@
         "timestamp": 1700000001000,
         "seq": 52401,
         "sentHere": true
+       },
+       {
+        "id": "turn:t9",
+        "role": "user",
+        "blocks": [
+         {
+          "type": "text",
+          "text": "hello"
+         }
+        ],
+        "streaming": false,
+        "timestamp": 1700000002000,
+        "seq": 52402,
+        "hostSeq": 3
        }
       ]
      },
@@ -223883,6 +223934,7 @@
        "createdAt": 1,
        "latestPromptTurnId": "id-1",
        "lastErrorCode": null,
+       "agentWorking": false,
        "replaying": null,
        "switching": null
       }
@@ -238286,7 +238338,8 @@
         }
        ],
        "lastError": null,
-       "createdAt": 1
+       "createdAt": 1,
+       "hostFullAccess": false
       }
      },
      "messages": {
@@ -247744,6 +247797,7 @@
        "lastError": null,
        "createdAt": 1,
        "switching": null,
+       "agentWorking": false,
        "replaying": null
       }
      },
@@ -254582,6 +254636,7 @@
        "lastErrorCode": null,
        "createdAt": 1700000001000,
        "replaying": null,
+       "hostFullAccess": false,
        "latestPromptTurnId": "id-1"
       }
      },

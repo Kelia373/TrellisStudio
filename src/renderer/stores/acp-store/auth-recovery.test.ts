@@ -148,6 +148,7 @@ import {
   type AcpTransport,
   AcpTransportError
 } from '@/lib/acp-transport'
+import { subscribeAntigravityAccountList } from '@/lib/antigravity-account-list'
 import { logFrontendError } from '@/lib/log-api'
 import {
   _resetAcpAuthForTesting,
@@ -1548,6 +1549,28 @@ describe('acp provider authentication & recovery', () => {
       agentOpened: true,
       agentName: 'Google Antigravity'
     })
+  })
+
+  it('completeBrowserAuth refreshes the provider account list for the callback', () => {
+    const events: Array<{ reason?: string; accountId?: string }> = []
+    const unsubscribe = subscribeAntigravityAccountList((change) => {
+      events.push(change as { reason?: string; accountId?: string })
+    })
+    try {
+      seedLiveAgent('agent-ay', [])
+      const reuseKey = agentReuseKey('acp-registry:antigravity-acp', '/work', 'p1')
+      useAcpStore.setState((s) => ({
+        configToLiveAgent: { ...s.configToLiveAgent, [reuseKey]: 'agent-ay' },
+        pendingSignIn: {
+          ...s.pendingSignIn,
+          'agent-ay': { kind: 'browser', url: 'https://accounts.google.com/o/oauth2' }
+        }
+      }))
+      useAcpStore.getState().completeBrowserAuth('agent-ay')
+      expect(events).toContainEqual({ reason: 'sign-in' })
+    } finally {
+      unsubscribe()
+    }
   })
 
   it('completeBrowserAuth marks the agent authenticated, clears the URL, and re-prepares auth-failed chats', async () => {

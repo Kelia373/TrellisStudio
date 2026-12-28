@@ -51,7 +51,37 @@ fn a_new_store_has_only_the_builtin_default_account() {
     assert!(snapshot.profiles[0].builtin);
     assert_eq!(snapshot.default_account_id, BUILTIN_ACCOUNT_ID);
     assert!(snapshot.project_profiles.is_empty());
-    assert_eq!(store(&f).resolve(Some("p1"), None).config_dir, None);
+    assert_eq!(
+        store(&f).resolve(Some("p1"), None).config_dir,
+        Some(f.state.join("claude-accounts").join(BUILTIN_ACCOUNT_ID))
+    );
+}
+
+#[test]
+fn the_builtin_account_uses_a_private_trellis_owned_directory() {
+    let f = fixture();
+    fs::create_dir_all(&f.shared).unwrap();
+    let credentials = f.shared.join(".credentials.json");
+    let settings = f.shared.join(".claude.json");
+    fs::write(&credentials, b"global-credential-sentinel").unwrap();
+    fs::write(&settings, b"global-settings-sentinel").unwrap();
+    let s = store(&f);
+    let dir = s
+        .ensure_config_dir(BUILTIN_ACCOUNT_ID)
+        .expect("builtin directory");
+    assert_eq!(
+        dir,
+        f.state.join("claude-accounts").join(BUILTIN_ACCOUNT_ID)
+    );
+    assert!(dir.is_dir());
+    assert!(fs::symlink_metadata(dir.join(".credentials.json")).is_err());
+    assert!(fs::symlink_metadata(dir.join(".claude.json")).is_err());
+    assert_eq!(
+        fs::read(&credentials).unwrap(),
+        b"global-credential-sentinel"
+    );
+    assert_eq!(fs::read(&settings).unwrap(), b"global-settings-sentinel");
+    assert_eq!(s.resolve(None, None).config_dir, Some(dir));
 }
 
 #[cfg(unix)]
@@ -133,7 +163,10 @@ fn an_expected_account_applies_the_choice_only_while_the_project_uses_it() {
     assert!(s
         .set_project_account("office", None, Some(&work.id))
         .unwrap());
-    assert_eq!(s.resolve(Some("office"), None).account_id, BUILTIN_ACCOUNT_ID);
+    assert_eq!(
+        s.resolve(Some("office"), None).account_id,
+        BUILTIN_ACCOUNT_ID
+    );
     // Without an expected account the choice always applies.
     assert!(s
         .set_project_account("office", Some(&personal.id), None)
@@ -149,13 +182,33 @@ fn a_chat_runs_its_own_account_else_its_projects_else_the_default() {
         ("chat-c".to_string(), "work".to_string()),
     ]);
     let cases = [
-        ("own choice wins over the project", Some("office"), Some("chat-a"), "spare"),
-        ("no own choice uses the project", Some("office"), Some("chat-b"), "work"),
-        ("no project choice uses the default", Some("side"), Some("chat-b"), "main"),
+        (
+            "own choice wins over the project",
+            Some("office"),
+            Some("chat-a"),
+            "spare",
+        ),
+        (
+            "no own choice uses the project",
+            Some("office"),
+            Some("chat-b"),
+            "work",
+        ),
+        (
+            "no project choice uses the default",
+            Some("side"),
+            Some("chat-b"),
+            "main",
+        ),
         ("own choice outside a project", None, Some("chat-c"), "work"),
         ("no chat uses the project", Some("office"), None, "work"),
         ("nothing uses the default", None, None, "main"),
-        ("ids are trimmed", Some(" office "), Some(" chat-a "), "spare"),
+        (
+            "ids are trimmed",
+            Some(" office "),
+            Some(" chat-a "),
+            "spare",
+        ),
     ];
     for (name, project, chat, want) in cases {
         assert_eq!(
@@ -176,17 +229,31 @@ fn a_chat_choice_is_a_compare_and_set_on_the_account_the_chat_runs() {
         .unwrap();
     // The chat follows the project, so the project's account is expected.
     assert!(!s
-        .set_chat_account("office", "chat-1", Some(&spare.id), Some(BUILTIN_ACCOUNT_ID))
+        .set_chat_account(
+            "office",
+            "chat-1",
+            Some(&spare.id),
+            Some(BUILTIN_ACCOUNT_ID)
+        )
         .unwrap());
     assert!(s
         .set_chat_account("office", "chat-1", Some(&spare.id), Some(&work.id))
         .unwrap());
-    assert_eq!(s.resolve(Some("office"), Some("chat-1")).account_id, spare.id);
-    assert_eq!(s.resolve(Some("office"), Some("chat-2")).account_id, work.id);
+    assert_eq!(
+        s.resolve(Some("office"), Some("chat-1")).account_id,
+        spare.id
+    );
+    assert_eq!(
+        s.resolve(Some("office"), Some("chat-2")).account_id,
+        work.id
+    );
     assert_eq!(s.resolve(Some("office"), None).account_id, work.id);
     // A project change leaves the chat on its own account.
     s.set_project_account("office", None, None).unwrap();
-    assert_eq!(s.resolve(Some("office"), Some("chat-1")).account_id, spare.id);
+    assert_eq!(
+        s.resolve(Some("office"), Some("chat-1")).account_id,
+        spare.id
+    );
     assert!(s
         .set_chat_account("office", "chat-1", None, Some(&spare.id))
         .unwrap());
@@ -381,7 +448,10 @@ fn merge_dir_copies_new_files_keeping_the_relative_layout() {
     links::merge_dir(&src, &dst).unwrap();
 
     assert_eq!(fs::read(dst.join("top.jsonl")).unwrap(), b"top");
-    assert_eq!(fs::read(dst.join("sub").join("deep.jsonl")).unwrap(), b"deep");
+    assert_eq!(
+        fs::read(dst.join("sub").join("deep.jsonl")).unwrap(),
+        b"deep"
+    );
     // merge_dir copies; the caller removes the private dir afterwards.
     assert!(src.join("top.jsonl").is_file());
 }
@@ -800,7 +870,10 @@ fn a_private_directory_is_merged_into_the_shared_dir_and_replaced_with_a_junctio
     );
     // The private dir is now a junction that sees every shared project.
     let link = account.join("projects");
-    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
     assert!(link.join("existing.jsonl").is_file());
     assert!(link.join("proj").join("session.jsonl").is_file());
 }
@@ -814,7 +887,10 @@ fn a_damaged_store_fails_mutations_but_resolves_to_the_builtin_account() {
     assert!(s.add("Work").is_err());
     let resolution = s.resolve(Some("p1"), None);
     assert_eq!(resolution.account_id, BUILTIN_ACCOUNT_ID);
-    assert_eq!(resolution.config_dir, None);
+    assert_eq!(
+        resolution.config_dir,
+        Some(f.state.join("claude-accounts").join(BUILTIN_ACCOUNT_ID))
+    );
 }
 
 #[test]
@@ -850,5 +926,8 @@ fn account_ids_that_are_not_hex_never_map_to_a_path() {
     let f = fixture();
     let s = store(&f);
     assert_eq!(s.config_dir("../escape"), None);
-    assert_eq!(s.config_dir(BUILTIN_ACCOUNT_ID), None);
+    assert_eq!(
+        s.config_dir(BUILTIN_ACCOUNT_ID),
+        Some(f.state.join("claude-accounts").join(BUILTIN_ACCOUNT_ID))
+    );
 }

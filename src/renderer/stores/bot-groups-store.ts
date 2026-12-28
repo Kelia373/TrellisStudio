@@ -11,14 +11,18 @@ import { create } from 'zustand'
 import {
   type BotGroup,
   type BotGroupHome,
+  type BotGroupMessage,
   deleteBotGroup,
   getBotGroup,
   listBotGroups
 } from '@/lib/bot-groups-api'
+import { isOwnerNeedsYouItem } from '@/lib/bot-items-api'
 import { leaveBotWorkspace, rememberBotReturnProject } from '@/lib/bot-workspace-exit'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
+import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { navigateToWorkspaceRoot } from '@/lib/router-navigate'
 import { groupWorkspaceId, parseWorkspaceTarget } from '@/lib/workspace-target'
+import { useProjectStore } from '@/stores/project-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
 const READ_AT_STORAGE_KEY = 'trellis:bot-group-read-at'
@@ -58,7 +62,15 @@ export function groupUnreadCount(home: BotGroupHome | undefined, readAt: number)
 /** Open needs_you items aggregated across the group's member bots. */
 export function groupNeedsYouCount(home: BotGroupHome | undefined): number {
   if (!home) return 0
-  return home.items.filter((item) => item.status === 'needs_you').length
+  return home.items.filter((item) => isOwnerNeedsYouItem(item)).length
+}
+
+/** Group timelines are append-only; a stale watch response cannot remove acknowledged messages. */
+function mergeHomeMessages(home: BotGroupHome, previous?: BotGroupHome): BotGroupHome {
+  const ids = new Set(home.messages.map((message) => message.id))
+  const missing = previous?.messages.filter((message) => !ids.has(message.id)) ?? []
+  const messages = [...home.messages, ...missing].sort((a, b) => a.createdAt - b.createdAt)
+  return { ...home, messages }
 }
 
 interface BotGroupsState {
@@ -74,6 +86,7 @@ interface BotGroupsState {
   refreshHome: (groupId: string) => Promise<BotGroupHome | undefined>
   refreshAllHomes: () => Promise<void>
   setHome: (home: BotGroupHome) => void
+  recordMessage: (message: BotGroupMessage) => void
   markRead: (groupId: string, at?: number) => void
   selectGroupProject: (groupId: string, projectId: string) => void
   enterGroupWorkspace: (group: BotGroup) => void
@@ -119,7 +132,10 @@ export const useBotGroupsStore = create<BotGroupsState>((set, get) => ({
     if (outcome.ok && outcome.data) {
       const home = outcome.data
       set((state) => ({
-        homesByGroup: { ...state.homesByGroup, [home.group.id]: home },
+        homesByGroup: {
+          ...state.homesByGroup,
+          [home.group.id]: mergeHomeMessages(home, state.homesByGroup[home.group.id])
+        },
         loadingHome: { ...state.loadingHome, [home.group.id]: false }
       }))
       return home
@@ -137,6 +153,18 @@ export const useBotGroupsStore = create<BotGroupsState>((set, get) => ({
     set((state) => ({
       homesByGroup: { ...state.homesByGroup, [home.group.id]: home }
     })),
+
+  recordMessage: (message) =>
+    set((state) => {
+      const home = state.homesByGroup[message.groupId]
+      if (!home || home.messages.some((current) => current.id === message.id)) return state
+      return {
+        homesByGroup: {
+          ...state.homesByGroup,
+          [message.groupId]: mergeHomeMessages({ ...home, messages: [...home.messages, message] })
+        }
+      }
+    }),
 
   markRead: (groupId, at) => {
     const stamp = at ?? Date.now()
@@ -158,6 +186,9 @@ export const useBotGroupsStore = create<BotGroupsState>((set, get) => ({
     const workspaceId = groupWorkspaceId(group.id)
     const workspace = useWorkspaceStore.getState()
     if (workspace.activeProjectId !== workspaceId) {
+      // Entering a group workspace supersedes any slow project switch so its
+      // late hydration cannot overwrite the group tree.
+      projectSwitch.cancelPending(useProjectStore.getState().activeProjectId)
       rememberBotReturnProject(workspace.activeProjectId)
       workspace.activateProject(workspaceId)
       navigateToWorkspaceRoot()

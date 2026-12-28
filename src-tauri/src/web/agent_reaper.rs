@@ -52,6 +52,81 @@ const LOG_TARGET: &str = "termul::web::agent_reaper";
 /// Default sweep cadence: each sweep re-probes every live agent.
 pub(crate) const DEFAULT_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
+/// Default keep-alive window for the one most recently active bot's ACP
+/// agents. Other bots and ordinary project agents keep the 30-minute default.
+pub const PRIMARY_BOT_IDLE_WINDOW_SECS: u64 = 7200;
+
+/// Bot slug with the newest unarchived bot session on this host. The bot list
+/// itself is stored on disk; the session index is the host's activity clock.
+fn primary_bot_slug(acp: &AcpManager) -> Option<String> {
+    let persistence = acp.persistence()?;
+    let mut best: Option<(u64, String)> = None;
+    for entry in persistence.list_sessions() {
+        if entry.archived_at.is_some() {
+            continue;
+        }
+        let Some(slug) = entry.bot_slug.filter(|slug| !slug.trim().is_empty()) else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(activity, _)| entry.last_activity_at > *activity)
+        {
+            best = Some((entry.last_activity_at, slug));
+        }
+    }
+    best.map(|(_, slug)| slug)
+}
+
+/// `bot:<provider>:<slug>:mcp-on|mcp-off` launch keys belong to this bot.
+fn bot_config_id_matches_slug(config_id: &str, slug: &str) -> bool {
+    let Some(rest) = config_id.strip_prefix("bot:") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    parts.len() >= 3
+        && matches!(parts[parts.len() - 1], "mcp-on" | "mcp-off")
+        && parts[parts.len() - 2] == slug
+}
+
+/// Whether one live ACP agent works for `slug`: one of its owned sessions is
+/// bound to that bot, or its launch key is that bot's OpenCode runtime.
+async fn agent_belongs_to_bot(acp: &AcpManager, agent_id: &AgentId, slug: &str) -> bool {
+    if let Ok(session_ids) = acp.agent_session_ids(agent_id).await {
+        if let Some(persistence) = acp.persistence() {
+            if session_ids.iter().any(|session_id| {
+                persistence
+                    .metadata(session_id)
+                    .ok()
+                    .and_then(|metadata| metadata.bot_slug)
+                    .as_deref()
+                    == Some(slug)
+            }) {
+                return true;
+            }
+        }
+    }
+    acp.list_agent_summaries()
+        .iter()
+        .find(|summary| summary.id == *agent_id)
+        .and_then(|summary| summary.config_id.as_deref())
+        .is_some_and(|config_id| bot_config_id_matches_slug(config_id, slug))
+}
+
+/// The default keep-alive window (previous focused agent or most recently
+/// active main bot) is 2h unless the owner explicitly configured a baseline /
+/// setting / env override, which always wins.
+fn effective_idle_window(base: Duration, keep_alive_agent: bool) -> Duration {
+    if !keep_alive_agent {
+        return base;
+    }
+    if resolved_agent_idle_window().source == "default" {
+        base.max(Duration::from_secs(PRIMARY_BOT_IDLE_WINDOW_SECS))
+    } else {
+        base
+    }
+}
+
 /// Shutdown signal for the reaper loop (`serve` resolves it on SIGINT/SIGTERM).
 pub type ShutdownSignal = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -148,8 +223,42 @@ pub(crate) async fn reap_idle_agents(
     window: Duration,
 ) -> Vec<AgentId> {
     let mut reaped = Vec::new();
+    let primary_bot = primary_bot_slug(acp);
+    let created_bots = acp.active_created_bot_keep_alives(now);
+    let focus = acp.focus_snapshot();
     for agent_id in acp.list_agents() {
-        if !is_quiet(acp, &agent_id, now, window).await {
+        let holds_focused_session = match focus.focused_session_id.as_ref() {
+            Some(session_id) => {
+                focus.focused_agent_id.as_ref() == Some(&agent_id)
+                    || matches!(acp.owns_session(&agent_id, session_id.clone()).await, Ok(true))
+            }
+            None => false,
+        };
+        if holds_focused_session {
+            log::debug!(
+                target: LOG_TARGET,
+                "idle reaper: keeping agent {} (focused session)",
+                agent_id.0
+            );
+            continue;
+        }
+        let is_previous_focused = focus.previous_focused_agent_id.as_ref() == Some(&agent_id);
+        let is_primary_agent = match primary_bot.as_deref() {
+            Some(slug) => agent_belongs_to_bot(acp, &agent_id, slug).await,
+            None => false,
+        };
+        let mut is_created_bot_agent = false;
+        for slug in &created_bots {
+            if agent_belongs_to_bot(acp, &agent_id, slug).await {
+                is_created_bot_agent = true;
+                break;
+            }
+        }
+        let agent_window = effective_idle_window(
+            window,
+            is_primary_agent || is_previous_focused || is_created_bot_agent,
+        );
+        if !is_quiet(acp, &agent_id, now, agent_window).await {
             continue;
         }
         if !dispose_ephemeral_sessions(acp, &agent_id).await {
@@ -158,7 +267,7 @@ pub(crate) async fn reap_idle_agents(
         // The probe above and the disposals awaited since give a prompt, an
         // approval request or a reopen time to land; killing on the stale
         // snapshot would stop a now-active agent mid-turn.
-        if !is_quiet(acp, &agent_id, now, window).await {
+        if !is_quiet(acp, &agent_id, now, agent_window).await {
             log::debug!(
                 target: LOG_TARGET,
                 "idle reaper: agent {} became active before the stop; keeping it",
@@ -172,7 +281,7 @@ pub(crate) async fn reap_idle_agents(
                     target: LOG_TARGET,
                     "idle reaper stopped agent {} (no activity for {}s)",
                     agent_id.0,
-                    window.as_secs()
+                    agent_window.as_secs()
                 );
                 reaped.push(agent_id);
             }

@@ -56,6 +56,12 @@ export interface SwitchRequest {
   kind: 'pick' | 'open'
   projectId: string
   afterCommit?: () => void
+  /**
+   * Optional live check for an explicit open whose target can disappear while
+   * the switch hydrates (e.g. a notification's chat session or terminal).
+   * A false result abandons the switch and restores the previous selection.
+   */
+  isValid?: () => boolean
 }
 
 export interface SwitchToken {
@@ -70,11 +76,19 @@ export interface SwitchDeps {
   getCommittedProjectId: () => string
   /** The project the user last chose (project-store intent). */
   getActiveProjectId: () => string
+  /** False while a virtual Bot/group workspace owns the visible tree. */
+  isCommittedWorkspaceProject?: () => boolean
   getFocusedPaneId: () => string
   /** True when the project has a visible or parked tree. */
   hasTree: (projectId: string) => boolean
   /** Flush editor work, persist the leaving project's state, retain its visible chats. */
   leave: (fromProjectId: string) => Promise<void>
+  /**
+   * Flush the still-visible leaving project's live editor buffers into its
+   * store before the synchronous commit persists and swaps it (covers edits
+   * typed during the target's hydration window). Optional for fakes/tests.
+   */
+  flushLeavingEditors?: (fromProjectId: string) => Promise<void>
   /** Build a project that has no tree yet, off-store. */
   hydrate: (projectId: string, isCurrent: () => boolean) => Promise<StagedProject>
   /** Stage only the editor state of a project that already has a tree (`tree: null`). */

@@ -152,7 +152,7 @@ impl OpenCodeOverlay {
         let config_dir = root.join("config");
         fs::create_dir_all(&config_dir)?;
         let overlay = Self { root, config_dir };
-        overlay.link_assets(base)?;
+        overlay.link_assets(base, bot.is_some())?;
         overlay.write_bot_assets(bot)?;
         // The user's own file is read here and never written: the merged body
         // goes to the overlay's owner-only copy.
@@ -187,7 +187,14 @@ impl OpenCodeOverlay {
 
     /// Link the user's own assets in, read-only, so their local OpenCode setup
     /// still applies. Their `opencode.json` and `auth.json` stay out.
-    fn link_assets(&self, base: Option<&Path>) -> Result<(), OverlayError> {
+    ///
+    /// In bot mode the whole global `skills/` directory is skipped: the bot's
+    /// resolved skill list decides which shared skills it may use, and those
+    /// are linked individually below into a fresh unique `skills/` directory.
+    /// Linking the global directory wholesale would collide with the bot's
+    /// `skills/` target (junction/symlink already exists) and expose skills the
+    /// bot did not select.
+    fn link_assets(&self, base: Option<&Path>, bot_mode: bool) -> Result<(), OverlayError> {
         let Some(base) = base.filter(|base| base.is_dir()) else {
             return Ok(());
         };
@@ -196,6 +203,9 @@ impl OpenCodeOverlay {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if SKIPPED_ENTRIES.iter().any(|skipped| *skipped == name) {
+                continue;
+            }
+            if bot_mode && name.eq_ignore_ascii_case("skills") {
                 continue;
             }
             let target = self.config_dir.join(entry.file_name());
@@ -210,8 +220,10 @@ impl OpenCodeOverlay {
 
     /// The bot's own assets, managed by the host: its compiled standing
     /// instructions as `AGENTS.md` (OpenCode reads it from this directory), and
-    /// its `skills/` folder linked in beside it. A bot without instructions
-    /// writes nothing, so an empty page never hides a project's own file.
+    /// a unique `skills/` directory built from the bot's resolved allowed skill
+    /// list (private skills already override same-named shared ones). A bot
+    /// without instructions or skills writes nothing, so an empty page never
+    /// hides a project's own file.
     fn write_bot_assets(&self, bot: Option<&crate::bots::SessionPackage>) -> Result<(), OverlayError> {
         let Some(bot) = bot else {
             return Ok(());
@@ -222,9 +234,47 @@ impl OpenCodeOverlay {
                 bot.instructions.as_bytes(),
             )?;
         }
-        let skills = bot.bot_dir.join("skills");
-        if skills.is_dir() {
-            link_dir(&skills, &self.config_dir.join("skills"))?;
+        if bot.skills.is_empty() {
+            return Ok(());
+        }
+        // Private > project > global when two different skills resolve to the
+        // same on-disk folder name: the overlay just needs one target per name.
+        fn scope_priority(scope: &str) -> u8 {
+            match scope {
+                "bot" => 3,
+                "project" => 2,
+                _ => 1,
+            }
+        }
+        let mut selected: std::collections::BTreeMap<String, (u8, &Path)> =
+            std::collections::BTreeMap::new();
+        for skill in &bot.skills {
+            let Some(source_dir) = Path::new(&skill.path).parent() else {
+                continue;
+            };
+            if !source_dir.is_dir() {
+                continue;
+            }
+            // Only the source folder's basename may become a link target.
+            let Some(directory) = source_dir.file_name() else {
+                continue;
+            };
+            let directory = directory.to_string_lossy().into_owned();
+            let key = if cfg!(windows) { directory.to_lowercase() } else { directory };
+            let priority = scope_priority(&skill.scope);
+            let replace = selected
+                .get(&key)
+                .is_none_or(|(existing_priority, _)| *existing_priority < priority);
+            if replace {
+                selected.insert(key, (priority, source_dir));
+            }
+        }
+        let skills_root = self.config_dir.join("skills");
+        fs::create_dir_all(&skills_root)?;
+        for (_, source_dir) in selected.into_values() {
+            if let Some(name) = source_dir.file_name() {
+                link_dir(source_dir, &skills_root.join(name))?;
+            }
         }
         Ok(())
     }
@@ -329,6 +379,20 @@ pub fn config_with_providers(
     if !merged.is_empty() {
         config.insert("provider".into(), Value::Object(merged));
     }
+    if !providers.is_empty() {
+        // Only our configured providers may be enabled for this isolated
+        // runtime. Without this allowlist OpenCode also surfaces other local
+        // providers (Command Code, built-in free models) under this API account.
+        config.insert(
+            "enabled_providers".into(),
+            Value::Array(
+                providers
+                    .iter()
+                    .map(|(provider, _)| Value::String(provider.id.clone()))
+                    .collect(),
+            ),
+        );
+    }
 
     if options.disable_mcp {
         // An explicit empty map: a background task runs no MCP server at all.
@@ -337,6 +401,25 @@ pub fn config_with_providers(
         // The bot's own selection, when it keeps an isolated list.
         config.insert("mcp".into(), mcp.clone());
     }
+
+    // OpenCode 2's default build agent allows everything without asking, so
+    // the host would never receive a `session/request_permission` for the
+    // Trellis permission tiers to govern. Keep the user's rules for other
+    // actions, but force edit/shell to ask: the host then auto-approves by the
+    // active tier (accept-edits allows Edit; full-access allows everything;
+    // ask leaves the permission card to the user).
+    let mut permissions = config
+        .get("permissions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    permissions.retain(|rule| {
+        let action = rule.get("action").and_then(Value::as_str);
+        !matches!(action, Some("edit") | Some("shell"))
+    });
+    permissions.push(json!({ "action": "edit", "resource": "*", "effect": "ask" }));
+    permissions.push(json!({ "action": "shell", "resource": "*", "effect": "ask" }));
+    config.insert("permissions".into(), Value::Array(permissions));
     Value::Object(config)
 }
 
@@ -351,7 +434,10 @@ fn provider_entry(provider: &ApiProviderConfig, api_key: &str) -> Value {
     entry.insert("name".into(), json!(provider.name));
     entry.insert(
         "options".into(),
-        json!({ "baseURL": provider.base_url, "apiKey": api_key }),
+        json!({
+            "baseURL": provider.kind.sdk_base_url(&provider.base_url),
+            "apiKey": api_key
+        }),
     );
     if !models.is_empty() {
         entry.insert("models".into(), Value::Object(models));

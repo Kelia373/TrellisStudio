@@ -8,13 +8,15 @@ import { SETTINGS_CARD_CLASS } from '@/components/settings/SettingsGroup'
 import { type StatusTone, StatusWord } from '@/components/settings/StatusWord'
 import { Button } from '@/components/ui/button'
 import { openerApi } from '@/lib/api'
+import { useT } from '@/lib/i18n'
 import {
-  MCP_CATALOG_STATE_LABEL,
-  MCP_INSTALL_BLOCK_TEXT,
   type McpInstallBlock,
-  mcpCatalogReasonText
+  mcpCatalogReasonText,
+  mcpCatalogStateLabel,
+  mcpInstallBlockText
 } from '@/lib/mcp-catalog-copy'
 import { cn } from '@/lib/utils'
+import { useAppLanguage } from '@/stores/app-settings-store'
 
 const STATE_TONE: Record<McpCatalogState, StatusTone> = {
   installable: 'success',
@@ -24,19 +26,15 @@ const STATE_TONE: Record<McpCatalogState, StatusTone> = {
 }
 
 /** A card with a two-line description, before measuring. */
-const ESTIMATED_CARD_HEIGHT = 140
+const ESTIMATED_CARD_HEIGHT = 136
 /** Space between cards, across and down. */
 const CARD_GAP = 12
-/** The grid goes to two columns from this width. */
-const TWO_COLUMNS_FROM = 520
-/** The grid goes to three columns from this width. */
-const THREE_COLUMNS_FROM = 860
+/** The grid goes to two columns from this width (capped at 2 to avoid cramped 3-column walls). */
+const TWO_COLUMNS_FROM = 560
 
-/** Columns for a catalog grid container width: 1 narrow, 2 medium, 3 wide. */
-export function catalogColumnsForWidth(width: number): 1 | 2 | 3 {
-  if (width >= THREE_COLUMNS_FROM) return 3
-  if (width >= TWO_COLUMNS_FROM) return 2
-  return 1
+/** Columns for a catalog grid container width: 1 narrow, 2 wide. */
+export function catalogColumnsForWidth(width: number): 1 | 2 {
+  return width >= TWO_COLUMNS_FROM ? 2 : 1
 }
 /** Fetch the next page once the last rendered card is this close to the end. */
 const LOAD_AHEAD_CARDS = 8
@@ -65,6 +63,8 @@ function CatalogCard({
   row: McpCatalogRow
   install: CatalogInstall
 }): React.JSX.Element {
+  const t = useT()
+  const language = useAppLanguage()
   const reasonId = useId()
   const displayName = row.title ?? row.name.slice(row.name.lastIndexOf('/') + 1)
   const installed = install.installed.has(row.name)
@@ -80,17 +80,19 @@ function CatalogCard({
             </span>
             {row.status === 'deprecated' && (
               <span className="shrink-0 rounded-full bg-warning/10 px-1.5 text-3xs font-medium leading-5 text-warning">
-                Deprecated
+                {t('Deprecated')}
               </span>
             )}
           </div>
         </div>
         {installed ? (
-          <Check size={14} className="shrink-0 text-success" aria-label="Added" />
+          <Check size={14} className="shrink-0 text-success" aria-label={t('Added')} />
         ) : (
           <span
             title={
-              install.block ? MCP_INSTALL_BLOCK_TEXT[install.block.reason] : (reason ?? undefined)
+              install.block
+                ? mcpInstallBlockText(install.block.reason, language)
+                : (reason ?? undefined)
             }
           >
             <Button
@@ -103,7 +105,7 @@ function CatalogCard({
               }
               onClick={() => install.onInstall(row)}
             >
-              Install
+              {t('Install')}
             </Button>
           </span>
         )}
@@ -123,10 +125,10 @@ function CatalogCard({
           </p>
           <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             {installed ? (
-              <StatusWord tone="success">Installed</StatusWord>
+              <StatusWord tone="success">{t('Installed')}</StatusWord>
             ) : (
               <StatusWord tone={STATE_TONE[row.state]}>
-                {MCP_CATALOG_STATE_LABEL[row.state]}
+                {mcpCatalogStateLabel(row.state, language)}
               </StatusWord>
             )}
             <span className="text-xs tabular-nums text-muted-foreground">{row.version}</span>
@@ -144,7 +146,7 @@ function CatalogCard({
             variant="ghost"
             className="size-7 shrink-0 self-end text-muted-foreground"
             aria-label={`Open the ${displayName} repository`}
-            title="Repository"
+            title={t('Repository')}
             onClick={() => openRepository(row.repositoryUrl as string)}
           >
             <ExternalLink size={13} />
@@ -155,9 +157,9 @@ function CatalogCard({
   )
 }
 
-/** Columns for a container `width`: one when narrow, two medium, three wide. */
-function useColumns(ref: React.RefObject<HTMLElement>): 1 | 2 | 3 {
-  const [columns, setColumns] = useState<1 | 2 | 3>(2)
+/** Columns for a container `width`: one when narrow, two when wide. */
+function useColumns(ref: React.RefObject<HTMLElement>): 1 | 2 {
+  const [columns, setColumns] = useState<1 | 2>(2)
   useEffect(() => {
     const element = ref.current
     if (!element || typeof ResizeObserver === 'undefined') return

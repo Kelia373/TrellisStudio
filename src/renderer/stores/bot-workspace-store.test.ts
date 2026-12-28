@@ -19,6 +19,7 @@ vi.mock('sonner', () => ({
 }))
 
 import { toast } from 'sonner'
+import { chatsOfBot } from '@/lib/bot-chats'
 import { _resetBotReturnProjectForTests } from '@/lib/bot-workspace-exit'
 import type { BotView } from '@/lib/bots-api'
 import { useAcpStore } from '@/stores/acp-store'
@@ -27,8 +28,11 @@ import { useWorkspaceStore } from '@/stores/workspace-store'
 import type { Project } from '@/types/project'
 import {
   _resetGrantedBotFoldersForTests,
+  _resetStartupBotPrewarmForTests,
   activeBotSlugNow,
   BOT_CHAT_START_TIMEOUT_MS,
+  mostRecentEnabledBot,
+  startStartupBotPrewarm,
   useBotWorkspaceStore
 } from './bot-workspace-store'
 
@@ -82,6 +86,7 @@ const PROJECT: Project = {
 const originalAcp = useAcpStore.getState()
 let startChatMock: ReturnType<typeof vi.fn>
 let applyPendingMock: ReturnType<typeof vi.fn>
+let prewarmMock: ReturnType<typeof vi.fn>
 
 function resetWorkspace(): void {
   useWorkspaceStore.setState({
@@ -97,6 +102,7 @@ function resetWorkspace(): void {
 beforeEach(() => {
   vi.clearAllMocks()
   _resetGrantedBotFoldersForTests()
+  _resetStartupBotPrewarmForTests()
   _resetBotReturnProjectForTests()
   h.grantFsScope.mockResolvedValue({ success: true, data: { granted: [], failed: [] } })
   useProjectStore.setState({
@@ -108,10 +114,12 @@ beforeEach(() => {
     bots: [BOT_A, BOT_B],
     loaded: true,
     busySlug: null,
-    busyKind: null
+    busyKind: null,
+    draftHomeByBot: {}
   })
   startChatMock = vi.fn().mockResolvedValue('sess-new')
   applyPendingMock = vi.fn(async () => undefined)
+  prewarmMock = vi.fn(async () => undefined)
   useAcpStore.setState({
     agentConfigs: [
       {
@@ -125,25 +133,133 @@ beforeEach(() => {
     ],
     sessionIndex: [],
     sessions: {},
+    configToLiveAgent: {},
+    agentStatus: {},
     startChat: startChatMock,
     applyPendingLauncherOptions: applyPendingMock,
-    openHistorySession: vi.fn(async () => undefined)
+    openHistorySession: vi.fn(async () => undefined),
+    prewarmAgent: prewarmMock
   })
 })
 
 afterEach(() => {
   vi.useRealTimers()
-  useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null, busyKind: null })
+  useBotWorkspaceStore.setState({
+    bots: [],
+    loaded: false,
+    busySlug: null,
+    busyKind: null,
+    draftHomeByBot: {}
+  })
   useAcpStore.setState({
     startChat: originalAcp.startChat,
     applyPendingLauncherOptions: originalAcp.applyPendingLauncherOptions,
     openHistorySession: originalAcp.openHistorySession,
-    setMode: originalAcp.setMode
+    deleteHistorySession: originalAcp.deleteHistorySession,
+    setMode: originalAcp.setMode,
+    prewarmAgent: originalAcp.prewarmAgent
   })
   _resetBotReturnProjectForTests()
 })
 
 describe('bot-workspace-store', () => {
+  it('mostRecentEnabledBot ranks enabled bots by newest session lastActivityAt', () => {
+    const disabledRecent = {
+      ...BOT_B,
+      slug: 'disabled-recent',
+      folderPath: 'C:/data/bots/disabled',
+      enabled: false
+    }
+    const picked = mostRecentEnabledBot(
+      [BOT_A, BOT_B, disabledRecent],
+      [
+        { botSlug: 'arch', lastActivityAt: 40 },
+        { botSlug: 'ui', lastActivityAt: 90 },
+        { botSlug: 'disabled-recent', lastActivityAt: 999 }
+      ]
+    )
+    expect(picked?.slug).toBe('ui')
+  })
+
+  it('startup prewarm silently warms the most recently active enabled bot', async () => {
+    const disabledRecent = {
+      ...BOT_B,
+      slug: 'disabled-recent',
+      folderPath: 'C:/data/bots/disabled',
+      enabled: false
+    }
+    useBotWorkspaceStore.setState({
+      bots: [BOT_A, BOT_B, disabledRecent],
+      loaded: true
+    })
+    useAcpStore.setState({
+      sessionIndex: [
+        {
+          id: 's-arch',
+          title: 'arch',
+          projectId: '',
+          cwd: '',
+          lastActivityAt: 40,
+          botSlug: 'arch'
+        } as never,
+        {
+          id: 's-ui',
+          title: 'ui',
+          projectId: '',
+          cwd: '',
+          lastActivityAt: 90,
+          botSlug: 'ui'
+        } as never,
+        {
+          id: 's-disabled',
+          title: 'disabled',
+          projectId: '',
+          cwd: '',
+          lastActivityAt: 999,
+          botSlug: 'disabled-recent'
+        } as never
+      ],
+      prewarmAgent: prewarmMock
+    })
+
+    const stop = startStartupBotPrewarm()
+    await vi.waitFor(() => expect(prewarmMock).toHaveBeenCalledTimes(1))
+    expect(prewarmMock).toHaveBeenCalledWith('agent-1', BOT_B.folderPath)
+    expect(toast.error).not.toHaveBeenCalled()
+    stop()
+  })
+
+  it('startup prewarm logs failures as warnings without toasting', async () => {
+    prewarmMock.mockRejectedValueOnce(new Error('warm failed'))
+    useBotWorkspaceStore.setState({ bots: [BOT_A], loaded: true })
+    useAcpStore.setState({
+      sessionIndex: [
+        {
+          id: 's-arch',
+          title: 'arch',
+          projectId: '',
+          cwd: '',
+          lastActivityAt: 5,
+          botSlug: 'arch'
+        } as never
+      ],
+      prewarmAgent: prewarmMock
+    })
+
+    const stop = startStartupBotPrewarm()
+    await vi.waitFor(() =>
+      expect(h.logFrontendError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: 'warn',
+          source: 'BotWorkspaceStore.startupPrewarm',
+          message: expect.stringContaining('warm failed')
+        })
+      )
+    )
+    expect(toast.error).not.toHaveBeenCalled()
+    stop()
+  })
+
   it('derives the active bot from the workspace tree and isolates each bot tree', () => {
     useBotWorkspaceStore.getState().enterBotWorkspace(BOT_A)
     expect(activeBotSlugNow()).toBe('arch')
@@ -219,8 +335,8 @@ describe('bot-workspace-store', () => {
         'agent-1::bot:arch': { models: null, modes: null, configOptions: [], updatedAt: 1 }
       },
       configToLiveAgent: {
-        ['agent-1::bot:arch\u0000C:/data/bots/arch']: 'live-1',
-        ['agent-1\u0000/repo']: 'live-2'
+        'agent-1::bot:arch\u0000C:/data/bots/arch': 'live-1',
+        'agent-1\u0000/repo': 'live-2'
       }
     } as never)
 
@@ -302,6 +418,228 @@ describe('bot-workspace-store', () => {
     expect(startChatMock).not.toHaveBeenCalled()
     expect(useWorkspaceStore.getState().activeProjectId).toBe('bot:arch')
     expect(useWorkspaceStore.getState().agentLauncherPaneId).toBe('pane-1')
+  })
+
+  it('restartMainChat demotes the old main chat into history and opens a 0ms home draft without starting a chat yet', () => {
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:arch',
+      parkedTrees: {},
+      root: {
+        type: 'leaf',
+        id: 'pane-1',
+        tabs: [
+          { id: 'chat-s-old-home', type: 'agent-chat', sessionId: 's-old-home' },
+          { id: 'term-1', type: 'terminal' }
+        ],
+        activeTabId: 'chat-s-old-home'
+      },
+      activePaneId: 'pane-1',
+      agentLauncherPaneId: null
+    } as never)
+    const deleteHistorySession = vi.fn(async (id: string) => {
+      useAcpStore.setState((state) => ({
+        sessionIndex: state.sessionIndex.filter((entry) => entry.id !== id)
+      }))
+    })
+    useAcpStore.setState({
+      deleteHistorySession,
+      sessionIndex: [
+        {
+          id: 's-old-home',
+          title: 'Old home',
+          botSlug: 'arch',
+          botHome: true,
+          lastActivityAt: 50,
+          createdAt: 10
+        } as never,
+        {
+          id: 's-side',
+          title: 'Side chat',
+          botSlug: 'arch',
+          lastActivityAt: 20,
+          createdAt: 5
+        } as never
+      ],
+      sessions: {
+        's-old-home': {
+          id: 's-old-home',
+          agentId: 'agent-1',
+          cwd: BOT_A.folderPath,
+          projectId: '',
+          botSlug: 'arch',
+          botHome: true,
+          status: 'active'
+        } as never
+      }
+    })
+
+    const id = useBotWorkspaceStore.getState().restartMainChat(BOT_A)
+
+    expect(id).toBeNull()
+    expect(startChatMock).not.toHaveBeenCalled()
+    expect(useBotWorkspaceStore.getState().busySlug).toBeNull()
+    expect(useBotWorkspaceStore.getState().draftHomeByBot.arch).toBe(true)
+    expect(useWorkspaceStore.getState().activeProjectId).toBe('bot:arch')
+    // The old conversation stays in history; only its home pin is dropped.
+    expect(deleteHistorySession).not.toHaveBeenCalled()
+    expect(useAcpStore.getState().sessions['s-old-home']?.botHome).toBeUndefined()
+    const { home, chats } = chatsOfBot(useAcpStore.getState().sessionIndex, 'arch')
+    expect(home).toBeNull()
+    expect(chats.map((entry) => entry.id)).toEqual(['s-old-home', 's-side'])
+    const tabs = useWorkspaceStore.getState().root
+    expect(tabs.type === 'leaf' ? tabs.tabs.map((tab) => tab.id) : []).toEqual(['term-1'])
+  })
+
+  it('startBotChat with newHome creates a fresh home chat and demotes the old home into history', async () => {
+    useAcpStore.setState({
+      sessionIndex: [
+        {
+          id: 's-old-home',
+          title: 'Old home',
+          botSlug: 'arch',
+          botHome: true,
+          lastActivityAt: 50,
+          createdAt: 10
+        } as never,
+        {
+          id: 's-side',
+          title: 'Side chat',
+          botSlug: 'arch',
+          lastActivityAt: 20
+        } as never
+      ],
+      sessions: {
+        's-old-home': {
+          id: 's-old-home',
+          agentId: 'agent-1',
+          cwd: BOT_A.folderPath,
+          projectId: '',
+          botSlug: 'arch',
+          botHome: true,
+          status: 'active'
+        } as never
+      }
+    })
+    startChatMock.mockImplementation(
+      async (
+        _configId: string,
+        _cwd: string,
+        _mcp: unknown,
+        _project: string,
+        options?: { botSlug?: string; botHome?: boolean }
+      ) => {
+        useAcpStore.setState((state) => ({
+          sessionIndex: [
+            {
+              id: 's-new-home',
+              title: 'Untitled Chat 2',
+              botSlug: options?.botSlug,
+              botHome: options?.botHome,
+              lastActivityAt: 100,
+              createdAt: 100
+            } as never,
+            ...state.sessionIndex
+          ],
+          sessions: {
+            ...state.sessions,
+            's-new-home': {
+              id: 's-new-home',
+              botSlug: options?.botSlug,
+              botHome: options?.botHome
+            } as never
+          }
+        }))
+        return 's-new-home'
+      }
+    )
+
+    const id = await useBotWorkspaceStore.getState().startBotChat(BOT_A, true, { newHome: true })
+
+    expect(id).toBe('s-new-home')
+    expect(startChatMock).toHaveBeenCalledWith('agent-1', BOT_A.folderPath, undefined, '', {
+      botSlug: 'arch',
+      botHome: true
+    })
+    const acp = useAcpStore.getState()
+    const { home, chats } = chatsOfBot(acp.sessionIndex, 'arch')
+    expect(home?.id).toBe('s-new-home')
+    expect(chats.map((entry) => entry.id)).toEqual(['s-old-home', 's-side'])
+    expect(acp.sessionIndex.find((entry) => entry.id === 's-old-home')?.botHome).toBeUndefined()
+    expect(acp.sessions['s-old-home']?.botHome).toBeUndefined()
+    expect(useWorkspaceStore.getState().root).toMatchObject({ type: 'leaf' })
+  })
+
+  it('openBotChat opens deferred history immediately and prewarms the agent silently afterwards', async () => {
+    let resolveOpen!: () => void
+    const openHistorySession = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOpen = resolve
+        })
+    )
+    useAcpStore.setState({
+      sessionIndex: [
+        {
+          id: 's-hist',
+          title: 'History',
+          botSlug: 'arch',
+          agentConfigId: 'agent-1',
+          cwd: BOT_A.folderPath,
+          projectId: '',
+          lastActivityAt: 1
+        } as never
+      ],
+      sessions: {},
+      configToLiveAgent: {},
+      agentStatus: {},
+      openHistorySession,
+      prewarmAgent: prewarmMock
+    })
+
+    useBotWorkspaceStore.getState().openBotChat(BOT_A, 's-hist')
+
+    expect(openHistorySession).toHaveBeenCalledWith('s-hist', { deferAgent: true })
+    expect(useWorkspaceStore.getState().activeProjectId).toBe('bot:arch')
+    expect(prewarmMock).not.toHaveBeenCalled()
+
+    resolveOpen()
+    await vi.waitFor(() => expect(prewarmMock).toHaveBeenCalledWith('agent-1', BOT_A.folderPath))
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('silently logs a failed history prewake without toasting', async () => {
+    prewarmMock.mockRejectedValueOnce(new Error('spawn failed'))
+    useAcpStore.setState({
+      sessionIndex: [
+        {
+          id: 's-hist-fail',
+          title: 'History',
+          botSlug: 'arch',
+          agentConfigId: 'agent-1',
+          cwd: BOT_A.folderPath,
+          projectId: '',
+          lastActivityAt: 1
+        } as never
+      ],
+      sessions: {},
+      configToLiveAgent: {},
+      agentStatus: {},
+      openHistorySession: vi.fn(async () => undefined),
+      prewarmAgent: prewarmMock
+    })
+
+    useBotWorkspaceStore.getState().openBotChat(BOT_A, 's-hist-fail')
+
+    await vi.waitFor(() =>
+      expect(h.logFrontendError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: 'warn',
+          source: 'BotWorkspaceStore.prewakeHistory',
+          message: expect.stringContaining('spawn failed')
+        })
+      )
+    )
+    expect(toast.error).not.toHaveBeenCalled()
   })
 
   it('startBotChat applies the bot permission policy to the created session', async () => {

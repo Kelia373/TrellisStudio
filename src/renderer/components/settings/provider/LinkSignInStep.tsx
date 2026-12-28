@@ -5,6 +5,7 @@ import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/co
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
+import { notifyClaudeAccountListChanged } from '@/lib/claude-account-list'
 import {
   claudeAccountsApi,
   isClaudeLoginBusy,
@@ -115,6 +116,7 @@ export function LinkSignInStep({
       await claudeAccountsApi.finishLinkLogin(account.id, code)
       live.current = false
       setState({ phase: 'done' })
+      notifyClaudeAccountListChanged({ reason: 'sign-in', accountId: account.id })
       onSignedIn()
     } catch (error) {
       if (isClaudeLoginCodeIncomplete(error)) {

@@ -1,10 +1,14 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as appSettingsHooks from '@/hooks/use-app-settings'
+import { mockAcpSession } from '@/lib/test-utils/acp'
 import type { TopRowPlatform, TopRowRoles } from '@/lib/top-row'
+import { useAcpStore } from '@/stores/acp-store'
 import { useBotGroupsStore } from '@/stores/bot-groups-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useProjectStore } from '@/stores/project-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 import type { Project } from '@/types/project'
 import { SidePanelColumn } from './SidePanelColumn'
 import { TopRowProvider } from './top-row-context'
@@ -36,15 +40,15 @@ vi.mock('@/components/bots/GroupHomePanel', () => ({
   )
 }))
 
-vi.mock('@/components/bots/BotConnectorsPanel', () => ({
-  BotConnectorsPanel: ({ botSlug }: { botSlug: string }) => (
-    <div data-testid="bot-connectors-panel" data-bot={botSlug} />
-  )
-}))
-
 vi.mock('@/components/bots/BotChatsPanel', () => ({
   BotChatsPanel: ({ botSlug }: { botSlug: string }) => (
     <div data-testid="bot-chats-panel" data-bot={botSlug} />
+  )
+}))
+
+vi.mock('@/components/bots/BotSettingsPanel', () => ({
+  BotSettingsPanel: ({ botSlug, workspaceId }: { botSlug: string; workspaceId: string }) => (
+    <div data-testid="bot-settings-panel" data-bot={botSlug} data-workspace={workspaceId} />
   )
 }))
 
@@ -110,7 +114,7 @@ describe('SidePanelColumn', () => {
     )
   })
 
-  it('renders the bot views (Home, Connectors, Chats) for a bot workspace', async () => {
+  it('renders the bot views (Home, Chats, Settings) for a bot workspace', async () => {
     const botProject = makeProject({
       id: 'bot:arch',
       name: '架构Bot',
@@ -125,17 +129,18 @@ describe('SidePanelColumn', () => {
     cleanup()
 
     useShellLayoutStore.setState({
-      lastColumnTabByProject: { 'bot:arch': 'connectors' }
-    })
-    render(<SidePanelColumn activeProject={botProject} />)
-    expect(await screen.findByTestId('bot-connectors-panel')).toHaveAttribute('data-bot', 'arch')
-    cleanup()
-
-    useShellLayoutStore.setState({
       lastColumnTabByProject: { 'bot:arch': 'chats' }
     })
     render(<SidePanelColumn activeProject={botProject} />)
     expect(await screen.findByTestId('bot-chats-panel')).toHaveAttribute('data-bot', 'arch')
+    cleanup()
+
+    useShellLayoutStore.setState({
+      lastColumnTabByProject: { 'bot:arch': 'settings' }
+    })
+    render(<SidePanelColumn activeProject={botProject} />)
+    expect(await screen.findByTestId('bot-settings-panel')).toHaveAttribute('data-bot', 'arch')
+    expect(screen.getByTestId('bot-settings-panel')).toHaveAttribute('data-workspace', 'bot:arch')
   })
 
   it('renders group Home and a mounted project repo switcher in Explorer', async () => {
@@ -152,7 +157,8 @@ describe('SidePanelColumn', () => {
     useProjectStore.setState({ projects: [makeProject()], activeProjectId: 'p1' })
     useBotGroupsStore.setState({
       groups: [group],
-      homesByGroup: { g1: { group, items: [], messages: [] } }
+      homesByGroup: { g1: { group, items: [], messages: [] } },
+      selectedProjectByGroup: { g1: 'p1' }
     })
     useShellLayoutStore.setState({ lastColumnTabByProject: { 'group:g1': 'home' } })
     render(
@@ -182,7 +188,281 @@ describe('SidePanelColumn', () => {
     expect(await screen.findByTestId('group-project-switcher')).toBeInTheDocument()
     expect(screen.getByLabelText('Mounted project repository')).toHaveValue('p1')
     expect(screen.getByTestId('file-explorer')).toBeInTheDocument()
-    useBotGroupsStore.setState({ groups: [], homesByGroup: {} })
+    useBotGroupsStore.setState({ groups: [], homesByGroup: {}, selectedProjectByGroup: {} })
+    useProjectStore.setState({ projects: [], activeProjectId: '' })
+  })
+
+  it('shows a clear fallback-free state for a group with no explicit mounted project selection', async () => {
+    const group = {
+      id: 'g1',
+      slug: 'crew',
+      name: 'Review crew',
+      description: '',
+      projectIds: ['p1', 'p2'],
+      createdAt: 1,
+      updatedAt: 2,
+      members: []
+    }
+    const p2 = makeProject({ id: 'p2', name: 'Two', path: '/repo-b' })
+    useProjectStore.setState({ projects: [makeProject(), p2], activeProjectId: 'p1' })
+    useBotGroupsStore.setState({
+      groups: [group],
+      homesByGroup: { g1: { group, items: [], messages: [] } },
+      selectedProjectByGroup: {}
+    })
+    useShellLayoutStore.setState({ lastColumnTabByProject: { 'group:g1': 'changes' } })
+    render(
+      <SidePanelColumn
+        activeProject={makeProject({
+          id: 'group:g1',
+          name: 'Review crew',
+          path: '/repo',
+          isGitRepo: true
+        })}
+      />
+    )
+    expect(screen.getByTestId('group-project-switcher')).toBeInTheDocument()
+    expect(screen.getByLabelText('Mounted project repository')).toHaveValue('')
+    expect(screen.getByTestId('workspace-context-empty')).toBeInTheDocument()
+    expect(screen.queryByTestId('file-explorer')).toBeNull()
+    expect(screen.queryByTestId('changes-panel')).toBeNull()
+    fireEvent.change(screen.getByLabelText('Mounted project repository'), {
+      target: { value: 'p2' }
+    })
+    expect(useBotGroupsStore.getState().selectedProjectByGroup.g1).toBe('p2')
+    cleanup()
+    useBotGroupsStore.setState({ groups: [], homesByGroup: {}, selectedProjectByGroup: {} })
+    useProjectStore.setState({ projects: [], activeProjectId: '' })
+  })
+
+  it('renders the selected group project worktree directory and branch, never the first project', () => {
+    const group = {
+      id: 'g1',
+      slug: 'crew',
+      name: 'Review crew',
+      description: '',
+      projectIds: ['p1', 'p2'],
+      createdAt: 1,
+      updatedAt: 2,
+      members: []
+    }
+    const p2 = makeProject({
+      id: 'p2',
+      name: 'Two',
+      path: '/repo-b',
+      worktrees: [
+        {
+          id: 'w2',
+          name: 'feature-b',
+          branch: 'feat/selected',
+          path: '/repo-b/.termul/worktrees/feature-b',
+          createdAt: '2026-01-01T00:00:00.000Z'
+        }
+      ]
+    })
+    useProjectStore.setState({ projects: [makeProject(), p2], activeProjectId: 'p1' })
+    useBotGroupsStore.setState({
+      groups: [group],
+      selectedProjectByGroup: { g1: 'p2' }
+    })
+    useShellLayoutStore.setState({
+      lastColumnTabByProject: { 'group:g1': 'changes' },
+      worktreePickByProject: { p2: '/repo-b/.termul/worktrees/feature-b' }
+    })
+    render(
+      <SidePanelColumn
+        activeProject={makeProject({
+          id: 'group:g1',
+          name: 'Review crew',
+          path: '/repo',
+          isGitRepo: true
+        })}
+      />
+    )
+    expect(screen.getByTestId('changes-panel')).toHaveAttribute(
+      'data-cwd',
+      '/repo-b/.termul/worktrees/feature-b'
+    )
+    expect(screen.queryByTestId('workspace-context-bar')).toBeNull()
+    cleanup()
+    useBotGroupsStore.setState({ groups: [], selectedProjectByGroup: {} })
+    useProjectStore.setState({ projects: [], activeProjectId: '' })
+  })
+
+  it('resolves a bot-owned active session worktree for Changes and displays its directory and branch', () => {
+    const project = makeProject()
+    useProjectStore.setState({ projects: [project], activeProjectId: 'p1' })
+    useBotWorkspaceStore.setState({
+      bots: [
+        {
+          slug: 'dev',
+          name: 'Dev',
+          folderPath: 'C:/data/bots/dev'
+        } as never
+      ]
+    })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'dev',
+          cwd: '/repo/.termul/worktrees/feature/src',
+          worktreePath: '/repo/.termul/worktrees/feature',
+          worktreeBranch: 'feat/x'
+        })
+      },
+      sessionIndex: []
+    })
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:dev',
+      root: {
+        type: 'leaf',
+        id: 'pane-bot',
+        tabs: [{ type: 'agent-chat', id: 'chat-s1', sessionId: 's1' }],
+        activeTabId: 'chat-s1'
+      },
+      activePaneId: 'pane-bot'
+    })
+    useShellLayoutStore.setState({ lastColumnTabByProject: { 'bot:dev': 'changes' } })
+    render(
+      <SidePanelColumn
+        activeProject={makeProject({
+          id: 'bot:dev',
+          name: 'Dev',
+          path: 'C:/data/bots/dev',
+          isGitRepo: false
+        })}
+      />
+    )
+    expect(screen.getByTestId('changes-panel')).toHaveAttribute(
+      'data-cwd',
+      '/repo/.termul/worktrees/feature'
+    )
+    expect(screen.queryByTestId('workspace-context-bar')).toBeNull()
+    cleanup()
+    useAcpStore.setState({ sessions: {}, sessionIndex: [] })
+    useBotWorkspaceStore.setState({ bots: [] })
+    useWorkspaceStore.setState({
+      activeProjectId: '',
+      root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null },
+      activePaneId: 'pane-1'
+    })
+    useProjectStore.setState({ projects: [], activeProjectId: '' })
+  })
+
+  it.each<[string, Record<string, unknown>]>([
+    [
+      'a Git tab activated from the chat worktree',
+      { type: 'git', id: 'git-wt', cwd: '/repo/.termul/worktrees/feature' }
+    ],
+    ['a Git History tab at the repo root', { type: 'git-history', id: 'hist-root', cwd: '/repo' }],
+    [
+      'an associated editor file',
+      { type: 'editor', id: 'ed-wt', filePath: '/repo/.termul/worktrees/feature/src/a.ts' }
+    ]
+  ])('keeps the Bot chat project/worktree for Changes and Explorer after activating %s', (_label, activeTab) => {
+    const project = makeProject()
+    useProjectStore.setState({ projects: [project], activeProjectId: 'p1' })
+    useBotWorkspaceStore.setState({
+      bots: [{ slug: 'dev', name: 'Dev', folderPath: 'C:/data/bots/dev' } as never]
+    })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'dev',
+          cwd: '/repo/.termul/worktrees/feature/src',
+          worktreePath: '/repo/.termul/worktrees/feature',
+          worktreeBranch: 'feat/x'
+        })
+      },
+      sessionIndex: []
+    })
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:dev',
+      root: {
+        type: 'leaf',
+        id: 'pane-bot',
+        tabs: [{ type: 'agent-chat', id: 'chat-s1', sessionId: 's1' }, activeTab],
+        activeTabId: String(activeTab.id)
+      },
+      activePaneId: 'pane-bot'
+    })
+    useShellLayoutStore.setState({ lastColumnTabByProject: { 'bot:dev': 'changes' } })
+    render(
+      <SidePanelColumn
+        activeProject={makeProject({
+          id: 'bot:dev',
+          name: 'Dev',
+          path: 'C:/data/bots/dev',
+          isGitRepo: false
+        })}
+      />
+    )
+    expect(screen.getByTestId('changes-panel')).toHaveAttribute(
+      'data-cwd',
+      '/repo/.termul/worktrees/feature'
+    )
+    expect(screen.queryByTestId('workspace-context-bar')).toBeNull()
+    cleanup()
+    useAcpStore.setState({ sessions: {}, sessionIndex: [] })
+    useBotWorkspaceStore.setState({ bots: [] })
+    useWorkspaceStore.setState({
+      activeProjectId: '',
+      root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null },
+      activePaneId: 'pane-1'
+    })
+    useProjectStore.setState({ projects: [], activeProjectId: '' })
+  })
+
+  it('shows a clear state for a bot active session owned by another bot (no project fallback)', () => {
+    useProjectStore.setState({ projects: [makeProject()], activeProjectId: 'p1' })
+    useBotWorkspaceStore.setState({
+      bots: [{ slug: 'dev', name: 'Dev', folderPath: 'C:/data/bots/dev' } as never]
+    })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'other-bot',
+          cwd: '/repo/.termul/worktrees/feature/src',
+          worktreePath: '/repo/.termul/worktrees/feature'
+        })
+      },
+      sessionIndex: []
+    })
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:dev',
+      root: {
+        type: 'leaf',
+        id: 'pane-bot',
+        tabs: [{ type: 'agent-chat', id: 'chat-s1', sessionId: 's1' }],
+        activeTabId: 'chat-s1'
+      },
+      activePaneId: 'pane-bot'
+    })
+    useShellLayoutStore.setState({ lastColumnTabByProject: { 'bot:dev': 'explorer' } })
+    render(
+      <SidePanelColumn
+        activeProject={makeProject({
+          id: 'bot:dev',
+          name: 'Dev',
+          path: 'C:/data/bots/dev',
+          isGitRepo: false
+        })}
+      />
+    )
+    expect(screen.getByTestId('workspace-context-empty')).toBeInTheDocument()
+    expect(screen.queryByTestId('file-explorer')).toBeNull()
+    expect(screen.queryByTestId('workspace-context-bar')).toBeNull()
+    cleanup()
+    useAcpStore.setState({ sessions: {}, sessionIndex: [] })
+    useBotWorkspaceStore.setState({ bots: [] })
+    useWorkspaceStore.setState({
+      activeProjectId: '',
+      root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null },
+      activePaneId: 'pane-1'
+    })
     useProjectStore.setState({ projects: [], activeProjectId: '' })
   })
 
@@ -211,12 +491,14 @@ describe('SidePanelColumn', () => {
   })
 
   it('closes the panel from the header Close button', () => {
+    useWorkspaceStore.setState({ activeProjectId: 'p1' })
     useShellLayoutStore.setState({ lastColumnTabByProject: { p1: 'github' } })
     render(<SidePanelColumn activeProject={makeProject()} />)
     const close = screen.getByRole('button', { name: 'Close panel' })
     expect(close.getAttribute('title')).toMatch(/^Close panel \(.*B\)$/)
     fireEvent.click(close)
-    expect(updatePanelVisibility).toHaveBeenCalledWith('fileExplorerVisible', false)
+    expect(useShellLayoutStore.getState().sidePanelVisibleByProject.p1).toBe(false)
+    expect(useShellLayoutStore.getState().sidePanelVisible).toBe(true)
   })
 
   describe('top row', () => {
@@ -261,6 +543,101 @@ describe('SidePanelColumn', () => {
     it('has no spacer while the main area owns the controls, or on macOS', () => {
       renderWith({ dragRegions: true, windowControls: true, trafficLights: false }, 'pane')
       expect(screen.queryByTestId('window-controls-inset')).toBeNull()
+    })
+
+    it('renders SidePanelHeader with WindowControlsInset above Bot Explorer empty state', () => {
+      useShellLayoutStore.setState({ lastColumnTabByProject: { 'bot:dev': 'explorer' } })
+      useProjectStore.setState({ projects: [makeProject()], activeProjectId: 'p1' })
+      useBotWorkspaceStore.setState({
+        bots: [{ slug: 'dev', name: 'Dev', folderPath: 'C:/data/bots/dev' } as never]
+      })
+      useAcpStore.setState({
+        sessions: {
+          s1: mockAcpSession({
+            id: 's1',
+            botSlug: 'other-bot',
+            cwd: '/repo/.termul/worktrees/feature/src',
+            worktreePath: '/repo/.termul/worktrees/feature'
+          })
+        },
+        sessionIndex: []
+      })
+      useWorkspaceStore.setState({
+        activeProjectId: 'bot:dev',
+        root: {
+          type: 'leaf',
+          id: 'pane-bot',
+          tabs: [{ type: 'agent-chat', id: 'chat-s1', sessionId: 's1' }],
+          activeTabId: 'chat-s1'
+        },
+        activePaneId: 'pane-bot'
+      })
+      render(
+        <TopRowProvider
+          roles={{ ...roles, controlsOwner: 'right-panel' }}
+          platform={{ dragRegions: true, windowControls: true, trafficLights: false }}
+        >
+          <SidePanelColumn
+            activeProject={makeProject({
+              id: 'bot:dev',
+              name: 'Dev',
+              path: 'C:/data/bots/dev',
+              isGitRepo: false
+            })}
+          />
+        </TopRowProvider>
+      )
+      const header = screen.getByTestId('side-panel-header')
+      const empty = screen.getByTestId('workspace-context-empty')
+      expect(within(header).getByTestId('window-controls-inset')).toBeInTheDocument()
+      expect(header.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      cleanup()
+      useAcpStore.setState({ sessions: {}, sessionIndex: [] })
+      useBotWorkspaceStore.setState({ bots: [] })
+      useWorkspaceStore.setState({
+        activeProjectId: '',
+        root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null },
+        activePaneId: 'pane-1'
+      })
+      useProjectStore.setState({ projects: [], activeProjectId: '' })
+    })
+
+    it('keeps group mounted-repo switcher below FileExplorer so it never overlaps the top row', async () => {
+      const group = {
+        id: 'g1',
+        slug: 'crew',
+        name: 'Review crew',
+        description: '',
+        projectIds: ['p1'],
+        createdAt: 1,
+        updatedAt: 2,
+        members: []
+      }
+      useProjectStore.setState({ projects: [makeProject()], activeProjectId: 'p1' })
+      useBotGroupsStore.setState({
+        groups: [group],
+        homesByGroup: { g1: { group, items: [], messages: [] } },
+        selectedProjectByGroup: { g1: 'p1' }
+      })
+      useShellLayoutStore.setState({ lastColumnTabByProject: { 'group:g1': 'explorer' } })
+      render(
+        <SidePanelColumn
+          activeProject={makeProject({
+            id: 'group:g1',
+            name: 'Review crew',
+            path: '/repo',
+            isGitRepo: true
+          })}
+        />
+      )
+      const explorer = await screen.findByTestId('file-explorer')
+      const switcher = screen.getByTestId('group-project-switcher')
+      expect(
+        explorer.compareDocumentPosition(switcher) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+      cleanup()
+      useBotGroupsStore.setState({ groups: [], homesByGroup: {}, selectedProjectByGroup: {} })
+      useProjectStore.setState({ projects: [], activeProjectId: '' })
     })
   })
 })

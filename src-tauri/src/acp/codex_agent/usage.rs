@@ -18,7 +18,6 @@ use super::CodexAgentService;
 use crate::acp::codex_accounts::usage::{
     usage_from_verdict, verdict_from_rpc_error, CodexAccountUsage, CodexUsageStatus, ProbeVerdict,
 };
-use crate::acp::codex_accounts::CodexAccountStore;
 
 /// A cached read is reused for this long.
 const USAGE_MAX_AGE: Duration = Duration::from_secs(5 * 60);
@@ -43,7 +42,33 @@ pub(super) struct SystemCodexUsageProbe;
 impl CodexUsageProbe for SystemCodexUsageProbe {
     async fn probe(&self, codex_home: &Path) -> ProbeVerdict {
         let resolved = crate::acp::commands::resolve_codex_program(None, None);
-        probe_app_server(&resolved.program, &resolved.prepend_args, codex_home).await
+        let Some(account_id) = crate::acp::cli_credential_lifecycle::account_id_from_dir(
+            crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+            codex_home,
+        ) else {
+            return probe_app_server(&resolved.program, &resolved.prepend_args, codex_home).await;
+        };
+        if let Err(error) = crate::acp::cli_credential_lifecycle::refresh_active(
+            crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+            &account_id,
+            codex_home,
+        ) {
+            log::warn!("[codex-accounts] could not capture an active refresh: {error}");
+        }
+        let lease = match crate::acp::cli_credential_lifecycle::acquire(
+            crate::acp::cli_credential_lifecycle::CliProvider::Codex,
+            &account_id,
+            codex_home,
+        ) {
+            Ok(lease) => lease,
+            Err(error) => {
+                log::warn!("[codex-accounts] usage credential folder unavailable: {error}");
+                return ProbeVerdict::Failed("Could not prepare the Codex credential folder");
+            }
+        };
+        let verdict = probe_app_server(&resolved.program, &resolved.prepend_args, codex_home).await;
+        drop(lease);
+        verdict
     }
 }
 
@@ -70,6 +95,7 @@ impl CodexAgentService {
     /// A failed or unavailable read does not replace a previous good read.
     pub async fn accounts_usage(&self, force: bool) -> Result<Vec<CodexAccountUsage>, String> {
         let store = self.account_store()?;
+        self.refresh_codex_auto_names(store);
         let snapshot = store.snapshot()?;
         let now = chrono::Utc::now().timestamp_millis();
         let max_age = if force { USAGE_MIN_AGE } else { USAGE_MAX_AGE };
@@ -86,12 +112,7 @@ impl CodexAgentService {
                             && now.saturating_sub(entry.usage.checked_at) >= max_age_ms
                     })
                 })
-                .map(|row| {
-                    let home = store
-                        .config_dir(&row.id)
-                        .or_else(CodexAccountStore::host_shared_dir);
-                    (row.id.clone(), home)
-                })
+                .map(|row| (row.id.clone(), store.config_dir(&row.id)))
                 .collect()
         };
         if !stale.is_empty() {
@@ -265,29 +286,7 @@ pub(crate) async fn probe_app_server(
         log::warn!("[codex-accounts] account home is not valid Unicode");
         return ProbeVerdict::Failed("The Codex account folder path is not supported");
     };
-    let mut command = Command::new(program);
-    crate::process_util::background_command_hygiene(&mut command);
-    command
-        .args(prepend_args)
-        .arg("app-server")
-        .env("CODEX_HOME", home)
-        .env_remove(OPENAI_API_KEY_ENV)
-        .env_remove(CODEX_ACCESS_TOKEN_ENV)
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut path_env = HashMap::new();
-    crate::pty::env_refresh::apply_fresh_path(&mut path_env);
-    if let Some(path) = path_env
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("path"))
-        .map(|(_, value)| value.clone())
-    {
-        command.env("PATH", &path);
-        #[cfg(windows)]
-        command.env("Path", &path);
-    }
+    let mut command = probe_app_server_command(program, prepend_args, home);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -310,6 +309,35 @@ pub(crate) async fn probe_app_server(
             ProbeVerdict::Failed("Codex usage timed out")
         }
     }
+}
+
+fn probe_app_server_command(program: &str, prepend_args: &[String], home: &str) -> Command {
+    let mut command = Command::new(program);
+    crate::process_util::background_command_hygiene(&mut command);
+    command
+        .args(prepend_args)
+        .args(crate::acp::commands::CODEX_FORCE_FILE_STORE_ARGS)
+        .arg("app-server")
+        .env("CODEX_HOME", home)
+        .env_remove(crate::acp::codex_agent::CODEX_CONFIG_ENV)
+        .env_remove(OPENAI_API_KEY_ENV)
+        .env_remove(CODEX_ACCESS_TOKEN_ENV)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut path_env = HashMap::new();
+    crate::pty::env_refresh::apply_fresh_path(&mut path_env);
+    if let Some(path) = path_env
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("path"))
+        .map(|(_, value)| value.clone())
+    {
+        command.env("PATH", &path);
+        #[cfg(windows)]
+        command.env("Path", &path);
+    }
+    command
 }
 
 async fn exchange(child: &mut tokio::process::Child) -> ProbeVerdict {

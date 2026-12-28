@@ -5,10 +5,11 @@ import type {
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ANTIGRAVITY_USAGE_POLL_MS } from '@/hooks/use-antigravity-accounts'
+import { formatUsageChecked } from '@/lib/claude-usage-format'
+import { useAcpStore } from '@/stores/acp-store'
 import { useProjectStore } from '@/stores/project-store'
 import type { Project } from '@/types/project'
 import { AntigravityProviderSettings } from './AntigravityProviderSettings'
-import { formatAntigravityChecked } from './AntigravityUsageCheck'
 
 const {
   api,
@@ -16,12 +17,16 @@ const {
   admits,
   applyProjectAntigravityAccount,
   applyRemovedAntigravityAccount,
-  signInAntigravityAccount
+  signInAntigravityAccount,
+  cancelAntigravitySignIn,
+  opener
 } = vi.hoisted(() => ({
   admits: { value: true },
   applyProjectAntigravityAccount: vi.fn(),
   applyRemovedAntigravityAccount: vi.fn(),
   signInAntigravityAccount: vi.fn(),
+  cancelAntigravitySignIn: vi.fn(),
+  opener: { openUrlWithSystemBrowser: vi.fn() },
   api: {
     list: vi.fn(),
     add: vi.fn(),
@@ -38,6 +43,7 @@ const {
 }))
 
 vi.mock('@/lib/antigravity-accounts-api', () => ({ antigravityAccountsApi: api }))
+vi.mock('@/lib/api', () => ({ openerApi: opener }))
 vi.mock('@/lib/antigravity-account-sign-in', () => ({
   ANTIGRAVITY_SIGN_IN_METHODS: [
     { id: 'oauth-personal', label: 'Log in with Google' },
@@ -45,7 +51,10 @@ vi.mock('@/lib/antigravity-account-sign-in', () => ({
   ],
   isAntigravitySignInMethod: (id: string) => id === 'oauth-personal' || id === 'oauth-business',
   antigravityLaunchConfig: () => LAUNCH_CONFIG,
-  signInAntigravityAccount
+  signInAntigravityAccount,
+  cancelAntigravitySignIn,
+  isAntigravitySignInCancelled: (error: unknown) =>
+    error instanceof Error && error.message === 'Sign-in was cancelled'
 }))
 vi.mock('sonner', () => ({ toast }))
 vi.mock('@/stores/antigravity-account-switch', () => ({
@@ -95,7 +104,18 @@ beforeEach(() => {
   api.setDefault.mockResolvedValue(undefined)
   api.setAutoSwitch.mockResolvedValue(undefined)
   api.usage.mockResolvedValue([])
+  api.checkUsage.mockResolvedValue({
+    accountId: 'default',
+    status: 'not_checked',
+    planType: null,
+    windows: [],
+    checkedAt: 0,
+    message: null
+  })
   signInAntigravityAccount.mockResolvedValue(undefined)
+  cancelAntigravitySignIn.mockResolvedValue(undefined)
+  opener.openUrlWithSystemBrowser.mockResolvedValue({ success: true, data: undefined })
+  useAcpStore.setState({ pendingSignIn: {} })
   applyProjectAntigravityAccount.mockResolvedValue([])
 })
 
@@ -104,6 +124,32 @@ afterEach(() => {
 })
 
 describe('AntigravityProviderSettings', () => {
+  it('renders a decluttered left header and places usage refresh inside the right card footer', async () => {
+    render(<AntigravityProviderSettings />)
+    await screen.findByTestId('antigravity-account-default')
+    const section = screen.getByTestId('antigravity-provider-settings')
+    const row1 = section.querySelector<HTMLElement>('[data-slot="provider-group-row-1"]')
+    const actionRow = section.querySelector<HTMLElement>('[data-slot="provider-group-row-action"]')
+    const cardFooter = section.querySelector<HTMLElement>('[data-slot="provider-card-footer"]')
+    expect(row1).not.toBeNull()
+    expect(actionRow).not.toBeNull()
+    expect(cardFooter).not.toBeNull()
+    expect(row1).toHaveTextContent('Antigravity')
+    expect(row1).toHaveTextContent('2 accounts')
+    expect(row1).toHaveClass('flex-nowrap')
+    expect(row1).not.toHaveClass('flex-wrap')
+    expect(section).not.toHaveTextContent('Agent: Antigravity')
+    expect(section.querySelector('[data-slot="provider-group-row-3"]')).toBeNull()
+    expect(
+      within(cardFooter as HTMLElement).getByRole('button', { name: 'Refresh Antigravity usage' })
+    ).toBeInTheDocument()
+    expect(
+      within(actionRow as HTMLElement)
+        .getByRole('button', { name: 'Add account' })
+        .querySelector('svg')
+    ).not.toBeNull()
+  })
+
   it('lists each Antigravity account and automatic switching', async () => {
     render(<AntigravityProviderSettings />)
     const personal = await screen.findByTestId('antigravity-account-default')
@@ -168,10 +214,50 @@ describe('AntigravityProviderSettings', () => {
     const row = await screen.findByTestId('antigravity-account-default')
     expect(row).toHaveTextContent('Could not check sign-in')
     expect(row.textContent?.match(/Default/g)).toHaveLength(1)
-    expect(screen.getByTestId('antigravity-second-account-hint')).toBeInTheDocument()
+    expect(screen.queryByTestId('antigravity-second-account-hint')).not.toBeInTheDocument()
     expect(
       screen.queryByRole('switch', { name: 'Switch accounts automatically' })
     ).not.toBeInTheDocument()
+  })
+
+  it('shows Sign in left of the menu on a signed-out row and keeps the custom default name after sign-in', async () => {
+    let signedIn = false
+    api.list.mockImplementation(async () => ({
+      ...SNAPSHOT,
+      accounts: [{ id: 'default', name: 'Work', builtin: true, signedIn }],
+      defaultAccountId: 'default',
+      projectAccounts: {}
+    }))
+    render(<AntigravityProviderSettings />)
+
+    const row = await screen.findByTestId('antigravity-account-default')
+    expect(row).toHaveTextContent('Work')
+    expect(row).toHaveTextContent('Default')
+    expect(row).toHaveTextContent('Signed out')
+    const signIn = within(row).getByRole('button', { name: 'Sign in' })
+    const menu = within(row).getByRole('button', { name: 'Actions for Work' })
+    expect(signIn.compareDocumentPosition(menu) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(signIn)
+    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Work' })
+    expect(within(dialog).getByRole('button', { name: 'Log in with Google' })).toBeEnabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Log in with Google' }))
+    signedIn = true
+    await waitFor(() => expect(row).toHaveTextContent('Signed in'))
+    expect(row).toHaveTextContent('Work')
+    expect(within(row).getByText('Default')).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
+    expect(toast.success).toHaveBeenCalledWith('Work is signed in')
+  })
+
+  it('hides Sign in on a signed-in row and on a read-only connection', async () => {
+    const { rerender } = render(<AntigravityProviderSettings />)
+    const personal = await screen.findByTestId('antigravity-account-default')
+    expect(within(personal).queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
+
+    admits.value = false
+    rerender(<AntigravityProviderSettings />)
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
   })
 
   it('stores the automatic-switching flag without switching chats', async () => {
@@ -209,19 +295,17 @@ describe('AntigravityProviderSettings', () => {
     )
     expect(await screen.findByText('Side is ready')).toBeInTheDocument()
     expect(screen.getByText('No — Personal stays default')).toBeInTheDocument()
-    // Only the row's Check usage button reads usage.
+    // Only the shared left-column refresh control reads usage freshly.
     expect(screen.getByText('not checked yet')).toBeInTheDocument()
     expect(api.checkUsage).not.toHaveBeenCalled()
   })
 
-  it('stays open while a sign-in runs: Escape and Cancel do not close it', async () => {
-    let finish: () => void = () => undefined
-    let started: () => void = () => undefined
+  it('stops a running new-account sign-in from Cancel and closes the dialog', async () => {
+    let started: (agentId?: string) => void = () => undefined
     signInAntigravityAccount.mockImplementation(
-      (_id: string, _method: string, onStarted?: () => void) =>
-        new Promise<void>((resolve) => {
-          started = () => onStarted?.()
-          finish = resolve
+      (_id: string, _method: string, onStarted?: (agentId?: string) => void) =>
+        new Promise<void>(() => {
+          started = (agentId) => onStarted?.(agentId)
         })
     )
     render(<AntigravityProviderSettings />)
@@ -229,17 +313,108 @@ describe('AntigravityProviderSettings', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Side' } })
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Log in with Google' }))
-    // The agent's own start comes first: on Windows it alone takes about 30 s.
     expect(
       await screen.findByText('Starting Antigravity… this can take up to a minute on Windows.')
     ).toBeInTheDocument()
-    act(() => started())
+    act(() => started('agent-side'))
     expect(await screen.findByText('Waiting for the sign-in in your browser…')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
-    finish()
-    expect(await screen.findByText('Side is ready')).toBeInTheDocument()
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancel).toBeEnabled()
+    fireEvent.click(cancel)
+    await waitFor(() => expect(cancelAntigravitySignIn).toHaveBeenCalledWith('cd34'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('stops a running new-account sign-in from X and Escape', async () => {
+    let started: (agentId?: string) => void = () => undefined
+    signInAntigravityAccount.mockImplementation(
+      (_id: string, _method: string, onStarted?: (agentId?: string) => void) =>
+        new Promise<void>(() => {
+          started = (agentId) => onStarted?.(agentId)
+        })
+    )
+    render(<AntigravityProviderSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Add account' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Side' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Log in with Google' }))
+    act(() => started('agent-side'))
+    let dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(cancelAntigravitySignIn).toHaveBeenCalledWith('cd34'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    cancelAntigravitySignIn.mockClear()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add account' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Side' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Log in with Gemini Enterprise' }))
+    act(() => started('agent-side-2'))
+    dialog = await screen.findByRole('dialog')
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(cancelAntigravitySignIn).toHaveBeenCalledWith('cd34'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('stops an existing-account sign-in from Cancel, X, and Escape', async () => {
+    let started: (agentId?: string) => void = () => undefined
+    signInAntigravityAccount.mockImplementation(
+      (_id: string, _method: string, onStarted?: (agentId?: string) => void) =>
+        new Promise<void>(() => {
+          started = (agentId) => onStarted?.(agentId)
+        })
+    )
+    render(<AntigravityProviderSettings />)
+    await screen.findByTestId('antigravity-account-default')
+    for (const close of ['Cancel', 'Close', 'Escape'] as const) {
+      cancelAntigravitySignIn.mockClear()
+      openMenu('Personal')
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign in again' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Log in with Google' }))
+      act(() => started(`agent-default-${close}`))
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled()
+      if (close === 'Cancel') {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      } else if (close === 'Close') {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+      } else {
+        fireEvent.keyDown(dialog, { key: 'Escape' })
+      }
+      await waitFor(() => expect(cancelAntigravitySignIn).toHaveBeenCalledWith('default'))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    }
+  })
+
+  it('offers a safe sign-in page reopen without rendering its URL', async () => {
+    const authUrl = 'https://accounts.example.test/o/oauth2/auth?state=secret-state'
+    let started: (agentId?: string) => void = () => undefined
+    signInAntigravityAccount.mockImplementation(
+      (_id: string, _method: string, onStarted?: (agentId?: string) => void) =>
+        new Promise<void>(() => {
+          started = (agentId) => onStarted?.(agentId)
+        })
+    )
+    render(<AntigravityProviderSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Add account' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Side' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Log in with Google' }))
+    act(() => started('agent-side'))
+    act(() =>
+      useAcpStore.setState({
+        pendingSignIn: {
+          'agent-side': { kind: 'browser', url: authUrl }
+        }
+      })
+    )
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByText(authUrl)).not.toBeInTheDocument()
+    // Dismissing the browser prompt must not lose the safe reopen entry.
+    act(() => useAcpStore.setState({ pendingSignIn: {} }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Open sign-in page' }))
+    await waitFor(() => expect(opener.openUrlWithSystemBrowser).toHaveBeenCalledWith(authUrl))
+    expect(within(dialog).queryByText(authUrl)).not.toBeInTheDocument()
   })
 
   it('shows the failed step with Try again when the sign-in does not finish', async () => {
@@ -325,7 +500,7 @@ describe('AntigravityProviderSettings', () => {
     expect(api.setDefault).not.toHaveBeenCalled()
   })
 
-  it('checks usage only when its button is clicked, then shows the meters and the time', async () => {
+  it('checks usage only from the left refresh button and shows the meters and updated time', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     api.usage.mockResolvedValue([
       {
@@ -348,19 +523,28 @@ describe('AntigravityProviderSettings', () => {
     await waitFor(() => expect(personal).toHaveTextContent('Google AI Pro'))
     await vi.advanceTimersByTimeAsync(ANTIGRAVITY_USAGE_POLL_MS * 2)
     expect(api.checkUsage).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /Check usage/ })).not.toBeInTheDocument()
     expect(
       within(screen.getByTestId('antigravity-account-ab12')).queryByRole('button', {
         name: /Check usage/
       })
     ).not.toBeInTheDocument()
 
-    fireEvent.click(within(personal).getByRole('button', { name: 'Check usage of Personal' }))
+    const section = screen.getByTestId('antigravity-provider-settings')
+    const statusRow = section.querySelector<HTMLElement>(
+      '[data-slot="provider-card-footer"]'
+    ) as HTMLElement
+    const refresh = within(statusRow).getByRole('button', {
+      name: 'Refresh Antigravity usage'
+    })
+    fireEvent.click(refresh)
 
     await waitFor(() => expect(api.checkUsage).toHaveBeenCalledWith('default', LAUNCH_CONFIG))
-    expect(await within(personal).findByText('Reading usage…')).toBeInTheDocument()
-    expect(within(personal).getByRole('button', { name: 'Check usage of Personal' })).toBeDisabled()
+    expect(api.checkUsage).toHaveBeenCalledTimes(1)
+    expect(statusRow).toHaveTextContent('Updating…')
+    expect(refresh).toBeDisabled()
     const checkedAt = new Date(2026, 10, 24, 14, 5).getTime()
-    vi.setSystemTime(checkedAt + 60_000)
+    vi.setSystemTime(checkedAt + 30_000)
     answer({
       accountId: 'default',
       status: 'ok',
@@ -377,13 +561,55 @@ describe('AntigravityProviderSettings', () => {
       checkedAt,
       message: 'Overage: Disabled'
     })
-    await waitFor(() =>
-      expect(personal).toHaveTextContent('Gemini Models · Weekly Limit Remaining')
-    )
+    await waitFor(() => expect(personal).toHaveTextContent('Gemini · Weekly'))
+    expect(personal).not.toHaveTextContent('Gemini Models · Weekly Limit Remaining')
     expect(personal).toHaveTextContent('Google AI Pro')
     expect(personal).toHaveTextContent('Overage: Disabled')
-    expect(personal).toHaveTextContent(formatAntigravityChecked(checkedAt))
+    expect(statusRow).toHaveTextContent(formatUsageChecked(checkedAt))
+    expect(refresh).toBeEnabled()
     expect(api.checkUsage).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows compact window labels without long host names', async () => {
+    api.usage.mockResolvedValue([
+      {
+        accountId: 'default',
+        status: 'ok',
+        planType: 'Google AI Pro',
+        windows: [
+          {
+            kind: 'model',
+            label: 'Claude and GPT models · Weekly Limit Remaining',
+            modelId: '3p-weekly',
+            percent: 40,
+            resetsAt: null
+          },
+          {
+            kind: 'model',
+            label: 'Claude and GPT models · 5-hour limit',
+            modelId: '3p-5h',
+            percent: 12,
+            resetsAt: null
+          },
+          {
+            kind: 'model',
+            label: 'Gemini Models · Five Hour Limit Remaining',
+            modelId: 'gemini-5h',
+            percent: 5,
+            resetsAt: null
+          }
+        ],
+        checkedAt: Date.now(),
+        message: null
+      }
+    ])
+    render(<AntigravityProviderSettings />)
+    const personal = await screen.findByTestId('antigravity-account-default')
+    await waitFor(() => expect(personal).toHaveTextContent('Claude / GPT · Weekly'))
+    expect(personal).toHaveTextContent('Claude / GPT · 5-hour')
+    expect(personal).toHaveTextContent('Gemini · 5-hour')
+    expect(personal).not.toHaveTextContent('Claude and GPT models')
+    expect(personal).not.toHaveTextContent('Limit Remaining')
   })
 
   it('shows the agent line when a check reads no meter', async () => {
@@ -397,14 +623,14 @@ describe('AntigravityProviderSettings', () => {
     })
     render(<AntigravityProviderSettings />)
     const personal = await screen.findByTestId('antigravity-account-default')
-    fireEvent.click(within(personal).getByRole('button', { name: 'Check usage of Personal' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh Antigravity usage' }))
     expect(
       await within(personal).findByText('Not applicable for current authentication method.')
     ).toBeInTheDocument()
     expect(within(personal).queryByRole('progressbar')).not.toBeInTheDocument()
   })
 
-  it('keeps a signed-in account ready with its button whatever its last check said', async () => {
+  it('keeps a signed-in account ready whatever its last check said', async () => {
     api.usage.mockResolvedValue([
       {
         accountId: 'default',
@@ -424,7 +650,8 @@ describe('AntigravityProviderSettings', () => {
     )
     expect(personal).toHaveTextContent('Signed in')
     expect(personal).not.toHaveTextContent('Signed out')
-    expect(within(personal).getByRole('button', { name: 'Check usage of Personal' })).toBeEnabled()
+    expect(within(personal).queryByRole('button', { name: /Check usage/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Refresh Antigravity usage' })).toBeEnabled()
   })
 
   it('hides writes on a view-only connection', async () => {
@@ -432,6 +659,7 @@ describe('AntigravityProviderSettings', () => {
     render(<AntigravityProviderSettings />)
     await screen.findByTestId('antigravity-account-default')
     expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Actions for/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Check usage/ })).not.toBeInTheDocument()
     expect(screen.getByLabelText('Switch accounts automatically')).toBeDisabled()

@@ -2,6 +2,7 @@ import { motion } from 'framer-motion'
 import { lazy, Suspense } from 'react'
 import { Outlet } from 'react-router-dom'
 import { GroupChatPanel } from '@/components/bots/GroupChatPanel'
+import { HomeOriginReturnBanner } from '@/components/bots/HomeOriginReturnBanner'
 import { ChatRoute } from '@/components/ChatRoute'
 import { FolderKanban } from '@/components/icons'
 import { useTopRow } from '@/components/shell/top-row-context'
@@ -106,6 +107,7 @@ export function WorkspaceMain({
         <>
           {isWorkspaceRoute ? (
             <>
+              <HomeOriginReturnBanner />
               <ChatRoute />
               {groupWorkspaceId ? (
                 <div className={`relative h-full min-h-0 flex-1 ${OVERFLOW_CLIP}`}>

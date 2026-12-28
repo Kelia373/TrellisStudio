@@ -8,6 +8,7 @@ vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
 vi.mock('@/components/shell/quota/use-quota-overview', () => ({
   useQuotaOverview: () => ({
     providers: [],
+    status: 'empty' as const,
     trigger: { percent: null, usedPercent: null, providerName: null, tone: 'muted' as const },
     refreshing: false,
     displayMode: 'remaining' as const,

@@ -452,3 +452,62 @@ fn claude_todowrite_and_codex_update_plan_are_plan_tools() {
         assert_eq!(kept["toolCall"]["planTool"], json!(true), "{title}");
     }
 }
+
+#[test]
+fn a_bot_tool_call_persists_its_name_and_whitelisted_input_but_not_raw_input() {
+    let kept = super::normalize_durable_payload(
+        "tool_call",
+        &json!({
+            "sessionId": "chat",
+            "toolCall": {
+                "toolCallId": "bot-1",
+                "kind": "other",
+                "status": "pending",
+                "title": "mcp__troupe__bot_send",
+                "rawInput": "{\"to_bot_slug\":\"writer\",\"msg_type\":\"question\",\"subject\":\"Check build\",\"body\":\"please use sk-1234567890abcdef now\",\"secretExtra\":\"drop me\"}",
+                "rawOutput": {"mail_id": "mail-1", "thread_id": "thread-1", "status": "queued"},
+            },
+        }),
+    );
+    let tool = &kept["toolCall"];
+    assert_eq!(tool["botTool"]["name"], json!("bot_send"));
+    assert_eq!(tool["botTool"]["input"]["to_bot_slug"], json!("writer"));
+    assert_eq!(tool["botTool"]["input"]["subject"], json!("Check build"));
+    let body = tool["botTool"]["input"]["body"].as_str().unwrap();
+    assert!(body.contains("[redacted]"), "{body}");
+    assert!(!body.contains("sk-1234567890abcdef"));
+    assert!(tool["botTool"]["input"].get("secretExtra").is_none());
+    assert_eq!(tool["botTool"]["result"]["mail_id"], json!("mail-1"));
+    assert!(tool.get("rawInput").is_none());
+    assert!(tool.get("title").is_none());
+    assert!(tool.get("rawOutput").is_none());
+}
+
+#[test]
+fn a_bot_tool_result_update_is_kept_as_a_bounded_bot_tool_hint() {
+    let kept = super::normalize_durable_payload(
+        "tool_call_update",
+        &json!({
+            "sessionId": "chat",
+            "update": {
+                "toolCallId": "bot-1",
+                "status": "completed",
+                "content": [
+                    {
+                        "type": "content",
+                        "content": {
+                            "type": "text",
+                            "text": "{\"mail_id\":\"mail-1\",\"thread_id\":\"thread-1\",\"status\":\"replied\",\"unneeded\":\"drop\"}"
+                        }
+                    }
+                ],
+            },
+        }),
+    );
+    let update = &kept["update"];
+    assert_eq!(update["botTool"]["result"]["mail_id"], json!("mail-1"));
+    assert_eq!(update["botTool"]["result"]["status"], json!("replied"));
+    assert!(update["botTool"]["result"].get("unneeded").is_none());
+    assert!(update["botTool"].get("name").is_none());
+    assert!(update.get("content").is_none());
+}

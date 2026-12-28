@@ -81,10 +81,36 @@ export function isAgentDeadError(err: unknown): boolean {
 
 export function sessionTurnBusy(session: TurnBusySession | undefined): boolean {
   if (!session) return false
+  // A closed or crashed chat has no live process left to work, whatever
+  // stale turn flags a prior event left behind.
+  if (session.status === 'closed' || session.status === 'error') return false
   if (session.openTurnId || session.activeTurn) return true
-  // Agent work outside a prompt turn counts while the chat is live: a closed
-  // or crashed chat has no process left to work.
-  return Boolean(session.agentWorking) && session.status !== 'closed' && session.status !== 'error'
+  // Agent work outside a prompt turn counts while the chat is live.
+  return Boolean(session.agentWorking)
+}
+
+/**
+ * One running-state answer shared by the composer, the timeline and every
+ * chat list. A session this renderer holds is authoritative for its own turn:
+ * local state flips busy the moment the renderer submits (optimistic) and
+ * back to idle on `prompt_complete`, `session_closed`, agent death or a host
+ * snapshot. The host `chat_activity` flag drives chats this renderer holds no
+ * session record for (another device's chat); a trailing host `busy` flag
+ * must never keep an already-idle live session spinning.
+ */
+export function resolveChatTurnBusy(
+  session: TurnBusySession | undefined,
+  hostBusy: boolean | undefined
+): boolean {
+  if (!session) return Boolean(hostBusy)
+  const hasLocalState =
+    session.status !== undefined ||
+    session.activeTurn !== undefined ||
+    session.openTurnId !== undefined ||
+    session.agentWorking !== undefined
+  if (!hasLocalState) return Boolean(hostBusy)
+  if (session.status === 'closed' || session.status === 'error') return false
+  return sessionTurnBusy(session)
 }
 
 export function dropPromptQueueForSession(

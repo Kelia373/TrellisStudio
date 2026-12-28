@@ -4,11 +4,28 @@ import {
   hasPendingLauncherOptions,
   launchPending,
   mergeRestoredPending,
+  optimisticLauncherDisplay,
   optionsToPending,
   overlayPendingLauncherOptions,
   pendingWithModel,
   restoredLauncherOptions
 } from './pending-launcher-options'
+
+describe('optimisticLauncherDisplay', () => {
+  it('never fabricates a model option when the agent has advertised none', () => {
+    const display = optimisticLauncherDisplay({
+      models: null,
+      configOptions: [],
+      modelId: 'saved-model',
+      thoughtLevel: 'high'
+    })
+
+    expect(display.models).toBeNull()
+    expect(
+      display.configOptions.some((option) => option.category === 'model' || option.id === 'model')
+    ).toBe(false)
+  })
+})
 
 describe('pending-launcher-options', () => {
   it('overlays pending model/mode/config onto cached options', () => {

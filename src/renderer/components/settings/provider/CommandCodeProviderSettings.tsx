@@ -1,31 +1,49 @@
-import type { CommandCodeAccountView } from '@shared/types/commandcode-accounts.types'
-import { useState } from 'react'
+import type {
+  CommandCodeAccountUsage,
+  CommandCodeAccountView
+} from '@shared/types/commandcode-accounts.types'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { RotateCcw, WifiOff } from '@/components/icons'
+import { Plus } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { useCommandCodeAccounts } from '@/hooks/use-commandcode-accounts'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
-import { cn } from '@/lib/utils'
-import { SETTINGS_CARD_CLASS } from '../SettingsGroup'
+import { planLabel } from '@/lib/commandcode-usage-format'
+import {
+  isLocalWindowsTauriHost,
+  LOCAL_DESKTOP_API_KEY_SIGN_IN_UNAVAILABLE,
+  useLocalWindowsTauriHost
+} from '@/lib/local-desktop-host'
 import { AccountNameDialog } from './AccountNameDialog'
-import { type AccountTone, StatusDot } from './account-status'
-import { AccountAvatar, DefaultPill } from './ClaudeAccountRow'
-import { CommandCodeAccountActions } from './CommandCodeAccountActions'
-import { ProviderGroup } from './ProviderGroupHeader'
+import { toastAccountChoiceError } from './account-choice-error'
+import type { AccountTone } from './account-status'
+import { CommandCodeApiKeyDialog } from './CommandCodeApiKeyDialog'
+import { CommandCodeUsageMeters } from './CommandCodeUsageMeters'
+import { ProviderAccountActionsMenu } from './ProviderAccountActionsMenu'
+import { ProviderAccountRow } from './ProviderAccountRow'
+import { oldestCheck, ProviderGroup } from './ProviderGroupHeader'
+import {
+  ProviderAccountsCard,
+  ProviderCardSkeleton,
+  ProviderErrorCard
+} from './ProviderSectionChrome'
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
 function statusOf(
   account: CommandCodeAccountView,
+  read: CommandCodeAccountUsage | undefined,
   signingInId: string | null
 ): {
   tone: AccountTone
   text: string
 } {
   if (signingInId === account.id) return { tone: 'waiting', text: 'Waiting for the browser…' }
-  if (account.signedIn === true) return { tone: 'ok', text: 'Signed in' }
+  if (account.signedIn === true) {
+    return { tone: 'ok', text: planLabel(read?.planType ?? null) ?? 'Signed in' }
+  }
   if (account.signedIn === false) return { tone: 'signed-out', text: 'Signed out' }
   return { tone: 'unknown', text: 'Could not check sign-in' }
 }
@@ -37,20 +55,28 @@ function statusOf(
  */
 export function CommandCodeProviderSettings(): React.JSX.Element {
   const canManage = useServerAdmitsRemoteWrites()
+  const canUseApiKey = useLocalWindowsTauriHost()
   const {
     snapshot,
+    usage,
     loading,
     error,
+    refreshingUsage,
     signingInId,
     reload,
+    refreshUsage,
     startLogin,
     add,
     rename,
     setDefault,
     remove,
     logout
-  } = useCommandCodeAccounts()
+  } = useCommandCodeAccounts({ usage: true })
   const [adding, setAdding] = useState(false)
+  const [apiKeyAccount, setApiKeyAccount] = useState<CommandCodeAccountView | null>(null)
+  useEffect(() => {
+    if (!canUseApiKey) setApiKeyAccount(null)
+  }, [canUseApiKey])
   const [renaming, setRenaming] = useState<CommandCodeAccountView | null>(null)
   const [removing, setRemoving] = useState<CommandCodeAccountView | null>(null)
   const [signingOut, setSigningOut] = useState<CommandCodeAccountView | null>(null)
@@ -59,9 +85,37 @@ export function CommandCodeProviderSettings(): React.JSX.Element {
   const defaultId = snapshot?.defaultAccountId ?? 'default'
   const failed = !loading && (error !== null || !snapshot)
 
+  const signInAccount = async (account: CommandCodeAccountView): Promise<void> => {
+    try {
+      await startLogin(account.id)
+    } catch (err) {
+      toast.error(`Could not open the sign-in for ${account.name}: ${errorText(err)}`)
+    }
+  }
+
+  const openApiKeySignIn = (account: CommandCodeAccountView): void => {
+    if (!canManage || !isLocalWindowsTauriHost()) return
+    setApiKeyAccount(account)
+  }
+
+  const signInWithApiKey = async (
+    account: CommandCodeAccountView,
+    apiKey: string
+  ): Promise<void> => {
+    if (!canManage || !isLocalWindowsTauriHost()) {
+      throw new Error(LOCAL_DESKTOP_API_KEY_SIGN_IN_UNAVAILABLE)
+    }
+    await startLogin(account.id, apiKey)
+    await reload()
+    setApiKeyAccount(null)
+    toast.success(`${account.name} is signed in`)
+  }
+
+  // The account is already stored even if the CLI login window cannot open:
+  // the dialog closes so the row stays visible and Sign in can retry it.
   const addAccount = async (name: string): Promise<void> => {
     const account = await add(name)
-    await startLogin(account.id)
+    await signInAccount(account)
   }
 
   const confirmRemove = async (): Promise<void> => {
@@ -94,6 +148,16 @@ export function CommandCodeProviderSettings(): React.JSX.Element {
     }
   }
 
+  const makeDefault = async (account: CommandCodeAccountView): Promise<void> => {
+    try {
+      await setDefault(account.id)
+      toast.success(`${account.name} is now the default account`)
+    } catch (err) {
+      toastAccountChoiceError(err, 'Could not change the default account')
+      await reload()
+    }
+  }
+
   return (
     <ProviderGroup
       data-testid="commandcode-provider-settings"
@@ -106,89 +170,126 @@ export function CommandCodeProviderSettings(): React.JSX.Element {
             : `${accounts.length} accounts`
           : undefined
       }
-      lastChecked={null}
-      refreshing={false}
       action={
         canManage &&
         !failed && (
           <Button type="button" size="xs" variant="outline" onClick={() => setAdding(true)}>
+            <Plus />
             Add account
           </Button>
         )
       }
     >
-      {loading && (
-        <div className="py-4 text-xs text-muted-foreground" aria-busy="true">
-          Loading Command Code accounts…
-        </div>
-      )}
+      {loading && <ProviderCardSkeleton rows={1} label="Loading Command Code accounts…" />}
 
       {failed && (
-        <div className="flex items-center gap-3 py-4">
-          <WifiOff size={16} className="shrink-0 text-muted-foreground" />
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-xs font-medium text-foreground">
-              Command Code accounts are not available right now
-            </span>
-            <span className="text-2xs text-muted-foreground">
-              {error ? `${error}. ` : ''}Chats keep using the account they started with.
-            </span>
-          </div>
-          <Button type="button" size="xs" variant="outline" onClick={() => void reload()}>
-            <RotateCcw />
-            Try again
-          </Button>
-        </div>
+        <ProviderErrorCard
+          title="Command Code accounts are not available right now"
+          description={`${error ? `${error}. ` : ''}Chats keep using the account they started with.`}
+          onRetry={() => void reload()}
+        />
       )}
 
       {!loading && !failed && snapshot && (
-        <div className={cn(SETTINGS_CARD_CLASS, 'px-4')}>
+        <ProviderAccountsCard
+          lastChecked={oldestCheck(usage)}
+          refreshing={refreshingUsage}
+          onRefresh={() => void refreshUsage(true)}
+          refreshLabel="Refresh Command Code usage"
+        >
           {accounts.map((account) => {
-            const status = statusOf(account, signingInId)
+            const read = usage[account.id]
+            const status = statusOf(account, read, signingInId)
             const isDefault = account.id === defaultId
+            const signedOut = account.signedIn === false
+            const isSigningIn = signingInId === account.id
+            const signInVisible = canManage && signedOut && signingInId === null
+            const windows = read?.status === 'ok' ? read.windows : []
+            const extraItems =
+              canManage && canUseApiKey
+                ? [
+                    {
+                      key: 'api-key',
+                      label: 'Sign in with API key',
+                      onSelect: () => openApiKeySignIn(account)
+                    }
+                  ]
+                : []
+            const hasBody =
+              windows.length > 0 || read?.status === 'error' || read?.status === 'unavailable'
             return (
-              <div
+              <ProviderAccountRow
                 key={account.id}
-                data-testid={`commandcode-account-${account.id}`}
-                className="flex items-start gap-2.5 border-b border-border/60 py-3.5 last:border-b-0"
-              >
-                <AccountAvatar name={account.name} />
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
-                    <span className="truncate">{account.name}</span>
-                    {isDefault && <DefaultPill accountName={account.name} />}
-                  </span>
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <StatusDot tone={status.tone} />
-                    <span className="truncate text-2xs text-muted-foreground">{status.text}</span>
-                  </span>
-                </div>
-                <CommandCodeAccountActions
-                  accountName={account.name}
-                  builtin={account.builtin}
-                  isDefault={isDefault}
-                  signedIn={account.signedIn}
-                  canManage={canManage}
-                  busy={signingInId === account.id}
-                  onMakeDefault={() => void setDefault(account.id).catch(() => undefined)}
-                  onSignIn={() => void startLogin(account.id).catch(() => undefined)}
-                  onRename={() => setRenaming(account)}
-                  onSignOut={() => setSigningOut(account)}
-                  onRemove={() => setRemoving(account)}
-                />
-              </div>
+                testId={`commandcode-account-${account.id}`}
+                accountName={account.name}
+                isDefault={isDefault}
+                tone={status.tone}
+                meta={status.text}
+                body={
+                  hasBody ? (
+                    <div className="flex flex-col gap-1.5">
+                      <CommandCodeUsageMeters windows={windows} />
+                      {read?.status === 'error' && (
+                        <p className="text-xs leading-4 text-muted-foreground">
+                          Usage is not available right now.
+                        </p>
+                      )}
+                      {read?.status === 'unavailable' && (
+                        <p className="text-xs leading-4 text-muted-foreground">
+                          This login has no plan limits to show.
+                        </p>
+                      )}
+                    </div>
+                  ) : null
+                }
+                side={
+                  signInVisible ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void signInAccount(account)}
+                    >
+                      Sign in
+                    </Button>
+                  ) : null
+                }
+                menu={
+                  <ProviderAccountActionsMenu
+                    accountName={account.name}
+                    builtin={account.builtin}
+                    isDefault={isDefault}
+                    signedOut={signedOut}
+                    ready={account.signedIn === true}
+                    canManage={canManage}
+                    busy={isSigningIn}
+                    primarySignInVisible={signInVisible}
+                    onSignIn={() => void signInAccount(account)}
+                    onMakeDefault={() => void makeDefault(account)}
+                    extraItems={extraItems}
+                    onRename={() => setRenaming(account)}
+                    onSignOut={() => setSigningOut(account)}
+                    onRemove={() => setRemoving(account)}
+                  />
+                }
+              />
             )
           })}
-        </div>
+        </ProviderAccountsCard>
       )}
-
-      <p className="pt-2 text-2xs text-muted-foreground">
-        Sign in opens the Command Code CLI's login window and your browser. The selected account is
-        the one the Command Code CLI runs on.
-      </p>
 
       {canManage && (
         <>
+          {canUseApiKey && (
+            <CommandCodeApiKeyDialog
+              account={apiKeyAccount}
+              onClose={() => setApiKeyAccount(null)}
+              onSubmit={async (apiKey) => {
+                if (!apiKeyAccount) return
+                await signInWithApiKey(apiKeyAccount, apiKey)
+              }}
+            />
+          )}
           <AccountNameDialog
             open={adding}
             title="Add Command Code account"

@@ -18,6 +18,17 @@ if (typeof document.elementFromPoint !== 'function') {
   })
 }
 
+vi.mock('@/components/chat/agent-model-selector/use-activated-agents', async () => ({
+  ...(await vi.importActual<
+    typeof import('@/components/chat/agent-model-selector/use-activated-agents')
+  >('@/components/chat/agent-model-selector/use-activated-agents')),
+  useActivatedAgents: () => ({
+    loaded: true,
+    oauthActiveAgentIds: new Set<string>(),
+    apiActiveAgentIds: new Set(['claude-acp', 'pi-acp'])
+  })
+}))
+
 const CLAUDE = 'acp-registry:claude-acp'
 const PI = 'acp-registry:pi-acp'
 
@@ -312,7 +323,7 @@ describe('SubagentSettingsGroup', () => {
     host({ ...VIEW, profiles: VIEW.profiles.filter((p) => p.id !== 'claude-quick') })
     await renderPage()
 
-    expect(agentTabs('claude-deep')).toEqual([])
+    expect(agentTabs('claude-deep')).toEqual(['Claude Agent'])
     expect(
       within(expand('claude-deep')).getByText(
         "This agent's only profile stays on it. Duplicate it to use another agent."
@@ -537,10 +548,10 @@ describe('SubagentSettingsGroup', () => {
   it("picks one of the agent's modes, and marks a bypass mode on the chip", async () => {
     await renderPage()
     const panel = expand('claude-quick')
-    const modeChip = within(panel).getByRole('button', { name: /Ask first/ })
+    const modeChip = within(panel).getByRole('button', { name: /Ask for approval/ })
     fireEvent.pointerDown(modeChip, { button: 0, ctrlKey: false })
     fireEvent.click(modeChip)
-    fireEvent.click(await screen.findByRole('button', { name: /Bypass permissions/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Full access/ }))
 
     await waitFor(() =>
       expect(lastUpsert()?.profile).toEqual(

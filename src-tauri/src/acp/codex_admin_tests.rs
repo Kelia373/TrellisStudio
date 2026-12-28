@@ -38,7 +38,10 @@ fn a_state_dir_with_spaces_is_quoted_in_the_login_hint() {
 #[test]
 fn help_prints_usage_and_adds_nothing() {
     let root = tempfile::tempdir().unwrap();
-    let service = CodexAgentService::with_logins_for_test(root.path(), &[]);
+    // Keep the built-in account signed out so this test does not read a
+    // credential another test stored in the shared in-memory test backend and
+    // auto-rename "Default" from it.
+    let service = CodexAgentService::with_logins_for_test(root.path(), &["default"]);
     let before = names(&service);
     for args in [
         &["add", "--help"][..],
@@ -54,7 +57,10 @@ fn help_prints_usage_and_adds_nothing() {
 #[test]
 fn add_rename_default_project_and_remove() {
     let root = tempfile::tempdir().unwrap();
-    let service = CodexAgentService::with_logins_for_test(root.path(), &[]);
+    // Keep the built-in account signed out so this test does not read a
+    // credential another test stored in the shared in-memory test backend and
+    // auto-rename "Default" from it.
+    let service = CodexAgentService::with_logins_for_test(root.path(), &["default"]);
     assert_eq!(run(&service, &["add", "Work"]), ExitCode::SUCCESS);
     let snapshot = tokio::runtime::Runtime::new()
         .unwrap()

@@ -71,6 +71,47 @@ pub fn git_path_on_host(cwd: &str, git_path: &str) -> std::path::PathBuf {
 const POLL_INTERVAL_MS: u64 = 6000;
 const GIT_COMMAND_TIMEOUT_MS: u64 = 2000;
 
+/// Stable error prefix returned when a read/poll request targets a directory that
+/// is not inside a git repository. The frontend recognizes this (like git's own
+/// "not a git repository") and stops tracking/polling the path.
+pub const NOT_A_GIT_REPO: &str = "NOT_A_GIT_REPO: not a git repository";
+
+/// Pure filesystem fast path: does `cwd` (or one of its ancestors) contain a
+/// `.git` directory or file? Worktrees/submodules use a `.git` file, normal
+/// repositories a `.git` directory, so checking `exists()` covers both. This
+/// avoids spawning `git.exe` for ordinary folders (Bot asset dirs, plain
+/// projects, deleted folders), which used to cost several processes per poll.
+///
+/// WSL paths are deliberately treated as "possibly a repository" so we never
+/// misclassify a repo on a stopped distro before git inside WSL gets to answer.
+pub fn is_git_repo_path(cwd: &str) -> bool {
+    if wsl::wsl_target(cwd).is_some() {
+        return true;
+    }
+    let path = crate::path_validation::git_path(cwd);
+    let mut current = std::path::PathBuf::from(path.as_ref());
+    if !current.is_dir() {
+        return false;
+    }
+    loop {
+        if current.join(".git").exists() {
+            return true;
+        }
+        if !current.pop() {
+            return false;
+        }
+    }
+}
+
+/// Reject a non-repository `cwd` without spawning `git.exe`.
+pub(super) fn ensure_git_repo(cwd: &str) -> Result<(), String> {
+    if is_git_repo_path(cwd) {
+        Ok(())
+    } else {
+        Err(NOT_A_GIT_REPO.to_string())
+    }
+}
+
 /// Windows-specific polling multiplier for longer intervals between checks
 #[cfg(target_os = "windows")]
 const WINDOWS_POLL_MULTIPLIER: u32 = 2;

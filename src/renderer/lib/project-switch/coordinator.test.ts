@@ -304,4 +304,57 @@ describe('project switch coordinator', () => {
     expect(await a).toBe('superseded')
     expect(deps.hydrate).not.toHaveBeenCalled()
   })
+
+  it('cancelPending cancels only the matching in-flight project, restores the project selection, and never commits it', async () => {
+    const { world, deps, lastStatus } = createWorld('C')
+    const coordinator = createProjectSwitchCoordinator(deps)
+
+    world.intent = 'A'
+    const a = coordinator.request({ kind: 'pick', projectId: 'A' })
+    await settle()
+    expect(coordinator.cancelPending('B')).toBe(false)
+    expect(lastStatus()).toEqual({ kind: 'pending', projectId: 'A' })
+    expect(coordinator.cancelPending('A')).toBe(true)
+    expect(lastStatus()).toEqual({ kind: 'idle' })
+    expect(world.intent).toBe('C')
+    expect(world.reverts).toEqual(['C'])
+    expect(coordinator.consumeRestoredSelection('C')).toBe(true)
+    expect(coordinator.consumeRestoredSelection('C')).toBe(false)
+
+    world.hydrates.get('A')?.resolve(staged('A'))
+    expect(await a).toBe('superseded')
+    expect(world.commits).toEqual([])
+    expect(world.committed).toBe('C')
+  })
+
+  it('cancelPending never overwrites a newer user project selection', async () => {
+    const { world, deps } = createWorld('C')
+    const coordinator = createProjectSwitchCoordinator(deps)
+
+    world.intent = 'A'
+    const a = coordinator.request({ kind: 'open', projectId: 'A' })
+    await settle()
+    world.intent = 'B'
+    expect(coordinator.cancelPending('A')).toBe(true)
+    expect(world.intent).toBe('B')
+    expect(world.reverts).toEqual([])
+    expect(coordinator.consumeRestoredSelection('B')).toBe(false)
+    world.hydrates.get('A')?.resolve(staged('A'))
+    expect(await a).toBe('superseded')
+    expect(world.commits).toEqual([])
+  })
+
+  it('can enter a valid target when there was no previously committed project', async () => {
+    const { world, deps } = createWorld('')
+    const coordinator = createProjectSwitchCoordinator(deps)
+    const afterCommit = vi.fn()
+
+    world.intent = 'A'
+    const open = coordinator.request({ kind: 'open', projectId: 'A', afterCommit })
+    await settle()
+    world.hydrates.get('A')?.resolve(staged('A'))
+    expect(await open).toBe('committed')
+    expect(world.committed).toBe('A')
+    expect(afterCommit).toHaveBeenCalledTimes(1)
+  })
 })

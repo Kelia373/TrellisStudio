@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAcpStore } from '@/stores/acp-store'
 import { FRESH } from '@/stores/acp-store/testkit'
+import { useQuotaStore } from '@/stores/quota-store'
 import { CodexLimitNotice } from './CodexLimitNotice'
 import { CodexLimitWarning } from './CodexLimitWarning'
 import { useCodexResumeStore } from './use-codex-limit'
@@ -77,6 +78,7 @@ function seed(): void {
 beforeEach(() => {
   vi.clearAllMocks()
   admits.value = true
+  useQuotaStore.getState().resetForTests()
   seed()
   api.list.mockResolvedValue({
     accounts: [

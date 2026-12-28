@@ -178,7 +178,10 @@ describe('useChatNotifications', () => {
     expect(sendDesktopNotification).toHaveBeenCalledWith(
       'Fix login bug',
       'Agent finished',
-      expect.objectContaining({ onClick: expect.any(Function) })
+      expect.objectContaining({
+        onClick: expect.any(Function),
+        target: { kind: 'chat', sessionId: SESSION_ID }
+      })
     )
   })
 
@@ -237,7 +240,10 @@ describe('useChatNotifications', () => {
     expect(sendDesktopNotification).toHaveBeenCalledWith(
       'Fix login bug',
       'Agent needs your approval',
-      expect.objectContaining({ onClick: expect.any(Function) })
+      expect.objectContaining({
+        onClick: expect.any(Function),
+        target: { kind: 'chat', sessionId: SESSION_ID }
+      })
     )
   })
 
@@ -287,7 +293,10 @@ describe('useChatNotifications', () => {
     expect(sendDesktopNotification).toHaveBeenCalledWith(
       'Fix login bug',
       'Agent asked a question',
-      expect.objectContaining({ onClick: expect.any(Function) })
+      expect.objectContaining({
+        onClick: expect.any(Function),
+        target: { kind: 'chat', sessionId: SESSION_ID }
+      })
     )
   })
 
@@ -322,7 +331,10 @@ describe('useChatNotifications', () => {
     expect(sendDesktopNotification).toHaveBeenCalledWith(
       'Claude',
       'Agent finished',
-      expect.objectContaining({ onClick: expect.any(Function) })
+      expect.objectContaining({
+        onClick: expect.any(Function),
+        target: { kind: 'chat', sessionId: SESSION_ID }
+      })
     )
   })
 

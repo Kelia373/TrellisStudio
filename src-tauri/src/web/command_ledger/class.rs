@@ -111,6 +111,7 @@ pub const WS_COMMAND_CLASSES: &[(&str, CommandClass)] = &[
     ("subagent_settings_set", CommandClass::idempotent()),
     ("set_config_option", CommandClass::idempotent()),
     ("set_mode", CommandClass::idempotent()),
+    ("set_session_full_access", CommandClass::idempotent()),
     ("set_model", CommandClass::idempotent()),
     // One-shot tickets: a duplicate answer is `already_resolved`, so a lost
     // reply + resend of the same commandId must replay the original outcome.
@@ -169,6 +170,8 @@ pub const WS_COMMAND_CLASSES: &[(&str, CommandClass)] = &[
     ("set_default_commandcode_account", CommandClass::idempotent()),
     ("remove_commandcode_account", CommandClass::idempotent()),
     // A new start replaces the login console; the login itself lands in the CLI.
+    // The optional API-key branch stores the key encrypted and is never ledgered
+    // (no replay/fingerprint), so credential-bearing payloads stay out of it.
     ("start_commandcode_login", CommandClass::idempotent()),
     ("logout_commandcode_account", CommandClass::idempotent()),
     ("list_codex_usage", CommandClass::read()),

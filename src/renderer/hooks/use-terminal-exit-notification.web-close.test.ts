@@ -131,7 +131,10 @@ describe('web terminal exit notification when the user closes a terminal', () =>
 
     expect(sendDesktopNotification).toHaveBeenCalledWith(
       'My Project',
-      'Terminal 1 — Failed (exit -1)'
+      'Terminal 1 — Failed (exit -1)',
+      {
+        target: { kind: 'terminal', terminalId: 'term-1' }
+      }
     )
   })
 })

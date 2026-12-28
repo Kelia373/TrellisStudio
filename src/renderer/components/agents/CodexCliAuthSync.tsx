@@ -29,6 +29,18 @@ function authState(account: CodexAccountView | undefined): CodexCliAuthState | n
   return account.signedIn ? 'signed-in' : 'signed-out'
 }
 
+/** True when a live (non-detached, not exited) Codex agent exists in the store. */
+function hasLiveCodexAgent(state: ReturnType<typeof useAcpStore.getState>): boolean {
+  return Object.entries(state.configToLiveAgent).some(([key, agentId]) => {
+    if (isDetachedReuseKey(key)) return false
+    const agent = state.agents[agentId]
+    if (!agent || state.agentStatus[agentId] === 'error') return false
+    const parsed = parseReuseKey(key)
+    const config = state.agentConfigs.find((item) => item.id === parsed.configId)
+    return Boolean(config && isCodexAcpConfig(config))
+  })
+}
+
 /**
  * Keep open Codex chats on the login the account snapshot reports for each
  * home. `codex login` and `codex logout` outside Trellis change that login.
@@ -43,11 +55,14 @@ export function CodexCliAuthSync(): null {
 
     const tick = async (): Promise<void> => {
       if (running.current) return
+      // Only poll while the window is visible and at least one live Codex
+      // agent exists. With zero open Codex chats the account snapshot would
+      // read disk/keychain every 4s with nothing to sync.
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      const before = useAcpStore.getState()
+      if (!hasLiveCodexAgent(before)) return
       running.current = true
       try {
-        const before = useAcpStore.getState()
-        const hasCodex = before.agentConfigs.some(isCodexAcpConfig)
-        if (!hasCodex) return
         let snapshot: Awaited<ReturnType<typeof codexAccountsApi.list>>
         try {
           snapshot = await codexAccountsApi.list()
@@ -73,6 +88,8 @@ export function CodexCliAuthSync(): null {
         >()
         for (const [key, agentId] of Object.entries(live.configToLiveAgent)) {
           if (isDetachedReuseKey(key)) continue
+          const liveAgent = live.agents[agentId]
+          if (!liveAgent || live.agentStatus[agentId] === 'error') continue
           const parsed = parseReuseKey(key)
           const config = live.agentConfigs.find((item) => item.id === parsed.configId)
           if (!config || !isCodexAcpConfig(config)) continue

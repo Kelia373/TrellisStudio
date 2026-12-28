@@ -161,9 +161,12 @@ import {
   _resetInFlightPreparedForTesting,
   _resetLiveSwitchSourcesForTesting,
   _resetSessionIndexLoadGenerationForTesting,
+  _resetWakeTurnAgentsForTesting,
   initAcpEventListeners,
+  reconcileChatActivitySnapshot,
   useAcpStore
 } from '@/stores/acp-store'
+import { _resetTurnTelemetryForTesting } from '@/stores/acp-store/turn-telemetry-state'
 import { agentReuseKey } from '../acp-reuse-keys'
 import { selectAgentIdentity } from './helpers'
 import { FRESH, flushTurnEnd, seedSession } from './testkit'
@@ -190,6 +193,8 @@ describe('acp-store', () => {
     _resetSessionIndexLoadGenerationForTesting()
     _resetHistorySeqWatermarksForTesting()
     _resetLiveSwitchSourcesForTesting()
+    _resetWakeTurnAgentsForTesting()
+    _resetTurnTelemetryForTesting()
     workspaceStateRef.current.openChatSessionIds.clear()
     useAcpStore.setState(FRESH)
   })
@@ -1336,6 +1341,99 @@ describe('acp-store', () => {
     expect(usage?.source).toBe('reported')
   })
 
+  it('_onUsageUpdate keeps baseline 0 when the first report arrives after a real user turn', () => {
+    seedSession('s1', 'agent-1')
+    useAcpStore.setState((s) => ({
+      messages: {
+        ...s.messages,
+        s1: [
+          {
+            id: 'm1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello' }],
+            streaming: false,
+            timestamp: 1
+          }
+        ]
+      }
+    }))
+    useAcpStore.getState()._onUsageUpdate({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      used: 8_000,
+      size: 1_000_000
+    })
+    const first = useAcpStore.getState().sessionUsage['s1']
+    expect(first?.used).toBe(8_000)
+    expect(first?.baselineUsed).toBe(0)
+    useAcpStore.getState()._onUsageUpdate({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      used: 12_500,
+      size: 1_000_000
+    })
+    const next = useAcpStore.getState().sessionUsage['s1']
+    expect(next?.used).toBe(12_500)
+    expect(next?.baselineUsed).toBe(0)
+  })
+
+  it('_onUsageUpdate keeps the bootstrap baseline when the session has no real user message', () => {
+    seedSession('s1', 'agent-1')
+    // A subagent update row is user-role but is not a real user turn.
+    useAcpStore.setState((s) => ({
+      messages: {
+        ...s.messages,
+        s1: [
+          {
+            id: 'm-sub',
+            role: 'user',
+            blocks: [],
+            streaming: false,
+            timestamp: 1,
+            subagentUpdate: { kind: 'progress' }
+          }
+        ]
+      }
+    }))
+    useAcpStore.getState()._onUsageUpdate({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      used: 22_258,
+      size: 200_000
+    })
+    const usage = useAcpStore.getState().sessionUsage['s1']
+    expect(usage?.baselineUsed).toBe(22_258)
+  })
+
+  it('_onUsageUpdate carries real reported cache tokens and derives the hit rate, null when absent', () => {
+    seedSession('s1', 'agent-1')
+    useAcpStore.getState()._onUsageUpdate({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      used: 9_000,
+      size: 128_000,
+      cacheReadTokens: 600,
+      uncachedInputTokens: 400
+    })
+    let usage = useAcpStore.getState().sessionUsage['s1']
+    expect(usage?.cacheReadTokens).toBe(600)
+    expect(usage?.uncachedInputTokens).toBe(400)
+    expect(usage?.cacheHitRate).toBeCloseTo(0.6, 10)
+
+    // A later report without cache data resets the fields to null (never keeps
+    // or fabricates a stale rate).
+    useAcpStore.getState()._onUsageUpdate({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      used: 9_500,
+      size: 128_000
+    })
+    usage = useAcpStore.getState().sessionUsage['s1']
+    expect(usage?.cacheReadTokens).toBeNull()
+    expect(usage?.uncachedInputTokens).toBeNull()
+    expect(usage?.cacheHitRate).toBeNull()
+  })
+
   it('_onUsageUpdate keeps the latest Claude rate limit across updates without one', () => {
     seedSession('s1', 'agent-1')
     const rateLimit = {
@@ -1518,5 +1616,216 @@ describe('acp-store', () => {
     await Promise.all([first, second])
     // only one backend call despite two invocations
     expect(invoke).toHaveBeenCalledTimes(1)
+  })
+
+  it('_onAgentDisconnected finalizes residual streaming and clears running flags', () => {
+    seedSession('s1', 'agent-1')
+    useAcpStore.setState((s) => ({
+      sessions: { ...s.sessions, s1: { ...s.sessions.s1, agentWorking: true } },
+      messages: {
+        ...s.messages,
+        s1: [
+          {
+            id: 'm1',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'partial' }],
+            streaming: true,
+            timestamp: 1,
+            seq: 1
+          }
+        ]
+      }
+    }))
+    useAcpStore.getState()._onAgentDisconnected({ agentId: 'agent-1', reason: 'crashed' })
+    const state = useAcpStore.getState()
+    expect(state.sessions.s1.status).toBe('closed')
+    expect(state.sessions.s1.activeTurn).toBe(false)
+    expect(state.sessions.s1.openTurnId).toBeNull()
+    expect(state.sessions.s1.agentWorking).toBe(false)
+    expect(state.messages.s1?.[0]?.streaming).toBe(false)
+  })
+
+  it('reconcileChatActivitySnapshot clears stale local busy/streaming when the host snapshot is idle', () => {
+    seedSession('s1', 'agent-1')
+    useAcpStore.setState((s) => ({
+      sessions: { ...s.sessions, s1: { ...s.sessions.s1, agentWorking: true } },
+      messages: {
+        ...s.messages,
+        s1: [
+          {
+            id: 'm1',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'partial' }],
+            streaming: true,
+            timestamp: 1,
+            seq: 1
+          }
+        ]
+      }
+    }))
+    reconcileChatActivitySnapshot({})
+    let state = useAcpStore.getState()
+    expect(state.sessions.s1.activeTurn).toBe(false)
+    expect(state.sessions.s1.openTurnId).toBeNull()
+    expect(state.sessions.s1.agentWorking).toBe(false)
+    expect(state.messages.s1?.[0]?.streaming).toBe(false)
+
+    // A host snapshot that still marks the session busy keeps a live turn intact.
+    seedSession('s1', 'agent-1')
+    reconcileChatActivitySnapshot({ s1: { busy: true } })
+    state = useAcpStore.getState()
+    expect(state.sessions.s1.activeTurn).toBe(true)
+    expect(state.sessions.s1.openTurnId).toBe('seed-turn')
+
+    // An optimistically submitted prompt still reconciling stays busy until resolved.
+    seedSession('s1', 'agent-1')
+    useAcpStore.setState((s) => ({
+      promptCommandStates: {
+        ...s.promptCommandStates,
+        s1: { commandId: 'turn-pending', phase: 'pending-reconcile' } as never
+      }
+    }))
+    reconcileChatActivitySnapshot({})
+    expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(true)
+  })
+
+  it('accepts a background bot item wake from another agent while still dropping stale-agent echoes', async () => {
+    seedSession('s1', 'agent-1', false)
+    const wakeText = [
+      '[Orca:ITEMS] Owner action on item',
+      'item: #28',
+      'title: Confirm release',
+      'action: answer'
+    ].join('\n')
+
+    // Ordinary stale-agent echo remains protected.
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-stale',
+      sessionId: 's1',
+      turnId: 'turn-stale',
+      content: [{ type: 'text', text: 'old prompt' }]
+    })
+    expect(useAcpStore.getState().messages.s1 ?? []).toHaveLength(0)
+    expect(useAcpStore.getState().sessions.s1.activeTurn).toBe(false)
+
+    // Background bot wake on its private agent id is accepted.
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-bg',
+      sessionId: 's1',
+      turnId: 'bot-wake-1',
+      content: [{ type: 'text', text: wakeText }]
+    })
+    let state = useAcpStore.getState()
+    expect(state.messages.s1).toHaveLength(1)
+    expect(state.messages.s1[0]).toMatchObject({
+      id: 'turn:bot-wake-1',
+      role: 'user'
+    })
+    expect(state.sessions.s1.activeTurn).toBe(true)
+    expect(state.sessions.s1.openTurnId).toBe('turn:bot-wake-1')
+    expect(state.turnTelemetry?.s1?.startedAt).toBeGreaterThan(0)
+
+    // Chunk streaming from the wake agent lands, and prompt_complete closes
+    // the wake turn; ownership protection resumes afterward.
+    useAcpStore.getState()._onMessageChunk({
+      agentId: 'agent-bg',
+      sessionId: 's1',
+      role: 'agent',
+      content: { type: 'text', text: 'Handling the confirmation' }
+    })
+    _flushCoalescedForTesting()
+    state = useAcpStore.getState()
+    expect(state.messages.s1).toHaveLength(2)
+    expect(state.messages.s1[1]).toMatchObject({ role: 'agent', streaming: true })
+
+    useAcpStore.getState()._onPromptComplete({
+      agentId: 'agent-bg',
+      sessionId: 's1',
+      stopReason: 'end_turn',
+      turnId: 'bot-wake-1'
+    })
+    await flushTurnEnd()
+    state = useAcpStore.getState()
+    expect(state.sessions.s1.activeTurn).toBe(false)
+    expect(state.sessions.s1.openTurnId).toBeNull()
+    expect(state.messages.s1[1].streaming).toBe(false)
+
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-bg',
+      sessionId: 's1',
+      turnId: 'turn-late',
+      content: [{ type: 'text', text: 'late stale echo' }]
+    })
+    expect(useAcpStore.getState().messages.s1).toHaveLength(2)
+  })
+
+  it('recognizes an item wake by its [Orca:ITEMS] payload and re-arms a closed chat', () => {
+    seedSession('s1', 'agent-1', false)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        s1: { ...s.sessions.s1, status: 'closed', activeTurn: false, openTurnId: null }
+      }
+    }))
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-bg',
+      sessionId: 's1',
+      turnId: 'turn-operator-echo',
+      content: [
+        {
+          type: 'text',
+          text: '[Orca:ITEMS] Owner action on item\nitem: #28\ntitle: Confirm release\naction: answer'
+        }
+      ]
+    })
+    const state = useAcpStore.getState()
+    expect(state.sessions.s1.status).toBe('active')
+    expect(state.sessions.s1.activeTurn).toBe(true)
+    expect(state.sessions.s1.openTurnId).toBe('turn:turn-operator-echo')
+    expect(state.messages.s1[0]?.id).toBe('turn:turn-operator-echo')
+  })
+
+  it('_onPromptComplete forwards PromptResponse usage into turnTelemetry cache fields', async () => {
+    seedSession('s1', 'agent-1', false)
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      turnId: 't1',
+      content: [{ type: 'text', text: 'hello' }]
+    })
+    useAcpStore.getState()._onPromptComplete({
+      agentId: 'agent-1',
+      sessionId: 's1',
+      stopReason: 'end_turn',
+      turnId: 't1',
+      usage: {
+        inputTokens: 1_000,
+        cachedReadTokens: 600,
+        cachedWriteTokens: 25,
+        outputTokens: 50,
+        thoughtTokens: 10
+      }
+    })
+    let telemetry = useAcpStore.getState().turnTelemetry?.s1
+    expect(telemetry?.cacheReadTokens).toBe(600)
+    expect(telemetry?.uncachedInputTokens).toBe(400)
+    expect(telemetry?.cacheHitRate).toBeCloseTo(0.6, 10)
+    await flushTurnEnd()
+    telemetry = useAcpStore.getState().turnTelemetry?.s1
+    expect(telemetry?.cacheReadTokens).toBe(600)
+    expect(telemetry?.cacheHitRate).toBeCloseTo(0.6, 10)
+
+    // Without reported usage the cache fields stay null (honest em-dash).
+    seedSession('s2', 'agent-1', false)
+    useAcpStore.getState()._onPromptComplete({
+      agentId: 'agent-1',
+      sessionId: 's2',
+      stopReason: 'end_turn'
+    })
+    await flushTurnEnd()
+    const empty = useAcpStore.getState().turnTelemetry?.s2
+    expect(empty?.cacheReadTokens ?? null).toBeNull()
+    expect(empty?.uncachedInputTokens ?? null).toBeNull()
+    expect(empty?.cacheHitRate ?? null).toBeNull()
   })
 })

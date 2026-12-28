@@ -1,0 +1,600 @@
+import type { ContentBlock, SessionUsage, ToolCall } from '@/lib/acp-api'
+import { shouldShowSessionUsage } from './context-usage-utils'
+
+/**
+ * Pure context-window estimation helpers.
+ *
+ * Two layers:
+ * 1. Agent-reported `SessionUsage` (always preferred when displayable/usable).
+ * 2. Local transcript estimation for agents that never report usage (or whose
+ *    first report is still bootstrap-only).
+ *
+ * Everything here is deterministic and side-effect free so both the store and
+ * the UI can derive the same numbers without touching React.
+ */
+
+/** Estimated static prefix (system prompt + tool definitions) when no report exists. */
+export const ESTIMATED_BASELINE_TOKENS = 4_000
+
+const DEFAULT_CONTEXT_WINDOW = 128_000
+const MEDIA_BLOCK_TOKENS = 1_000
+const CJK_TOKENS_PER_CHAR = 0.67
+const OTHER_TOKENS_PER_CHAR = 0.25
+
+// CJK ideographs, kana, Hangul, CJK punctuation/full-width forms.
+const CJK_CHAR =
+  /[\u2e80-\u2fdf\u3000-\u303f\u3040-\u30ff\u3100-\u312f\u3190-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/
+
+const MEDIA_BLOCK_TYPES = new Set(['image', 'audio', 'video', 'media', 'resource', 'resource_link'])
+const SKILL_BLOCK_TYPES = new Set(['skill', 'skill_reference', 'skill-reference'])
+const INJECTED_CONTEXT_BLOCK_TYPES = new Set(['context', 'injected_context', 'injected-context'])
+
+/** Lightweight estimator input: a chat row (store `ChatMessage` fits structurally). */
+export interface EstimatorMessage {
+  role: string
+  blocks?: readonly ContentBlock[]
+  /** Host sub-agent event rows are user-role but never real user turns. */
+  subagentUpdate?: unknown
+  handoffBoundary?: boolean
+}
+
+export interface SessionEstimateInput {
+  messages: readonly EstimatorMessage[]
+  toolCalls?: readonly ToolCall[]
+  modelId?: string | null
+  now?: number
+  /** Override the static bootstrap prefix (defaults to 4,000). */
+  baselineUsed?: number
+  /** Known injected-context token metadata (bot/instruction blocks). */
+  injectedContextTokens?: number
+  /** Known skill-context token metadata. */
+  skillTokens?: number
+}
+
+export type ContextTokenSegmentKey =
+  | 'systemAndTools'
+  | 'injectedContext'
+  | 'skills'
+  | 'userMessages'
+  | 'toolCalls'
+  | 'thinking'
+  | 'assistantReply'
+
+export const CONTEXT_TOKEN_SEGMENT_KEYS: readonly ContextTokenSegmentKey[] = [
+  'systemAndTools',
+  'injectedContext',
+  'skills',
+  'userMessages',
+  'toolCalls',
+  'thinking',
+  'assistantReply'
+]
+
+export interface ContextTokenSegment {
+  key: ContextTokenSegmentKey
+  tokens: number
+  percent: number
+}
+
+export interface ContextTokenBreakdown {
+  totalTokens: number
+  /** True when the total is locally estimated; false when it is a real report. */
+  estimated: boolean
+  segments: ContextTokenSegment[]
+  /** Real prompt-cache read tokens reported by the agent; null when unreported. */
+  cacheReadTokens?: number | null
+  /** Real uncached input tokens reported by the agent; null when unreported. */
+  uncachedInputTokens?: number | null
+  /** 0..1 cache hit rate from real reported cache tokens; null when unreported. */
+  cacheHitRate?: number | null
+}
+
+export interface CacheUsageInput {
+  cacheReadTokens?: number | null
+  uncachedInputTokens?: number | null
+  cacheHitRate?: number | null
+}
+
+export interface ResolvedCacheUsage {
+  cacheReadTokens: number | null
+  uncachedInputTokens: number | null
+  cacheHitRate: number | null
+}
+
+export interface ResolveEffectiveSessionUsageInput {
+  reportedUsage?: SessionUsage | null
+  messages: readonly EstimatorMessage[]
+  toolCalls?: readonly ToolCall[]
+  modelId?: string | null
+  now?: number
+}
+
+export interface ComputeContextTokenBreakdownInput {
+  /** Effective usage (reported or estimated), as returned by resolveEffectiveSessionUsage. */
+  usage?: SessionUsage | null
+  messages: readonly EstimatorMessage[]
+  toolCalls?: readonly ToolCall[]
+  modelId?: string | null
+  injectedContextTokens?: number
+  skillTokens?: number
+  /** Fallback bootstrap prefix when no usage object is supplied. */
+  baselineUsed?: number
+}
+
+function finiteNonNegative(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+/**
+ * 0..1 cache hit rate from real reported token counts. Returns null unless
+ * both cacheRead and uncachedInput are real finite non-negative numbers with
+ * a positive denominator — never derived from local estimates.
+ */
+export function computeCacheHitRate(
+  cacheReadTokens?: number | null,
+  uncachedInputTokens?: number | null
+): number | null {
+  if (!finiteNonNegative(cacheReadTokens) || !finiteNonNegative(uncachedInputTokens)) return null
+  const total = cacheReadTokens + uncachedInputTokens
+  if (total <= 0) return null
+  return Math.min(1, Math.max(0, cacheReadTokens / total))
+}
+
+/**
+ * Normalize cache metrics from an agent report. Any invalid/missing field
+ * becomes null; `cacheHitRate` is recomputed from real token counts when
+ * possible, otherwise falls back to an explicitly reported valid rate.
+ */
+export function resolveReportedCacheUsage(
+  input: CacheUsageInput | null | undefined
+): ResolvedCacheUsage {
+  const cacheReadTokens = finiteNonNegative(input?.cacheReadTokens) ? input.cacheReadTokens : null
+  const uncachedInputTokens = finiteNonNegative(input?.uncachedInputTokens)
+    ? input.uncachedInputTokens
+    : null
+  const computed = computeCacheHitRate(cacheReadTokens, uncachedInputTokens)
+  const reportedRate =
+    typeof input?.cacheHitRate === 'number' &&
+    Number.isFinite(input.cacheHitRate) &&
+    input.cacheHitRate >= 0 &&
+    input.cacheHitRate <= 1
+      ? input.cacheHitRate
+      : null
+  return {
+    cacheReadTokens,
+    uncachedInputTokens,
+    cacheHitRate: computed ?? reportedRate
+  }
+}
+
+function isCjkChar(char: string): boolean {
+  return CJK_CHAR.test(char)
+}
+
+function rawTextTokens(text: string): number {
+  if (!text) return 0
+  let cjk = 0
+  let other = 0
+  for (const char of text) {
+    if (isCjkChar(char)) cjk += 1
+    else other += 1
+  }
+  return cjk * CJK_TOKENS_PER_CHAR + other * OTHER_TOKENS_PER_CHAR
+}
+
+/**
+ * Estimate tokens for plain text without rounding (use this in streaming
+ * accumulators so per-chunk rounding does not drift).
+ */
+export function estimateTextTokensRaw(text: string): number {
+  return rawTextTokens(text)
+}
+
+/**
+ * Lightweight token estimate for a string: CJK ~0.67 token/char, ASCII and
+ * other scripts ~0.25 token/char, rounded up so any non-empty text is >= 1.
+ */
+export function estimateTextTokens(text: string): number {
+  const raw = rawTextTokens(text)
+  return raw > 0 ? Math.ceil(raw) : 0
+}
+
+function skillOrContextKind(block: ContentBlock): 'skill' | 'injected' | null {
+  if (SKILL_BLOCK_TYPES.has(block.type)) return 'skill'
+  if (INJECTED_CONTEXT_BLOCK_TYPES.has(block.type)) return 'injected'
+  return null
+}
+
+function rawBlockTokens(block: ContentBlock): number {
+  if (block.type === 'text') return rawTextTokens(block.text ?? '')
+  const typed = skillOrContextKind(block)
+  if (typed && typeof block.text === 'string') return rawTextTokens(block.text)
+  // Image / media / resource blocks are charged a flat 1,000 tokens each.
+  if (MEDIA_BLOCK_TYPES.has(block.type) || typeof block.text !== 'string') {
+    return MEDIA_BLOCK_TOKENS
+  }
+  return rawTextTokens(block.text)
+}
+
+/** Fractional token estimate for a content block. */
+export function estimateContentBlockTokensRaw(block: ContentBlock): number {
+  return rawBlockTokens(block)
+}
+
+/** Fractional token estimate for a list of content blocks. */
+export function estimateContentBlocksTokensRaw(
+  blocks: readonly ContentBlock[] | undefined
+): number {
+  if (!blocks || blocks.length === 0) return 0
+  let total = 0
+  for (const block of blocks) total += rawBlockTokens(block)
+  return total
+}
+
+/**
+ * Integer token estimate for content blocks. Text blocks use the CJK/ASCII
+ * per-character estimate; each image/media block costs a flat 1,000 tokens.
+ */
+export function estimateContentBlocksTokens(blocks: readonly ContentBlock[] | undefined): number {
+  const raw = estimateContentBlocksTokensRaw(blocks)
+  return raw > 0 ? Math.ceil(raw) : 0
+}
+
+const MODEL_CONTEXT_WINDOWS: ReadonlyArray<{ tokens: number; keywords: readonly string[] }> = [
+  {
+    tokens: 1_000_000,
+    keywords: ['gemini-2.5', 'gemini-3', 'deepseek-v4', 'deepseek-flash', 'minimax-m4']
+  },
+  {
+    tokens: 200_000,
+    keywords: [
+      'claude',
+      'sonnet',
+      'opus',
+      'haiku',
+      'gpt-5',
+      'codex',
+      'o3',
+      'o4',
+      'minimax-m2',
+      'minimax-m3'
+    ]
+  },
+  {
+    tokens: 128_000,
+    keywords: ['deepseek', 'gpt-4o', 'qwen', 'glm']
+  }
+]
+
+/** Infer the context window (tokens) for a model id, falling back to 128K. */
+export function inferModelContextWindow(modelId?: string | null): number {
+  const id = (modelId ?? '').trim().toLowerCase()
+  if (!id) return DEFAULT_CONTEXT_WINDOW
+  for (const entry of MODEL_CONTEXT_WINDOWS) {
+    if (entry.keywords.some((keyword) => id.includes(keyword))) return entry.tokens
+  }
+  return DEFAULT_CONTEXT_WINDOW
+}
+
+function hasRealUserMessage(messages: readonly EstimatorMessage[]): boolean {
+  return messages.some((message) => message.role === 'user' && !message.subagentUpdate)
+}
+
+function stringifyEstimateValue(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') return value
+  try {
+    const encoded = JSON.stringify(value)
+    return typeof encoded === 'string' ? encoded : String(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function rawToolCallTokens(call: ToolCall): number {
+  const parts = [
+    call.title ?? '',
+    stringifyEstimateValue(call.rawInput),
+    stringifyEstimateValue(call.rawOutput),
+    stringifyEstimateValue(call.content)
+  ]
+  return rawTextTokens(parts.filter((part) => part.length > 0).join('\n'))
+}
+
+interface RawVisibleTokenSegments {
+  injectedContext: number
+  skills: number
+  userMessages: number
+  toolCalls: number
+  thinking: number
+  assistantReply: number
+}
+
+function rawVisibleSegments(
+  messages: readonly EstimatorMessage[],
+  toolCalls: readonly ToolCall[] | undefined,
+  injectedContextTokens: number | undefined,
+  skillTokens: number | undefined
+): RawVisibleTokenSegments {
+  const raw: RawVisibleTokenSegments = {
+    injectedContext: Math.max(0, Number(injectedContextTokens ?? 0) || 0),
+    skills: Math.max(0, Number(skillTokens ?? 0) || 0),
+    userMessages: 0,
+    toolCalls: 0,
+    thinking: 0,
+    assistantReply: 0
+  }
+  for (const message of messages) {
+    if (message.role === 'user' && message.subagentUpdate) continue
+    const blocks = message.blocks ?? []
+    for (const block of blocks) {
+      const tokens = rawBlockTokens(block)
+      const kind = skillOrContextKind(block)
+      if (kind === 'skill') {
+        raw.skills += tokens
+        continue
+      }
+      if (kind === 'injected') {
+        raw.injectedContext += tokens
+        continue
+      }
+      if (message.role === 'user') raw.userMessages += tokens
+      else if (message.role === 'thought') raw.thinking += tokens
+      else if (message.role === 'agent') raw.assistantReply += tokens
+      // Unknown roles are not part of the visible context accounting.
+    }
+  }
+  for (const call of toolCalls ?? []) {
+    raw.toolCalls += rawToolCallTokens(call)
+  }
+  return raw
+}
+
+function ceilTokens(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0
+  return Math.ceil(value)
+}
+
+interface VisibleTokenSegments {
+  injectedContext: number
+  skills: number
+  userMessages: number
+  toolCalls: number
+  thinking: number
+  assistantReply: number
+}
+
+function visibleSegments(
+  messages: readonly EstimatorMessage[],
+  toolCalls: readonly ToolCall[] | undefined,
+  injectedContextTokens: number | undefined,
+  skillTokens: number | undefined
+): VisibleTokenSegments {
+  const raw = rawVisibleSegments(messages, toolCalls, injectedContextTokens, skillTokens)
+  return {
+    injectedContext: ceilTokens(raw.injectedContext),
+    skills: ceilTokens(raw.skills),
+    userMessages: ceilTokens(raw.userMessages),
+    toolCalls: ceilTokens(raw.toolCalls),
+    thinking: ceilTokens(raw.thinking),
+    assistantReply: ceilTokens(raw.assistantReply)
+  }
+}
+
+const VISIBLE_SEGMENT_KEYS = [
+  'injectedContext',
+  'skills',
+  'userMessages',
+  'toolCalls',
+  'thinking',
+  'assistantReply'
+] as const
+
+function sumVisible(segments: VisibleTokenSegments): number {
+  let total = 0
+  for (const key of VISIBLE_SEGMENT_KEYS) total += segments[key]
+  return total
+}
+
+/**
+ * Scale visible segments down proportionally so their integer sum is exactly
+ * `budget`. Used only when the local estimate exceeds a real reported total.
+ */
+function fitVisibleToBudget(segments: VisibleTokenSegments, budget: number): VisibleTokenSegments {
+  const total = sumVisible(segments)
+  if (total <= budget) return segments
+  const safeBudget = Math.max(0, Math.floor(budget))
+  if (total <= 0 || safeBudget <= 0) {
+    return {
+      injectedContext: 0,
+      skills: 0,
+      userMessages: 0,
+      toolCalls: 0,
+      thinking: 0,
+      assistantReply: 0
+    }
+  }
+  const scaled: VisibleTokenSegments = {
+    injectedContext: 0,
+    skills: 0,
+    userMessages: 0,
+    toolCalls: 0,
+    thinking: 0,
+    assistantReply: 0
+  }
+  const fractions: Array<{ key: (typeof VISIBLE_SEGMENT_KEYS)[number]; fraction: number }> = []
+  let used = 0
+  for (const key of VISIBLE_SEGMENT_KEYS) {
+    const exact = (segments[key] * safeBudget) / total
+    const base = Math.floor(exact)
+    scaled[key] = base
+    used += base
+    fractions.push({ key, fraction: exact - base })
+  }
+  let remainder = safeBudget - used
+  // Largest-remainder distribution keeps the exact total deterministic.
+  fractions.sort((a, b) => b.fraction - a.fraction)
+  for (let i = 0; i < fractions.length && remainder > 0; i += 1) {
+    scaled[fractions[i].key] += 1
+    remainder -= 1
+  }
+  return scaled
+}
+
+function segmentPercent(tokens: number, totalTokens: number): number {
+  if (totalTokens <= 0) return 0
+  return Math.min(100, Math.max(0, (tokens / totalTokens) * 100))
+}
+
+const EMPTY_CACHE_USAGE: ResolvedCacheUsage = {
+  cacheReadTokens: null,
+  uncachedInputTokens: null,
+  cacheHitRate: null
+}
+
+function buildBreakdown(
+  systemAndTools: number,
+  visible: VisibleTokenSegments,
+  totalTokens: number,
+  estimated: boolean,
+  cache: ResolvedCacheUsage
+): ContextTokenBreakdown {
+  const tokensByKey: Record<ContextTokenSegmentKey, number> = {
+    systemAndTools: Math.max(0, Math.round(systemAndTools)),
+    injectedContext: visible.injectedContext,
+    skills: visible.skills,
+    userMessages: visible.userMessages,
+    toolCalls: visible.toolCalls,
+    thinking: visible.thinking,
+    assistantReply: visible.assistantReply
+  }
+  const segments = CONTEXT_TOKEN_SEGMENT_KEYS.map((key) => ({
+    key,
+    tokens: tokensByKey[key],
+    percent: segmentPercent(tokensByKey[key], totalTokens)
+  }))
+  return {
+    totalTokens,
+    estimated,
+    segments,
+    cacheReadTokens: cache.cacheReadTokens,
+    uncachedInputTokens: cache.uncachedInputTokens,
+    cacheHitRate: cache.cacheHitRate
+  }
+}
+
+/**
+ * Estimate a full `SessionUsage` from transcript content. `used` includes the
+ * static bootstrap prefix (4,000) plus visible content, clamped to the
+ * inferred context window.
+ */
+export function estimateSessionUsage(input: SessionEstimateInput): SessionUsage {
+  const size = inferModelContextWindow(input.modelId)
+  const baselineCandidate =
+    typeof input.baselineUsed === 'number' &&
+    Number.isFinite(input.baselineUsed) &&
+    input.baselineUsed >= 0
+      ? Math.round(input.baselineUsed)
+      : ESTIMATED_BASELINE_TOKENS
+  const visible = visibleSegments(
+    input.messages,
+    input.toolCalls,
+    input.injectedContextTokens,
+    input.skillTokens
+  )
+  const used = Math.min(size, baselineCandidate + sumVisible(visible))
+  return {
+    used,
+    size,
+    baselineUsed: baselineCandidate,
+    updatedAt: input.now ?? Date.now(),
+    source: 'reported',
+    estimated: true,
+    ...EMPTY_CACHE_USAGE
+  }
+}
+
+/**
+ * Resolve the usage the UI should show:
+ * - a displayable agent report wins (`estimated: false`);
+ * - otherwise, once the session has a real user turn, fall back to a local
+ *   transcript estimate (`estimated: true`, 4K baseline, inferred window);
+ * - an empty session with no report stays hidden (`null`).
+ */
+export function resolveEffectiveSessionUsage(
+  input: ResolveEffectiveSessionUsageInput
+): SessionUsage | null {
+  const reported = shouldShowSessionUsage(input.reportedUsage, input.messages)
+  if (reported) {
+    return { ...reported, estimated: false, ...resolveReportedCacheUsage(reported) }
+  }
+  if (!hasRealUserMessage(input.messages)) return null
+  return estimateSessionUsage({
+    messages: input.messages,
+    toolCalls: input.toolCalls,
+    modelId: input.modelId,
+    now: input.now,
+    baselineUsed: ESTIMATED_BASELINE_TOKENS
+  })
+}
+
+/**
+ * Break the context window into token segments. With a real reported `used`,
+ * `systemAndTools` is calibrated as `max(0, reportedUsed - visibleSum)` (and
+ * visible segments are scaled down if the estimate overshoots the report), so
+ * the returned segment tokens always sum exactly to `totalTokens`.
+ */
+export function computeContextTokenBreakdown(
+  input: ComputeContextTokenBreakdownInput
+): ContextTokenBreakdown {
+  const visible = visibleSegments(
+    input.messages,
+    input.toolCalls,
+    input.injectedContextTokens,
+    input.skillTokens
+  )
+  const visibleSum = sumVisible(visible)
+  const usage = input.usage
+  const isRealReport =
+    Boolean(usage) &&
+    usage?.estimated !== true &&
+    typeof usage?.used === 'number' &&
+    Number.isFinite(usage.used) &&
+    usage.used > 0
+
+  if (isRealReport && usage) {
+    const totalTokens = usage.used
+    const fitted = fitVisibleToBudget(visible, totalTokens)
+    const systemAndTools = Math.max(0, totalTokens - sumVisible(fitted))
+    return buildBreakdown(
+      systemAndTools,
+      fitted,
+      totalTokens,
+      false,
+      resolveReportedCacheUsage(usage)
+    )
+  }
+
+  const baselineCandidate =
+    typeof input.baselineUsed === 'number' &&
+    Number.isFinite(input.baselineUsed) &&
+    input.baselineUsed >= 0
+      ? Math.round(input.baselineUsed)
+      : typeof usage?.baselineUsed === 'number' &&
+          Number.isFinite(usage.baselineUsed) &&
+          usage.baselineUsed >= 0
+        ? Math.round(usage.baselineUsed)
+        : ESTIMATED_BASELINE_TOKENS
+
+  // An estimated effective usage already carries a total; keep it exact if it
+  // is present, else derive total = baseline + visible.
+  if (usage && usage.estimated === true && Number.isFinite(usage.used) && usage.used > 0) {
+    const totalTokens = usage.used
+    const fitted = fitVisibleToBudget(visible, totalTokens)
+    const systemAndTools = Math.max(0, totalTokens - sumVisible(fitted))
+    return buildBreakdown(systemAndTools, fitted, totalTokens, true, EMPTY_CACHE_USAGE)
+  }
+
+  const totalTokens = baselineCandidate + visibleSum
+  return buildBreakdown(baselineCandidate, visible, totalTokens, true, EMPTY_CACHE_USAGE)
+}

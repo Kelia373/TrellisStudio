@@ -210,7 +210,11 @@ describe('MobileRecentsList merged list', () => {
       { id: 's1', title: 'Index title' },
       { id: 'h2', title: 'Past chat', ageMs: 10 }
     ])
-    seedOptionsSession('s1', 'agent-1', { title: 'Live title' })
+    seedOptionsSession('s1', 'agent-1', {
+      title: 'Live title',
+      activeTurn: true,
+      openTurnId: 't1'
+    })
     seedChatActivity({ s1: { busy: true } })
     seedTabs([{ type: 'agent-chat', id: 'tab-1', sessionId: 's1' }], 'tab-1')
     renderList({ activeTabId: 'tab-1' })
@@ -370,7 +374,7 @@ describe('MobileRecentsList merged list', () => {
     const long = 'A very long chat title that keeps going and going past the drawer width ok'
     expect(long.length).toBeGreaterThanOrEqual(70)
     seedHistory([{ id: 's1', title: long }])
-    seedOptionsSession('s1', 'agent-1', { title: long })
+    seedOptionsSession('s1', 'agent-1', { title: long, activeTurn: true, openTurnId: 't1' })
     seedChatActivity({ s1: { busy: true } })
     seedTabs([{ type: 'agent-chat', id: 'tab-1', sessionId: 's1' }])
     renderList()

@@ -1,39 +1,18 @@
 import { Settings2 } from '@/components/icons'
 import { SheetGroup, SheetIconWell, SheetRow, SheetSwitchRow } from '@/components/ui/mobile-sheet'
-import type { ProbeStatus } from '@/lib/acp-api'
+import { showBotSettingsPanelForSlug } from '@/lib/bot-settings-panel'
+import { emptyBotConnectorsConfig } from '@/lib/bots-api'
 import { cn } from '@/lib/utils'
-import { useSettingsModalStore } from '@/stores/settings-modal-store'
-import type { McpServerListProps } from '../McpServerList'
 import {
+  type ComposerConnectorsProps,
+  type ConnectorRow,
   type ConnectorsFootnote,
   type ConnectorsHost,
-  connectorIsOn,
   connectorsMenuModel
 } from './connectors-menu-model'
 
-/** Why a connector needs the user before it can work. */
-type Attention = 'disconnected' | 'signIn'
-
-function attentionOf(status: ProbeStatus | undefined): Attention | null {
-  if (status === 'disconnected') return 'disconnected'
-  if (status === 'authRequired') return 'signIn'
-  return null
-}
-
-function openConnectorSettings(): void {
-  useSettingsModalStore.getState().openApp('mcp-servers')
-}
-
-/** The servers that need the user: the Add sheet's "N need attention". */
-export function connectorsNeedingAttention(
-  servers: McpServerListProps['servers'],
-  probeStatus: McpServerListProps['probeStatus']
-): number {
-  return servers.filter((server) => attentionOf(probeStatus?.[server.id]) !== null).length
-}
-
 /** A 6px status dot in the row's 18px icon slot. */
-function StatusDot({ tone }: { tone: 'on' | 'off' | 'error' | 'warning' }): React.JSX.Element {
+function StatusDot({ tone }: { tone: 'on' | 'off' | 'warning' }): React.JSX.Element {
   return (
     <SheetIconWell>
       <span
@@ -41,7 +20,6 @@ function StatusDot({ tone }: { tone: 'on' | 'off' | 'error' | 'warning' }): Reac
           'size-1.5 rounded-full',
           tone === 'on' && 'bg-success',
           tone === 'off' && 'bg-muted-foreground',
-          tone === 'error' && 'bg-destructive',
           tone === 'warning' && 'bg-warning'
         )}
       />
@@ -49,143 +27,123 @@ function StatusDot({ tone }: { tone: 'on' | 'off' | 'error' | 'warning' }): Reac
   )
 }
 
-function toolCount(tools: readonly unknown[] | undefined): string | undefined {
-  if (!tools) return undefined
-  return tools.length === 1 ? '1 tool' : `${tools.length} tools`
+function rowSubtitle(row: ConnectorRow, botSurface: boolean): string | undefined {
+  if (row.comingSoon) return '即将支持'
+  if (row.connected) {
+    const account = row.account ?? undefined
+    if (botSurface) {
+      if (row.id === 'composio') {
+        if (!row.enabled) return '已连接 · 未启用'
+        return account ? `已启用 · ${account}` : (row.detail ?? '已启用 · 尚未勾选应用')
+      }
+      if (!row.enabled) return account ? `已连接 · ${account} · 未启用` : '已连接 · 未启用'
+      return account ? `已连接 · ${account}` : '已连接'
+    }
+    return account ? `已连接 · ${account}` : '已连接'
+  }
+  if (row.state === 'not_installed') return '未安装 · 前往 Bot 设置配置'
+  return '未连接 · 前往 Bot 设置配置'
 }
 
-/** The one line above the groups: the on count and what a change does. */
-function summaryLine(
-  onCount: number,
-  total: number,
-  attention: number,
-  footnote: ConnectorsFootnote
-): string {
-  const parts = [`${onCount} of ${total} on.`]
-  if (attention > 0) parts.push('Fix a connector to turn it on.')
+function summaryLine(onCount: number, available: number, footnote: ConnectorsFootnote): string {
+  const parts = [`${onCount} of ${available} on.`]
   if (footnote === 'next-chat') parts.push('Changes apply to the next chat.')
   return parts.join(' ')
 }
 
 /**
- * The phone Add sheet's Connectors view (Paper "2.6n"): a summary line, then
- * "Needs attention" (a disconnected server offers Reconnect, a server that
- * needs a sign-in offers Sign in; no switch until it works), "On" and "Off"
- * with a switch each and the tool count once Trellis has probed the server.
- * A stale chat offers Reload; Manage opens the MCP settings.
+ * The phone Add sheet's Connectors view: the real connector statuses for the
+ * current Bot (or host), with a switch per Bot binding and a link to the Bot's
+ * Settings → 连接器 page. Never an MCP server list.
  */
 export function ConnectorsSheetView({
-  servers,
-  onToggle,
-  probeStatus,
-  tools,
-  onLoadTools,
-  onReloadChat,
-  reloadDisabled = false,
-  reloadDisabledReason,
-  reloading = false,
+  connectors,
   host
-}: Omit<McpServerListProps, 'count'> & {
+}: {
+  connectors: ComposerConnectorsProps
   host: ConnectorsHost
 }): React.JSX.Element {
-  const { onCount, footnote } = connectorsMenuModel(servers, probeStatus, host)
-  const needing = servers.filter((server) => attentionOf(probeStatus?.[server.id]) !== null)
-  const healthy = servers.filter((server) => attentionOf(probeStatus?.[server.id]) === null)
-  const on = healthy.filter(connectorIsOn)
-  const off = healthy.filter((server) => !connectorIsOn(server))
-
-  const switchRow = (server: (typeof servers)[number]): React.JSX.Element => {
-    const enabled = connectorIsOn(server)
-    return (
-      <SheetSwitchRow
-        key={server.id}
-        icon={<StatusDot tone={enabled ? 'on' : 'off'} />}
-        title={server.name}
-        subtitle={toolCount(tools?.[server.id])}
-        checked={enabled}
-        onCheckedChange={(checked) => {
-          if (checked !== enabled) onToggle?.(server.id, checked)
-        }}
-        testId={`connector-switch-${server.id}`}
-      />
-    )
+  const botSurface = Boolean(connectors.botSlug)
+  const binding = botSurface ? (connectors.binding ?? emptyBotConnectorsConfig()) : null
+  const { rows, onCount, footnote } = connectorsMenuModel(
+    connectors.statuses,
+    binding,
+    host,
+    connectors.composio
+  )
+  const available = rows.filter((row) => row.available)
+  const openSettings = (): void => {
+    if (connectors.botSlug) showBotSettingsPanelForSlug(connectors.botSlug, 'connectors')
   }
 
   return (
     <>
-      {servers.length > 0 ? (
+      {rows.length > 0 ? (
         <p className="px-1 text-sm leading-[18px] text-muted-foreground">
-          {summaryLine(onCount, servers.length, needing.length, footnote)}
+          {summaryLine(onCount, available.length, footnote)}
         </p>
       ) : (
         <p className="px-1 text-sm leading-[18px] text-muted-foreground">
-          No connectors yet. Add one in the MCP settings.
+          尚未探测到连接器。请前往 Bot 设置 → 连接器 配置 GitHub 或 Google (Gmail)。
         </p>
       )}
-      {needing.length > 0 ? (
-        <SheetGroup label="Needs attention">
-          {needing.map((server) => {
-            const attention = attentionOf(probeStatus?.[server.id])
-            const disconnected = attention === 'disconnected'
+      <SheetGroup label="连接器">
+        {rows.map((row) => {
+          const subtitle = rowSubtitle(row, botSurface)
+          const canToggle =
+            botSurface && row.available && Boolean(connectors.onToggle) && !row.comingSoon
+          if (canToggle) {
             return (
-              <SheetRow
-                key={server.id}
-                icon={<StatusDot tone={disconnected ? 'error' : 'warning'} />}
-                title={server.name}
-                subtitle={
-                  <span className={disconnected ? 'text-destructive' : 'text-warning'}>
-                    {disconnected ? 'Disconnected' : 'Needs sign-in'}
-                  </span>
-                }
-                aside={
-                  <span className="flex shrink-0 items-center pr-2.5">
-                    <button
-                      type="button"
-                      aria-label={
-                        disconnected ? `Reconnect ${server.name}` : `Sign in to ${server.name}`
-                      }
-                      onClick={() =>
-                        disconnected ? onLoadTools?.(server.id) : openConnectorSettings()
-                      }
-                      className="relative h-8 rounded-lg bg-popover px-3 text-sm font-medium text-foreground shadow-control transition-transform duration-150 ease-out after:absolute after:-inset-1.5 after:content-[''] active:scale-[0.97] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:active:scale-100"
-                    >
-                      {disconnected ? 'Reconnect' : 'Sign in'}
-                    </button>
-                  </span>
-                }
+              <SheetSwitchRow
+                key={row.id}
+                icon={<StatusDot tone={row.connected ? 'on' : 'warning'} />}
+                title={row.name}
+                subtitle={subtitle}
+                checked={row.enabled}
+                onCheckedChange={(checked) => {
+                  if (checked !== row.enabled) connectors.onToggle?.(row.id, checked)
+                }}
+                testId={`connector-switch-${row.id}`}
               />
             )
-          })}
-        </SheetGroup>
-      ) : null}
-      {on.length > 0 ? <SheetGroup label="On">{on.map(switchRow)}</SheetGroup> : null}
-      {off.length > 0 ? <SheetGroup label="Off">{off.map(switchRow)}</SheetGroup> : null}
-      {footnote === 'reload-chat' && onReloadChat ? (
+          }
+          return (
+            <SheetRow
+              key={row.id}
+              disabled={!row.available}
+              icon={<StatusDot tone={row.comingSoon ? 'off' : row.connected ? 'on' : 'warning'} />}
+              title={row.name}
+              subtitle={subtitle}
+              onSelect={row.comingSoon ? undefined : openSettings}
+            />
+          )
+        })}
+      </SheetGroup>
+      {footnote === 'reload-chat' && connectors.onReloadChat ? (
         <SheetGroup>
           <SheetRow
-            title={reloading ? 'Reloading…' : 'Reload this chat'}
+            title={connectors.reloading ? 'Reloading…' : 'Reload this chat'}
             subtitle={
-              reloadDisabled && reloadDisabledReason
-                ? reloadDisabledReason
-                : servers.length > 0
-                  ? 'This chat still uses the previous servers.'
-                  : 'Reload this chat to use new agent settings.'
+              connectors.reloadDisabled && connectors.reloadDisabledReason
+                ? connectors.reloadDisabledReason
+                : 'This chat still uses the previous connectors.'
             }
-            disabled={reloadDisabled || reloading}
-            onSelect={onReloadChat}
+            disabled={connectors.reloadDisabled || connectors.reloading}
+            onSelect={connectors.onReloadChat}
           />
         </SheetGroup>
       ) : null}
       <SheetGroup>
         <SheetRow
+          testId="connectors-sheet-manage"
           icon={
             <SheetIconWell>
               <Settings2 size={18} />
             </SheetIconWell>
           }
-          title="Manage MCP servers"
-          accessory="chevron"
-          onSelect={openConnectorSettings}
+          title={connectors.botSlug ? '管理连接器' : '在 Bot 设置 → 连接器中按 Bot 启用'}
+          accessory={connectors.botSlug ? 'chevron' : undefined}
+          onSelect={connectors.botSlug ? openSettings : undefined}
         />
       </SheetGroup>
     </>

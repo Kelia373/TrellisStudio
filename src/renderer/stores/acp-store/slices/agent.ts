@@ -20,6 +20,7 @@ import {
 import { answerBrowserConsent } from '@/lib/browser-consent-api'
 import { factoryKeyApi } from '@/lib/factory-key-api'
 import { logFrontendError } from '@/lib/log-api'
+import { notifySignedInProviderForConfig } from '@/lib/provider-account-sign-in'
 import { useBrowserControlStore } from '@/stores/browser-control-store'
 import { useComuControlStore } from '@/stores/comu-control-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -413,6 +414,7 @@ type RetriableAuthOp =
   | 'session/resume'
   | 'session/list'
   | 'session/set_mode'
+  | 'session/set_session_full_access'
   | 'session/set_model'
   | 'session/set_config_option'
 
@@ -670,8 +672,9 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
       for (const cid of Object.keys(configToLiveAgent)) {
         if (configToLiveAgent[cid] === agentId) delete configToLiveAgent[cid]
       }
-      // mark this agent's sessions closed
+      // mark this agent's sessions closed and settle any streaming tail
       const sessions = { ...s.sessions }
+      let messages = s.messages
       for (const id of Object.keys(sessions)) {
         if (sessions[id].agentId === agentId) {
           sessions[id] = {
@@ -679,14 +682,17 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
             status: 'closed',
             activeTurn: false,
             openTurnId: null,
+            agentWorking: false,
             replaying: null
           }
+          messages = finalizeStreaming(messages, id)
         }
       }
       return {
         agents,
         agentStatus,
         configToLiveAgent,
+        messages,
         sessions,
         // The host also announces the kill (`session_closed` +
         // `agent_disconnected`) and that handler converges on the same state;
@@ -751,16 +757,19 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
     // is consumed on read.
     const attempted = lastAuthAttempt.get(agentId)
     lastAuthAttempt.delete(agentId)
+    const signedInConfigId = configIdForAgentId(get(), agentId)
     if (attempted) {
-      const configId = configIdForAgentId(get(), agentId)
       const method = (get().agents[agentId]?.authMethods ?? []).find(
         (m) => m.id.trim() === attempted
       )
-      if (configId && (method?.type === 'agent' || method?.type == null)) {
-        rememberAuthMethodForConfig(configId, attempted)
+      if (signedInConfigId && (method?.type === 'agent' || method?.type == null)) {
+        rememberAuthMethodForConfig(signedInConfigId, attempted)
       }
     }
     get().clearPendingSignIn(agentId)
+    if (signedInConfigId) {
+      notifySignedInProviderForConfig(signedInConfigId, { reason: 'sign-in' })
+    }
     // Re-prepare chats that failed on auth so their banners clear on their
     // own. `configToLiveAgent` keys are `configId\0cwd`; prepareChatError
     // keys append `\0mcpKey` (empty when no MCP selection), so a prefix
@@ -990,6 +999,7 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
       }
       const agentStatus = { ...s.agentStatus, [e.agentId]: 'error' as AgentStatus }
       const sessions = { ...s.sessions }
+      let messages = s.messages
       for (const id of Object.keys(sessions)) {
         if (sessions[id].agentId === e.agentId && sessions[id].status !== 'closed') {
           sessions[id] = {
@@ -1000,9 +1010,10 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
             activeTurn: false,
             openTurnId: null
           }
+          messages = finalizeStreaming(messages, id)
         }
       }
-      return { agentStatus, sessions }
+      return { agentStatus, messages, sessions }
     })
     // A turn that errored still produced transcript content (partial reply);
     // mirror it to disk so a restart doesn't lose it. Skip sessions that are
@@ -1080,6 +1091,7 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
         }
       }
       const sessions = { ...s.sessions }
+      let messages = s.messages
       for (const id of Object.keys(sessions)) {
         if (sessions[id].agentId === e.agentId && sessions[id].status !== 'closed') {
           sessions[id] = {
@@ -1091,9 +1103,10 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
             activeTurn: false,
             openTurnId: null
           }
+          messages = finalizeStreaming(messages, id)
         }
       }
-      return { agentStatus, launchingSessionIds, preparedSessions, sessions }
+      return { agentStatus, launchingSessionIds, preparedSessions, messages, sessions }
     })
     const endedAt = Date.now()
     const crashedSessions = Object.entries(get().sessions)
@@ -1169,6 +1182,7 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
         if (s.sessions[id]?.agentId === e.agentId) delete launchingSessionIds[id]
       }
       const sessions = { ...s.sessions }
+      let messages = s.messages
       for (const id of Object.keys(sessions)) {
         if (sessions[id].agentId === e.agentId && sessions[id].status !== 'closed') {
           // A session the user actually chatted in (non-empty transcript) must
@@ -1198,12 +1212,14 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
             // — the crash's distinguishing Error state must survive the always-
             // following disconnect event so the UI can show a manual-restart
             // action.
+            messages = finalizeStreaming(messages, id)
             if (sessions[id].status !== 'error') {
               sessions[id] = {
                 ...sessions[id],
                 status: 'closed',
                 activeTurn: false,
                 openTurnId: null,
+                agentWorking: false,
                 replaying: null,
                 // A retired session can never execute its armed switch —
                 // clear it so a later send surfaces the closed-session
@@ -1237,6 +1253,7 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
         agentStatus,
         launchingSessionIds,
         ...(deliberate ? { agents, configToLiveAgent } : {}),
+        messages,
         sessions,
         pendingPermissions: dropPermissionsForAgent(s.pendingPermissions, e.agentId),
         pendingQuestions: dropQuestionsForAgent(s.pendingQuestions, e.agentId),

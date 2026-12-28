@@ -23,9 +23,67 @@ export { formatUsageChecked, formatUsageReset, usageTone }
 
 export const ANTIGRAVITY_USAGE_WARNING_PERCENT = 80
 
+/** Compact a host model-group name ("Claude and GPT models") into a UI label. */
+function compactAntigravityGroup(segment: string): string {
+  const lower = segment.toLowerCase()
+  if (/\bclaude\b/.test(lower) && /\bgpt\b/.test(lower)) return 'Claude / GPT'
+  if (/\bclaude\b/.test(lower)) return 'Claude'
+  if (/\bgpt\b/.test(lower)) return 'GPT'
+  if (/\bgemini\b/.test(lower)) return 'Gemini'
+  return segment
+    .replace(/\s*\bmodels?\b/gi, '')
+    .replace(/\s*\blimit\s*remaining\b/gi, '')
+    .replace(/\s*\bremaining\b/gi, '')
+    .replace(/\s*\blimit\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** The cadence a host window names, as the short UI chip (`5-hour`, `Weekly`). */
+function compactAntigravityCadence(raw: string): string | null {
+  if (/\b(?:5[\s-]*(?:hours?|hrs?|h)|five[\s_-]*hours?)\b/i.test(raw)) return '5-hour'
+  if (/\b(?:weekly|week|7[\s-]*d(?:ays?)?)\b/i.test(raw)) return 'Weekly'
+  return null
+}
+
 /** The model name of a window, e.g. "Gemini 3 Pro". */
+function rawAntigravityWindowLabel(window: AntigravityUsageWindow): string {
+  return (window.label || window.modelId).trim()
+}
+
+/**
+ * The concise label shown on a usage meter: "Gemini · Weekly",
+ * "Claude / GPT · 5-hour". Host labels like "Claude and GPT models · Weekly
+ * Limit Remaining" are compacted so they never truncate mid-word in a card.
+ */
 export function antigravityWindowLabel(window: AntigravityUsageWindow): string {
-  return window.label || window.modelId
+  const raw = rawAntigravityWindowLabel(window)
+  if (!raw) return window.modelId
+  const structured =
+    raw.includes('·') ||
+    /\b(?:limit\s*remaining|remaining|weekly|week|five[\s_-]*hours?|5[\s-]*(?:hours?|hrs?|h))\b/i.test(
+      raw
+    )
+  if (!structured) return raw
+
+  const segments = raw.split(/\s*·\s*/)
+  const group = segments.length > 1 ? compactAntigravityGroup(segments[0]) : ''
+  const cadence = compactAntigravityCadence(raw)
+  if (cadence) return group ? `${group} · ${cadence}` : cadence
+
+  // A structured label without a known cadence keeps its name minus host boilerplate.
+  const rest =
+    segments.length > 1
+      ? segments
+          .slice(1)
+          .join(' · ')
+          .replace(/\s*\blimit\s*remaining\b/gi, '')
+          .replace(/\s*\bremaining\b/gi, '')
+          .replace(/\s*\blimit\b/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+      : raw
+  return group && rest ? `${group} · ${rest}` : rest || raw
 }
 
 /** Unix seconds of a window reset, for the live limit record. */
@@ -70,6 +128,14 @@ export function antigravityBarWindow(window: AntigravityUsageWindow): ClaudeUsag
   }
 }
 
+/** The cadence a host label names, as a short chip tag (`5h`, `Wk`), else `''`. */
+function antigravityWindowShort(window: AntigravityUsageWindow): string {
+  const text = `${window.label} ${window.modelId}`
+  if (/\b(?:5[\s-]*(?:hours?|hrs?|h)|five[\s_-]*hours?)\b/i.test(text)) return '5h'
+  if (/\b(?:weekly|week|7[\s-]*d(?:ays?)?)\b/i.test(text)) return 'Wk'
+  return ''
+}
+
 /** The most used model, for the composer chip. */
 export function antigravityChipUsage(usage: AntigravityAccountUsage | undefined): {
   main: UsageReading
@@ -78,9 +144,11 @@ export function antigravityChipUsage(usage: AntigravityAccountUsage | undefined)
   const window = primaryAntigravityWindow(usage)
   if (!window) return null
   const percent = Math.round(window.percent)
+  // The full label names the model in menus and read-aloud text; the composer
+  // chip only has room for the cadence or a bare percentage.
   const label = antigravityWindowLabel(window)
   return {
-    main: { short: label, label, percent, tone: usageTone(percent) },
+    main: { short: antigravityWindowShort(window), label, percent, tone: usageTone(percent) },
     other: null
   }
 }

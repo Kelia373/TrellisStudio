@@ -24,7 +24,7 @@ pub const SHARED_DIRS: &[&str] = &["antigravity-acp/conversations", "antigravity
 
 /// Shared directories that are linked only when the shared home already has
 /// them. Trellis does not create these.
-pub const OPTIONAL_DIRS: &[&str] = &["config", "antigravity-cli", "artifacts"];
+pub const OPTIONAL_DIRS: &[&str] = &["config", "artifacts"];
 
 /// Shared files. Antigravity has none: every file it keeps under its own
 /// directory is either a login or rewritten in place (`os.replace`), which
@@ -35,8 +35,17 @@ pub const SHARED_FILES: &[&str] = &[];
 pub const PRIVATE_FILES: &[&str] = &[
     "antigravity-acp/acp_token.json",
     "antigravity-acp/acp_business_token.json",
+    "antigravity-acp/jetski-standalone-oauth-token",
+    "antigravity-acp/antigravity-oauth-token",
+    "antigravity-acp/antigravity-oauth-token-unified",
+    "antigravity-cli/jetski-standalone-oauth-token",
+    "antigravity-cli/antigravity-oauth-token",
+    "antigravity-cli/antigravity-oauth-token-unified",
     "antigravity-acp/settings.json",
     "antigravity-acp/trusted_workspaces.json",
+    "jetski-standalone-oauth-token",
+    "antigravity-oauth-token",
+    "antigravity-oauth-token-unified",
 ];
 
 /// Link every shared entry of `shared` into `account`. Existing correct links
@@ -49,7 +58,7 @@ pub fn ensure_links(shared: &Path, account: &Path) -> io::Result<usize> {
     // `GEMINI_HOME` still points at the shared home.
     let shared = absolute_shared_dir(shared)?;
     fs::create_dir_all(account)?;
-    // The token files are private. A shared name that also appears here would
+    // Token files are private. A shared name that also appears here would
     // copy a login into every Account.
     if PRIVATE_FILES.iter().any(|name| {
         SHARED_DIRS.contains(name) || OPTIONAL_DIRS.contains(name) || SHARED_FILES.contains(name)

@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { deleteConversation } from '@/components/chat/delete-conversation'
 import { useOpenChatSessionId } from '@/components/shell/use-project-chats'
+import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
 import { clipboardApi } from '@/lib/api'
 import { type BotChatEntry, chatsOfBot } from '@/lib/bot-chats'
+import { showBotSettingsPanelForSlug } from '@/lib/bot-settings-panel'
 import { type BotView, deleteBot, openBotFolder } from '@/lib/bots-api'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
 import { useActiveBotSlug, useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { agentChatTabId, useWorkspaceStore } from '@/stores/workspace-store'
+
+const DELETE_CHAT_LOG_SOURCE = 'bots-section-delete-chat'
 
 export interface UseBotsSectionResult {
   open: boolean
@@ -19,6 +25,8 @@ export interface UseBotsSectionResult {
   setCreateOpen: React.Dispatch<React.SetStateAction<boolean>>
   deleteTarget: BotView | null
   setDeleteTarget: React.Dispatch<React.SetStateAction<BotView | null>>
+  bots: BotView[]
+  sessionIndex: SessionIndexEntry[]
   activeBotSlug: string | null
   busySlug: string | null
   openChatId: string | null
@@ -29,6 +37,7 @@ export interface UseBotsSectionResult {
   toggleSearch: () => void
   toggleFolded: (slug: string) => void
   selectBot: (bot: BotView) => void
+  restartMainChat: (bot: BotView) => void
   newChat: (bot: BotView) => void
   toggleEnabled: (bot: BotView, paused: boolean) => void
   openSettings: (bot: BotView) => void
@@ -36,6 +45,7 @@ export interface UseBotsSectionResult {
   copyPath: (bot: BotView) => Promise<void>
   requestDelete: (bot: BotView) => void
   openChat: (bot: BotView, sessionId: string) => void
+  deleteChat: (sessionId: string) => void
   startHome: (bot: BotView) => void
   createdBot: (created: BotView) => void
   confirmDelete: () => Promise<void>
@@ -57,10 +67,10 @@ export function useBotsSection(): UseBotsSectionResult {
   const openBotDraft = useBotWorkspaceStore((state) => state.openBotDraft)
   const openBotChat = useBotWorkspaceStore((state) => state.openBotChat)
   const openMainChat = useBotWorkspaceStore((state) => state.openMainChat)
+  const startNewMainChat = useBotWorkspaceStore((state) => state.restartMainChat)
   const setBotEnabled = useBotWorkspaceStore((state) => state.setBotEnabled)
   const removeBotWorkspace = useBotWorkspaceStore((state) => state.removeBotWorkspace)
   const refreshAllItems = useBotItemsStore((state) => state.refreshAll)
-  const openBotSettings = useSettingsModalStore((state) => state.openBot)
 
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set())
   const [open, setOpen] = useState(true)
@@ -88,7 +98,7 @@ export function useBotsSection(): UseBotsSectionResult {
     void refreshAllItems(botSlugsKey.split(','))
   }, [botSlugsKey, refreshAllItems])
 
-  // Refresh the Rail whenever any Settings window closes (App Preferences or Bot Settings).
+  // Refresh the Rail whenever any Settings window closes (App Preferences or modal).
   useEffect(() => {
     return useSettingsModalStore.subscribe((state, previous) => {
       if (previous.view !== null && state.view === null) void refreshBots()
@@ -129,7 +139,12 @@ export function useBotsSection(): UseBotsSectionResult {
 
   const selectBot = useCallback(
     (bot: BotView) => {
-      enterBotWorkspace(bot, { openMainChat: true })
+      // Clicking the already-active bot row must not steal focus from its
+      // current tab; only enter the workspace (and open its main chat) when
+      // coming from another workspace.
+      if (activeBotSlug !== bot.slug) {
+        enterBotWorkspace(bot, { openMainChat: true })
+      }
       setFolded((current) => {
         if (!current.has(bot.slug)) return current
         const next = new Set(current)
@@ -137,9 +152,15 @@ export function useBotsSection(): UseBotsSectionResult {
         return next
       })
     },
-    [enterBotWorkspace]
+    [activeBotSlug, enterBotWorkspace]
   )
 
+  const restartMainChat = useCallback(
+    (bot: BotView) => {
+      void startNewMainChat(bot)
+    },
+    [startNewMainChat]
+  )
   const newChat = useCallback((bot: BotView) => openBotDraft(bot), [openBotDraft])
   const toggleEnabled = useCallback(
     (bot: BotView, paused: boolean) => {
@@ -147,7 +168,13 @@ export function useBotsSection(): UseBotsSectionResult {
     },
     [setBotEnabled]
   )
-  const openSettings = useCallback((bot: BotView) => openBotSettings(bot.slug), [openBotSettings])
+  const openSettings = useCallback(
+    (bot: BotView) => {
+      enterBotWorkspace(bot)
+      showBotSettingsPanelForSlug(bot.slug, 'general')
+    },
+    [enterBotWorkspace]
+  )
   const openFolder = useCallback(async (bot: BotView) => {
     const outcome = await openBotFolder(bot.slug)
     if (!outcome.ok) {
@@ -163,6 +190,15 @@ export function useBotsSection(): UseBotsSectionResult {
     (bot: BotView, sessionId: string) => openBotChat(bot, sessionId),
     [openBotChat]
   )
+  const deleteChat = useCallback((sessionId: string) => {
+    // Close any open tab for the chat (and every session folded into it) in
+    // the active or parked workspace trees, then persist the deletion and drop
+    // the entries from the session index.
+    const workspace = useWorkspaceStore.getState()
+    workspace.removeTab(agentChatTabId(sessionId))
+    const deletedIds = deleteConversation(sessionId, DELETE_CHAT_LOG_SOURCE)
+    for (const id of deletedIds) workspace.removeTab(agentChatTabId(id))
+  }, [])
   const startHome = useCallback(
     (bot: BotView) => {
       void openMainChat(bot)
@@ -198,6 +234,8 @@ export function useBotsSection(): UseBotsSectionResult {
     setCreateOpen,
     deleteTarget,
     setDeleteTarget,
+    bots,
+    sessionIndex,
     activeBotSlug,
     busySlug,
     openChatId,
@@ -208,6 +246,7 @@ export function useBotsSection(): UseBotsSectionResult {
     toggleSearch,
     toggleFolded,
     selectBot,
+    restartMainChat,
     newChat,
     toggleEnabled,
     openSettings,
@@ -215,6 +254,7 @@ export function useBotsSection(): UseBotsSectionResult {
     copyPath,
     requestDelete,
     openChat,
+    deleteChat,
     startHome,
     createdBot,
     confirmDelete

@@ -50,7 +50,7 @@
     "shortcuts": {
       "sources": {
         "src/renderer/stores/keyboard-shortcuts-store.ts": "5950ca70d442e27b357a98e274c283b936c51f02",
-        "src/renderer/types/settings.ts": "7eece05a1b83881bbc77733a153812c6d8c10753",
+        "src/renderer/types/settings.ts": "1217ee7007ea6acbad36d71a5386a286ec399b3c",
         "src/renderer/lib/platform.ts": "17a189bf41b26507ad845fa1605e303018dd3d67"
       },
       "vectors": [
@@ -93,8 +93,8 @@
     },
     "shell-layout": {
       "sources": {
-        "src/renderer/stores/shell-layout-store.ts": "74708599efd3c6a1ca06d9e2e6052761a72115d5",
-        "src/renderer/lib/shell-layout-record.ts": "a6bb6d786a9a20dbb74f86881646616244ae2ff1",
+        "src/renderer/stores/shell-layout-store.ts": "c86940d95c7d633fac5f561a3533b4d7bfde9ebe",
+        "src/renderer/lib/shell-layout-record.ts": "0c6212f8ed938923f6c5b17b2ac000c7fb37cc28",
         "src/renderer/lib/shell-layout-migration.ts": "b4206d6a3565e40b7fec7e4b328225cbe8eea610"
       },
       "vectors": [
@@ -128,7 +128,7 @@
     },
     "git-status": {
       "sources": {
-        "src/renderer/stores/git-status-store.ts": "bef0766c3cc0ec8de0add3846d74efce8c1dc0fd"
+        "src/renderer/stores/git-status-store.ts": "360923d44b26af1faa00a890caa8fd834c0af6e0"
       },
       "vectors": [
         "fetch_commit_context_stores_it_with_its_head",
@@ -164,7 +164,7 @@
     "git-routes": {
       "sources": {
         "src/renderer/lib/git-api.ts": "a359c581abb4405f9bb9e71035999d72670afe6a",
-        "src/renderer/lib/web-server-api.ts": "080d2cc4c0e1bce1b69b275e6f36261488bd5744",
+        "src/renderer/lib/web-server-api.ts": "1227b68f04faebcc627b35c94c7ccf0e9db3507d",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [
@@ -174,9 +174,9 @@
     },
     "app-settings": {
       "sources": {
-        "src/renderer/stores/app-settings-store.ts": "73d94eff99c05346ac36ea75dd0e9d1c709933d6",
-        "src/renderer/hooks/use-app-settings.ts": "c4e4cb076a42d20eb8866532d33dc879329f7cde",
-        "src/renderer/types/settings.ts": "7eece05a1b83881bbc77733a153812c6d8c10753",
+        "src/renderer/stores/app-settings-store.ts": "73298c75d6ed96658a32ef2156b0ec7a5017b230",
+        "src/renderer/hooks/use-app-settings.ts": "d9dd816cd0a26c87cddbb308be1381e4f938145a",
+        "src/renderer/types/settings.ts": "1217ee7007ea6acbad36d71a5386a286ec399b3c",
         "src/renderer/lib/terminal-profiles.ts": "1cec5dfe62d3e4be0c3c7174ff19b98559567799",
         "src/renderer/lib/themes/theme-appearance.ts": "e5cc2d761062a7a057a2e0847aef9797c9ea83cf"
       },
@@ -195,7 +195,7 @@
     },
     "settings-routes": {
       "sources": {
-        "src/renderer/lib/acp-transport/ws-transport.ts": "661842afffdd5c872f3dfaa439cde0e4429881e2",
+        "src/renderer/lib/acp-transport/ws-transport.ts": "e211e0122c4fa2039240dfe965f35f23c39849a8",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [
@@ -206,7 +206,7 @@
       "sources": {
         "src/renderer/stores/recent-commands-store.ts": "8cb3a560de957bd4eab9ed77aa764fdbefc3c49f",
         "src/renderer/stores/pinned-commands-store.ts": "ee65cf14413418dd352e14a4f39a6fc8baf4f763",
-        "src/renderer/components/CommandPalette.tsx": "c086da753d90f93fcdb4a05cb019a2033cb0ef49",
+        "src/renderer/components/CommandPalette.tsx": "f36f9b4cc2fc2d142acc03cbb8c5b29fd0fadb81",
         "src/renderer/components/CommandPaletteChats.tsx": "eeaa880ed8adb4b900e539e3ac002c68ef1deb85",
         "src/renderer/components/CommandPaletteQuickChats.tsx": "ec72d6b31d2162d9a558068bc85b361c874cd80e",
         "src/renderer/components/shell/chat-cards.ts": "e7113784ba01d7720207628e4d9b6fa088d1065c"
@@ -245,7 +245,7 @@
         "src/renderer/lib/acp-mcp-persistence.ts": "bed8fcce03497836ea8c5d4ad6bfcb815fe70ec0",
         "src/renderer/lib/mcp-server-draft.ts": "f27d1e04c23b685835e071561aff6bc53f997bd9",
         "src/renderer/components/settings/mcp-server-view.ts": "ec9facf5f655b71f2b8a9e6c2af42d1af7c311d9",
-        "src/renderer/lib/mcp-catalog-copy.ts": "41cb23093828e3c2f4b1d7849f11a50fd3302b7e",
+        "src/renderer/lib/mcp-catalog-copy.ts": "8912ad1b22ce6c74370fed0d65f3c8b1bcecad13",
         "src/renderer/lib/mcp-json-import.ts": "a78de0aa50f8cc29a789d5809a3fad0ba1befbb5",
         "src/renderer/components/settings/McpInstallForm.tsx": "88478a57885ef71bd11f0b7322b86cc70e066c11",
         "src/renderer/hooks/use-mcp-catalog-install.ts": "7eb3c6c4c97999e5d566edd0cfc56d2753b6850d"
@@ -391,10 +391,10 @@
     },
     "provider-usage": {
       "sources": {
-        "src/renderer/lib/claude-usage-format.ts": "7db226efdfde02bb47bd84bc30f44492fc563397",
+        "src/renderer/lib/claude-usage-format.ts": "b347448c9bb185fd0d5e9a38482ed46ff3a55b18",
         "src/renderer/lib/codex-usage-format.ts": "2d0fcdd782b26e9fd304c03fba601f45846b4d6e",
-        "src/renderer/lib/antigravity-usage-format.ts": "3d37161f25b4eb54d949d36598da8738e6806218",
-        "src/renderer/components/settings/provider/account-status.tsx": "b17d6f421f11cc78789ca9a0e26dff84c9b1299e"
+        "src/renderer/lib/antigravity-usage-format.ts": "451ac16a7bcd1a25c4085a12ad087e3850c930e4",
+        "src/renderer/components/settings/provider/account-status.tsx": "596cba49947f85535bc23d0615e41aa64cb842a9"
       },
       "vectors": [
         "usage_words",
@@ -421,7 +421,7 @@
     },
     "selector": {
       "sources": {
-        "src/renderer/components/chat/agent-model-selector/selector-model.ts": "dc7aa0292c54e1a3d24f3d6fc462aa1d61805bbf",
+        "src/renderer/components/chat/agent-model-selector/selector-model.ts": "d932daef8370b1752651f47cf1a3bc2736d79361",
         "src/renderer/components/chat/agent-model-selector/favorite-models.ts": "9f815c56c05a8cd93c0ad659e34b496542954306",
         "src/renderer/components/chat/agent-model-selector/provider-setup.ts": "b15fa687b14b1cab42215a401b4b5aa0b09a2295",
         "src/renderer/components/chat/chat-input-bar-config.ts": "59774f5aa55f2b02b967f069902679af61beda1d",

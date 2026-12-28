@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import baseline from './__fixtures__/theme-output-baseline.json'
 import { applyColorTheme, resolveThemeForTest } from './apply-color-theme'
 import { BUNDLED_COLOR_THEMES } from './bundled-themes'
-import { COMPONENT_TOKEN_DEFAULTS } from './component-tokens'
+import { COMPONENT_TOKEN_DEFAULTS, LIGHT_COMPONENT_SHADOW_DEFAULTS } from './component-tokens'
 
 /**
  * Output captured before the Trellis brand move. Every theme other than the
@@ -58,7 +58,11 @@ describe('theme output regression', () => {
       for (const [name, value] of Object.entries(cssBaseline[id])) {
         expect(vars[name], `${id} ${name}`).toBe(value)
       }
-      for (const [name, value] of Object.entries(COMPONENT_TOKEN_DEFAULTS)) {
+      const defaults =
+        BUNDLED_COLOR_THEMES[id].appearance === 'light'
+          ? { ...COMPONENT_TOKEN_DEFAULTS, ...LIGHT_COMPONENT_SHADOW_DEFAULTS }
+          : COMPONENT_TOKEN_DEFAULTS
+      for (const [name, value] of Object.entries(defaults)) {
         expect(vars[name], `${id} ${name}`).toBe(value)
       }
       expect(document.documentElement.dataset.flatElevation).toBeUndefined()

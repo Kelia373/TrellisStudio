@@ -32,6 +32,16 @@ pub(crate) fn sign_in_url(line: &str) -> Option<String> {
     Some(candidate.to_string())
 }
 
+/// The stderr line with its sign-in URL replaced when it is the Antigravity
+/// prompt. `None` means the line has no sign-in URL and is safe to keep as-is.
+/// This is the redaction boundary for both the debug log and the stderr tail
+/// attached to renderer-visible errors.
+#[cfg_attr(unix, allow(dead_code))]
+pub(crate) fn redact_sign_in_url(line: &str) -> Option<String> {
+    let url = sign_in_url(line)?;
+    Some(line.replace(&url, "<redacted sign-in url>"))
+}
+
 /// Send `url` to the renderer as a sign-in page the agent already opened.
 #[cfg_attr(unix, allow(dead_code))]
 pub(crate) fn emit_agent_opened(

@@ -92,6 +92,22 @@ impl GithubService {
         result
     }
 
+    /// The lightweight connector probe: whether `gh` is installed and which
+    /// account it is signed in to for `host`. `refresh` bypasses the cached
+    /// inventory so a manual refresh re-runs `gh auth status`.
+    pub(crate) fn connector_auth_status(
+        &self,
+        host: &str,
+        refresh: bool,
+    ) -> Result<GithubAuthStatus, GithubError> {
+        let max_age = if refresh { Duration::ZERO } else { INVENTORY_TTL };
+        match self.inventory_within(max_age) {
+            Ok(inventory) => Ok(inventory.status_for(host)),
+            Err(GithubError::CliMissing) => Ok(GithubAuthStatus::CliMissing),
+            Err(error) => Err(error),
+        }
+    }
+
     fn upstream(&self, origin: &GithubRepoRef) -> Result<Option<GithubRepoRef>, GithubError> {
         if let Some((loaded, parent)) = self.upstreams.lock().get(origin) {
             if loaded.elapsed() < UPSTREAM_TTL {

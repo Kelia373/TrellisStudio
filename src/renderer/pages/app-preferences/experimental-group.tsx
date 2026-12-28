@@ -35,15 +35,9 @@ export function runeSwitchPrompt(terminals: boolean, streams: boolean): string {
   return `Trellis downloads Rune if needed, closes, and opens Rune with the same projects and chats.${running} Continue?`
 }
 
-/**
- * Settings → About → Experimental, nightly desktop builds only: "Use Rune on
- * this computer" installs the signed Rune desktop app from the nightly release
- * and hands off to it. The choice is this computer's alone; Rune's Settings,
- * About switches back.
- */
-export function ExperimentalGroup(): React.JSX.Element | null {
+/** Whether this desktop build exposes the nightly Rune handoff toggle. */
+export function useDesktopRuneHandoffStatus(): RuneHandoffStatus | null {
   const [status, setStatus] = useState<RuneHandoffStatus | null>(null)
-  const [busy, setBusy] = useState(false)
 
   useEffect(() => {
     if (!isTauriContext()) return
@@ -60,7 +54,24 @@ export function ExperimentalGroup(): React.JSX.Element | null {
     }
   }, [])
 
-  if (!status?.available) return null
+  return status
+}
+
+/**
+ * Settings → Experimental (nightly desktop builds only): "Use Rune on
+ * this computer" installs the signed Rune desktop app from the nightly release
+ * and hands off to it. The choice is this computer's alone; Rune's Settings,
+ * About switches back.
+ */
+export function ExperimentalGroup({
+  children
+}: {
+  children?: React.ReactNode
+} = {}): React.JSX.Element | null {
+  const status = useDesktopRuneHandoffStatus()
+  const [busy, setBusy] = useState(false)
+
+  if (!status?.available && !children) return null
 
   const switchToRune = async (): Promise<void> => {
     const confirmed = await confirm(
@@ -91,26 +102,29 @@ export function ExperimentalGroup(): React.JSX.Element | null {
       description="Early previews. They may change or go away in a later build."
     >
       <SettingsCard>
-        <SettingsRow
-          id={rowId('use-rune')}
-          describes="use-rune"
-          label="Use Rune on this computer"
-          description={
-            status.client === 'rune'
-              ? 'This computer is set to open Rune; this window was opened as the classic app. Switch again to open Rune now.'
-              : 'Opens the Rune desktop app, the native client in preview, instead of this app on this computer. Rune’s Settings, About switches back.'
-          }
-        >
-          <Button
-            type="button"
-            size="xs"
-            variant="secondary"
-            disabled={busy}
-            onClick={() => void switchToRune()}
+        {children}
+        {status?.available && (
+          <SettingsRow
+            id={rowId('use-rune')}
+            describes="use-rune"
+            label="Use Rune on this computer"
+            description={
+              status.client === 'rune'
+                ? 'This computer is set to open Rune; this window was opened as the classic app. Switch again to open Rune now.'
+                : 'Opens the Rune desktop app, the native client in preview, instead of this app on this computer. Rune’s Settings, About switches back.'
+            }
           >
-            {busy ? 'Installing Rune…' : 'Use Rune'}
-          </Button>
-        </SettingsRow>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => void switchToRune()}
+            >
+              {busy ? 'Installing Rune…' : 'Use Rune'}
+            </Button>
+          </SettingsRow>
+        )}
       </SettingsCard>
     </SettingsGroup>
   )

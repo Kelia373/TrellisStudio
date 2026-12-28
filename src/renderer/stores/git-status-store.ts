@@ -207,7 +207,15 @@ export const useGitStatusStore = create<GitStatusState>((set, get) => ({
   setSelectedFile: (path) => set({ selectedFile: path }),
 
   refreshStatus: async (cwd) => {
-    const key = trackPath(cwd)
+    const key = normalizePath(cwd)
+    rememberDisplayPath(cwd, key)
+    // Short negative cache: a folder git already said is not a repository must
+    // not be re-queried on every mount/event. The TTL is short so a folder
+    // that becomes a repo (git init) is picked up again soon.
+    const cached = negativeRepoMessage(key)
+    if (cached !== null) {
+      throw new Error(cached)
+    }
     // Per-key request ordering: a slow earlier refresh (focus/poll started before
     // a git write) must not overwrite the newer status from the write's refresh.
     // biome-ignore lint/suspicious/noAssignInExpressions: deliberate request-token bump and capture
@@ -220,6 +228,8 @@ export const useGitStatusStore = create<GitStatusState>((set, get) => ({
     try {
       const status = await gitApi.getStatus(cwd)
       if (isCurrent()) {
+        clearNegativeRepo(key)
+        trackPath(cwd)
         set((state) => ({
           statuses: { ...state.statuses, [key]: status }
         }))
@@ -227,7 +237,10 @@ export const useGitStatusStore = create<GitStatusState>((set, get) => ({
       }
     } catch (error) {
       // Keep the previous status; record the failure and let the caller decide.
-      if (isCurrent()) patchError(key, 'status', errorMessage(error))
+      if (isCurrent()) {
+        if (isNotAGitRepoError(error)) markNotAGitRepo(key, errorMessage(error))
+        patchError(key, 'status', errorMessage(error))
+      }
       logFailure('status refresh', key, error)
       throw error
     } finally {
@@ -243,7 +256,9 @@ export const useGitStatusStore = create<GitStatusState>((set, get) => ({
 
   refreshDiffStat: async (cwd) => {
     const key = normalizePath(cwd)
+    rememberDisplayPath(cwd, key)
     if (!diffStatWatchers.has(key)) return
+    if (negativeRepoMessage(key) !== null) return
     const now = Date.now()
     const last = diffStatLastFetch.get(key)
     if (last !== undefined && now - last < DIFF_STAT_MIN_INTERVAL_MS) {
@@ -263,19 +278,22 @@ export const useGitStatusStore = create<GitStatusState>((set, get) => ({
       return
     }
     diffStatLastFetch.set(key, now)
-    trackPath(cwd)
     try {
       const stat = await gitApi.getDiffStat(cwd)
+      clearNegativeRepo(key)
+      trackPath(cwd)
       set((state) => ({ diffStats: { ...state.diffStats, [key]: stat } }))
       patchError(key, 'diffStat', null)
     } catch (error) {
+      if (isNotAGitRepoError(error)) markNotAGitRepo(key, errorMessage(error))
       patchError(key, 'diffStat', errorMessage(error))
       logFailure('diff stat refresh', key, error)
     }
   },
 
   watchDiffStat: (cwd) => {
-    const key = trackPath(cwd)
+    const key = normalizePath(cwd)
+    rememberDisplayPath(cwd, key)
     diffStatWatchers.set(key, (diffStatWatchers.get(key) ?? 0) + 1)
     let released = false
     return () => {
@@ -327,7 +345,13 @@ export const useGitStatusStore = create<GitStatusState>((set, get) => ({
   },
 
   fetchCommitContext: async (cwd) => {
-    const key = trackPath(cwd)
+    const key = normalizePath(cwd)
+    rememberDisplayPath(cwd, key)
+    const cached = negativeRepoMessage(key)
+    if (cached !== null) {
+      patchError(key, 'commitContext', cached)
+      return null
+    }
     // Guard against out-of-order responses: a slow earlier fetch must not
     // overwrite or delete a fresher result. Mirror the fetchDiff token pattern.
     // biome-ignore lint/suspicious/noAssignInExpressions: deliberate request-token bump and capture
@@ -340,6 +364,8 @@ export const useGitStatusStore = create<GitStatusState>((set, get) => ({
         knownHeads[key] = head
       }
       if (isCurrent()) {
+        clearNegativeRepo(key)
+        trackPath(cwd)
         set((state) => ({
           commitContexts: { ...state.commitContexts, [key]: context }
         }))
@@ -361,6 +387,7 @@ export const useGitStatusStore = create<GitStatusState>((set, get) => ({
         delete commitContexts[key]
         return { commitContexts }
       })
+      if (isNotAGitRepoError(error)) markNotAGitRepo(key, errorMessage(error))
       patchError(key, 'commitContext', errorMessage(error))
       logFailure('commit context fetch', key, error)
       return null
@@ -507,25 +534,35 @@ export const useGitStatusStore = create<GitStatusState>((set, get) => ({
   },
 
   fetchStashes: async (cwd) => {
-    const key = trackPath(cwd)
+    const key = normalizePath(cwd)
+    rememberDisplayPath(cwd, key)
+    if (negativeRepoMessage(key) !== null) return
     try {
       const stashes = await gitApi.stashList(cwd)
+      clearNegativeRepo(key)
+      trackPath(cwd)
       set((state) => ({
         stashes: { ...state.stashes, [key]: stashes }
       }))
     } catch (error) {
+      if (isNotAGitRepoError(error)) markNotAGitRepo(key, errorMessage(error))
       console.error('Failed to fetch stashes:', error)
     }
   },
 
   fetchBranches: async (cwd) => {
-    const key = trackPath(cwd)
+    const key = normalizePath(cwd)
+    rememberDisplayPath(cwd, key)
+    if (negativeRepoMessage(key) !== null) return
     try {
       const branches = await gitApi.branchList(cwd)
+      clearNegativeRepo(key)
+      trackPath(cwd)
       set((state) => ({
         branches: { ...state.branches, [key]: branches }
       }))
     } catch (error) {
+      if (isNotAGitRepoError(error)) markNotAGitRepo(key, errorMessage(error))
       console.error('Failed to fetch branches:', error)
     }
   },
@@ -678,6 +715,62 @@ function isPreconditionFailed(error: unknown): boolean {
 efreshStatus (same idea). */
 const statusRequests: Record<string, number> = {}
 
+/** How long a "not a git repository" result suppresses re-queries for the same
+ * canonical path (short enough that `git init` is picked up on the next try). */
+export const NEGATIVE_REPO_CACHE_TTL_MS = 30_000
+
+/** Paths that recently failed with `not a git repository` / `NOT_A_GIT_REPO`,
+ * keyed by canonical path. Control metadata, not render data. */
+const negativeRepoCache = new Map<string, { expiresAt: number; message: string }>()
+
+/** First display spelling seen per canonical key, so successful requests track
+ * the same usable cwd even if the success arrived through another spelling. */
+const firstDisplayPaths = new Map<string, string>()
+
+function rememberDisplayPath(cwd: string, key: string) {
+  if (!firstDisplayPaths.has(key)) firstDisplayPaths.set(key, cwd)
+}
+
+/** True for the backend's explicit `NOT_A_GIT_REPO` code or git's own wording. */
+export function isNotAGitRepoError(error: unknown): boolean {
+  const message = (error instanceof Error ? error.message : String(error)).toLowerCase()
+  return message.includes('not_a_git_repo') || message.includes('not a git repository')
+}
+
+/** Cached failure message when `key` is still negatively cached; prunes expired entries. */
+function negativeRepoMessage(key: string): string | null {
+  const entry = negativeRepoCache.get(key)
+  if (!entry) return null
+  if (entry.expiresAt <= Date.now()) {
+    negativeRepoCache.delete(key)
+    return null
+  }
+  return entry.message
+}
+
+function clearNegativeRepo(key: string) {
+  negativeRepoCache.delete(key)
+}
+
+/** Record the short negative cache and stop tracking the path for refreshes. */
+function markNotAGitRepo(key: string, message: string) {
+  negativeRepoCache.set(key, {
+    expiresAt: Date.now() + NEGATIVE_REPO_CACHE_TTL_MS,
+    message
+  })
+  untrackPath(key)
+}
+
+function untrackPath(key: string) {
+  if (useGitStatusStore.getState().paths[key] === undefined) return
+  useGitStatusStore.setState((state) => {
+    if (state.paths[key] === undefined) return {}
+    const paths = { ...state.paths }
+    delete paths[key]
+    return { paths }
+  })
+}
+
 const DIFF_STAT_MIN_INTERVAL_MS = 30_000
 
 /** Watcher ref-counts, last fetch time and the pending trailing refresh per key
@@ -803,15 +896,18 @@ export function resetGitStatusStoreControlForTests(): void {
   for (const key of Object.keys(commitContextRequests)) delete commitContextRequests[key]
   for (const key of Object.keys(knownHeads)) delete knownHeads[key]
   for (const key of Object.keys(statusRequests)) delete statusRequests[key]
+  negativeRepoCache.clear()
+  firstDisplayPaths.clear()
 }
 
 /** Canonical key for `cwd`; records the first display path seen for it so
  * refreshes have a usable cwd. */
 function trackPath(cwd: string): string {
   const key = normalizePath(cwd)
+  const displayPath = firstDisplayPaths.get(key) ?? cwd
   if (useGitStatusStore.getState().paths[key] === undefined) {
     useGitStatusStore.setState((state) =>
-      state.paths[key] === undefined ? { paths: { ...state.paths, [key]: cwd } } : {}
+      state.paths[key] === undefined ? { paths: { ...state.paths, [key]: displayPath } } : {}
     )
   }
   return key

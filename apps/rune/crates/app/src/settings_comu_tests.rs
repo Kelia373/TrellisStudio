@@ -47,7 +47,7 @@ fn app_page(enabled: bool) -> rune::Runtime<crate::State> {
     // Tall enough that the allowed apps editor is on screen without scrolling.
     let mut rt = runtime_with(loaded(), (1280.0, 1400.0));
     tap(&mut rt, "rail-settings");
-    tap(&mut rt, "page-comu");
+    tap(&mut rt, "page-controls");
     assert!(words(&rt).iter().any(|w| w == "Loading Computer Use rules…"));
     assert_eq!(paths(&rt).last().map(String::as_str), Some("/host/comu/policy/app"));
     rt.state.policy_fetched(read(Which::App, None, 1), Ok(app_policy(3, enabled)));
@@ -150,11 +150,11 @@ fn the_project_page_reads_its_projects_rules() {
 }
 
 #[test]
-fn a_comu_hint_never_rereads_the_browser_rules() {
+fn a_comu_hint_only_rereads_the_comu_rules() {
     let mut rt = app_page(true);
     rt.state.policies.sent.clear();
-    rt.state.policy_changed(Kind::Browser, Some(&json!({ "scope": "app", "revision": 9 })));
-    assert!(rt.state.policies.sent.is_empty(), "the browser page never opened");
+    rt.state.policy_changed(Kind::Comu, Some(&json!({ "scope": "app", "revision": 9 })));
+    assert_eq!(paths(&rt), ["/host/comu/policy/app"], "a Comu hint leaves the browser rules alone");
 }
 
 

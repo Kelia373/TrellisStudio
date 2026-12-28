@@ -3,7 +3,12 @@ import { toast } from 'sonner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { copyText } from '@/lib/copy-text'
-import { MessageActions, resolveMessageActionsMode, supportsLongPressMenu } from './MessageActions'
+import {
+  formatMessageTimestamp,
+  MessageActions,
+  resolveMessageActionsMode,
+  supportsLongPressMenu
+} from './MessageActions'
 
 vi.mock('sonner', () => ({
   toast: { error: vi.fn() }
@@ -147,6 +152,58 @@ describe('MessageActions copy', () => {
     expect(copyText).not.toHaveBeenCalled()
     expect(toast.error).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull()
+  })
+})
+
+describe('MessageActions timestamp', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('formats same-day times as HH:mm and cross-day times as MM-DD HH:mm', () => {
+    const now = new Date(2026, 4, 20, 15, 30)
+    expect(formatMessageTimestamp(new Date(2026, 4, 20, 9, 5).getTime(), now)).toBe('09:05')
+    expect(formatMessageTimestamp(new Date(2026, 4, 19, 9, 5).getTime(), now)).toBe('05-19 09:05')
+    expect(formatMessageTimestamp(0, now)).toBeNull()
+    expect(formatMessageTimestamp(-1, now)).toBeNull()
+    expect(formatMessageTimestamp(Number.NaN, now)).toBeNull()
+  })
+
+  it('shows the timestamp beside Copy for user and agent messages', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 4, 20, 15, 30))
+
+    const first = renderActions(
+      <MessageActions
+        text="hello"
+        align="start"
+        pinned
+        timestamp={new Date(2026, 4, 20, 9, 5).getTime()}
+      />
+    )
+    const startBadge = screen.getByTestId('message-timestamp')
+    expect(startBadge).toHaveTextContent('09:05')
+    expect(startBadge).toHaveClass('text-2xs', 'text-muted-foreground', 'tabular-nums')
+    first.unmount()
+
+    renderActions(
+      <MessageActions
+        text="hello"
+        align="end"
+        pinned
+        timestamp={new Date(2026, 4, 19, 9, 5).getTime()}
+      />
+    )
+    expect(screen.getByTestId('message-timestamp')).toHaveTextContent('05-19 09:05')
+  })
+
+  it('renders no placeholder when the timestamp is missing or zero', () => {
+    const first = renderActions(<MessageActions text="hello" align="start" pinned />)
+    expect(screen.queryByTestId('message-timestamp')).toBeNull()
+    first.unmount()
+
+    renderActions(<MessageActions text="hello" align="end" pinned timestamp={0} />)
+    expect(screen.queryByTestId('message-timestamp')).toBeNull()
   })
 })
 

@@ -4,6 +4,48 @@ use std::path::{Path, PathBuf};
 
 use super::{chosen_account, links, CodexAccountStore, RemovedAccount, BUILTIN_ACCOUNT_ID};
 
+const SHARED_PROVIDER_SECRET: &str = "SYNTHETIC_SHARED_PROVIDER_BEARER_4f8b9c";
+const SHARED_MCP_ENV_SECRET: &str = "SYNTHETIC_SHARED_MCP_ENV_9d2c7e";
+const SHARED_MCP_HEADER_SECRET: &str = "SYNTHETIC_SHARED_MCP_HEADER_1a7e5b";
+
+fn shared_config_text() -> String {
+    format!(
+        "model = \"shared-test-model\"\n\
+cli_auth_credentials_store = \"keyring\"\n\
+[model_providers.external]\n\
+base_url = \"https://example.invalid/v1\"\n\
+http_headers = {{ Authorization = \"Bearer {SHARED_PROVIDER_SECRET}\" }}\n\
+[mcp_servers.external]\n\
+env = {{ API_TOKEN = \"{SHARED_MCP_ENV_SECRET}\" }}\n\
+http_headers = {{ Authorization = \"Bearer {SHARED_MCP_HEADER_SECRET}\" }}\n"
+    )
+}
+
+#[cfg(unix)]
+fn assert_managed_files_have_no_text(account: &Path, needles: &[&str]) {
+    let Ok(entries) = fs::read_dir(account) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        for needle in needles {
+            assert!(
+                !text.contains(needle),
+                "external secret leaked into {}",
+                path.display()
+            );
+        }
+    }
+}
+
 struct Fixture {
     _root: tempfile::TempDir,
     state: PathBuf,
@@ -15,7 +57,7 @@ fn fixture() -> Fixture {
     let state = root.path().join("state");
     let shared = root.path().join("shared-codex");
     fs::create_dir_all(shared.join("sessions")).unwrap();
-    fs::write(shared.join("config.toml"), b"{}").unwrap();
+    fs::write(shared.join("config.toml"), shared_config_text()).unwrap();
     Fixture {
         state,
         shared,
@@ -52,7 +94,34 @@ fn a_new_store_has_only_the_builtin_default_account() {
     assert!(snapshot.profiles[0].builtin);
     assert_eq!(snapshot.default_account_id, BUILTIN_ACCOUNT_ID);
     assert!(snapshot.project_profiles.is_empty());
-    assert_eq!(store(&f).resolve(Some("p1"), None).config_dir, None);
+    assert_eq!(
+        store(&f).resolve(Some("p1"), None).config_dir,
+        Some(f.state.join("codex-accounts").join(BUILTIN_ACCOUNT_ID))
+    );
+}
+
+#[test]
+fn the_builtin_account_uses_a_private_trellis_owned_directory() {
+    let f = fixture();
+    fs::create_dir_all(&f.shared).unwrap();
+    let sentinel = f.shared.join("auth.json");
+    fs::write(&sentinel, b"global-auth-sentinel").unwrap();
+    let s = store(&f);
+    let dir = s
+        .ensure_config_dir(BUILTIN_ACCOUNT_ID)
+        .expect("builtin directory");
+    assert_eq!(dir, f.state.join("codex-accounts").join(BUILTIN_ACCOUNT_ID));
+    assert!(dir.is_dir());
+    assert!(
+        fs::symlink_metadata(dir.join("auth.json")).is_err(),
+        "the global auth file is never linked into the Trellis directory"
+    );
+    assert_eq!(fs::read(&sentinel).unwrap(), b"global-auth-sentinel");
+    assert_eq!(
+        s.resolve(None, None).config_dir,
+        Some(dir),
+        "the built-in account resolves to its Trellis-owned directory"
+    );
 }
 
 #[cfg(unix)]
@@ -66,10 +135,44 @@ fn add_creates_a_linked_account_dir_and_keeps_the_login_private() {
         &dir.join("sessions"),
         &f.shared.join("sessions")
     ));
-    assert!(is_link_to(
-        &dir.join("config.toml"),
-        &f.shared.join("config.toml")
-    ));
+    // `config.toml` is a minimal managed regular file that forces file-only
+    // credential storage. It is never linked to, or copied from, the external
+    // shared user config, which may hold third-party headers/env secrets.
+    let config_meta = fs::symlink_metadata(dir.join("config.toml")).unwrap();
+    assert!(
+        config_meta.is_file() && !config_meta.file_type().is_symlink(),
+        "the Account config is a managed file, not a shared link"
+    );
+    let config_text = fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert_eq!(config_text, "cli_auth_credentials_store = \"file\"\n");
+    for forbidden in [
+        "shared-test-model",
+        "keyring",
+        SHARED_PROVIDER_SECRET,
+        SHARED_MCP_ENV_SECRET,
+        SHARED_MCP_HEADER_SECRET,
+    ] {
+        assert!(!config_text.contains(forbidden), "{config_text}");
+    }
+    assert!(!dir.join(".trellis-codex-config.v1").exists());
+    assert_managed_files_have_no_text(
+        &dir,
+        &[
+            SHARED_PROVIDER_SECRET,
+            SHARED_MCP_ENV_SECRET,
+            SHARED_MCP_HEADER_SECRET,
+        ],
+    );
+    let shared_after = fs::read_to_string(f.shared.join("config.toml")).unwrap();
+    assert_eq!(shared_after, shared_config_text());
+    let logs = crate::web::log_capture::logged_lines().join("\n");
+    for secret in [
+        SHARED_PROVIDER_SECRET,
+        SHARED_MCP_ENV_SECRET,
+        SHARED_MCP_HEADER_SECRET,
+    ] {
+        assert!(!logs.contains(secret), "external secret was logged");
+    }
     // A missing required shared dir is created in the shared home, then linked.
     assert!(f.shared.join("archived_sessions").is_dir());
     assert!(is_link_to(
@@ -96,6 +199,7 @@ fn add_creates_a_linked_account_dir_and_keeps_the_login_private() {
     assert!(fs::symlink_metadata(dir.join("auth.json")).is_err());
     assert_eq!(links::PRIVATE_FILES, &["auth.json"]);
     assert!(!links::SHARED_FILES.contains(&"auth.json"));
+    assert!(!links::SHARED_FILES.contains(&"config.toml"));
     assert!(!links::SHARED_DIRS.contains(&"auth.json"));
     assert!(!links::OPTIONAL_DIRS.contains(&"auth.json"));
     let saved = fs::read_to_string(f.state.join("codex-accounts.json")).unwrap();
@@ -903,7 +1007,10 @@ fn a_damaged_store_fails_mutations_but_resolves_to_the_builtin_account() {
     assert!(s.add("Work").is_err());
     let resolution = s.resolve(Some("p1"), None);
     assert_eq!(resolution.account_id, BUILTIN_ACCOUNT_ID);
-    assert_eq!(resolution.config_dir, None);
+    assert_eq!(
+        resolution.config_dir,
+        Some(f.state.join("codex-accounts").join(BUILTIN_ACCOUNT_ID))
+    );
 }
 
 #[test]
@@ -963,7 +1070,10 @@ fn account_ids_that_are_not_hex_never_map_to_a_path() {
     let f = fixture();
     let s = store(&f);
     assert_eq!(s.config_dir("../escape"), None);
-    assert_eq!(s.config_dir(BUILTIN_ACCOUNT_ID), None);
+    assert_eq!(
+        s.config_dir(BUILTIN_ACCOUNT_ID),
+        Some(f.state.join("codex-accounts").join(BUILTIN_ACCOUNT_ID))
+    );
 }
 
 #[test]

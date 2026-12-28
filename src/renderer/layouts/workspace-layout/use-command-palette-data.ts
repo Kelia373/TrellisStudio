@@ -15,34 +15,39 @@ import { useRecentCommandsLoader } from '@/hooks/use-recent-commands'
 import { useCreateSnapshot, useSnapshotLoader } from '@/hooks/use-snapshots'
 import { persistenceApi, terminalApi } from '@/lib/api'
 import { canTerminalWriteToPty } from '@/lib/command-lifecycle/input-guard'
+import { projectTargetId } from '@/lib/workspace-target'
 import { useCommandHistoryStore } from '@/stores/command-history-store'
 import { useActiveTerminal } from '@/stores/terminal-store'
 
 interface UseCommandPaletteDataOptions {
-  activeProjectId: string
+  /** Effective workspace target id; bot/group/empty resolve to no project. */
+  activeProjectId: string | null
 }
 
 /** Loaders and handlers backing the command palette, snapshot and command-history modals. */
 export function useCommandPaletteData({ activeProjectId }: UseCommandPaletteDataOptions) {
   const activeTerminal = useActiveTerminal()
+  const projectId = projectTargetId(activeProjectId)
 
   // Load snapshots when project changes
-  useSnapshotLoader()
+  useSnapshotLoader(projectId)
   // Load recent commands for command palette
   useRecentCommandsLoader()
   // Load pinned commands for command palette
   usePinnedCommandsLoader()
-  // Load command history for current project
-  useCommandHistoryLoader(activeProjectId)
-  const commandHistory = useCommandHistory(activeProjectId)
+  // Load command history for current project (real project only; bot/group none)
+  useCommandHistoryLoader(projectId)
+  const commandHistory = useCommandHistory(projectId)
+  // Explicit global history search stays available even without a project.
   const allCommandHistory = useAllCommandHistory()
-  const createSnapshot = useCreateSnapshot()
+  const createSnapshot = useCreateSnapshot(projectId)
 
   const handleCreateSnapshot = useCallback(
     async (name: string, description?: string) => {
+      if (!projectId) throw new Error('No active project')
       await createSnapshot(name, description)
     },
-    [createSnapshot]
+    [projectId, createSnapshot]
   )
 
   // Command history handlers
@@ -75,17 +80,17 @@ export function useCommandPaletteData({ activeProjectId }: UseCommandPaletteData
   )
 
   const handleClearCommandHistory = useCallback(async () => {
-    if (!activeProjectId) return
+    if (!projectId) return
     // Persist empty array first, then clear in-memory on success
-    const result = await persistenceApi.write(PersistenceKeys.commandHistory(activeProjectId), [])
+    const result = await persistenceApi.write(PersistenceKeys.commandHistory(projectId), [])
     if (!result.success) {
       toast.error(`Failed to clear history: ${result.error}`)
       throw new Error(result.error)
     }
     // Only clear in-memory state after successful persistence
     const { clearHistory } = useCommandHistoryStore.getState()
-    clearHistory(activeProjectId)
-  }, [activeProjectId])
+    clearHistory(projectId)
+  }, [projectId])
 
   return {
     commandHistory,

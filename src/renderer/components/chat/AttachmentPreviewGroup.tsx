@@ -19,11 +19,6 @@ import {
   pendingToAttachmentData
 } from './chat-attachments'
 
-/** Touch has no hover card: a tap on an image chip opens the viewer. */
-function isCoarsePointer(): boolean {
-  return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches)
-}
-
 /** Decoded byte size of a base64 payload (for the viewer footer). */
 function base64Bytes(base64: string): number {
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
@@ -129,9 +124,8 @@ export function AttachmentPreviewGroup({
                           className="flex min-w-0 flex-1 items-center gap-1.5"
                           aria-label={ariaLabel}
                           onClick={(event) => {
-                            // Paper "10.5": on touch a tap opens the full-screen
-                            // preview; a mouse keeps the hover card.
-                            if (!isCoarsePointer()) return
+                            // Both touch and mouse clicks open the full-screen
+                            // preview; the hover card stays as a glance affordance.
                             setViewer({ id: a.id, opener: event.currentTarget })
                           }}
                         >

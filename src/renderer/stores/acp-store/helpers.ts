@@ -93,6 +93,7 @@ import {
 import { ephemeralSessionIds, stoppingAgentIds } from './ephemeral-ids'
 import { isIndexedRealSession } from './live-turn'
 import { modelCatalogFromOptions, persistModelCatalog } from './model-catalog'
+import { clearQuickDraftSession, isQuickDraftMarkedInMemory } from './quick-draft-marker'
 import { forgetRegistryMcpServers, mcpServersFingerprint } from './registry-mcp-fingerprints'
 
 // Re-export so the transcript/session slices can consult turn-busy state via
@@ -1357,12 +1358,14 @@ export function discoveryKey(agentId: AgentId, cwd: string): string {
 export function prepareChatKey(
   configId: string,
   cwd: string,
-  mcpServers: McpServer[] | undefined
+  mcpServers: McpServer[] | undefined,
+  botSlug?: string
 ): string {
   const mcpKey = mcpServersFingerprint(mcpServers ?? [])
+  const botSuffix = botSlug ? `::bot:${botSlug}` : ''
   // Normalize cwd here so every producer (`prepareChat` trims; armed-switch
   // lookups pass the raw session cwd) agrees on the same key.
-  return `${configId}\0${cwd.trim()}\0${mcpKey}`
+  return `${configId}\0${cwd.trim()}\0${mcpKey}${botSuffix}`
 }
 
 /**
@@ -1793,8 +1796,7 @@ export async function reapplyPersistedComposerOptions(
   // picks against, and firing set-config calls there can race the launch
   // failure path.
   if (
-    !session ||
-    session.status !== 'active' ||
+    session?.status !== 'active' ||
     (session.configOptions.length === 0 && (session.models?.availableModels.length ?? 0) === 0)
   )
     return
@@ -1896,9 +1898,13 @@ export function reapOrphanPreparedSession(
   // createSession may have set activeSessionId as a side effect; that must not
   // block reaping a session that never became a published preparedSessions entry.
   set((s) => (s.activeSessionId === sessionId ? { activeSessionId: null } : s))
-  const agentId = get().sessions[sessionId]?.agentId
+  const currentSession = get().sessions[sessionId]
+  const agentId = currentSession?.agentId
+  const quickDraft = currentSession?.kind === 'quick' || isQuickDraftMarkedInMemory(sessionId)
+  // Quick drafts are durable host sessions: dispose_ephemeral_session refuses
+  // them. Their history delete stops the owning agent and removes the folder.
   const disposed =
-    agentId && !stoppingAgentIds.has(agentId)
+    agentId && currentSession?.kind !== 'quick' && !stoppingAgentIds.has(agentId)
       ? acpApi.disposeEphemeralSession(agentId, sessionId).catch((error) => {
           void logFrontendError({
             level: 'warn',
@@ -1910,6 +1916,7 @@ export function reapOrphanPreparedSession(
   return disposed
     .then(() => get().deleteHistorySession(sessionId))
     .finally(() => {
+      if (quickDraft) void clearQuickDraftSession(sessionId)
       ephemeralSessionIds.delete(sessionId)
       forgetRegistryMcpServers(sessionId)
       set((s) => (s.sessions[sessionId] ? dropEphemeralSessionState(s, sessionId) : s))

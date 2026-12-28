@@ -74,7 +74,7 @@ describe('workspace-target', () => {
       persistEditorState: false,
       displayName: 'Dev'
     })
-    expect(caps.sideViews).toEqual(['explorer', 'notes', 'home', 'connectors', 'chats'])
+    expect(caps.sideViews).toEqual(['explorer', 'notes', 'changes', 'home', 'chats', 'settings'])
   })
 
   it('resolves a bot target even before the bot record is loaded (virtual project fallback)', () => {
@@ -130,7 +130,7 @@ describe('workspace-target', () => {
       persistEditorState: false,
       displayName: 'Review crew'
     })
-    expect(caps.sideViews).toEqual(['explorer', 'home'])
+    expect(caps.sideViews).toEqual(['explorer', 'changes', 'home'])
 
     const noRepo = resolveWorkspaceCapabilities(target, {
       group,
@@ -139,6 +139,6 @@ describe('workspace-target', () => {
     expect(noRepo.cwd).toBeNull()
     expect(noRepo.fileExplorerRoot).toBeNull()
     expect(noRepo.canOpenTerminal).toBe(false)
-    expect(noRepo.sideViews).toEqual(['explorer', 'home'])
+    expect(noRepo.sideViews).toEqual(['explorer', 'changes', 'home'])
   })
 })

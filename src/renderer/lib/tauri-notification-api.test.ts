@@ -11,6 +11,7 @@ vi.mock('@tauri-apps/plugin-notification', () => ({
   isPermissionGranted: mockIsPermissionGranted,
   requestPermission: mockRequestPermission
 }))
+vi.mock('./platform', () => ({ isWindows: true }))
 
 const TAURI_KEY = '__TAURI_INTERNALS__'
 
@@ -94,5 +95,21 @@ describe('sendDesktopNotification', () => {
 
     expect(mockRequestPermission).toHaveBeenCalledTimes(1)
     expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('passes a Windows notification target to notification_show', async () => {
+    setTauriContext(true)
+    mockIsPermissionGranted.mockResolvedValue(true)
+    const sendDesktopNotification = await freshSendDesktopNotification()
+
+    await sendDesktopNotification('Project', 'Fix login', {
+      target: { kind: 'chat', sessionId: 'session-1' }
+    })
+
+    expect(invoke).toHaveBeenCalledWith('notification_show', {
+      title: 'Project',
+      body: 'Fix login',
+      target: { kind: 'chat', sessionId: 'session-1' }
+    })
   })
 })

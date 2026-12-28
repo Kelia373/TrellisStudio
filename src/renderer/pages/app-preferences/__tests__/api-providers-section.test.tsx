@@ -1,13 +1,21 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
 
-const { api } = vi.hoisted(() => ({
+const { api, catalogState, toast } = vi.hoisted(() => ({
   api: {
     listApiProviders: vi.fn(),
     saveApiProvider: vi.fn(),
     deleteApiProvider: vi.fn(),
-    verifyApiProvider: vi.fn()
-  }
+    checkApiProviderHealth: vi.fn(),
+    fetchApiProviderQuota: vi.fn()
+  },
+  catalogState: {
+    entries: [] as SupportedAcpAgentEntry[],
+    checking: false,
+    recheck: vi.fn()
+  },
+  toast: { error: vi.fn(), success: vi.fn() }
 }))
 
 vi.mock('@/lib/api-providers', async () => {
@@ -15,13 +23,132 @@ vi.mock('@/lib/api-providers', async () => {
   return { ...actual, ...api }
 })
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('@/hooks/use-resolved-supported-acp-agents', () => ({
+  useSupportedAcpAgentCatalog: () => catalogState
+}))
 
+vi.mock('sonner', () => ({ toast }))
+
+// Radix Select portals do not render under jsdom; shim with a native <select>
+// while preserving the trigger's id so labels still associate.
+vi.mock('@/components/ui/select', async () => {
+  const React = await import('react')
+  type Item = { value: string; label: React.ReactNode; disabled?: boolean }
+  const SelectCtx = React.createContext<{
+    value?: string
+    onValueChange?: (value: string) => void
+    items: Item[]
+  }>({ items: [] })
+  const SelectItem = (_props: { value: string; children: React.ReactNode; disabled?: boolean }) =>
+    null
+  return {
+    Select: ({
+      value,
+      onValueChange,
+      children
+    }: {
+      value?: string
+      onValueChange?: (value: string) => void
+      children: React.ReactNode
+    }) => {
+      const items: Item[] = []
+      const walk = (node: React.ReactNode): void => {
+        if (!React.isValidElement(node)) return
+        if (node.type === SelectItem) {
+          items.push({
+            value: node.props.value,
+            label: node.props.children,
+            disabled: node.props.disabled
+          })
+        }
+        React.Children.forEach(node.props.children, walk)
+      }
+      React.Children.forEach(children, walk)
+      return (
+        <SelectCtx.Provider value={{ value, onValueChange, items }}>{children}</SelectCtx.Provider>
+      )
+    },
+    SelectTrigger: ({
+      className,
+      id,
+      ...props
+    }: {
+      className?: string
+      id?: string
+      children?: React.ReactNode
+      [key: string]: unknown
+    }) => {
+      const ctx = React.useContext(SelectCtx)
+      return (
+        <select
+          id={id}
+          className={className}
+          value={ctx.value ?? ''}
+          onChange={(event) => ctx.onValueChange?.(event.target.value)}
+          aria-label={props['aria-label'] as string | undefined}
+        >
+          {ctx.items.map((item) => (
+            <option key={item.value} value={item.value} disabled={item.disabled}>
+              {item.label}
+            </option>
+          ))}
+        </select>
+      )
+    },
+    SelectValue: () => null,
+    SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    SelectItem,
+    SelectGroup: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    SelectLabel: () => null,
+    SelectSeparator: () => null,
+    SelectScrollUpButton: () => null,
+    SelectScrollDownButton: () => null
+  }
+})
+
+import { normalizeApiProviderQuota } from '@/components/settings/provider/api-provider-quota'
 import {
   OpenCodeProviderSettings as ApiProvidersSection,
   draftErrors,
-  draftOf
+  draftOf,
+  formatHealthVerdict
 } from '@/components/settings/provider/OpenCodeProviderSettings'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
+import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { DEFAULT_APP_SETTINGS } from '@/types/settings'
+
+function catalogEntry(id: string, name: string, installed = true): SupportedAcpAgentEntry {
+  return {
+    id,
+    configId: `acp-registry:${id}`,
+    agent: { id, name, version: '1.0.0', description: '', distribution: {} },
+    config: installed
+      ? {
+          id: `acp-registry:${id}`,
+          configId: `acp-registry:${id}`,
+          name,
+          command: id,
+          args: [],
+          env: {},
+          allowTerminal: false
+        }
+      : null,
+    status: installed ? 'ready' : 'install-required',
+    installed,
+    install: null,
+    manualInstall: null,
+    runtimeLauncher: null,
+    unavailableReason: null,
+    source: 'bundled'
+  }
+}
+
+const ALL_INSTALLED: SupportedAcpAgentEntry[] = [
+  catalogEntry('opencode', 'OpenCode', true),
+  catalogEntry('codex-acp', 'Codex', true),
+  catalogEntry('claude-acp', 'Claude Code', true),
+  catalogEntry('pi-acp', 'Pi', true)
+]
 
 const RELAY = {
   id: 'apip-1',
@@ -31,7 +158,43 @@ const RELAY = {
   models: ['gpt-5', 'gpt-5-mini'],
   defaultModel: 'gpt-5',
   enabled: true,
-  hasApiKey: true
+  hasApiKey: true,
+  effectiveAgentId: 'opencode',
+  compatibleAgentIds: ['opencode', 'codex-acp', 'pi-acp']
+}
+
+function agentOptionLabels(): string[] {
+  const select = screen.getByLabelText('Coding agent') as HTMLSelectElement
+  return Array.from(select.options).map((option) => option.textContent ?? '')
+}
+
+function agentValue(): string {
+  return (screen.getByLabelText('Coding agent') as HTMLSelectElement).value
+}
+
+function rowAgentSelect(name: string): HTMLSelectElement {
+  return screen.getByLabelText(`Agent for ${name}`) as HTMLSelectElement
+}
+
+function rowAgentOptionLabels(name: string): string[] {
+  return Array.from(rowAgentSelect(name).options).map((option) => option.textContent ?? '')
+}
+
+function openApiRowMenu(name: string): void {
+  fireEvent.pointerDown(screen.getByRole('button', { name: `Actions for ${name}` }), {
+    button: 0,
+    ctrlKey: false
+  })
+}
+
+async function clickEditRow(name: string): Promise<void> {
+  openApiRowMenu(name)
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+}
+
+async function clickDeleteRow(name: string): Promise<void> {
+  openApiRowMenu(name)
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }))
 }
 
 function renderSection(): void {
@@ -39,84 +202,413 @@ function renderSection(): void {
 }
 
 describe('ApiProvidersSection', () => {
-  afterEach(() => {
-    vi.clearAllMocks()
+  beforeEach(() => {
+    catalogState.entries = ALL_INSTALLED
+    catalogState.checking = false
+    api.fetchApiProviderQuota.mockResolvedValue({ ok: true, data: { status: 'unsupported' } })
+    api.checkApiProviderHealth.mockResolvedValue({
+      ok: true,
+      data: {
+        ok: true,
+        latencyMs: 95,
+        statusCode: 200,
+        modelCount: 4,
+        models: ['gpt-5', 'gpt-5-mini'],
+        message: 'OK'
+      }
+    })
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+    useSettingsModalStore.setState({ view: 'app', appPage: 'provider' })
   })
 
-  it('offers the empty state when this host has no providers', async () => {
+  afterEach(() => {
+    vi.clearAllMocks()
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+  })
+
+  it('renders a left-aligned Add API account button when there are 0 API accounts (no jump to right column)', async () => {
     api.listApiProviders.mockResolvedValue({ ok: true, data: [] })
     renderSection()
 
-    expect(await screen.findByText('No API providers')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Add provider/ })).toBeTruthy()
+    const addButton = await screen.findByRole('button', { name: /Add API account/ })
+    const section = screen.getByTestId('api-accounts-settings')
+    expect(section).toHaveAttribute('data-empty', 'true')
+    const leftColumn = section.querySelector('[data-slot="api-accounts-left-column"]')
+    expect(leftColumn).toContainElement(addButton)
+    expect(section.className).not.toContain('pl-[272px]')
+    // No pseudo-bound group chrome or giant empty box.
+    expect(screen.queryByText('No API accounts')).toBeNull()
+    expect(screen.queryByText('0 accounts')).toBeNull()
+    expect(screen.queryByText('Agent: per account')).toBeNull()
+    expect(screen.queryByText('API accounts')).toBeNull()
     expect(api.listApiProviders).toHaveBeenCalledTimes(1)
   })
 
-  it('shows each provider with its key state and never its key', async () => {
+  it('places the agent selector in the left column, moves refresh into the right card footer, and omits static Agent: per account', async () => {
     api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
     renderSection()
 
     expect(await screen.findByText('Relay')).toBeTruthy()
-    expect(screen.getByText('https://api.example.com/v1')).toBeTruthy()
-    expect(screen.getByText('Key saved')).toBeTruthy()
-    expect(screen.getByText('1 provider')).toBeTruthy()
+    expect(screen.getByText('API accounts')).toBeTruthy()
+    expect(screen.getByText('1 account')).toBeTruthy()
+    expect(screen.queryByText('Agent: per account')).toBeNull()
+
+    const section = screen.getByTestId('api-accounts-settings')
+    const leftColumn = section.querySelector('[data-slot="api-accounts-left-column"]')
+    const cardFooter = section.querySelector('[data-slot="provider-card-footer"]')
+    expect(leftColumn).not.toBeNull()
+    expect(cardFooter).not.toBeNull()
+    expect(leftColumn).toContainElement(rowAgentSelect('Relay'))
+    expect(leftColumn).toContainElement(screen.getByTestId('add-api-account-button'))
+    const refreshButton = screen.getByRole('button', { name: 'Refresh API accounts usage' })
+    expect(leftColumn).not.toContainElement(refreshButton)
+    expect(cardFooter).toContainElement(refreshButton)
+
+    const row = screen.getByTestId('api-provider-apip-1')
+    expect(row).toHaveTextContent('Key saved · OpenAI-compatible')
+    expect(row).toHaveTextContent('API')
+    expect(row).not.toContainElement(rowAgentSelect('Relay'))
+    expect(rowAgentSelect('Relay')).toHaveValue('opencode')
+    expect(rowAgentOptionLabels('Relay')).toEqual(['OpenCode (default)', 'Codex', 'Pi'])
+    // No separate per-row Test action remains; connectivity + discovery live
+    // on the card footer refresh.
+    expect(screen.queryByRole('button', { name: 'Test Relay' })).toBeNull()
+    expect(screen.queryByText('Test')).toBeNull()
+    expect(cardFooter).toHaveTextContent('Updated just now')
+    // Unsupported quota stays silent without occupying space.
+    expect(screen.queryByTestId('api-quota-view')).toBeNull()
+
+    api.fetchApiProviderQuota.mockClear()
+    api.checkApiProviderHealth.mockClear()
+    fireEvent.click(refreshButton)
+    await waitFor(() => expect(api.checkApiProviderHealth).toHaveBeenCalledTimes(1))
+    expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
+      providerId: 'apip-1',
+      kind: 'openai-compatible',
+      baseUrl: 'https://api.example.com/v1'
+    })
+    expect(api.fetchApiProviderQuota).toHaveBeenCalledWith('apip-1')
+    expect(await screen.findByText('Connected (95 ms · 4 models detected)')).toBeInTheDocument()
   })
 
-  it('reports what the host answered when Test cannot start the channel', async () => {
-    api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
-    api.verifyApiProvider.mockResolvedValue({
+  it('shows per-account left-column agent selectors, renders window/balance quotas and refreshes all accounts', async () => {
+    const MINIMAX = {
+      ...RELAY,
+      id: 'apip-minimax',
+      name: 'MiniMax Coding',
+      baseUrl: 'https://api.minimax.chat/v1'
+    }
+    const DEEPSEEK = {
+      ...RELAY,
+      id: 'apip-deepseek',
+      name: 'DeepSeek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      effectiveAgentId: 'codex-acp',
+      agentId: 'codex-acp'
+    }
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [MINIMAX, DEEPSEEK] })
+    api.fetchApiProviderQuota.mockImplementation(async (providerId: string) => {
+      if (providerId === 'apip-minimax') {
+        return {
+          ok: true,
+          data: {
+            status: 'ok',
+            windows: [
+              {
+                id: 'five_hour',
+                label: '5-hour',
+                percent: 42,
+                resetsAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+              }
+            ],
+            checkedAt: Date.now()
+          }
+        }
+      }
+      return {
+        ok: true,
+        data: {
+          status: 'ok',
+          balance: { amount: 18.5, currency: 'CNY' },
+          checkedAt: Date.now()
+        }
+      }
+    })
+
+    renderSection()
+
+    expect(await screen.findByTestId('api-accounts-left-agent-list')).toBeInTheDocument()
+    expect(rowAgentSelect('MiniMax Coding')).toHaveValue('opencode')
+    expect(rowAgentSelect('DeepSeek')).toHaveValue('codex-acp')
+
+    // MiniMax renders shared progressbar usage meter; DeepSeek renders restrained balance.
+    expect(await screen.findByRole('progressbar', { name: '5-hour usage' })).toHaveAttribute(
+      'aria-valuenow',
+      '42'
+    )
+    expect(await screen.findByTestId('api-quota-balance')).toHaveTextContent('¥18.50')
+
+    // Footer refresh re-queries every saved API account: quota + live health
+    // and model discovery in one click.
+    api.fetchApiProviderQuota.mockClear()
+    api.checkApiProviderHealth.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh API accounts usage' }))
+    await waitFor(() => expect(api.fetchApiProviderQuota).toHaveBeenCalledTimes(2))
+    expect(api.fetchApiProviderQuota).toHaveBeenCalledWith('apip-minimax')
+    expect(api.fetchApiProviderQuota).toHaveBeenCalledWith('apip-deepseek')
+    await waitFor(() => expect(api.checkApiProviderHealth).toHaveBeenCalledTimes(2))
+    expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
+      providerId: 'apip-minimax',
+      kind: 'openai-compatible',
+      baseUrl: 'https://api.minimax.chat/v1'
+    })
+    expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
+      providerId: 'apip-deepseek',
+      kind: 'openai-compatible',
+      baseUrl: 'https://api.deepseek.com/v1'
+    })
+  })
+
+  it('only lists really installed compatible agents in both the row picker and dialog', async () => {
+    catalogState.entries = [
+      catalogEntry('codex-acp', 'Codex', true),
+      catalogEntry('opencode', 'OpenCode', false),
+      catalogEntry('pi-acp', 'Pi', false),
+      catalogEntry('claude-acp', 'Claude Code', true)
+    ]
+    api.listApiProviders.mockResolvedValue({
       ok: true,
-      data: { ready: false, opencode2: false, hasApiKey: true, code: 'OPENCODE_2_REQUIRED' }
+      data: [{ ...RELAY, effectiveAgentId: 'codex-acp', agentId: 'codex-acp' }]
     })
     renderSection()
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Test Relay' }))
+    await screen.findByTestId('api-provider-apip-1')
+    // OpenAI-compatible: only Codex is installed (OpenCode and Pi are not installed).
+    expect(rowAgentOptionLabels('Relay')).toEqual(['Codex'])
 
-    expect(await screen.findByRole('status')).toHaveProperty(
-      'textContent',
-      'OpenCode 2.0 or newer is not installed on this host.'
-    )
-    expect(api.verifyApiProvider).toHaveBeenCalledWith('apip-1')
+    await clickEditRow('Relay')
+    expect(agentOptionLabels()).toEqual(['Codex'])
+
+    // Switching to Anthropic dynamically switches to installed Anthropic-compatible agents.
+    fireEvent.change(screen.getByLabelText('API'), { target: { value: 'anthropic' } })
+    expect(agentOptionLabels()).toEqual(['Claude Code'])
+    expect(agentValue()).toBe('claude-acp')
   })
 
-  it('removes a provider and says it took the key with it', async () => {
+  it('shows empty-state guidance and navigates to Agents settings when no compatible agent is installed', async () => {
+    catalogState.entries = [
+      catalogEntry('opencode', 'OpenCode', false),
+      catalogEntry('codex-acp', 'Codex', false),
+      catalogEntry('claude-acp', 'Claude Code', false),
+      catalogEntry('pi-acp', 'Pi', false)
+    ]
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [] })
+    renderSection()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add API account/ }))
+    expect(screen.getByTestId('api-dialog-no-compatible-agents')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Coding agent')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Agents' }))
+    expect(useSettingsModalStore.getState().appPage).toBe('ai-agents')
+  })
+
+  it('shows a Go-to-Agents action on a saved row when no compatible agent is installed', async () => {
+    catalogState.entries = [catalogEntry('claude-acp', 'Claude Code', true)]
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
+    renderSection()
+
+    const button = await screen.findByTestId('api-provider-no-agent-apip-1')
+    expect(button).toHaveTextContent('No compatible agent')
+    fireEvent.click(button)
+    expect(useSettingsModalStore.getState().appPage).toBe('ai-agents')
+  })
+
+  it('omits Models textarea, Discover models and Default model from the slimmed dialog', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [] })
+    api.saveApiProvider.mockResolvedValue({
+      ok: true,
+      data: { ...RELAY, models: [], defaultModel: null }
+    })
+    renderSection()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add API account/ }))
+    expect(screen.queryByLabelText('Models')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Discover models' })).toBeNull()
+    expect(screen.queryByLabelText(/Default model/i)).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: ' Relay ' } })
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'https://api.example.com/v1' }
+    })
+    fireEvent.change(screen.getByLabelText('Coding agent'), { target: { value: 'codex-acp' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(api.saveApiProvider).toHaveBeenCalledTimes(1))
+    expect(api.saveApiProvider).toHaveBeenCalledWith({
+      id: undefined,
+      name: 'Relay',
+      kind: 'openai-compatible',
+      baseUrl: 'https://api.example.com/v1',
+      agentId: 'codex-acp',
+      apiKey: undefined
+    })
+  })
+
+  it('runs a real API health handshake from the dialog and displays latency + model count or error', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [] })
+    api.checkApiProviderHealth
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { ok: true, latencyMs: 142, statusCode: 200, modelCount: 12, message: 'OK' }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          ok: false,
+          latencyMs: 88,
+          statusCode: 401,
+          message: 'Provider answered with HTTP 401 Unauthorized.'
+        }
+      })
+    renderSection()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add API account/ }))
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'https://api.example.com/v1' }
+    })
+    fireEvent.change(screen.getByLabelText(/API key/i), {
+      target: { value: 'sk-test-123' }
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    await waitFor(() =>
+      expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
+        kind: 'openai-compatible',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-test-123'
+      })
+    )
+    expect(await screen.findByTestId('api-health-verdict')).toHaveTextContent(
+      'Connected (142 ms · 12 models detected)'
+    )
+
+    // Changing the key resets the previous verdict and lets the user retest.
+    fireEvent.change(screen.getByLabelText(/API key/i), {
+      target: { value: 'sk-bad-key' }
+    })
+    expect(screen.queryByTestId('api-health-verdict')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    expect(await screen.findByTestId('api-health-verdict')).toHaveTextContent(
+      'Invalid API key (HTTP 401). Check your key and protocol.'
+    )
+  })
+
+  it('runs the live API health check from the card footer refresh instead of a row Test button', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
+    api.checkApiProviderHealth.mockResolvedValue({
+      ok: true,
+      data: { ok: true, latencyMs: 95, statusCode: 200, modelCount: 4, message: 'OK' }
+    })
+    renderSection()
+
+    await screen.findByTestId('api-provider-apip-1')
+    expect(screen.queryByRole('button', { name: 'Test Relay' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh API accounts usage' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Connected (95 ms · 4 models detected)'
+    )
+    expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
+      providerId: 'apip-1',
+      kind: 'openai-compatible',
+      baseUrl: 'https://api.example.com/v1'
+    })
+  })
+
+  it('switches the agent in place, saves immediately and keeps the editor in sync', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
+    api.saveApiProvider.mockResolvedValue({
+      ok: true,
+      data: { ...RELAY, agentId: 'codex-acp', effectiveAgentId: 'codex-acp' }
+    })
+    renderSection()
+
+    const select = (await screen.findByLabelText('Agent for Relay')) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: 'codex-acp' } })
+
+    await waitFor(() => expect(api.saveApiProvider).toHaveBeenCalledTimes(1))
+    expect(api.saveApiProvider).toHaveBeenCalledWith({
+      id: 'apip-1',
+      name: 'Relay',
+      kind: 'openai-compatible',
+      baseUrl: 'https://api.example.com/v1',
+      models: ['gpt-5', 'gpt-5-mini'],
+      defaultModel: 'gpt-5',
+      agentId: 'codex-acp',
+      apiKey: undefined
+    })
+    await waitFor(() => expect(rowAgentSelect('Relay')).toHaveValue('codex-acp'))
+    expect(toast.success).toHaveBeenCalledWith('Relay now runs on Codex')
+
+    await clickEditRow('Relay')
+    expect((screen.getByLabelText('Coding agent') as HTMLSelectElement).value).toBe('codex-acp')
+  })
+
+  it('rolls back the in-place agent switch and reports a refused save', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
+    let settle: (outcome: { ok: boolean; message?: string }) => void = () => undefined
+    api.saveApiProvider.mockReturnValue(
+      new Promise((resolve) => {
+        settle = resolve
+      })
+    )
+    renderSection()
+
+    const select = (await screen.findByLabelText('Agent for Relay')) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: 'codex-acp' } })
+    expect(rowAgentSelect('Relay')).toHaveValue('codex-acp')
+    settle({ ok: false, message: 'disk full' })
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Could not change the agent for Relay', {
+        description: 'disk full'
+      })
+    )
+    expect(rowAgentSelect('Relay')).toHaveValue('opencode')
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('removes an API account after danger confirmation and collapses back to the single button', async () => {
     api.listApiProviders
       .mockResolvedValueOnce({ ok: true, data: [RELAY] })
       .mockResolvedValueOnce({ ok: true, data: [] })
     api.deleteApiProvider.mockResolvedValue({ ok: true })
     renderSection()
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete Relay' }))
+    await screen.findByTestId('api-provider-apip-1')
+    await clickDeleteRow('Relay')
+    expect(await screen.findByText('Delete Relay?')).toBeTruthy()
+    expect(api.deleteApiProvider).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
 
     await waitFor(() => expect(api.deleteApiProvider).toHaveBeenCalledWith('apip-1'))
-    expect(await screen.findByText('No API providers')).toBeTruthy()
+    expect(await screen.findByTestId('api-accounts-settings')).toHaveAttribute('data-empty', 'true')
+    expect(toast.success).toHaveBeenCalledWith('Deleted Relay and its key')
   })
 
-  it('saves a new provider with trimmed fields and one model per line', async () => {
-    api.listApiProviders.mockResolvedValue({ ok: true, data: [] })
-    api.saveApiProvider.mockResolvedValue({ ok: true, data: RELAY })
+  it('shows a retry card when the API account list cannot be read', async () => {
+    api.listApiProviders
+      .mockResolvedValueOnce({ ok: false, message: 'offline' })
+      .mockResolvedValueOnce({ ok: true, data: [RELAY] })
     renderSection()
 
-    fireEvent.click(await screen.findByRole('button', { name: /Add provider/ }))
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: ' Relay ' } })
-    fireEvent.change(screen.getByLabelText('Base URL'), {
-      target: { value: 'https://api.example.com/v1' }
-    })
-    fireEvent.change(screen.getByLabelText('Models'), {
-      target: { value: 'gpt-5\n\ngpt-5-mini\n' }
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('API accounts are not available right now')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Try again/ }))
 
-    await waitFor(() => expect(api.saveApiProvider).toHaveBeenCalled())
-    expect(api.saveApiProvider).toHaveBeenCalledWith({
-      id: undefined,
-      name: 'Relay',
-      kind: 'openai-compatible',
-      baseUrl: 'https://api.example.com/v1',
-      models: ['gpt-5', 'gpt-5-mini'],
-      defaultModel: null,
-      apiKey: undefined
-    })
+    expect(await screen.findByTestId('api-provider-apip-1')).toBeTruthy()
   })
 
   it('keeps a saved key when the field is left empty and removes it only on request', async () => {
@@ -124,14 +616,14 @@ describe('ApiProvidersSection', () => {
     api.saveApiProvider.mockResolvedValue({ ok: true, data: RELAY })
     renderSection()
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit Relay' }))
+    await screen.findByTestId('api-provider-apip-1')
+    await clickEditRow('Relay')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(api.saveApiProvider).toHaveBeenCalledTimes(1))
     expect(api.saveApiProvider.mock.calls[0][0]).toMatchObject({ id: 'apip-1', apiKey: undefined })
 
-    // The dialog closed on save; opening it again offers the explicit removal.
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit Relay' }))
+    await clickEditRow('Relay')
     fireEvent.click(screen.getByRole('button', { name: 'Remove saved key' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
@@ -139,14 +631,13 @@ describe('ApiProvidersSection', () => {
     expect(api.saveApiProvider.mock.calls[1][0]).toMatchObject({ apiKey: '' })
   })
 
-  it('refuses a bad URL and a default model that is not listed before any round-trip', async () => {
+  it('refuses a bad URL before any round-trip', async () => {
     api.listApiProviders.mockResolvedValue({ ok: true, data: [] })
     renderSection()
 
-    fireEvent.click(await screen.findByRole('button', { name: /Add provider/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Add API account/ }))
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Relay' } })
     fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'api.example.com' } })
-    fireEvent.change(screen.getByLabelText('Models'), { target: { value: 'gpt-5' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(
@@ -156,36 +647,46 @@ describe('ApiProvidersSection', () => {
   })
 })
 
-describe('draftErrors', () => {
-  const base = {
-    name: 'Relay',
-    kind: 'anthropic' as const,
-    baseUrl: 'https://api.example.com/v1',
-    models: 'gpt-5',
-    defaultModel: 'gpt-5',
-    apiKey: '',
-    hasApiKey: false,
-    clearKey: false
-  }
+describe('formatHealthVerdict', () => {
+  it('formats zh-CN success and 401/unreachable verdicts clearly', () => {
+    expect(
+      formatHealthVerdict(
+        {
+          ok: true,
+          data: { ok: true, latencyMs: 120, statusCode: 200, modelCount: 8, message: '' }
+        },
+        'zh-CN'
+      )
+    ).toEqual({ ok: true, message: '连接成功（延迟 120 ms · 检测到 8 个模型）' })
 
-  it('accepts a complete draft', () => {
-    expect(draftErrors(base)).toEqual({})
+    expect(
+      formatHealthVerdict(
+        { ok: true, data: { ok: false, latencyMs: 65, statusCode: 401, message: 'HTTP 401' } },
+        'zh-CN'
+      )
+    ).toEqual({ ok: false, message: 'API 密钥无效（HTTP 401），请检查密钥与协议类型。' })
+
+    expect(
+      formatHealthVerdict(
+        {
+          ok: true,
+          data: { ok: false, latencyMs: 1000, message: 'Could not reach the provider: dns error' }
+        },
+        'zh-CN'
+      )
+    ).toEqual({ ok: false, message: '无法连接到该地址，请检查 Base URL、网络或代理设置。' })
+  })
+})
+
+describe('draftErrors', () => {
+  it('accepts a valid slim draft without models', () => {
+    expect(draftErrors({ name: 'Relay', baseUrl: 'https://api.example.com/v1' })).toEqual({})
   })
 
-  it('reports a missing name, a non-http URL, no models and an unlisted default', () => {
-    expect(
-      draftErrors({
-        ...base,
-        name: ' ',
-        baseUrl: 'ftp://relay',
-        models: '\n ',
-        defaultModel: 'other'
-      })
-    ).toEqual({
+  it('reports a missing name and a non-http URL', () => {
+    expect(draftErrors({ name: ' ', baseUrl: 'ftp://relay' })).toEqual({
       name: 'A provider needs a name.',
-      baseUrl: 'The base URL must start with http:// or https://.',
-      models: 'List the models this endpoint serves, one per line.',
-      defaultModel: 'The default model must be one of the listed models.'
+      baseUrl: 'The base URL must start with http:// or https://.'
     })
   })
 })
@@ -197,11 +698,61 @@ describe('draftOf', () => {
       name: 'Relay',
       kind: 'openai-compatible',
       baseUrl: 'https://api.example.com/v1',
-      models: 'gpt-5\ngpt-5-mini',
-      defaultModel: 'gpt-5',
       apiKey: '',
       hasApiKey: true,
-      clearKey: false
+      clearKey: false,
+      agentId: 'opencode',
+      models: ['gpt-5', 'gpt-5-mini'],
+      defaultModel: 'gpt-5'
+    })
+  })
+
+  it('prefers effectiveAgentId over the stored agentId', () => {
+    expect(draftOf({ ...RELAY, agentId: 'opencode', effectiveAgentId: 'codex-acp' })).toMatchObject(
+      {
+        agentId: 'codex-acp'
+      }
+    )
+  })
+})
+
+describe('normalizeApiProviderQuota', () => {
+  it('normalizes window quotas, balance quotas and silent unsupported responses', () => {
+    expect(normalizeApiProviderQuota({ ok: true, data: { status: 'unsupported' } })).toEqual({
+      status: 'unsupported',
+      checkedAt: null
+    })
+
+    const windowed = normalizeApiProviderQuota(
+      {
+        ok: true,
+        data: {
+          status: 'ok',
+          windows: [{ label: '5-hour', used: 30, limit: 100 }]
+        }
+      },
+      1000
+    )
+    expect(windowed).toMatchObject({
+      status: 'ok',
+      kind: 'windows',
+      checkedAt: 1000,
+      windows: [{ label: '5-hour', percent: 30 }]
+    })
+
+    const balanced = normalizeApiProviderQuota(
+      {
+        status: 'ok',
+        remainingBalance: '12.4',
+        currency: 'USD'
+      },
+      2000
+    )
+    expect(balanced).toMatchObject({
+      status: 'ok',
+      kind: 'balance',
+      checkedAt: 2000,
+      balance: { amount: 12.4, currency: 'USD' }
     })
   })
 })

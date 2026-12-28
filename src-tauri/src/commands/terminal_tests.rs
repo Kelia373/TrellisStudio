@@ -3,12 +3,16 @@
 
 use std::time::Duration;
 
-use super::terminal::{list_preserved_reply, terminal_unit_reply, terminal_value_reply};
+use super::terminal::{
+    attach_terminal, list_preserved_reply, terminal_unit_reply, terminal_value_reply,
+    DESKTOP_ATTACH_LAG_NOTICE,
+};
 #[cfg(unix)]
-use super::terminal::{attach_terminal, ATTACH_FORWARDER_GENERATION_CHECK_MS};
+use super::terminal::ATTACH_FORWARDER_GENERATION_CHECK_MS;
 use crate::pty::claims::RotatedClaim;
 #[cfg(unix)]
 use crate::pty::manager::SpawnedTerminal;
+use crate::pty::manager::TerminalOutputChunk;
 use crate::pty::SpawnOptions;
 use crate::web::command_ledger::terminal::{self as ledgered, Effect};
 use crate::web::command_ledger::{Begin, CommandLedger};
@@ -147,7 +151,6 @@ fn collecting_channel() -> (
     (channel, received)
 }
 
-#[cfg(unix)]
 async fn wait_for_text(received: &std::sync::Mutex<Vec<u8>>, text: &str) -> bool {
     for _ in 0..100 {
         if String::from_utf8_lossy(&received.lock().unwrap()).contains(text) {
@@ -282,6 +285,92 @@ async fn a_listing_scoped_to_one_terminal_leaves_its_siblings_claims_valid() {
     for terminal in &spawned {
         pty.force_kill(&terminal.info.id).await.unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lagged_desktop_attach_forwarder_writes_a_visible_lag_notice_and_continues() {
+    let pty = crate::web::test_pty_manager();
+    let ledger = std::sync::Arc::new(CommandLedger::new(Duration::from_secs(600)));
+    let spawned = terminal_value_reply(
+        ledgered::spawn(
+            &ledger,
+            &pty,
+            SpawnOptions {
+                project_id: Some("p".to_string()),
+                command_id: Some("lag-forwarder".to_string()),
+                ..SpawnOptions::default()
+            },
+            None,
+        )
+        .await,
+        ledgered::SPAWN,
+    )
+    .data
+    .expect("spawn");
+    let id = spawned.info.id.clone();
+    let instance = pty.get(&id).expect("tracked");
+
+    let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&received);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = std::sync::Arc::new(std::sync::Mutex::new(entered_tx));
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+    let channel = tauri::ipc::Channel::<tauri::ipc::Response>::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+            let blocks = bytes.windows(b"LAG-BLOCK".len()).any(|w| w == b"LAG-BLOCK");
+            sink.lock().unwrap().extend_from_slice(&bytes);
+            if blocks {
+                entered_tx.lock().unwrap().send(()).ok();
+                let _ = release_rx.lock().unwrap().recv();
+            }
+        }
+        Ok(())
+    });
+
+    let attached = attach_terminal(&pty, id.clone(), &spawned.claim, 0, None, channel);
+    let attach_ok = attached.success;
+    if attach_ok {
+        // One synthetic chunk stalls the forwarder inside the channel callback
+        // while the broadcast ring overflows behind it.
+        let _ = instance.broadcast_tx.send(TerminalOutputChunk {
+            seq: 0,
+            data: b"LAG-BLOCK".to_vec(),
+        });
+        let entered = tokio::task::spawn_blocking(move || {
+            entered_rx.recv_timeout(Duration::from_secs(5)).is_ok()
+        })
+        .await
+        .unwrap_or(false);
+        if entered {
+            for seq in 1..=1100u64 {
+                let _ = instance.broadcast_tx.send(TerminalOutputChunk {
+                    seq,
+                    data: vec![b'x'],
+                });
+            }
+        }
+        let _ = release_tx.send(());
+        if entered {
+            let _ = instance.broadcast_tx.send(TerminalOutputChunk {
+                seq: 2000,
+                data: b"after-lag".to_vec(),
+            });
+        }
+        let saw_notice = wait_for_text(&received, "[output lag — some bytes were dropped]").await;
+        let saw_after = wait_for_text(&received, "after-lag").await;
+        pty.force_kill(&id).await.ok();
+        assert!(entered, "the forwarder never consumed the blocking chunk");
+        assert!(saw_notice, "a lagged desktop forwarder must write the visible gap notice");
+        assert!(saw_after, "the desktop forwarder keeps streaming after a lag notice");
+    } else {
+        pty.force_kill(&id).await.ok();
+        panic!("attach failed: {:?}", attached.error);
+    }
+    assert_eq!(
+        DESKTOP_ATTACH_LAG_NOTICE,
+        "\x1b[33m\r\n[output lag — some bytes were dropped]\r\n\x1b[0m"
+    );
 }
 
 #[tokio::test]

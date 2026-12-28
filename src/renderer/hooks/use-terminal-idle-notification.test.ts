@@ -126,7 +126,10 @@ describe('useTerminalIdleNotification', () => {
     expect(sendDesktopNotification).toHaveBeenCalledWith(
       'My Project',
       'claude — agent finished',
-      expect.objectContaining({ onClick: expect.any(Function) })
+      expect.objectContaining({
+        onClick: expect.any(Function),
+        target: { kind: 'terminal', terminalId: 'term-1' }
+      })
     )
     const term = useTerminalStore.getState().terminals.find((t) => t.id === 'term-1')
     expect(term?.needsAttention).toBe(true)
@@ -199,6 +202,36 @@ describe('useTerminalIdleNotification', () => {
       { activeTerminalId: 'term-2' }
     )
 
+    const { emitData } = renderIdleHook()
+    emitLongBusy(emitData)
+    vi.advanceTimersByTime(TERMINAL_IDLE_NOTIFY_QUIET_MS)
+
+    const onClick = vi.mocked(sendDesktopNotification).mock.calls[0]?.[2]?.onClick
+    expect(onClick).toBeTypeOf('function')
+    onClick?.()
+
+    expect(useProjectStore.getState().activeProjectId).toBe('proj-1')
+    expect(useTerminalStore.getState().activeTerminalId).toBe('term-1')
+    expect(
+      useTerminalStore.getState().terminals.find((t) => t.id === 'term-1')?.needsAttention
+    ).toBe(false)
+  })
+
+  it('keeps the Web idle click path unchanged when the project record is missing', () => {
+    resetProjectStore()
+    seedTerminalStore(
+      [
+        mockTerminal({
+          id: 'term-1',
+          ptyId: 'pty-1',
+          name: 'claude',
+          projectId: 'proj-1',
+          shell: 'zsh',
+          isAppHidden: true
+        })
+      ],
+      { activeTerminalId: 'term-other' }
+    )
     const { emitData } = renderIdleHook()
     emitLongBusy(emitData)
     vi.advanceTimersByTime(TERMINAL_IDLE_NOTIFY_QUIET_MS)

@@ -128,6 +128,14 @@ pub struct SessionPayloadMetadata {
     /// `"quick"` when this session is a quick chat. Absent for a project chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// The bot this session runs as (when created from one), mirrored so a
+    /// restarted Bot chat keeps its bot workspace attribution even before the
+    /// session index finishes loading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_slug: Option<String>,
+    /// True for that bot's home chat (the row its workspace lists first).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_home: Option<bool>,
 }
 
 /// The failure behind the last turn's terminator. `message` and the rest
@@ -217,6 +225,9 @@ pub struct MaterializedToolCallSummary {
     /// A subagent's own tool call: its masked title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// A bot collaboration tool call: its bounded, redacted input fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_input: Option<Value>,
     /// A subagent dispatch: the text result it returned (bounded).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Value>,
@@ -289,6 +300,22 @@ impl CommandList {
 
 /// Materialize the renderer-shaped payload for one session from its durable
 /// metadata + seq-sorted records. Pure: identical input → identical output.
+/// Keep the tail window at `limit` messages, but never cut off the final
+/// user prompt from its reply/activity messages. If the last `limit` slice
+/// would start mid-turn (after the last user bubble), keep every message from
+/// that final user prompt through the end instead.
+pub fn keep_tail_with_last_user_prompt(messages: &mut Vec<MaterializedChatMessage>, limit: usize) {
+    let plain_start = messages.len().saturating_sub(limit);
+    let last_user = messages.iter().rposition(|message| message.role == "user");
+    let keep_from = match last_user {
+        Some(index) if index < plain_start => index,
+        _ => plain_start,
+    };
+    if keep_from > 0 {
+        messages.drain(0..keep_from);
+    }
+}
+
 #[must_use]
 pub fn materialize_session_payload(
     metadata: &SessionMetadata,
@@ -340,6 +367,8 @@ pub fn materialize_session_payload(
         continued_from: metadata.continued_from.clone(),
         kind: (metadata.kind == crate::acp::session_persistence::SessionKind::Quick)
             .then(|| "quick".to_string()),
+        bot_slug: metadata.bot_slug.clone(),
+        bot_home: metadata.bot_home,
     };
     MaterializedSessionPayload {
         metadata: payload_metadata,
@@ -372,6 +401,8 @@ struct ToolSummaryFold {
     /// The first durable `claudeCode.parentToolUseId`.
     parent: Option<Value>,
     title: Option<String>,
+    /// Merged durable bot collaboration tool data (`name`, `input`, `result`).
+    bot_tool: Option<Value>,
     content: Option<SummaryContent>,
     /// Subagent text written under this dispatch.
     messages: SubagentMessages,
@@ -406,6 +437,7 @@ pub(crate) struct ToolSummaryFields<'a> {
     /// Only array content (the fold ignores any other shape).
     pub content: Option<SummaryContent>,
     pub meta: Option<&'a Value>,
+    pub bot_tool: Option<&'a Value>,
 }
 
 /// Newest restored tool calls kept per subagent.
@@ -451,6 +483,7 @@ impl ToolSummaryFolder {
                     .filter(|content| content.is_array())
                     .map(|content| SummaryContent::Value(content.clone())),
                 meta: tool.get("_meta"),
+                bot_tool: tool.get("botTool"),
             },
             record.seq,
             record.recorded_at,
@@ -481,6 +514,7 @@ impl ToolSummaryFolder {
                     subagent: None,
                     parent: None,
                     title: None,
+                    bot_tool: None,
                     content: None,
                     messages: SubagentMessages::default(),
                     seq,
@@ -506,6 +540,9 @@ impl ToolSummaryFolder {
         }
         if let Some(title) = tool.title.and_then(Value::as_str) {
             fold.title = Some(title.to_string());
+        }
+        if let Some(bot_tool) = tool.bot_tool {
+            merge_bot_tool(&mut fold.bot_tool, bot_tool);
         }
         if let Some(content) = tool.content {
             fold.content = Some(content);
@@ -579,6 +616,49 @@ pub fn fold_tool_call_summaries(
     folder.finish()
 }
 
+/// Merge one durable `botTool` record into the per-call fold: the canonical
+/// name is replaced when present and `input`/`result` objects merge key-wise so
+/// a later update that only carries the result keeps the original call input.
+fn merge_bot_tool(current: &mut Option<Value>, incoming: &Value) {
+    let Some(incoming_map) = incoming.as_object() else {
+        return;
+    };
+    let Some(existing) = current.as_mut() else {
+        *current = Some(incoming.clone());
+        return;
+    };
+    if !existing.is_object() {
+        *existing = Value::Object(serde_json::Map::new());
+    }
+    let Some(target) = existing.as_object_mut() else {
+        return;
+    };
+    for key in ["name", "input", "result"] {
+        let Some(value) = incoming_map.get(key) else {
+            continue;
+        };
+        if key == "name" {
+            target.insert(key.to_string(), value.clone());
+            continue;
+        }
+        let Some(incoming_fields) = value.as_object() else {
+            target.insert(key.to_string(), value.clone());
+            continue;
+        };
+        let slot = target
+            .entry(key.to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !slot.is_object() {
+            *slot = Value::Object(serde_json::Map::new());
+        }
+        if let Some(fields) = slot.as_object_mut() {
+            for (field, entry) in incoming_fields {
+                fields.insert(field.clone(), entry.clone());
+            }
+        }
+    }
+}
+
 fn finish_tool_summaries(folds: Vec<ToolSummaryFold>) -> Vec<MaterializedToolCallSummary> {
     let dispatches: std::collections::HashSet<&str> = folds
         .iter()
@@ -622,6 +702,7 @@ fn finish_tool_summaries(folds: Vec<ToolSummaryFold>) -> Vec<MaterializedToolCal
                     locations: fold.locations.unwrap_or_default(),
                     diff_stat: fold.diff_stat,
                     title: None,
+                    raw_input: None,
                     content: fold.content.and_then(|content| match content {
                         SummaryContent::Value(value) => Some(value),
                         SummaryContent::Line { .. } => None,
@@ -643,6 +724,7 @@ fn finish_tool_summaries(folds: Vec<ToolSummaryFold>) -> Vec<MaterializedToolCal
                     locations: fold.locations.unwrap_or_default(),
                     diff_stat: fold.diff_stat,
                     title: fold.title,
+                    raw_input: None,
                     content: None,
                     subagent_messages: Vec::new(),
                     seq: fold.seq,
@@ -650,6 +732,32 @@ fn finish_tool_summaries(folds: Vec<ToolSummaryFold>) -> Vec<MaterializedToolCal
                     meta: Some(serde_json::json!({ "claudeCode": { "parentToolUseId": parent } })),
                     restored_summary: false,
                 });
+            }
+            if let Some(bot) = fold.bot_tool.as_ref() {
+                if let Some(name) = bot.get("name").and_then(Value::as_str) {
+                    let raw_input = bot.get("input").cloned();
+                    let content = bot.get("result").map(|result| {
+                        serde_json::json!([{
+                            "type": "content",
+                            "content": { "type": "text", "text": result.to_string() }
+                        }])
+                    });
+                    return Some(MaterializedToolCallSummary {
+                        tool_call_id: fold.tool_call_id,
+                        kind: fold.kind.unwrap_or_else(|| "other".to_string()),
+                        status: fold.status,
+                        locations: fold.locations.unwrap_or_default(),
+                        diff_stat: fold.diff_stat,
+                        title: Some(name.to_string()),
+                        raw_input,
+                        content,
+                        subagent_messages: Vec::new(),
+                        seq: fold.seq,
+                        timestamp: fold.timestamp,
+                        meta: None,
+                        restored_summary: false,
+                    });
+                }
             }
             let kind = fold
                 .kind
@@ -662,6 +770,7 @@ fn finish_tool_summaries(folds: Vec<ToolSummaryFold>) -> Vec<MaterializedToolCal
                 locations,
                 diff_stat: fold.diff_stat,
                 title: None,
+                raw_input: None,
                 content: None,
                 subagent_messages: Vec::new(),
                 seq: fold.seq,

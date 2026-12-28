@@ -1,5 +1,5 @@
 import { mermaid as mermaidPlugin } from '@streamdown/mermaid'
-import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   type AllowedTags,
@@ -9,13 +9,23 @@ import {
   Streamdown
 } from 'streamdown'
 
-import { ConfirmedExternalLink } from '@/components/external-link/ExternalLinkConfirm'
+import { FileText, FolderOpen } from '@/components/icons'
 import { useThrottledStreamingText } from '@/hooks/use-throttled-streaming-text'
-import { type FilePathResolutionContext, openFilePathFromTerminal } from '@/lib/file-path-links'
+import {
+  type ChatLocalLinkResolution,
+  chatLinkDisplayPath,
+  openChatLocalTargetInFileManager,
+  openResolvedChatLocalFile,
+  resolveChatLocalLink
+} from '@/lib/chat-link-actions'
+import type { FilePathResolutionContext } from '@/lib/file-path-links'
+import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import { syntaxShikiPair } from '@/lib/themes/syntax-shiki'
 import { cn } from '@/lib/utils'
 import { useColorTheme } from '@/stores/app-settings-store'
+import { ChatExternalLink } from './ChatExternalLink'
+import { type ChatLinkActionItem, ChatLinkActionPopover } from './ChatLinkActionPopover'
 import { ChatImageGallery, ChatMedia, MediaAltChip } from './ChatMedia'
 import { chatCodePlugin } from './chat-code-plugin'
 import { remarkBareLinkChips } from './chat-markdown-bare-links'
@@ -102,7 +112,7 @@ const STREAMDOWN_ANIMATED = {
   stagger: 12
 } as const
 
-// Links are rendered by `ConfirmedExternalLink`; Streamdown's link safety would
+// Links are rendered by `ChatExternalLink`; Streamdown's link safety would
 // add a second, competing confirm path that opens via `window.open`.
 const LINK_SAFETY_OFF: LinkSafetyConfig = { enabled: false }
 const LINK_CLASS = 'wrap-anywhere font-medium text-primary underline'
@@ -188,10 +198,29 @@ export function TermulMarkdownGallery({
   return gallery.length > 0 ? <ChatImageGallery items={gallery} /> : null
 }
 
+type LocalLinkState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'ready'; target: Extract<ChatLocalLinkResolution, { ok: true }> }
+  | { status: 'error'; message: string }
+
+function localLinkErrorLabel(
+  result: Extract<ChatLocalLinkResolution, { ok: false }>,
+  t: (text: string) => string
+): string {
+  if (result.reason === 'missing-context') {
+    return t('Set a project or working directory to open this path.')
+  }
+  if (result.reason === 'unreadable') return t('Path unavailable')
+  return t('Path not found')
+}
+
 /**
  * Renders a `<termul-file-path>` element emitted by `remarkFilePathLinks` as
- * the open-in-editor button. The path arrives in the `data-path` attribute
- * (hast property `dataPath`), already HTML-unescaped by the parser.
+ * the link button. Clicking opens the compact anchored action popover: files
+ * offer Open file + Open in File Explorer; directories offer Open in File
+ * Explorer only (a directory is never passed to openFile). The path arrives in
+ * the `data-path` attribute (hast property `dataPath`).
  */
 export function TermulFilePathButton({
   path,
@@ -202,36 +231,133 @@ export function TermulFilePathButton({
   context: FilePathResolutionContext
   children: React.ReactNode
 }): React.JSX.Element {
-  return (
-    <button
-      type="button"
-      data-testid="termul-file-path"
-      data-path={path}
-      // Touch: an invisible 12px pad above and below makes the tap height
-      // about 44px without moving the line (the pseudo-element takes no space).
-      className="relative cursor-pointer appearance-none text-left font-medium text-primary underline underline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3 pointer-coarse:after:content-['']"
-      title="Open in editor"
-      onClick={(event) => {
-        if (event.button !== 0 || event.shiftKey) return
-        const selection = window.getSelection()
-        if (selection && !selection.isCollapsed) return
-        event.preventDefault()
-        void openFilePathFromTerminal(path, context)
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const anchorRef = useRef<HTMLButtonElement>(null)
+  const [state, setState] = useState<LocalLinkState>({ status: 'idle' })
+  const displayPath = useMemo(() => chatLinkDisplayPath(path), [path])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    setState({ status: 'loading' })
+    void resolveChatLocalLink(path, context)
+      .then((result) => {
+        if (cancelled) return
+        if (result.ok) {
+          setState({ status: 'ready', target: result })
+        } else {
+          setState({ status: 'error', message: localLinkErrorLabel(result, t) })
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        void logFrontendError({
+          level: 'warn',
+          source: 'ChatMessage.filePathLink',
+          message: `Failed to inspect ${path}: ${String(error)}`
+        })
+        setState({ status: 'error', message: t('Path not found') })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, path, context, t])
+
+  const actions = useMemo<ChatLinkActionItem[]>(() => {
+    if (state.status !== 'ready') return []
+    const target = state.target
+    const items: ChatLinkActionItem[] = []
+    if (target.kind === 'file') {
+      items.push({
+        id: 'open-file',
+        label: t('Open file'),
+        icon: <FileText aria-hidden="true" />,
+        onSelect: () => {
+          setOpen(false)
+          void openResolvedChatLocalFile(target)
+            .then((result) => {
+              if (!result.ok) toast.error(result.message)
+            })
+            .catch((error: unknown) => {
+              void logFrontendError({
+                level: 'warn',
+                source: 'ChatMessage.filePathLink',
+                message: `Failed to open ${path}: ${String(error)}`
+              })
+              toast.error(t('Failed to open file'))
+            })
+        }
+      })
+    }
+    items.push({
+      id: 'open-in-file-explorer',
+      label: t('Open in File Explorer'),
+      icon: <FolderOpen aria-hidden="true" />,
+      onSelect: () => {
+        setOpen(false)
+        void openChatLocalTargetInFileManager(target)
           .then((result) => {
-            if (!result.ok) toast.error(result.message)
+            if (!result.success) {
+              toast.error(result.error || t('Could not open in file manager'))
+              void logFrontendError({
+                level: 'warn',
+                source: 'ChatMessage.filePathLink',
+                message: `Could not open ${target.kind} in the file manager: ${result.code}`
+              })
+            }
           })
           .catch((error: unknown) => {
+            toast.error(t('Could not open in file manager'))
             void logFrontendError({
               level: 'warn',
               source: 'ChatMessage.filePathLink',
-              message: `Failed to open ${path}: ${String(error)}`
+              message: `Could not open ${target.kind} in the file manager: ${String(error)}`
             })
-            toast.error('Failed to open file from chat.')
           })
-      }}
-    >
-      {children}
-    </button>
+      }
+    })
+    return items
+  }, [state, t, path])
+
+  const resolvedPath = state.status === 'ready' ? state.target.path : null
+
+  return (
+    <>
+      <button
+        ref={anchorRef}
+        type="button"
+        data-testid="termul-file-path"
+        data-path={path}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        // Touch: an invisible 12px pad above and below makes the tap height
+        // about 44px without moving the line (the pseudo-element takes no space).
+        className="relative cursor-pointer appearance-none text-left font-medium text-primary underline underline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3 pointer-coarse:after:content-['']"
+        title="Open in editor"
+        onClick={(event) => {
+          if (event.button !== 0 || event.shiftKey) return
+          const selection = window.getSelection()
+          if (selection && !selection.isCollapsed) return
+          event.preventDefault()
+          setOpen((previous) => !previous)
+        }}
+      >
+        {children}
+      </button>
+      <ChatLinkActionPopover
+        open={open}
+        onOpenChange={setOpen}
+        anchorRef={anchorRef}
+        target={resolvedPath ?? displayPath}
+        copyValue={resolvedPath ?? displayPath}
+        copyLabel={t('Copy path')}
+        actions={actions}
+        status={state.status === 'loading' ? 'loading' : state.status === 'error' ? 'error' : null}
+        errorLabel={state.status === 'error' ? state.message : undefined}
+        testId="file-link-popover"
+      />
+    </>
   )
 }
 
@@ -343,18 +469,18 @@ export function AgentProse({
           )
         }
         // Streamdown's own link safety is off (see `linkSafety` below): every
-        // external link, with or without a workspace, goes through the one
-        // confirm-then-open path.
+        // external link, with or without a workspace, opens the compact
+        // anchored action popover (system browser / Trellis browser + copy).
         const { target: _target, rel: _rel, ...anchorProps } = props
         return (
-          <ConfirmedExternalLink
+          <ChatExternalLink
             href={href}
             {...anchorProps}
             className={cn(LINK_CLASS, className)}
             data-streamdown="link"
           >
             {children}
-          </ConfirmedExternalLink>
+          </ChatExternalLink>
         )
       }
     }

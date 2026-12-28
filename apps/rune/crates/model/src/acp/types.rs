@@ -176,6 +176,8 @@ pub struct Usage {
     pub used: f64,
     pub size: f64,
     pub baseline_used: f64,
+    #[serde(flatten)]
+    pub cache: Object,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<UsageCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

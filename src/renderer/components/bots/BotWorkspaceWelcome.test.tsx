@@ -61,13 +61,13 @@ beforeEach(() => {
       bytes: 39
     }
   })
-  useBotWorkspaceStore.setState({ bots: [BOT], loaded: true, busySlug: null })
+  useBotWorkspaceStore.setState({ bots: [BOT], loaded: true, busySlug: null, draftHomeByBot: {} })
   useAcpStore.setState({ sessionIndex: [] })
 })
 
 afterEach(() => {
   cleanup()
-  useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null })
+  useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null, draftHomeByBot: {} })
 })
 
 describe('soulExcerpt', () => {
@@ -150,5 +150,27 @@ describe('BotWorkspaceWelcome', () => {
     expect(await screen.findByTestId('agent-launcher')).toBeInTheDocument()
     const props = h.launcher as { target: Record<string, unknown> }
     expect(props.target.home).toBe(false)
+  })
+
+  it('marks a fresh home draft as home even with an old home, and clears the marker on unmount', async () => {
+    useAcpStore.setState({
+      sessionIndex: [
+        {
+          id: 's-home',
+          title: 'Home',
+          botSlug: 'arch',
+          botHome: true,
+          lastActivityAt: 5
+        } as never
+      ]
+    })
+    useBotWorkspaceStore.setState({ draftHomeByBot: { arch: true } })
+    render(<BotWorkspaceWelcome botSlug="arch" paneId="pane-1" />)
+    expect(await screen.findByTestId('agent-launcher')).toBeInTheDocument()
+    const props = h.launcher as { target: Record<string, unknown> }
+    expect(props.target.home).toBe(true)
+
+    cleanup()
+    expect(useBotWorkspaceStore.getState().draftHomeByBot.arch).toBeUndefined()
   })
 })

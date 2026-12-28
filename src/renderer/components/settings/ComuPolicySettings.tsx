@@ -259,7 +259,7 @@ export function ComuAppPolicy(): React.JSX.Element {
         </SettingsNotice>
       )}
 
-      <SettingsGroup title="General" className="scroll-mt-4">
+      <SettingsGroup title="Desktop control" className="scroll-mt-4">
         <SettingsCard>
           <SwitchRow
             id={COMU_ANCHORS.appEnabled}
@@ -368,7 +368,7 @@ export function ComuAppPolicy(): React.JSX.Element {
         </SettingsGroup>
       )}
 
-      <SettingsGroup title="Ask first" className="scroll-mt-4">
+      <SettingsGroup title="Desktop prompts" className="scroll-mt-4">
         <SettingsCard>
           <SwitchRow
             id={COMU_ANCHORS.appAskApps}

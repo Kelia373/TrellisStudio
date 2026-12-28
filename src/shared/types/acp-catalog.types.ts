@@ -71,6 +71,8 @@ export interface CatalogRuntimeAvailability {
   npm?: boolean
   nodeMajor?: number | null
   claudeCli?: boolean
+  /** Host probe of the vendor Codex CLI, separate from the `codex-acp` adapter. */
+  codexCli?: boolean
   /**
    * Host-derived human-readable unavailability reason (e.g. why the Claude
    * managed install cannot run). Present only when the host knows the exact

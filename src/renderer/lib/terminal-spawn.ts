@@ -9,12 +9,12 @@
 import { terminalApi } from '@/lib/api'
 import { passThroughProjectEnv } from '@/lib/env-parser'
 import { logFrontendError } from '@/lib/log-api'
+import { paneHome } from '@/lib/pane-target'
 import { ensureWorktreeSymlinks } from '@/lib/worktree-context'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
-import { findPaneById } from '@/stores/workspace-store/tree'
 import type { TerminalProfile } from '@/types/settings'
 
 export interface SpawnTerminalOptions {
@@ -34,19 +34,6 @@ export interface SpawnTerminalResult {
   success: boolean
   error?: string
   terminalId?: string
-}
-
-/**
- * Where `paneId` lives for `projectId`: the visible tree (that project is on
- * screen, or no tree is committed yet), its parked tree (the user switched
- * away), or nowhere.
- */
-function paneHome(projectId: string, paneId: string): 'visible' | 'parked' | null {
-  const workspace = useWorkspaceStore.getState()
-  const onScreen = !workspace.activeProjectId || workspace.activeProjectId === projectId
-  const root = onScreen ? workspace.root : workspace.parkedTrees?.[projectId]?.root
-  if (!root || findPaneById(root, paneId)?.type !== 'leaf') return null
-  return onScreen ? 'visible' : 'parked'
 }
 
 /**
@@ -114,14 +101,16 @@ export async function spawnTerminalInPane(
       return { success: false, error: 'The pane closed before the terminal started.' }
     }
 
-    // Create terminal record in store
+    // Create terminal record in store. A parked arrival must not take the
+    // global active terminal selection from the project currently on screen.
     const terminalCount = terminalStore.terminals.length
-    const terminal = terminalStore.addTerminal(
-      options?.name ?? `Terminal ${terminalCount + 1}`,
-      projectId,
-      shell,
-      cwd
-    )
+    const terminalName = options?.name ?? `Terminal ${terminalCount + 1}`
+    const terminal =
+      home === 'visible'
+        ? terminalStore.addTerminal(terminalName, projectId, shell, cwd)
+        : terminalStore.addTerminal(terminalName, projectId, shell, cwd, undefined, {
+            activate: false
+          })
 
     // Link PTY ID to terminal record
     terminalStore.setTerminalPtyId(terminal.id, spawnResult.data.id)

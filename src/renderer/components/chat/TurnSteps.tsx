@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode, useCallback, useMemo, useState } from 'react'
+import { Spinner } from '@/components/ui/spinner'
 import type { ToolCall } from '@/lib/acp-api'
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
 import { cn } from '@/lib/utils'
@@ -11,10 +12,12 @@ import { SubagentGroup } from './SubagentGroup'
 import { ThoughtGroup } from './ThoughtGroup'
 import {
   isSubagentCall,
+  isToolCallRunning,
   type ParentTurn,
   summarizeToolActivity,
   type ToolActivitySummary
 } from './tool-call-summary'
+import { describeActiveTurn } from './turn-activity-live'
 import type { EnterTracker } from './use-enter-tracker'
 import { WorkRunGroup, type WorkRunItem } from './WorkRunGroup'
 
@@ -137,6 +140,8 @@ interface TurnStepsProps {
   stepWindow: TurnStepWindow
   /** The steps are still growing: the newest narration and thought stream. */
   active: boolean
+  /** Live OpenCode compaction or retry line, rendered inside Level 2 while active. */
+  statusLine?: string | null
   /** Where this turn stands; the subagents inside show running from it. */
   parentTurn: ParentTurn
   enter: EnterTracker
@@ -154,6 +159,7 @@ export function TurnSteps({
   layout,
   stepWindow,
   active,
+  statusLine,
   parentTurn,
   enter,
   filePathContext,
@@ -177,14 +183,25 @@ export function TurnSteps({
     return { hiddenSteps: hidden, hiddenKeys: new Set(stepKeys.slice(0, hidden)) }
   }, [items, workRuns, subagentGroups, stepLimit])
 
+  const liveDetail = useMemo(() => {
+    if (!active) return null
+    const line = statusLine?.trim()
+    if (line) return line
+    const hasRunningTool = items.some(
+      (item) => item.kind === 'tool' && isToolCallRunning(item.tool)
+    )
+    if (!hasRunningTool) return null
+    return describeActiveTurn(items, statusLine)
+  }, [active, items, statusLine])
+
   return (
-    <>
+    <div data-testid="turn-steps-body" className="w-full min-w-0 max-w-full overflow-hidden">
       {hiddenSteps > 0 ? (
         <button
           type="button"
           onClick={showEarlier}
           className={cn(
-            'flex w-full cursor-pointer items-center text-left text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+            'flex w-full min-w-0 max-w-full cursor-pointer items-center text-left text-xs text-muted-foreground outline-none transition-colors duration-150 ease-out hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
             CHAT_ROW_MIN_H
           )}
         >
@@ -246,7 +263,8 @@ export function TurnSteps({
           item.kind === 'tool' ||
           item.kind === 'switch' ||
           item.kind === 'worktree' ||
-          item.kind === 'reload'
+          item.kind === 'reload' ||
+          item.kind === 'bot-status'
         )
           return null
         if (item.message.role === 'user' && renderUserMessage) {
@@ -263,6 +281,24 @@ export function TurnSteps({
           />
         )
       })}
-    </>
+      {liveDetail ? (
+        <div
+          data-testid="turn-active-detail"
+          className={cn(
+            'flex w-full min-w-0 max-w-full items-center gap-1.5 overflow-hidden text-xs text-muted-foreground',
+            CHAT_ROW_MIN_H
+          )}
+        >
+          <Spinner size={12} decorative className="shrink-0 text-muted-foreground" />
+          <span
+            data-testid="turn-active-detail-text"
+            title={liveDetail}
+            className="block min-w-0 max-w-full flex-1 fade-end"
+          >
+            {liveDetail}
+          </span>
+        </div>
+      ) : null}
+    </div>
   )
 }

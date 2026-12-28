@@ -64,10 +64,14 @@ export function shouldShowSessionUsage(
   if (!isDisplayableSessionUsage(usage)) return null
   if (!messages.some((m) => m.role === 'user' && !m.subagentUpdate)) return null
 
-  const { conversationUsed, percent } = conversationUsageMetrics(usage)
-  if (conversationUsed <= 0) return null
-  // Sub-1% slivers are usually bootstrap jitter, not actionable context pressure.
-  if (Math.round(percent) < 1) return null
+  const rawBaseline =
+    Number.isFinite(usage.baselineUsed) && usage.baselineUsed > 0 ? usage.baselineUsed : 0
+  // Any positive usage on a session that already has a real user turn is
+  // meaningful: Command Code's first report arrives after turn one (baseline
+  // 0) and may legitimately sit under 1% of a large window. Never hide it
+  // behind a rounded-percent floor.
+  if (usage.used <= 0) return null
+  if (rawBaseline > 0 && usage.used <= rawBaseline) return null
 
   return usage
 }

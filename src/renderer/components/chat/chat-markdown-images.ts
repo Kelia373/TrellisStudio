@@ -1,4 +1,5 @@
 import { parseMarkdownIntoBlocks } from 'streamdown'
+import { fileUrlToLocalPath, stripLocalUrlSuffix } from '@/lib/local-link-path'
 import { mediaKindForPath } from '@/lib/media-kind'
 import { escapeHtmlAttribute, localLinkPath } from './chat-markdown-file-links'
 
@@ -248,7 +249,7 @@ export function parseChatMarkdownBlocks(markdown: string): string[] {
 
 const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/
-const FILE_URL_PREFIX_RE = /^file:\/\//i
+const FILE_URL_PREFIX_RE = /^file:/i
 
 /**
  * Percent-decode a markdown URL the way `decodeURI` does. Returns null on
@@ -307,17 +308,12 @@ function canonicalizeAbsolutePath(p: string): string {
  * (remote shares), other schemes, or a relative path with no cwd.
  */
 export function resolveLocalImagePath(url: string, cwd?: string): string | null {
-  const trimmed = url.trim()
+  const trimmed = stripLocalUrlSuffix(url.trim())
   if (!trimmed) return null
 
   if (FILE_URL_PREFIX_RE.test(trimmed)) {
-    const decodedRest = safeDecodeUrl(trimmed.slice('file://'.length))
-    if (decodedRest === null) return null
-    // An authority component (file://server/share/x.png) is a remote share,
-    // not a local read; a local file URL has an empty authority (file:///x).
-    if (!decodedRest.startsWith('/')) return null
-    // Strip the leading slash from Windows drive paths (/E:/x -> E:/x).
-    return /^\/[A-Za-z]:/.test(decodedRest) ? decodedRest.slice(1) : decodedRest
+    const local = fileUrlToLocalPath(trimmed)
+    return local === null ? null : canonicalizeAbsolutePath(local)
   }
 
   const decoded = safeDecodeUrl(trimmed)

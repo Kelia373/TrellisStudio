@@ -14,13 +14,10 @@ import {
   usageWindowLabel
 } from '@/lib/claude-usage-format'
 import { cn } from '@/lib/utils'
-import {
-  accountReadiness,
-  accountStatus,
-  PERCENT_TEXT,
-  StatusDot,
-  UsageBar
-} from './account-status'
+import { accountReadiness, accountStatus, PERCENT_TEXT, UsageBar } from './account-status'
+import { ProviderAccountRow } from './ProviderAccountRow'
+
+export { AccountAvatar, DefaultPill } from './ProviderAccountRow'
 
 /** Whether a row should read as signed out (the CLI probe or the usage read). */
 export function isAccountSignedOut(
@@ -28,31 +25,6 @@ export function isAccountSignedOut(
   usage: ClaudeAccountUsage | undefined
 ): boolean {
   return accountReadiness(account, usage) === 'signed-out'
-}
-
-export function AccountAvatar({ name }: { name: string }): React.JSX.Element {
-  return (
-    <span
-      aria-hidden="true"
-      className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-2xs font-semibold uppercase text-secondary-foreground ring-1 ring-inset ring-foreground/10"
-    >
-      {name.charAt(0)}
-    </span>
-  )
-}
-
-/**
- * "Default" beside the default account's name. Not drawn when the name
- * already says it (the built-in "Default" account), so it never reads
- * "Default Default".
- */
-export function DefaultPill({ accountName }: { accountName: string }): React.JSX.Element | null {
-  if (accountName.trim().toLowerCase() === 'default') return null
-  return (
-    <span className="rounded bg-muted px-1.5 py-0.5 text-3xs font-medium leading-none text-secondary-foreground">
-      Default
-    </span>
-  )
 }
 
 function windowValueText(window: ClaudeUsageWindow): string {
@@ -73,22 +45,24 @@ function MainMeter({
 }): React.JSX.Element {
   const tone = usageTone(window.percent)
   const label = usageWindowLabel(window)
+  const titleText = tone === 'critical' ? `${label} limit reached` : label
   const reset = formatUsageReset(window.resetsAt)
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <div className="flex min-w-0 items-baseline gap-1.5 text-2xs">
+      <div className="flex min-w-0 items-baseline gap-2 text-xs leading-4">
         <span
+          title={titleText}
           className={cn(
-            'truncate font-medium',
+            'min-w-0 truncate font-medium',
             tone === 'critical' ? 'text-destructive' : 'text-secondary-foreground'
           )}
         >
-          {tone === 'critical' ? `${label} limit reached` : label}
+          {titleText}
         </span>
-        <span className="ml-auto shrink-0 font-semibold tabular-nums text-foreground">
+        <span className="ml-auto shrink-0 font-medium tabular-nums text-foreground">
           <span className={PERCENT_TEXT[tone]}>{Math.round(window.percent)}%</span>
         </span>
-        {reset && <span className="shrink-0 text-muted-foreground">{reset}</span>}
+        {reset && <span className="shrink-0 whitespace-nowrap text-muted-foreground">{reset}</span>}
         {expandable && (
           <ChevronDown
             size={12}
@@ -107,26 +81,30 @@ function MainMeter({
 
 function OtherWindows({ windows }: { windows: ClaudeUsageWindow[] }): React.JSX.Element {
   return (
-    <div className="flex flex-col items-end gap-1 text-2xs">
-      {windows.map((window) => (
-        <span key={`${window.kind}:${window.scope ?? ''}`} className="flex gap-1.5">
-          <span className="text-muted-foreground">
-            {window.kind === 'weekly_scoped' && window.scope
-              ? window.scope
-              : usageWindowLabel(window)}
-          </span>
+    <div className="flex flex-col items-end gap-1 text-xs leading-4">
+      {windows.map((window) => {
+        const tone = usageTone(window.percent)
+        return (
           <span
-            className={cn(
-              'font-medium tabular-nums',
-              usageTone(window.percent) === 'normal'
-                ? 'text-secondary-foreground'
-                : PERCENT_TEXT[usageTone(window.percent)]
-            )}
+            key={`${window.kind}:${window.scope ?? ''}`}
+            className="flex items-baseline gap-1.5 whitespace-nowrap"
           >
-            {Math.round(window.percent)}%
+            <span className="text-muted-foreground">
+              {window.kind === 'weekly_scoped' && window.scope
+                ? window.scope
+                : usageWindowLabel(window)}
+            </span>
+            <span
+              className={cn(
+                'font-medium tabular-nums',
+                tone === 'normal' ? 'text-secondary-foreground' : PERCENT_TEXT[tone]
+              )}
+            >
+              {Math.round(window.percent)}%
+            </span>
           </span>
-        </span>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -139,15 +117,16 @@ function Detail({
   projectNames: string[]
 }): React.JSX.Element {
   return (
-    <div className="flex flex-col gap-3 pb-4 pl-[2.375rem]">
+    <div className="mx-4 mb-3.5 flex flex-col gap-2.5 rounded-md bg-muted/40 px-3.5 py-3 ring-1 ring-inset ring-border/70 animate-in fade-in-0 slide-in-from-top-1 duration-150 motion-reduce:animate-none">
       {usage.windows.map((window) => {
         const reset = formatUsageReset(window.resetsAt)
+        const tone = usageTone(window.percent)
         return (
           <div
             key={`${window.kind}:${window.scope ?? ''}`}
-            className="grid grid-cols-[minmax(0,1fr)_2.25rem] items-center gap-x-3 gap-y-1 text-2xs @[34rem]:grid-cols-[10.5rem_minmax(0,1fr)_2.25rem_8rem]"
+            className="grid grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-x-3 gap-y-1 text-xs leading-4 @[34rem]:grid-cols-[10rem_minmax(0,1fr)_2.5rem_8.5rem]"
           >
-            <span className="col-span-2 font-medium text-secondary-foreground @[34rem]:col-span-1">
+            <span className="col-span-2 truncate font-medium text-secondary-foreground @[34rem]:col-span-1">
               {window.kind === 'session' ? '5-hour session' : usageWindowLabel(window)}
             </span>
             <UsageBar
@@ -155,23 +134,20 @@ function Detail({
               label={`${usageWindowLabel(window)} usage`}
               valueText={windowValueText(window)}
             />
-            <span
-              className={cn(
-                'text-right font-semibold tabular-nums',
-                PERCENT_TEXT[usageTone(window.percent)]
-              )}
-            >
+            <span className={cn('text-right font-medium tabular-nums', PERCENT_TEXT[tone])}>
               {Math.round(window.percent)}%
             </span>
-            <span className="col-span-2 text-muted-foreground @[34rem]:col-span-1">
+            <span className="col-span-2 truncate text-muted-foreground @[34rem]:col-span-1 @[34rem]:text-right">
               {reset ?? 'not started'}
             </span>
           </div>
         )
       })}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-2xs text-muted-foreground">
-        {projectNames.length > 0 && <span>Used by: {projectNames.join(', ')}</span>}
-        <span>{formatUsageChecked(usage.checkedAt)}</span>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t-[0.5px] border-border/70 pt-2 text-xs leading-4 text-muted-foreground">
+        {projectNames.length > 0 && (
+          <span className="min-w-0 truncate">Used by: {projectNames.join(', ')}</span>
+        )}
+        <span className="ml-auto shrink-0">{formatUsageChecked(usage.checkedAt)}</span>
       </div>
     </div>
   )
@@ -195,9 +171,8 @@ export interface ClaudeAccountRowProps {
 }
 
 /**
- * Settings → Provider row: identity, the main meter (the most used window),
- * the other windows as chips, and the ⋯ menu, on fixed columns so every row
- * lines up. Below 40rem the meter moves under the name.
+ * Settings → Accounts row for Claude Code: identity, the main meter (the most
+ * used window, clickable to expand all limits), secondary windows, and the ⋯ menu.
  */
 export function ClaudeAccountRow({
   account,
@@ -224,9 +199,11 @@ export function ClaudeAccountRow({
   let side: React.ReactNode = null
   if (signingIn) {
     body = (
-      <span className="flex items-center gap-2 text-xs text-secondary-foreground">
+      <span className="flex items-center gap-2 text-xs leading-4 text-secondary-foreground">
         <Spinner size={13} decorative />
-        Finish signing in to {account.name} in your browser…
+        <span className="min-w-0 truncate">
+          Finish signing in to {account.name} in your browser…
+        </span>
       </span>
     )
     side = canManage ? (
@@ -236,12 +213,12 @@ export function ClaudeAccountRow({
     ) : null
   } else if (signedOut) {
     body = (
-      <span className="flex flex-col gap-0.5">
-        <span className="text-xs text-secondary-foreground">
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-xs leading-4 text-secondary-foreground">
           Sign in to use this account and see its limits.
         </span>
         {projectNames.length > 0 && (
-          <span className="text-2xs text-muted-foreground">
+          <span className="text-xs leading-4 text-muted-foreground">
             Chats in projects that use {account.name} cannot start until then.
           </span>
         )}
@@ -255,15 +232,15 @@ export function ClaudeAccountRow({
   } else if (!usage) {
     body = (
       <span className="flex flex-col gap-2" aria-hidden="true">
-        <span className="h-2 w-2/3 rounded bg-muted" />
-        <span className="h-1 w-full rounded-full bg-muted" />
+        <span className="h-2.5 w-2/3 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+        <span className="h-1.5 w-full animate-pulse rounded-full bg-muted/75 motion-reduce:animate-none" />
       </span>
     )
   } else if (usage.status === 'error') {
     body = (
-      <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <AlertCircle size={13} />
-        Usage is not available right now.
+      <span className="flex flex-wrap items-center gap-1.5 text-xs leading-4 text-muted-foreground">
+        <AlertCircle size={13} className="shrink-0 text-warning" />
+        <span>Usage is not available right now.</span>
         <button
           type="button"
           onClick={onRetryUsage}
@@ -275,10 +252,12 @@ export function ClaudeAccountRow({
     )
   } else if (usage.status === 'unavailable') {
     body = (
-      <span className="text-xs text-muted-foreground">This login has no plan limits to show.</span>
+      <span className="text-xs leading-4 text-muted-foreground">
+        This login has no plan limits to show.
+      </span>
     )
   } else if (!status.primary) {
-    body = <span className="text-xs text-muted-foreground">No usage yet.</span>
+    body = <span className="text-xs leading-4 text-muted-foreground">No usage yet.</span>
   } else {
     const meter = <MainMeter window={status.primary} expandable={canExpand} expanded={expanded} />
     body = canExpand ? (
@@ -287,7 +266,7 @@ export function ClaudeAccountRow({
         onClick={onToggle}
         aria-expanded={expanded}
         aria-label={`${expanded ? 'Hide' : 'Show'} all limits for ${account.name}`}
-        className={`-mx-2 -my-1.5 block w-[calc(100%+1rem)] rounded-md px-2 py-1.5 text-left transition-colors hover:bg-foreground/[0.03] ${FOCUS_RING_CLASS}`}
+        className={`-mx-2 -my-1.5 block w-[calc(100%+1rem)] rounded-md px-2 py-1.5 text-left transition-colors duration-150 ease-out hover:bg-foreground/[0.04] ${FOCUS_RING_CLASS}`}
       >
         {meter}
       </button>
@@ -298,36 +277,18 @@ export function ClaudeAccountRow({
   }
 
   return (
-    <div
-      className="@container border-b border-border/60 last:border-b-0"
-      data-testid={`claude-account-${account.id}`}
-    >
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_1.75rem] items-center gap-x-3 gap-y-2.5 py-3.5 @[40rem]:grid-cols-[13.75rem_minmax(0,1fr)_8.25rem_1.75rem] @[40rem]:gap-x-4">
-        <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2.5">
-          <AccountAvatar name={account.name} />
-          <div className="flex min-w-0 flex-col gap-1">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-xs font-medium text-foreground">{account.name}</span>
-              {isDefault && <DefaultPill accountName={account.name} />}
-            </div>
-            <div className="flex min-w-0 items-center gap-1.5">
-              <StatusDot tone={status.tone} />
-              <span className="truncate text-2xs text-muted-foreground">{status.meta}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="col-span-3 row-start-2 min-w-0 @[40rem]:col-span-1 @[40rem]:col-start-2 @[40rem]:row-start-1">
-          {body}
-        </div>
-
-        <div className="col-start-2 row-start-1 flex justify-end @[40rem]:col-start-3">{side}</div>
-
-        <div className="col-start-3 row-start-1 flex justify-center @[40rem]:col-start-4">
-          {menu}
-        </div>
-      </div>
-      {expanded && canExpand && usage && <Detail usage={usage} projectNames={projectNames} />}
-    </div>
+    <ProviderAccountRow
+      testId={`claude-account-${account.id}`}
+      accountName={account.name}
+      isDefault={isDefault}
+      tone={status.tone}
+      meta={status.meta}
+      body={body}
+      side={side}
+      menu={menu}
+      detail={
+        expanded && canExpand && usage ? <Detail usage={usage} projectNames={projectNames} /> : null
+      }
+    />
   )
 }

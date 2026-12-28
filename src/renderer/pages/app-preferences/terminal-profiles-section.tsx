@@ -1,6 +1,7 @@
 import type { DetectedShells } from '@shared/types/ipc.types'
 import { useId, useState } from 'react'
 import { Edit, Plus, Terminal, Trash2 } from '@/components/icons'
+import { rowId } from '@/components/settings/row-id'
 import { SettingsEmptyState } from '@/components/settings/SettingsEmptyState'
 import { SettingsCard, SettingsGroup } from '@/components/settings/SettingsGroup'
 import { SettingsSection } from '@/components/settings/SettingsLayout'
@@ -25,6 +26,7 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useUpdateAppSetting } from '@/hooks/use-app-settings'
+import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import {
   EMPTY_TERMINAL_PROFILE_DRAFT,
@@ -47,9 +49,10 @@ interface TerminalProfilesSectionProps {
   availableShells: DetectedShells | null
 }
 
-export function TerminalProfilesSection({
+export function TerminalProfilesGroup({
   availableShells
 }: TerminalProfilesSectionProps): React.JSX.Element {
+  const t = useT()
   const profiles = useAppSettingsStore((state) => state.settings.terminalProfiles)
   const isLoaded = useAppSettingsLoaded()
   const updateSetting = useUpdateAppSetting()
@@ -75,7 +78,7 @@ export function TerminalProfilesSection({
       source: 'TerminalProfilesSection.delete',
       message: 'Terminal profile deleted; undo offered'
     })
-    showUndoToast(`Deleted ${profile.name}`, () => {
+    showUndoToast(t(`Deleted ${profile.name}`), () => {
       const current = useAppSettingsStore.getState().settings.terminalProfiles
       if (current.some((entry) => entry.id === profile.id)) return
       const restored = [...current]
@@ -97,24 +100,36 @@ export function TerminalProfilesSection({
       disabled={!isLoaded}
       onClick={() => setEditor({ mode: 'add' })}
     >
-      <Plus size={12} /> Add profile
+      <Plus size={12} /> {t('Add profile')}
     </Button>
   )
 
   return (
-    <SettingsSection id="terminal-profiles">
-      {profiles.length === 0 ? (
-        <SettingsEmptyState
-          icon={<Terminal size={20} />}
-          title="No terminal profiles"
-          description="A profile opens a terminal with your shell, folder and variables in one step."
-          action={addButton}
-        />
-      ) : (
-        <SettingsGroup
-          title={profiles.length === 1 ? '1 profile' : `${profiles.length} profiles`}
-          actions={addButton}
-        >
+    <>
+      <SettingsGroup
+        id={rowId('terminal-profiles')}
+        className="scroll-mt-4"
+        title={t('Profiles')}
+        description={t(
+          'Saved terminals with their own shell, arguments, folder and variables. Open one from the command palette.'
+        )}
+        meta={
+          profiles.length > 0
+            ? t(profiles.length === 1 ? '1 profile' : `${profiles.length} profiles`)
+            : undefined
+        }
+        actions={profiles.length > 0 ? addButton : undefined}
+      >
+        {profiles.length === 0 ? (
+          <SettingsEmptyState
+            icon={<Terminal size={20} />}
+            title={t('No terminal profiles')}
+            description={t(
+              'A profile opens a terminal with your shell, folder and variables in one step.'
+            )}
+            action={addButton}
+          />
+        ) : (
           <SettingsCard>
             {profiles.map((profile) => (
               <ProfileRow
@@ -125,8 +140,8 @@ export function TerminalProfilesSection({
               />
             ))}
           </SettingsCard>
-        </SettingsGroup>
-      )}
+        )}
+      </SettingsGroup>
       {editor && (
         <TerminalProfileDialog
           key={editor.mode === 'edit' ? editor.profile.id : 'add'}
@@ -136,6 +151,16 @@ export function TerminalProfilesSection({
           onClose={() => setEditor(null)}
         />
       )}
+    </>
+  )
+}
+
+export function TerminalProfilesSection({
+  availableShells
+}: TerminalProfilesSectionProps): React.JSX.Element {
+  return (
+    <SettingsSection id="terminal-profiles">
+      <TerminalProfilesGroup availableShells={availableShells} />
     </SettingsSection>
   )
 }

@@ -37,6 +37,7 @@ import { useGitStatusRefresh } from './hooks/use-git-status-refresh'
 import { useAppliedLanguageSync } from './hooks/use-language'
 import { useProjectGitBranch } from './hooks/use-project-git-branch'
 import { useProjectIcon } from './hooks/use-project-icon'
+import { useQuotaProbeScheduler } from './hooks/use-quota-probe-scheduler'
 import { useRemoteProjects } from './hooks/use-remote-projects'
 import { useRenameNotice } from './hooks/use-rename-notice'
 import { useSSHSessionEvents } from './hooks/use-ssh-session-events'
@@ -177,6 +178,9 @@ function AppEffects(): null {
   useGitStatus()
   useExitCode()
   useAppSettingsLoader()
+  // Unified quota probe: probes every activated OAuth/API account at startup
+  // and on the persisted cadence, sharing one cache across every surface.
+  useQuotaProbeScheduler()
   useAppliedLanguageSync()
   useAppliedColorThemeSync()
   useAppliedUiZoomSync()

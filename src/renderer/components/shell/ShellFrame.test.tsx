@@ -219,6 +219,41 @@ describe('ShellFrame', () => {
     expect((railProps.current as ShellRailProps).canOpenCanvas).toBe(false)
   })
 
+  it('cannot open the canvas in bot or group virtual workspaces', () => {
+    const botProject = {
+      id: 'bot:arch',
+      name: 'Arch',
+      color: 'blue' as const,
+      path: 'C:/data/bots/arch'
+    }
+    const groupProject = {
+      id: 'group:g1',
+      name: 'Group',
+      color: 'blue' as const,
+      path: '/repo/one'
+    }
+    const { rerenderFrame } = renderFrame({
+      projects: [oneProject, botProject, groupProject],
+      activeProject: botProject,
+      activeProjectId: 'bot:arch'
+    })
+    expect((railProps.current as ShellRailProps).canOpenCanvas).toBe(false)
+    expect((railProps.current as ShellRailProps).activeProjectId).toBe('bot:arch')
+    // A bot folder path is not a registered project root.
+    rerenderFrame({
+      projects: [oneProject, botProject],
+      activeProject: botProject,
+      activeProjectId: 'bot:arch'
+    })
+    expect((railProps.current as ShellRailProps).canOpenCanvas).toBe(false)
+    rerenderFrame({
+      projects: [oneProject, groupProject],
+      activeProject: groupProject,
+      activeProjectId: 'group:g1'
+    })
+    expect((railProps.current as ShellRailProps).canOpenCanvas).toBe(false)
+  })
+
   it('does not remount workspaceMain when the Rail flips between expanded and collapsed', () => {
     renderFrame()
     expect(mountSpy).toHaveBeenCalledTimes(1)

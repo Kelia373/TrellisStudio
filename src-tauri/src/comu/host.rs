@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -22,11 +23,22 @@ use troupe_comu_engine::{
 use crate::web::EventSink;
 
 use super::consent::{ComuAuthRefusal, ComuConsentGate, ComuTicketPort};
+pub use super::consent::SessionFullAccessChecker;
+use super::fast_engine::{self, is_fast_tool, FastEngine};
 use super::indicator::{ComuScreenIndicator, IndicatorState};
 use super::policy::ComuPolicyService;
 use super::self_guard::check_not_self_target;
 use super::stop::{ComuStopRegistry, ComuStopToken};
+use super::turbo::{
+    apply_turbo_output, attach_auto_observe, is_action_tool, is_dialog_risk_action,
+    is_wait_step_name, rewrite_turbo_args,
+};
 use super::{ComuFuture, ComuHost};
+
+const TURBO_AUTO_OBSERVE_DELAY_MS: u64 = 180;
+const TURBO_WAIT_MAX_MS: u64 = 5_000;
+const TURBO_WAIT_POLL_INTERVAL_MS: u64 = 150;
+const TURBO_DIALOG_SETTLE_MS: u64 = 200;
 
 /// Resolves the owning project ID for a bound ACP `session_id`.
 pub type ProjectResolver = Arc<dyn Fn(&str) -> String + Send + Sync>;
@@ -146,6 +158,7 @@ impl CursorCoordinators {
 
 pub struct DesktopComuHost {
     backend: Arc<dyn ComuBackend>,
+    fast_engine: Arc<FastEngine>,
     policy: Arc<ComuPolicyService>,
     consent: ComuConsentGate,
     stop: ComuStopRegistry,
@@ -165,11 +178,13 @@ impl DesktopComuHost {
         tickets: Arc<dyn ComuTicketPort>,
         policy: Arc<ComuPolicyService>,
         project_of: ProjectResolver,
+        full_access: SessionFullAccessChecker,
     ) -> Result<Arc<Self>, String> {
         let engine = ComuEngine::new(options)?;
         let runtime = tokio::runtime::Handle::try_current()
             .ok()
             .or_else(|| Some(tauri::async_runtime::handle().inner().clone()));
+        let own_pid = std::process::id();
         Ok(Self::build(
             engine,
             sinks,
@@ -177,7 +192,9 @@ impl DesktopComuHost {
             policy,
             project_of,
             runtime,
-            std::process::id(),
+            own_pid,
+            full_access,
+            FastEngine::production(own_pid),
         ))
     }
 
@@ -191,6 +208,28 @@ impl DesktopComuHost {
         project_of: ProjectResolver,
         own_pid: u32,
     ) -> Arc<Self> {
+        Self::with_backend_and_checker(
+            backend,
+            sinks,
+            tickets,
+            policy,
+            project_of,
+            own_pid,
+            Arc::new(|_| false),
+        )
+    }
+
+    /// Like [`Self::with_backend`], with an explicit full-access checker.
+    #[must_use]
+    pub fn with_backend_and_checker(
+        backend: Arc<dyn ComuBackend>,
+        sinks: Vec<Arc<dyn EventSink>>,
+        tickets: Arc<dyn ComuTicketPort>,
+        policy: Arc<ComuPolicyService>,
+        project_of: ProjectResolver,
+        own_pid: u32,
+        full_access: SessionFullAccessChecker,
+    ) -> Arc<Self> {
         let runtime = tokio::runtime::Handle::try_current().ok();
         Self::build(
             backend,
@@ -200,9 +239,39 @@ impl DesktopComuHost {
             project_of,
             runtime,
             own_pid,
+            full_access,
+            FastEngine::production(own_pid),
         )
     }
 
+    /// Like [`Self::with_backend`], with an injected fast engine (used by tests).
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_backend_and_fast(
+        backend: Arc<dyn ComuBackend>,
+        sinks: Vec<Arc<dyn EventSink>>,
+        tickets: Arc<dyn ComuTicketPort>,
+        policy: Arc<ComuPolicyService>,
+        project_of: ProjectResolver,
+        own_pid: u32,
+        full_access: SessionFullAccessChecker,
+        fast_engine: Arc<FastEngine>,
+    ) -> Arc<Self> {
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        Self::build(
+            backend,
+            sinks,
+            tickets,
+            policy,
+            project_of,
+            runtime,
+            own_pid,
+            full_access,
+            fast_engine,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn build(
         backend: Arc<dyn ComuBackend>,
         sinks: Vec<Arc<dyn EventSink>>,
@@ -211,10 +280,13 @@ impl DesktopComuHost {
         project_of: ProjectResolver,
         runtime: Option<tokio::runtime::Handle>,
         own_pid: u32,
+        full_access: SessionFullAccessChecker,
+        fast_engine: Arc<FastEngine>,
     ) -> Arc<Self> {
         Arc::new(Self {
             backend,
-            consent: ComuConsentGate::new(tickets, Arc::clone(&policy)),
+            fast_engine,
+            consent: ComuConsentGate::new(tickets, Arc::clone(&policy), full_access),
             policy,
             stop: ComuStopRegistry::new(sinks),
             project_of,
@@ -308,6 +380,7 @@ impl DesktopComuHost {
         agent_id: &str,
         tool_name: &str,
         args: Value,
+        turbo_mode: bool,
         stop_token: &mut ComuStopToken,
     ) -> Option<ComuCallOutput> {
         if stop_token.is_stopped() {
@@ -315,7 +388,9 @@ impl DesktopComuHost {
         }
         if is_batch_call(tool_name, &args) {
             return self
-                .dispatch_multi_steps_checked(session_id, agent_id, args, stop_token)
+                .dispatch_multi_steps_checked(
+                    session_id, agent_id, args, turbo_mode, stop_token,
+                )
                 .await;
         }
         tokio::select! {
@@ -333,9 +408,10 @@ impl DesktopComuHost {
         session_id: &str,
         agent_id: &str,
         args: Value,
+        turbo_mode: bool,
         stop_token: &mut ComuStopToken,
     ) -> Option<ComuCallOutput> {
-        if let Err(out) = validate_run_steps_args(&args) {
+        if let Err(out) = validate_run_steps_args(&args, turbo_mode) {
             return Some(out);
         }
         let stop_on_error = args
@@ -349,6 +425,16 @@ impl DesktopComuHost {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let total_steps = steps.len();
+        let mut observe_source = json!({});
+        if let Some(obj) = observe_source.as_object_mut() {
+            if let Some(p) = &inherited_pid {
+                obj.insert("pid".to_string(), p.clone());
+            }
+            if let Some(w) = &inherited_wid {
+                obj.insert("window_id".to_string(), w.clone());
+            }
+        }
 
         let mut results = Vec::with_capacity(steps.len());
         let mut extra_blocks: Vec<ComuContentBlock> = Vec::new();
@@ -363,16 +449,27 @@ impl DesktopComuHost {
                 .get("tool")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let Some(step_tool) = resolve_public_step_tool(raw_step_tool) else {
-                return Some(ComuCallOutput::error_text(
-                    "disallowed_step_tool",
-                    format!("step {idx} references disallowed or unknown tool `{raw_step_tool}`"),
-                ));
+            let is_wait_step = turbo_mode && is_wait_step_name(raw_step_tool);
+            let step_tool: &'static str = if is_wait_step {
+                "comu_wait"
+            } else {
+                let Some(step_tool) = resolve_public_step_tool(raw_step_tool) else {
+                    return Some(ComuCallOutput::error_text(
+                        "disallowed_step_tool",
+                        format!(
+                            "step {idx} references disallowed or unknown tool `{raw_step_tool}`"
+                        ),
+                    ));
+                };
+                step_tool
             };
-            let mut merged = step
-                .get("args")
-                .cloned()
-                .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+            let mut merged = if is_wait_step {
+                normalize_wait_args(&step)
+            } else {
+                step.get("args")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Object(serde_json::Map::new()))
+            };
             if let Some(obj) = merged.as_object_mut() {
                 if !obj.contains_key("pid") {
                     if let Some(p) = &inherited_pid {
@@ -384,6 +481,50 @@ impl DesktopComuHost {
                         obj.insert("window_id".to_string(), w.clone());
                     }
                 }
+            }
+
+            if is_wait_step {
+                let wait_out = match self
+                    .execute_wait_step(session_id, &merged, stop_token)
+                    .await
+                {
+                    Some(out) => out,
+                    None => return None,
+                };
+                let ok = wait_out.ok;
+                all_ok &= ok;
+                let error_text = if ok {
+                    String::new()
+                } else {
+                    wait_out
+                        .blocks
+                        .iter()
+                        .filter_map(|b| match b {
+                            ComuContentBlock::Text { text } => Some(text.clone()),
+                            ComuContentBlock::Image { .. } => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                let mut entry = json!({
+                    "step": idx,
+                    "tool": step_tool,
+                    "ok": ok,
+                    "structured": wait_out.structured.clone(),
+                });
+                if !ok && !error_text.is_empty() {
+                    entry["error"] = json!(error_text);
+                }
+                results.push(entry);
+                if !ok && !error_text.is_empty() {
+                    extra_blocks.push(ComuContentBlock::Text {
+                        text: format!("step {idx} ({step_tool}): {error_text}"),
+                    });
+                }
+                if !ok && stop_on_error {
+                    break;
+                }
+                continue;
             }
 
             if needs_window_snapshot(step_tool) {
@@ -406,6 +547,11 @@ impl DesktopComuHost {
             if stop_token.is_stopped() {
                 return None;
             }
+            let dialog_risk = turbo_mode
+                && idx + 1 < total_steps
+                && is_dialog_risk_action(step_tool, &merged);
+            let step_observe_source =
+                (turbo_mode && is_action_tool(step_tool)).then(|| merged.clone());
             let step_out = tokio::select! {
                 biased;
                 () = stop_token.wait_stopped() => return None,
@@ -448,10 +594,21 @@ impl DesktopComuHost {
                     ComuContentBlock::Text { .. } => {}
                 }
             }
+            if let Some(source) = step_observe_source {
+                observe_source = source;
+            }
             // Report the steps that already ran with the failure, so the
             // caller knows what not to repeat.
             if !ok && stop_on_error {
                 break;
+            }
+            // A dialog/focus-changing step (Ctrl+S, Alt+F4, Enter) followed by
+            // another step gets a short settle buffer so the next step doesn't
+            // race the OS dialog or focus switch.
+            if dialog_risk
+                && !Self::cancellable_sleep(TURBO_DIALOG_SETTLE_MS, stop_token).await
+            {
+                return None;
             }
         }
 
@@ -464,11 +621,176 @@ impl DesktopComuHost {
             text: summary.to_string(),
         });
         blocks.extend(extra_blocks);
-        Some(ComuCallOutput {
+        let mut output = ComuCallOutput {
             ok: all_ok,
             blocks,
             structured: Some(summary),
-        })
+        };
+        // Turbo v2: one Auto-Observe receipt for the whole batch (never per step).
+        if turbo_mode && all_ok && total_steps > 0 && !stop_token.is_stopped() {
+            if let Some(observation) = self
+                .auto_observe(session_id, &observe_source, stop_token)
+                .await
+            {
+                attach_auto_observe(&mut output, observation);
+            }
+        }
+        Some(output)
+    }
+
+    async fn cancellable_sleep(ms: u64, stop_token: &mut ComuStopToken) -> bool {
+        if stop_token.is_stopped() {
+            return false;
+        }
+        tokio::select! {
+            biased;
+            () = stop_token.wait_stopped() => false,
+            () = tokio::time::sleep(Duration::from_millis(ms)) => !stop_token.is_stopped(),
+        }
+    }
+
+    async fn resolve_observe_args(
+        &self,
+        session_id: &str,
+        source: &Value,
+        stop_token: &mut ComuStopToken,
+    ) -> Option<Value> {
+        let mut pid = json_positive_i64(source.get("pid"));
+        let mut wid = json_positive_i64(source.get("window_id"));
+        if pid.is_some() && wid.is_some() {
+            return Some(observe_window_args(pid?, wid?));
+        }
+        let snapshot = tokio::select! {
+            biased;
+            () = stop_token.wait_stopped() => return None,
+            snap = self.backend.list_windows_snapshot(session_id) => snap,
+        };
+        if wid.is_none() {
+            if let Some(pid_value) = pid {
+                if let Some(found) = snapshot
+                    .iter()
+                    .find(|window| window.pid == pid_value && window.pid != i64::from(self.own_pid))
+                    .or_else(|| snapshot.iter().find(|window| window.pid == pid_value))
+                {
+                    wid = Some(found.window_id);
+                }
+            }
+        }
+        if pid.is_none() {
+            if let Some(wid_value) = wid {
+                if let Some(found) = snapshot
+                    .iter()
+                    .find(|window| window.window_id == wid_value)
+                {
+                    pid = Some(found.pid);
+                }
+            }
+        }
+        if pid.is_none() || wid.is_none() {
+            if let Some(found) = find_observe_window(&snapshot, source, self.own_pid) {
+                pid = Some(found.pid);
+                wid = Some(found.window_id);
+            }
+        }
+        Some(observe_window_args(pid?, wid?))
+    }
+
+    /// Turbo v2 Auto-Observe: wait briefly for UI stabilization, then fetch a
+    /// text-only UIA snapshot from the backend. Failures degrade to `None` and
+    /// never affect the original action result.
+    async fn auto_observe(
+        &self,
+        session_id: &str,
+        source: &Value,
+        stop_token: &mut ComuStopToken,
+    ) -> Option<ComuCallOutput> {
+        if !Self::cancellable_sleep(TURBO_AUTO_OBSERVE_DELAY_MS, stop_token).await {
+            return None;
+        }
+        let args = self
+            .resolve_observe_args(session_id, source, stop_token)
+            .await?;
+        if stop_token.is_stopped() {
+            return None;
+        }
+        let observation = tokio::select! {
+            biased;
+            () = stop_token.wait_stopped() => return None,
+            out = self.backend.call_tool(session_id, "comu_get_window_state", args) => out,
+        };
+        observation.ok.then_some(observation)
+    }
+
+    async fn execute_wait_step(
+        &self,
+        session_id: &str,
+        args: &Value,
+        stop_token: &mut ComuStopToken,
+    ) -> Option<ComuCallOutput> {
+        let title = args
+            .get("title_contains")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(needle) = title {
+            let timeout_ms = args
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(TURBO_WAIT_MAX_MS)
+                .min(TURBO_WAIT_MAX_MS);
+            let needle_lower = needle.to_ascii_lowercase();
+            let started = tokio::time::Instant::now();
+            loop {
+                if stop_token.is_stopped() {
+                    return None;
+                }
+                let snapshot = tokio::select! {
+                    biased;
+                    () = stop_token.wait_stopped() => return None,
+                    snap = self.backend.list_windows_snapshot(session_id) => snap,
+                };
+                if let Some(window) = snapshot
+                    .iter()
+                    .find(|window| snapshot_window_matches_title(window, &needle_lower))
+                {
+                    let mut out = wait_success_output(started.elapsed().as_millis() as u64);
+                    if let Some(obj) = out.structured.as_mut().and_then(Value::as_object_mut) {
+                        obj.insert("matched_window_id".to_string(), json!(window.window_id));
+                    }
+                    return Some(out);
+                }
+                let elapsed = started.elapsed().as_millis() as u64;
+                if elapsed >= timeout_ms {
+                    return Some(ComuCallOutput::error_text(
+                        "wait_timeout",
+                        format!(
+                            "wait step timed out after {timeout_ms}ms waiting for a window matching `{needle}`"
+                        ),
+                    ));
+                }
+                let remaining = timeout_ms.saturating_sub(elapsed).max(1);
+                let wait_for = TURBO_WAIT_POLL_INTERVAL_MS.min(remaining);
+                if !Self::cancellable_sleep(wait_for, stop_token).await {
+                    return None;
+                }
+            }
+        }
+        if let Some(ms) = args.get("ms").and_then(Value::as_u64) {
+            let ms = ms.min(TURBO_WAIT_MAX_MS);
+            let started = tokio::time::Instant::now();
+            if !Self::cancellable_sleep(ms, stop_token).await {
+                return None;
+            }
+            let mut out = wait_success_output(started.elapsed().as_millis() as u64);
+            if let Some(obj) = out.structured.as_mut().and_then(Value::as_object_mut) {
+                obj.insert("requested_ms".to_string(), json!(ms));
+            }
+            return Some(out);
+        }
+        Some(ComuCallOutput::error_text(
+            "invalid_arguments",
+            "comu_wait requires either `ms` or `title_contains`",
+        ))
     }
 
     async fn run_call(
@@ -479,8 +801,17 @@ impl DesktopComuHost {
         args: Value,
     ) -> ComuCallOutput {
         let redacted_sid = crate::logging::redact_session_id(session_id);
+        let fast = is_fast_tool(tool_name);
 
-        if troupe_comu_engine::resolve_driver_tool_name(tool_name).is_none() {
+        let app_policy = self.policy.read_app_policy().await;
+        if !app_policy.enabled {
+            log::info!(
+                "[comu] refused (disabled): tool={tool_name} agent={agent_id} session={redacted_sid}"
+            );
+            return ComuCallOutput::error_text("comu_disabled", ComuAuthRefusal::Disabled.message());
+        }
+
+        if !fast && troupe_comu_engine::resolve_driver_tool_name(tool_name).is_none() {
             log::warn!(
                 "[comu] rejected unknown tool: tool={tool_name} agent={agent_id} session={redacted_sid}"
             );
@@ -490,12 +821,19 @@ impl DesktopComuHost {
             );
         }
 
-        let app_policy = self.policy.read_app_policy().await;
-        if !app_policy.enabled {
-            log::info!(
-                "[comu] refused (disabled): tool={tool_name} agent={agent_id} session={redacted_sid}"
-            );
-            return ComuCallOutput::error_text("comu_disabled", ComuAuthRefusal::Disabled.message());
+        if fast {
+            if !app_policy.turbo_mode {
+                return ComuCallOutput::error_text(
+                    "turbo_disabled",
+                    "Fast Comu tools require the experimental Turbo Comu switch; enable it or use the classic comu_* tools.",
+                );
+            }
+            if !cfg!(windows) {
+                return ComuCallOutput::error_text(
+                    "turbo_unavailable",
+                    "The fast Comu native engine is only available on Windows; use the classic comu_* tools.",
+                );
+            }
         }
 
         let Some(mut stop_token) = self.stop.admit(session_id) else {
@@ -508,7 +846,7 @@ impl DesktopComuHost {
         if (tool_name == "comu_run_steps" || tool_name == "run_steps")
             && args.get("steps").is_some_and(Value::is_array)
         {
-            if let Err(out) = validate_run_steps_args(&args) {
+            if let Err(out) = validate_run_steps_args(&args, app_policy.turbo_mode) {
                 log::warn!(
                     "[comu] rejected invalid comu_run_steps batch: agent={agent_id} session={redacted_sid}"
                 );
@@ -619,12 +957,67 @@ impl DesktopComuHost {
             return stopped_output();
         }
 
+        if fast {
+            let fast_outcome = self
+                .fast_engine
+                .call_tool(session_id, tool_name, args, &mut stop_token)
+                .await;
+            if stop_token.is_stopped() || fast_outcome.is_none() {
+                log::info!(
+                    "[comu] interrupted by Stop: tool={tool_name} agent={agent_id} session={redacted_sid}"
+                );
+                return stopped_output();
+            }
+            let out = fast_outcome.unwrap_or_else(|| {
+                ComuCallOutput::error_text("fast_engine_error", "fast Comu call produced no output")
+            });
+            log::info!(
+                "[comu] completed (fast): tool={tool_name} ok={} agent={agent_id} session={redacted_sid}",
+                out.ok
+            );
+            return out;
+        }
+
+        let turbo_mode = app_policy.turbo_mode;
+        let is_batch = is_batch_call(tool_name, &args);
+        let observe_source =
+            if turbo_mode && !is_batch && is_action_tool(tool_name) && args.is_object() {
+                args.clone()
+            } else {
+                Value::Null
+            };
+        let args = if turbo_mode {
+            rewrite_turbo_args(tool_name, args)
+        } else {
+            args
+        };
         let exec_outcome = self
-            .dispatch_checked(session_id, agent_id, tool_name, args, &mut stop_token)
+            .dispatch_checked(
+                session_id,
+                agent_id,
+                tool_name,
+                args,
+                turbo_mode,
+                &mut stop_token,
+            )
             .await;
 
         match exec_outcome {
-            Some(out) => {
+            Some(mut out) => {
+                if turbo_mode {
+                    out = apply_turbo_output(tool_name, out);
+                }
+                // Turbo v2: a successful single action gets one Auto-Observe
+                // receipt attached to its text. Batch receipts happen once at
+                // batch end inside `dispatch_multi_steps_checked`.
+                if turbo_mode && out.ok && !is_batch && !observe_source.is_null() {
+                    if let Some(observation) = self
+                        .auto_observe(session_id, &observe_source, &mut stop_token)
+                        .await
+                    {
+                        attach_auto_observe(&mut out, observation);
+                    }
+                }
                 log::info!(
                     "[comu] completed: tool={tool_name} ok={} agent={agent_id} session={redacted_sid}",
                     out.ok
@@ -651,7 +1044,12 @@ impl DesktopComuHost {
 
 impl ComuHost for DesktopComuHost {
     fn tool_definitions(&self) -> Vec<Value> {
-        self.backend.definitions()
+        let policy = self.policy.read_app_policy_sync();
+        if policy.turbo_mode && cfg!(windows) {
+            fast_engine::tool_definitions()
+        } else {
+            self.backend.definitions()
+        }
     }
 
     fn execute<'a>(
@@ -702,6 +1100,7 @@ impl ComuHost for DesktopComuHost {
         self.stop.forget_session(session_id);
         self.indicator.session_released(session_id);
         self.consent.revoke_session(session_id);
+        self.fast_engine.forget_session(session_id);
         self.cursor_coord.forget(session_id);
         let backend = Arc::clone(&self.backend);
         let sid = session_id.to_string();
@@ -767,6 +1166,9 @@ fn is_passive_probe(tool_name: &str) -> bool {
             | "list_apps"
             | "comu_list_windows"
             | "list_windows"
+            | "comu_wait"
+            | "wait"
+            | "comu_fast_observe"
     )
 }
 
@@ -809,7 +1211,7 @@ fn resolve_public_step_tool(step_tool: &str) -> Option<&'static str> {
         })
 }
 
-fn validate_run_steps_args(args: &Value) -> Result<(), ComuCallOutput> {
+fn validate_run_steps_args(args: &Value, turbo_mode: bool) -> Result<(), ComuCallOutput> {
     let Some(steps) = args.get("steps").and_then(Value::as_array) else {
         return Ok(());
     };
@@ -826,6 +1228,10 @@ fn validate_run_steps_args(args: &Value) -> Result<(), ComuCallOutput> {
                 format!("step {idx} is missing a string `tool` name"),
             ));
         };
+        if turbo_mode && is_wait_step_name(tool_name) {
+            validate_wait_step_args(idx, step)?;
+            continue;
+        }
         if resolve_public_step_tool(tool_name).is_none() {
             return Err(ComuCallOutput::error_text(
                 "disallowed_step_tool",
@@ -834,4 +1240,142 @@ fn validate_run_steps_args(args: &Value) -> Result<(), ComuCallOutput> {
         }
     }
     Ok(())
+}
+
+fn normalize_wait_args(step: &Value) -> Value {
+    let mut obj = step
+        .get("args")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for key in ["ms", "title_contains", "timeout_ms"] {
+        if !obj.contains_key(key) {
+            if let Some(value) = step.get(key) {
+                obj.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    Value::Object(obj)
+}
+
+fn validate_wait_step_args(idx: usize, step: &Value) -> Result<(), ComuCallOutput> {
+    let wait_args = normalize_wait_args(step);
+    let ms = wait_args.get("ms");
+    if let Some(value) = ms {
+        if value.as_u64().is_none() {
+            return Err(ComuCallOutput::error_text(
+                "invalid_arguments",
+                format!("step {idx} comu_wait `ms` must be a non-negative integer"),
+            ));
+        }
+    }
+    let title_contains = wait_args.get("title_contains");
+    if let Some(value) = title_contains {
+        if !value
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            return Err(ComuCallOutput::error_text(
+                "invalid_arguments",
+                format!("step {idx} comu_wait `title_contains` must be a non-empty string"),
+            ));
+        }
+    }
+    if let Some(value) = wait_args.get("timeout_ms") {
+        if value.as_u64().is_none() {
+            return Err(ComuCallOutput::error_text(
+                "invalid_arguments",
+                format!("step {idx} comu_wait `timeout_ms` must be a non-negative integer"),
+            ));
+        }
+    }
+    if ms.is_none() && title_contains.is_none() {
+        return Err(ComuCallOutput::error_text(
+            "invalid_arguments",
+            format!("step {idx} comu_wait requires either `ms` or `title_contains`"),
+        ));
+    }
+    Ok(())
+}
+
+fn json_positive_i64(value: Option<&Value>) -> Option<i64> {
+    value
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_u64().and_then(|n| i64::try_from(n).ok()))
+        })
+        .filter(|n| *n > 0)
+}
+
+fn observe_window_args(pid: i64, window_id: i64) -> Value {
+    json!({
+        "pid": pid,
+        "window_id": window_id,
+        "include_screenshot": false,
+    })
+}
+
+fn find_observe_window<'a>(
+    snapshot: &'a [WindowOwnerInfo],
+    source: &Value,
+    own_pid: u32,
+) -> Option<&'a WindowOwnerInfo> {
+    let own_pid = i64::from(own_pid);
+    if let (Some(x), Some(y)) = (
+        source.get("x").and_then(Value::as_f64),
+        source.get("y").and_then(Value::as_f64),
+    ) {
+        if let Some(found) = snapshot
+            .iter()
+            .find(|window| window.pid != own_pid && window.contains_point(x, y))
+            .or_else(|| snapshot.iter().find(|window| window.contains_point(x, y)))
+        {
+            return Some(found);
+        }
+    }
+    for key in ["bundle_id", "app_id", "app_name", "name", "application"] {
+        let Some(hint) = source
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let hint_lower = hint.to_ascii_lowercase();
+        if let Some(found) = snapshot.iter().find(|window| {
+            window.pid != own_pid
+                && (window.app_name.to_ascii_lowercase() == hint_lower
+                    || window
+                        .bundle_id
+                        .as_deref()
+                        .is_some_and(|bundle| bundle.to_ascii_lowercase() == hint_lower))
+        }) {
+            return Some(found);
+        }
+    }
+    // Prefer a non-self window as the foreground fallback.
+    snapshot.iter().find(|window| window.pid != own_pid)
+}
+
+fn snapshot_window_matches_title(window: &WindowOwnerInfo, needle_lower: &str) -> bool {
+    window.app_name.to_ascii_lowercase().contains(needle_lower)
+        || window
+            .bundle_id
+            .as_deref()
+            .is_some_and(|bundle| bundle.to_ascii_lowercase().contains(needle_lower))
+}
+
+fn wait_success_output(waited_ms: u64) -> ComuCallOutput {
+    ComuCallOutput {
+        ok: true,
+        blocks: vec![ComuContentBlock::Text {
+            text: format!("waited {waited_ms}ms"),
+        }],
+        structured: Some(json!({
+            "status": "completed",
+            "tool": "comu_wait",
+            "waited_ms": waited_ms,
+        })),
+    }
 }

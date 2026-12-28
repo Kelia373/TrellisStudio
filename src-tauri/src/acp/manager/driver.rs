@@ -25,6 +25,7 @@ pub(super) fn run_agent(
     start_error: Arc<Mutex<Option<String>>>,
     stderr_ring: Arc<StderrRing>,
     persistence: Option<Arc<SessionPersistence>>,
+    session_access: Arc<crate::acp::session::SessionAccessRegistry>,
 ) {
     warn_if_pidfd_reaper();
     // True once `initialize` succeeded and the agent was surfaced to the
@@ -35,7 +36,7 @@ pub(super) fn run_agent(
     // that, even if the agent crashes and `main_fn` is dropped mid-await, this
     // teardown code can still drain leaked permissions and discover which
     // sessions were active for `acp:session_closed`.
-    let driver_state = Arc::new(Mutex::new(DriverState::new()));
+    let driver_state = Arc::new(Mutex::new(DriverState::new_with_access(session_access)));
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -292,6 +293,13 @@ pub(super) async fn handle_session_notification(
     notification: agent_client_protocol::schema::v1::SessionNotification,
 ) -> Result<(), agent_client_protocol::Error> {
     let session_id = notification.session_id.0.to_string();
+    if let agent_client_protocol::schema::v1::SessionUpdate::CurrentModeUpdate(update) =
+        &notification.update
+    {
+        state
+            .lock()
+            .set_session_mode(&session_id, update.current_mode_id.0.as_ref());
+    }
     // A command list that repeats the last one fanned out for the session
     // (same set, any order) is dropped here, before the idle nudge and before
     // the relay allocates a seq: no live event, no durable record, no seq
@@ -356,11 +364,15 @@ pub(super) async fn handle_session_notification(
             tool_call.tool_call_id.0.to_string(),
             Some(tool_call.kind),
             Some(paths(&tool_call.locations)),
+            Some(tool_call.title.clone()),
+            tool_call.raw_input.clone(),
         )),
         agent_client_protocol::schema::v1::SessionUpdate::ToolCallUpdate(update) => Some((
             update.tool_call_id.0.to_string(),
             update.fields.kind,
             update.fields.locations.as_deref().map(paths),
+            update.fields.title.clone(),
+            update.fields.raw_input.clone(),
         )),
         _ => None,
     };
@@ -374,7 +386,7 @@ pub(super) async fn handle_session_notification(
         let mut state = state.lock();
         let is_dispatch = tool_call
             .as_ref()
-            .is_some_and(|(call, _, _)| state.subagent_records().get(&session_id, call).is_some());
+            .is_some_and(|(call, _, _, _, _)| state.subagent_records().get(&session_id, call).is_some());
         let tracked = !is_dispatch && state.session_root(&session_id).is_some();
         let started_working = tracked
             && !state.is_turn_active(&session_id)
@@ -400,9 +412,9 @@ pub(super) async fn handle_session_notification(
     if let Some(commands) = background_commands {
         crate::acp::events::emit_background_commands(sinks, agent_id, &session_id, commands);
     }
-    if let Some((tool_call_id, kind, paths)) = tool_call {
+    if let Some((tool_call_id, kind, paths, title, raw_input)) = tool_call {
         let mut state = state.lock();
-        state.note_tool_call(&session_id, &tool_call_id, kind, paths);
+        state.note_tool_call(&session_id, &tool_call_id, kind, paths, title, raw_input);
         state.bind_tool_call(tool_call_id, session_id.clone());
     }
     // AD-8: gate native `session_info_update` fan-out. When the host already
@@ -592,11 +604,19 @@ pub(super) async fn drive_connection(
                             url,
                         );
                     }
-                    stderr_ring.push(line);
+                    // A sign-in prompt line carries the OAuth URL (and its
+                    // state/code), so neither the stderr tail returned to the
+                    // renderer nor the debug log may keep the raw value.
+                    let sanitized = crate::acp::stderr_sign_in::redact_sign_in_url(line);
+                    let safe_line = sanitized.as_deref().unwrap_or(line);
+                    stderr_ring.push(safe_line);
                     if redact_output {
-                        log::debug!("[acp] {debug_agent_id} stderr ({} bytes)", line.len());
+                        log::debug!(
+                            "[acp] {debug_agent_id} stderr ({} bytes)",
+                            safe_line.len()
+                        );
                     } else {
-                        log::debug!("[acp] {debug_agent_id} stderr {line}");
+                        log::debug!("[acp] {debug_agent_id} stderr {safe_line}");
                     }
                 }
                 LineDirection::Stdin => {
@@ -758,9 +778,21 @@ pub(super) async fn drive_connection(
                     options,
                     ..
                 } = request;
-                let approved = perm_state
-                    .lock()
-                    .auto_approval(session_id.0.as_ref(), &tool_call, &options);
+                let (approved, session_string, full_access, host_edits, host_bot_tool) = {
+                    let state = perm_state.lock();
+                    let approved =
+                        state.auto_approval(session_id.0.as_ref(), &tool_call, &options);
+                    let session_string = state.chat_session_for(session_id.0.as_ref());
+                    let full_access = state.is_full_access(&session_string);
+                    let host_edits = state.host_permission_tier(&session_string)
+                        == crate::acp::session::HostPermissionTier::AcceptEdits
+                        && state
+                            .permission_tool_kind(&session_string, &tool_call)
+                            .is_some_and(|kind| kind == agent_client_protocol::schema::v1::ToolKind::Edit);
+                    let host_bot_tool = state.is_bot_session(&session_string)
+                        && state.is_host_collab_tool_call(&session_string, &tool_call);
+                    (approved, session_string, full_access, host_edits, host_bot_tool)
+                };
                 if let Some(outcome) = approved {
                     log::info!(
                         "[acp] {perm_agent_id} sub-agent session {}: tool call {} allowed once by its profile",
@@ -770,7 +802,42 @@ pub(super) async fn drive_connection(
                     let _ = responder.respond(RequestPermissionResponse::new(outcome));
                     return Ok(());
                 }
-                let session_string = perm_state.lock().chat_session_for(session_id.0.as_ref());
+                // Bot sessions call host-injected collaboration tools
+                // (`bot_reply`, `bot_send`, `bot_item_*`, `bot_memory_*`,
+                // `bot_list`, `bot_group_*`) that the host itself serves;
+                // they are never a reason to park a background task on a
+                // human approval card, whatever permission mode the engine is
+                // in. Full access is the host-level bypass for every tool,
+                // including engines with no native bypass mode (Antigravity).
+                // The host accept-edits tier auto-approves file edits only;
+                // commands and risky tools continue to ask.
+                if full_access || host_edits || host_bot_tool {
+                    let reason = if full_access {
+                        "host full-access"
+                    } else if host_edits {
+                        "host accept-edits"
+                    } else {
+                        "host bot tool"
+                    };
+                    let outcome = crate::acp::session::auto_allow_outcome(&options)
+                        .unwrap_or(RequestPermissionOutcome::Cancelled);
+                    {
+                        let mut state = perm_state.lock();
+                        state.signal_idle(&session_string);
+                    }
+                    log::info!(
+                        "[acp] {perm_agent_id} session {}: tool call {} {} ({reason})",
+                        crate::logging::redact_session_id(&session_string),
+                        tool_call.tool_call_id.0,
+                        if matches!(outcome, RequestPermissionOutcome::Selected(_)) {
+                            "allowed"
+                        } else {
+                            "cancelled (no allow option)"
+                        }
+                    );
+                    let _ = responder.respond(RequestPermissionResponse::new(outcome));
+                    return Ok(());
+                }
                 if perm_state.lock().is_ephemeral(&session_string) {
                     let decision =
                         perm_state

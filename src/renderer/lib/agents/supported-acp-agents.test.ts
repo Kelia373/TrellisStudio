@@ -6,6 +6,7 @@ import {
   buildSupportedAcpAgents,
   COMMAND_CODE_AGENT_ID,
   findEntryForSavedId,
+  getInstalledCompatibleAgents,
   installedBinaryConfig,
   isCustomAgentEntry,
   isLegacyCommandCodeConfig,
@@ -105,7 +106,54 @@ describe('buildSupportedAcpAgents', () => {
     const entries = buildSupportedAcpAgents([], 'windows-x86_64', registry)
 
     expect(entries.map((entry) => entry.id)).toEqual(['alpha-id', 'middle-id', 'zebra-id'])
-    expect(entries.every((entry) => entry.status === 'ready')).toBe(true)
+    expect(entries.every((entry) => entry.status === 'install-required')).toBe(true)
+    expect(entries.every((entry) => entry.installed === false)).toBe(true)
+    expect(entries.every((entry) => entry.config === null)).toBe(true)
+  })
+
+  it('never treats an npx/uvx registry entry as installed just because its runtime exists', () => {
+    const entries = buildSupportedAcpAgents(
+      [],
+      'windows-x86_64',
+      [
+        agent('auggie', { npx: { package: 'auggie@1.0.0' } }),
+        agent('fast-agent', { uvx: { package: 'fast-agent-acp' } })
+      ],
+      { npx: true, uvx: true }
+    )
+
+    for (const entry of entries) {
+      expect(entry.installed).toBe(false)
+      expect(entry.status).toBe('install-required')
+      expect(entry.config).toBeNull()
+    }
+  })
+
+  it('marks only persisted, PATH-binary, or custom entries as installed', () => {
+    const saved = persisted('claude-acp', 'Claude Override')
+    const entries = buildSupportedAcpAgents(
+      [saved, persisted('custom-local', 'Custom Local')],
+      'windows-x86_64',
+      [
+        agent('auggie', { npx: { package: 'auggie@1.0.0' } }),
+        agent('claude-acp', { npx: { package: 'claude-default' } }),
+        agent('local-bin', {
+          binary: {
+            'windows-x86_64': {
+              cmd: './local-bin.exe',
+              args: ['acp']
+            }
+          }
+        })
+      ],
+      { npx: true, uvx: true }
+    )
+
+    const byId = new Map(entries.map((entry) => [entry.id, entry]))
+    expect(byId.get('auggie')).toMatchObject({ installed: false, status: 'install-required' })
+    expect(byId.get('claude-acp')).toMatchObject({ installed: true, status: 'ready' })
+    // Binary without an archive is manual-install until a real install lands.
+    expect(byId.get('local-bin')).toMatchObject({ installed: false, status: 'manual-install' })
   })
 
   it('uses persisted configs before registry-derived defaults', () => {
@@ -178,7 +226,7 @@ describe('buildSupportedAcpAgents', () => {
     })
   })
 
-  it('keeps npx agents ready while runtime probe is still pending', () => {
+  it('does not promote an npx agent to ready while the runtime probe is pending', () => {
     const entries = buildSupportedAcpAgents(
       [],
       'windows-x86_64',
@@ -186,7 +234,11 @@ describe('buildSupportedAcpAgents', () => {
       null
     )
 
-    expect(entries[0]?.status).toBe('ready')
+    expect(entries[0]).toMatchObject({
+      status: 'install-required',
+      installed: false,
+      config: null
+    })
   })
 
   it('marks binary agents without archives as manual-install', () => {
@@ -653,7 +705,9 @@ describe('resolveSupportedAcpAgents', () => {
     expect(entries[0]).toMatchObject({
       id: 'test',
       configId: 'acp-registry:test',
-      status: 'ready'
+      status: 'install-required',
+      installed: false,
+      config: null
     })
   })
 
@@ -686,7 +740,7 @@ describe('resolveSupportedAcpAgents', () => {
 
     const entries = await resolveSupportedAcpAgents([])
 
-    expect(entries[0]).toMatchObject({ id: 'oh-my-pi', status: 'ready' })
+    expect(entries[0]).toMatchObject({ id: 'oh-my-pi', status: 'ready', installed: true })
     expect(entries[0].config).toMatchObject({ command: 'omp', args: ['acp'] })
   })
 
@@ -715,8 +769,8 @@ describe('resolveSupportedAcpAgents', () => {
     const entries = await resolveSupportedAcpAgents([saved])
 
     expect(entries[0]?.config).toBe(saved)
-    // Persisted configs are always 'ready' regardless of the host's status.
-    expect(entries[0]?.status).toBe('ready')
+    // Persisted configs are always 'ready'/'installed' regardless of the host's status.
+    expect(entries[0]).toMatchObject({ status: 'ready', installed: true })
   })
 
   it('migrates the old registry Claude launcher to the managed pinned install flow', async () => {
@@ -754,6 +808,106 @@ describe('resolveSupportedAcpAgents', () => {
     expect(entries[0]?.install).toEqual({
       kind: 'managed-npm',
       package: '@agentclientprotocol/claude-agent-acp@0.78.0'
+    })
+  })
+
+  it('migrates an old npx Codex launcher to managed install and does not treat npx as installed', async () => {
+    listCatalogMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        host: {
+          os: 'windows',
+          arch: 'x86_64',
+          runtimes: {
+            npx: true,
+            uvx: false,
+            node: true,
+            bun: false,
+            python3: true,
+            npm: true,
+            nodeMajor: 22
+          }
+        },
+        agents: [
+          {
+            id: 'codex-acp',
+            name: 'Codex',
+            version: '1.12.0',
+            description: 'Codex ACP',
+            source: 'bundled',
+            distribution: {
+              npx: { package: '@agentclientprotocol/codex-acp@1.12.0' }
+            },
+            runtimeRequirements: ['node', 'npm'],
+            status: 'install-required',
+            platformTargets: []
+          }
+        ]
+      }
+    })
+    const legacy = {
+      ...persisted('codex-acp'),
+      command: 'npx',
+      args: ['-y', '@zed-industries/codex-acp']
+    }
+    const entries = await resolveSupportedAcpAgents([legacy])
+    expect(entries[0]?.status).toBe('install-required')
+    expect(entries[0]?.config).toBeNull()
+    expect(entries[0]?.install).toEqual({
+      kind: 'managed-npm',
+      package: '@agentclientprotocol/codex-acp@1.12.0'
+    })
+  })
+
+  it('uses a local compatible codex-acp adapter from the host catalog', async () => {
+    listCatalogMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        host: {
+          os: 'windows',
+          arch: 'x86_64',
+          runtimes: {
+            npx: true,
+            uvx: false,
+            node: true,
+            bun: false,
+            python3: true,
+            npm: true,
+            nodeMajor: 22
+          }
+        },
+        agents: [
+          {
+            id: 'codex-acp',
+            name: 'Codex',
+            version: '1.12.0',
+            description: 'Codex ACP',
+            source: 'bundled',
+            distribution: {
+              npx: { package: '@agentclientprotocol/codex-acp@1.12.0' }
+            },
+            runtimeRequirements: ['node', 'npm'],
+            status: 'ready',
+            platformTargets: [],
+            installed: {
+              command: 'C:\\Users\\fixture\\AppData\\Local\\Programs\\codex-acp\\codex-acp.cmd',
+              args: [],
+              version: '1.12.0'
+            }
+          }
+        ]
+      }
+    })
+    const entries = await resolveSupportedAcpAgents([])
+    expect(entries[0]).toMatchObject({
+      id: 'codex-acp',
+      status: 'ready',
+      installed: true,
+      config: {
+        id: 'acp-registry:codex-acp',
+        command: 'C:\\Users\\fixture\\AppData\\Local\\Programs\\codex-acp\\codex-acp.cmd',
+        args: []
+      }
     })
   })
 
@@ -948,6 +1102,7 @@ describe('resolveSupportedAcpAgents', () => {
     const entries = await resolveSupportedAcpAgents([])
 
     expect(entries[0]?.status).toBe('ready')
+    expect(entries[0]?.installed).toBe(true)
     // The config is built from the host's installed command/args (NOT the
     // distribution cmd), so the web can spawn the host-installed binary.
     expect(entries[0]?.config).toMatchObject({
@@ -1006,6 +1161,7 @@ describe('resolveSupportedAcpAgents', () => {
     expect(customEntry).toBeDefined()
     expect(customEntry?.configId).toBe('custom-abc')
     expect(customEntry?.status).toBe('ready')
+    expect(customEntry?.installed).toBe(true)
     expect(customEntry?.config).toBe(custom)
     // Catalog agent still present.
     expect(entries.some((e) => e.id === 'gemini')).toBe(true)
@@ -1087,6 +1243,7 @@ describe('resolveSupportedAcpAgents', () => {
     expect(entries[0]?.id).toBe('custom-down')
     expect(entries[0]?.configId).toBe('custom-down')
     expect(entries[0]?.status).toBe('ready')
+    expect(entries[0]?.installed).toBe(true)
     expect(entries[0]?.config).toBe(custom)
   })
 
@@ -1197,5 +1354,248 @@ describe('resolveSupportedAcpAgents installedVersion', () => {
     const entries = await resolveSupportedAcpAgents([])
 
     expect(entries[0]?.installedVersion).toBe('0.9.5')
+  })
+
+  it('keeps the host Claude CLI probe separate from the ACP adapter install status', async () => {
+    listCatalogMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        host: {
+          os: 'windows',
+          arch: 'x86_64',
+          runtimes: {
+            npx: true,
+            uvx: false,
+            node: true,
+            bun: false,
+            python3: true,
+            npm: true,
+            nodeMajor: 22,
+            claudeCli: true
+          }
+        },
+        agents: [
+          {
+            id: 'claude-acp',
+            name: 'Claude Code',
+            version: '1.0.0',
+            description: 'Claude Agent ACP',
+            source: 'bundled',
+            distribution: { npx: { package: '@agentclientprotocol/claude-agent-acp@1.0.0' } },
+            runtimeRequirements: ['node', 'npm', 'claude'],
+            status: 'install-required',
+            platformTargets: []
+          }
+        ]
+      }
+    })
+    const entries = await resolveSupportedAcpAgents([])
+    expect(entries[0]).toMatchObject({ status: 'install-required', cliInstalled: true })
+
+    listCatalogMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        host: {
+          os: 'windows',
+          arch: 'x86_64',
+          runtimes: {
+            npx: true,
+            uvx: false,
+            node: true,
+            bun: false,
+            python3: true,
+            npm: true,
+            nodeMajor: 22,
+            claudeCli: false
+          }
+        },
+        agents: [
+          {
+            id: 'claude-acp',
+            name: 'Claude Code',
+            version: '1.0.0',
+            description: 'Claude Agent ACP',
+            source: 'bundled',
+            distribution: { npx: { package: '@agentclientprotocol/claude-agent-acp@1.0.0' } },
+            runtimeRequirements: ['node', 'npm', 'claude'],
+            status: 'manual-install',
+            platformTargets: []
+          }
+        ]
+      }
+    })
+    const missing = await resolveSupportedAcpAgents([])
+    expect(missing[0]).toMatchObject({ status: 'manual-install', cliInstalled: false })
+  })
+
+  it('keeps the host Codex CLI probe separate from the codex-acp adapter status', async () => {
+    listCatalogMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        host: {
+          os: 'windows',
+          arch: 'x86_64',
+          runtimes: {
+            npx: true,
+            uvx: false,
+            node: true,
+            bun: false,
+            python3: true,
+            npm: true,
+            nodeMajor: 22,
+            codexCli: true
+          }
+        },
+        agents: [
+          {
+            id: 'codex-acp',
+            name: 'Codex',
+            version: '1.12.0',
+            description: 'Codex ACP',
+            source: 'bundled',
+            distribution: { npx: { package: '@agentclientprotocol/codex-acp@1.12.0' } },
+            runtimeRequirements: ['node', 'npm'],
+            status: 'install-required',
+            platformTargets: []
+          }
+        ]
+      }
+    })
+    const installed = await resolveSupportedAcpAgents([])
+    expect(installed[0]).toMatchObject({ status: 'install-required', cliInstalled: true })
+
+    listCatalogMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        host: {
+          os: 'windows',
+          arch: 'x86_64',
+          runtimes: {
+            npx: true,
+            uvx: false,
+            node: true,
+            bun: false,
+            python3: true,
+            npm: true,
+            nodeMajor: 22,
+            codexCli: false
+          }
+        },
+        agents: [
+          {
+            id: 'codex-acp',
+            name: 'Codex',
+            version: '1.12.0',
+            description: 'Codex ACP',
+            source: 'bundled',
+            distribution: { npx: { package: '@agentclientprotocol/codex-acp@1.12.0' } },
+            runtimeRequirements: ['node', 'npm'],
+            status: 'install-required',
+            platformTargets: []
+          }
+        ]
+      }
+    })
+    const missing = await resolveSupportedAcpAgents([])
+    expect(missing[0]).toMatchObject({ status: 'install-required', cliInstalled: false })
+  })
+
+  it('uses an external Antigravity CLI command and its real acp version from the catalog', async () => {
+    listCatalogMock.mockResolvedValue({
+      success: true,
+      data: {
+        host: { os: 'windows', arch: 'x86_64', runtimes: {} },
+        agents: [
+          {
+            id: 'antigravity-acp',
+            name: 'Google Antigravity',
+            version: '1.1.1',
+            description: 'catalog',
+            source: 'bundled',
+            distribution: {
+              binary: {
+                'windows-x86_64': {
+                  cmd: './agy_acp_server.exe',
+                  archive: 'https://example.com/agy-acp-server.zip'
+                }
+              }
+            },
+            runtimeRequirements: [],
+            status: 'ready',
+            platformTargets: [],
+            installed: {
+              command: 'C:\\Users\\fixture\\AppData\\Local\\agy\\bin\\agy.exe',
+              args: ['acp'],
+              version: '1.5.31'
+            }
+          }
+        ]
+      }
+    })
+
+    const entries = await resolveSupportedAcpAgents([])
+    const entry = entries.find((candidate) => candidate.id === 'antigravity-acp')
+
+    expect(entry?.status).toBe('ready')
+    expect(entry?.installedVersion).toBe('1.5.31')
+    expect(entry?.config).toMatchObject({
+      id: 'acp-registry:antigravity-acp',
+      command: 'C:\\Users\\fixture\\AppData\\Local\\agy\\bin\\agy.exe',
+      args: ['acp']
+    })
+  })
+})
+
+describe('getInstalledCompatibleAgents', () => {
+  function entry(
+    id: string,
+    overrides: Partial<SupportedAcpAgentEntry> = {}
+  ): SupportedAcpAgentEntry {
+    return {
+      id,
+      configId: registryConfigId(id),
+      agent: agent(id, { npx: { package: id } }, id),
+      config: null,
+      status: 'ready',
+      installed: true,
+      install: null,
+      manualInstall: null,
+      runtimeLauncher: null,
+      unavailableReason: null,
+      source: 'bundled',
+      ...overrides
+    }
+  }
+
+  it('returns only really installed agents that support the requested API protocol', () => {
+    const entries = [
+      entry('opencode'),
+      entry('codex-acp'),
+      entry('pi-acp'),
+      entry('claude-acp'),
+      // Not installed even though the catalog lists it.
+      entry('auggie', { status: 'install-required', installed: false }),
+      // Installed but not compatible with the protocol.
+      entry('gemini')
+    ]
+
+    expect(getInstalledCompatibleAgents(entries, 'openai-compatible').map((e) => e.id)).toEqual([
+      'opencode',
+      'codex-acp',
+      'pi-acp'
+    ])
+    expect(getInstalledCompatibleAgents(entries, 'anthropic').map((e) => e.id)).toEqual([
+      'opencode',
+      'pi-acp',
+      'claude-acp'
+    ])
+  })
+
+  it('treats installed:false or non-ready entries as unavailable even if they share a compatible id', () => {
+    const entries = [
+      entry('codex-acp', { installed: false, status: 'install-required' }),
+      entry('codex-acp', { installed: true, status: 'needs-runtime' })
+    ]
+    expect(getInstalledCompatibleAgents(entries, 'openai-compatible')).toEqual([])
   })
 })

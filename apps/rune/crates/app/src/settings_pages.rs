@@ -17,13 +17,11 @@ type Pick = fn(&mut State, usize);
 
 pub fn page(s: &State, t: &'static Tokens, id: &str, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
     match id {
-        "terminal-profiles" => crate::settings_profiles::profiles_page(s, t),
         "skills" => crate::settings_profiles::skills_page(s, t, phone),
         crate::settings_subagents::PAGE => crate::settings_subagents::page(s, t, layer),
         crate::settings_accounts::PAGE => crate::settings_accounts::page(s, t, layer),
         crate::settings_mcp::PAGE => crate::settings_mcp::page(s, t, phone),
-        crate::settings_browser::PAGE => crate::settings_browser::app_page(s, t, phone, layer),
-        crate::settings_comu::PAGE => crate::settings_comu::app_page(s, t, phone),
+        "controls" => controls(s, t, phone, layer),
         model::settings::troupe_mcp::PAGE => crate::settings_troupe_mcp::page(s, t),
         "preferences" => preferences(s, t, phone, layer),
         "terminal" => terminal(s, t, layer),
@@ -33,6 +31,62 @@ pub fn page(s: &State, t: &'static Tokens, id: &str, phone: bool, layer: &mut Ve
         "about" => crate::settings_about::about(s, t, phone, layer),
         _ => Vec::new(),
     }
+}
+
+/// The combined Controls & permissions page (`ControlsSection`): browser rules, then Computer
+/// Use rules, each with its own heading as on the web client.
+fn controls(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
+    let mut out = vec![
+        controls_heading(
+            t,
+            "controls-browser",
+            "Globe",
+            "Browser",
+            "Which sites agents may browse without asking, and whether they keep logins between chats.",
+        ),
+    ];
+    out.extend(crate::settings_browser::app_page(s, t, phone, layer));
+    out.push(controls_heading(
+        t,
+        "controls-comu",
+        "Monitor",
+        "Computer Use",
+        "Which desktop apps agents may operate on this machine, virtual cursor settings, and OS permissions.",
+    ));
+    out.extend(crate::settings_comu::app_page(s, t, phone));
+    out
+}
+
+fn controls_heading(t: &Tokens, key: &str, glyph_name: &str, title: &str, description: &str) -> El {
+    let c = &t.colors;
+    let glyph = theme::icons::named(glyph_name).expect("bundled icon");
+    row()
+        .key(key.to_owned())
+        .w_full()
+        .items_start()
+        .gap(10.0)
+        .child(
+            row()
+                .key("glyph")
+                .w(24.0)
+                .h(24.0)
+                .shrink()
+                .items_center()
+                .justify_center()
+                .radius(6.0)
+                .fill(c.muted)
+                .a11y_hidden()
+                .child(icon(glyph, 14.0).color(c.secondary_foreground)),
+        )
+        .child(
+            col()
+                .key("words")
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(title).font(sans(12.0, 500.0, 16.0)).color(c.foreground).role("heading"))
+                .child(text(description).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap()),
+        )
 }
 
 /// `SettingsSelect`: a menu of `options`, its trigger 240 wide.
@@ -568,7 +622,10 @@ fn terminal(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> Vec<El> {
         ],
     );
     let _ = c;
-    vec![text_group, new_terminals, advanced]
+    let mut out = vec![text_group, new_terminals];
+    out.extend(crate::settings_profiles::profiles_page(s, t));
+    out.push(advanced);
+    out
 }
 
 /// `formatAgentIdleWindow` and the option labels of each limit.

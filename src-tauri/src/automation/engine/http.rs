@@ -32,6 +32,13 @@ pub(super) struct HttpRunner {
 impl HttpRunner {
     pub(super) fn new(config: HttpConfig) -> Result<Self, String> {
         let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        #[cfg(test)]
+        {
+            // The test server lives on loopback behind fake hosts resolved by
+            // `config.resolve`; ambient proxy environment variables must not
+            // intercept those fixture requests. Production keeps env proxies.
+            builder = builder.no_proxy();
+        }
         for (host, addr) in &config.resolve {
             builder = builder.resolve(host, *addr);
         }

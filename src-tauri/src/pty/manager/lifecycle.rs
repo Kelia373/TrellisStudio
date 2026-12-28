@@ -110,21 +110,34 @@ impl PtyManager {
     /// the caller's `.await`; the body no longer awaits (see
     /// [`detach_and_teardown`](Self::detach_and_teardown)).
     ///
-    /// When app window is hidden, kill is deferred to prevent ConPTY lifecycle
-    /// issues on Windows where minimize can cause terminal processes to die.
-    /// The terminal remains tracked and will be cleaned up on next visible cycle
-    /// or when explicitly killed from the visible state.
+    /// When app window is hidden, the kill is queued (not dropped) to prevent
+    /// ConPTY lifecycle issues on Windows where minimize can cause terminal
+    /// processes to die. The terminal remains tracked until the window becomes
+    /// visible again, at which point `set_hidden(false)` tears down exactly the
+    /// queued terminal ids. A repeated hidden kill is idempotent.
     pub async fn kill(&self, id: &str) -> Result<(), String> {
-        // When app is hidden, defer the kill — the PTY process should survive hide.
-        // ConPTY on Windows can kill processes when the window is minimized.
-        if self.is_hidden.load(Ordering::Relaxed) {
-            log::info!(
-                "[PtyManager] Deferring kill of terminal {} (app window hidden)",
-                id
-            );
-            return Ok(());
+        {
+            let mut pending = self.pending_kills.lock();
+            if self.is_hidden.load(Ordering::Relaxed) {
+                if !self.terminals.read().contains_key(id) {
+                    return Err(format!("Terminal not found: {}", id));
+                }
+                if pending.insert(id.to_string()) {
+                    log::info!(
+                        "[PtyManager] Deferring kill of terminal {} (app window hidden)",
+                        id
+                    );
+                }
+                return Ok(());
+            }
         }
+        self.kill_now(id)
+    }
 
+    /// Remove one exact terminal id from the registry and start its detached
+    /// teardown. The caller must have established that a kill is allowed now
+    /// (visible window, or flushing a deferred queue).
+    fn kill_now(&self, id: &str) -> Result<(), String> {
         // Taken BEFORE the terminal leaves the registry: once it is gone, a
         // concurrent `kill_all` sees neither it nor (yet) its teardown task, so
         // the token is what keeps `kill_all`'s wait open until the teardown
@@ -135,6 +148,7 @@ impl PtyManager {
             .write()
             .remove(id)
             .ok_or_else(|| format!("Terminal not found: {}", id))?;
+        self.pending_kills.lock().remove(id);
 
         self.detach_and_teardown(id.to_string(), instance, token);
         Ok(())
@@ -160,6 +174,8 @@ impl PtyManager {
             .write()
             .remove(id)
             .ok_or_else(|| format!("Terminal not found: {}", id))?;
+        // An immediate force-kill supersedes any queued hidden kill for this id.
+        self.pending_kills.lock().remove(id);
 
         self.detach_and_teardown(id.to_string(), instance, token);
         Ok(())
@@ -425,6 +441,9 @@ impl PtyManager {
             self.claims.remove(&id);
             self.set_observer.notify(project_id.as_deref());
         }
+        // kill_all removed every tracked terminal above; queued hidden kills are
+        // now stale and must not fire against a later visibility transition.
+        self.pending_kills.lock().clear();
 
         // Also wait for teardowns already detached by `kill`/`force_kill`, so
         // exit does not cut one off mid-join. Bounded so a stuck teardown can
@@ -572,19 +591,34 @@ impl PtyManager {
     }
 
     /// Set the app window hidden state.
-    /// When hidden=true, kill() operations and the exited-PTY sweep are
-    /// deferred. Prevents ConPTY lifecycle issues
-    /// on Windows where window minimize can cause PTY processes to die.
+    /// When hidden=true, kill() operations are queued and the exited-PTY sweep
+    /// is paused. Prevents ConPTY lifecycle issues on Windows where window
+    /// minimize can cause PTY processes to die. On becoming visible the queued
+    /// kills are executed immediately (each for its exact terminal id).
     pub fn set_hidden(&self, hidden: bool) {
-        self.is_hidden.store(hidden, Ordering::Relaxed);
-        if hidden {
-            log::info!(
-                "[PtyManager] App window hidden — killing and exited-terminal cleanup deferred"
-            );
-        } else {
-            log::info!(
-                "[PtyManager] App window visible — killing and exited-terminal cleanup resumed"
-            );
+        let pending: Vec<String> = {
+            let mut queue = self.pending_kills.lock();
+            self.is_hidden.store(hidden, Ordering::Relaxed);
+            if hidden {
+                log::info!(
+                    "[PtyManager] App window hidden — killing and exited-terminal cleanup deferred"
+                );
+                Vec::new()
+            } else {
+                log::info!(
+                    "[PtyManager] App window visible — killing and exited-terminal cleanup resumed"
+                );
+                queue.drain().collect()
+            }
+        };
+        for id in pending {
+            if let Err(error) = self.kill_now(&id) {
+                log::info!(
+                    "[PtyManager] Deferred kill skipped for terminal {}: {}",
+                    id,
+                    error
+                );
+            }
         }
     }
 

@@ -43,7 +43,7 @@ pub fn run(args: &[String]) -> ExitCode {
             .unwrap_or_else(|_| std::env::temp_dir().join("termul"))
     });
     let install_root = state_dir.join("acp-registry-binaries");
-    let service = ClaudeAgentService::system(install_root.clone());
+    let service = ClaudeAgentService::system(state_dir.clone(), install_root.clone());
 
     match command_args.as_slice() {
         [area, action] if area == "auth" && action == "status" => {

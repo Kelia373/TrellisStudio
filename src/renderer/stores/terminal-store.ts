@@ -80,13 +80,26 @@ export interface TerminalState {
     cwd?: string,
     pendingScrollback?: string[],
     /** `activate: false` keeps the current active terminal (background terminals). */
-    options?: { activate?: boolean }
+    options?: {
+      activate?: boolean
+      /** Restored raw transcript; replayed on mount like a persisted layout. */
+      transcript?: string
+      /** Restored DEC private modes; replayed before pendingScrollback on mount. */
+      pendingModes?: Terminal['pendingModes']
+    }
   ) => Terminal
   closeTerminal: (id: string, projectId: string) => void
   renameTerminal: (id: string, name: string) => void
   reorderTerminals: (projectId: string, orderedIds: string[]) => void
   setTerminals: (terminals: Terminal[]) => void
   setTerminalPtyId: (id: string, ptyId: string) => boolean
+  /**
+   * Atomically replace a terminal record's PTY binding on respawn: unlike
+   * setTerminalPtyId (which refuses to replace an already-bound id), this
+   * drops the old ptyId/claim when the record still owns it, clears the stale
+   * renderer attachment count, and rejects stealing a pty owned elsewhere.
+   */
+  replaceTerminalPtyId: (id: string, ptyId: string) => boolean
   setTerminalClaim: (ptyId: string, claim: string | undefined) => void
   findTerminalByPtyId: (ptyId: string) => Terminal | undefined
   setTerminalAgentMetadata: (id: string, meta: TerminalAgentMetadata) => void
@@ -135,7 +148,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     shell: Terminal['shell'] = 'powershell',
     cwd?: string,
     pendingScrollback?: string[],
-    { activate = true }: { activate?: boolean } = {}
+    {
+      activate = true,
+      transcript,
+      pendingModes
+    }: {
+      activate?: boolean
+      transcript?: string
+      pendingModes?: Terminal['pendingModes']
+    } = {}
   ): Terminal => {
     const newTerminal: Terminal = {
       // Unique even for terminals added in the same millisecond (a restore loop).
@@ -146,6 +167,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       cwd,
       output: [],
       pendingScrollback,
+      ...(transcript !== undefined ? { transcript } : {}),
+      ...(pendingModes !== undefined ? { pendingModes } : {}),
       healthStatus: 'running',
       isHidden: false
     }
@@ -232,6 +255,57 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
       return {
         terminals: state.terminals.map((t) => (t.id === id ? { ...t, ptyId } : t)),
+        ptyIdIndex: newIndex
+      }
+    })
+    return didSet
+  },
+
+  replaceTerminalPtyId: (id: string, ptyId: string): boolean => {
+    let didSet = false
+    set((state) => {
+      const target = state.terminals.find((t) => t.id === id)
+      if (!target) {
+        return state
+      }
+
+      // Never steal a PTY that another terminal record already owns.
+      if (state.terminals.some((t) => t.id !== id && t.ptyId === ptyId)) {
+        return state
+      }
+      const indexOwner = state.ptyIdIndex.get(ptyId)
+      if (indexOwner && indexOwner !== id) {
+        return state
+      }
+
+      const newIndex = new Map(state.ptyIdIndex)
+      if (target.ptyId && target.ptyId !== ptyId) {
+        const otherOnOldPty = state.terminals.find((t) => t.id !== id && t.ptyId === target.ptyId)
+        if (otherOnOldPty) {
+          // The old PTY is shared (corrupt/legacy state): keep the other
+          // terminal's index entry intact instead of clearing it with us.
+          newIndex.set(target.ptyId, otherOnOldPty.id)
+        } else {
+          newIndex.delete(target.ptyId)
+        }
+      }
+      newIndex.set(ptyId, id)
+      didSet = true
+
+      return {
+        terminals: state.terminals.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                ptyId,
+                // CAP-3: the old lease belonged to the replaced PTY.
+                claim: undefined,
+                // The renderer attachment count belonged to the old PTY; the
+                // respawn path re-attaches the mounted xterm to the new one.
+                rendererAttachmentCount: undefined
+              }
+            : t
+        ),
         ptyIdIndex: newIndex
       }
     })

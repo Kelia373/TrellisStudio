@@ -18,6 +18,7 @@ fn recorded(effect: &Effect) -> Value {
         Effect::Write { record, immediate } => {
             json!({ "kind": "writeSettings", "record": record, "immediate": immediate })
         }
+        Effect::PushGroupLimit { limit } => json!({ "kind":"acp", "op":"setGroupMaxHops", "limit":limit }),
         Effect::PushTimeout { timeout, secs } => {
             json!({ "kind": "acp", "op": timeout.op(), "secs": secs })
         }
