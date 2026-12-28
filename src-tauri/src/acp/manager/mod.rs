@@ -63,6 +63,7 @@ use crate::acp::session_persistence::{
 use crate::web::EventSink;
 
 mod bot_agent;
+pub(crate) use bot_agent::is_opencode_agent_config;
 mod command_loop;
 mod driver;
 mod gates;
@@ -1817,6 +1818,23 @@ impl AcpManager {
                 bot_agent = launch.agent_id;
                 instructions_in_config = launch.instructions_in_config;
                 &bot_agent
+            }
+            Some(bot) if bot.engine_binding.kind == crate::bots::EngineKind::Acp => {
+                let opencode_launch = self
+                    .agent_launch(agent_id)
+                    .map(|launch| launch.config)
+                    .filter(is_opencode_agent_config);
+                if let Some(base) = opencode_launch {
+                    let launch = self
+                        .ensure_acp_opencode_bot_agent(bot, base, context.ephemeral)
+                        .await?;
+                    bot_agent = launch.agent_id;
+                    instructions_in_config = launch.instructions_in_config;
+                    &bot_agent
+                } else {
+                    instructions_in_config = false;
+                    agent_id
+                }
             }
             _ => {
                 instructions_in_config = false;

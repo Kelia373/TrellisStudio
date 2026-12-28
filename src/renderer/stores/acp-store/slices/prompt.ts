@@ -25,7 +25,12 @@ import {
 import { getCachedSessionPayload, setCachedSessionPayload } from '@/lib/acp-history-persistence'
 import { AcpTransportError, isOutcomeUncertainError } from '@/lib/acp-transport'
 import { bumpTurnEndNotice } from '@/lib/agent-chat-notify'
-import { hostPermissionTierFromModeId, isHostFullAccessModeId } from '@/lib/agents/permission-tiers'
+import {
+  HOST_ASK_MODE_ID,
+  HOST_FULL_ACCESS_MODE_ID,
+  hostPermissionTierFromModeId,
+  isHostFullAccessModeId
+} from '@/lib/agents/permission-tiers'
 import { parseBrowserConsentTicket } from '@/lib/browser-consent-api'
 import { COMMAND_RESEND_DELAYS_MS, settleCommand } from '@/lib/command-engine'
 import { parseComuConsentTicket } from '@/lib/comu-policy-api'
@@ -1438,6 +1443,13 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
           }
         }
       })
+      // Persist the host full-access choice so a reopened/restored chat
+      // re-applies it to the new agent process (and never silently falls
+      // back to asking for approval).
+      const configId = configIdForAgentId(get(), session.agentId)
+      if (configId) {
+        persistComposerOptions(configId, { modeId }, sessionId)
+      }
       return
     }
     if (session.hostFullAccess) {
@@ -1491,6 +1503,14 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
         }
       }
     })
+    const configId = configIdForAgentId(get(), resolvedAgentId)
+    if (configId) {
+      persistComposerOptions(
+        configId,
+        { modeId: enabled ? HOST_FULL_ACCESS_MODE_ID : HOST_ASK_MODE_ID },
+        sessionId
+      )
+    }
   },
 
   setModel: async (sessionId, modelId, opts) => {

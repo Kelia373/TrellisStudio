@@ -201,8 +201,14 @@ pub(super) async fn run_command_loop(
                     // engine that takes a system-prompt append gets them here,
                     // the rest get them ahead of the first prompt below.
                     if let Some(bot) = &bot {
-                        if !instructions_in_config && profile.antigravity_system_prompt {
-                            meta = with_bot_instructions(meta, bot);
+                        if !instructions_in_config {
+                            if profile.antigravity_system_prompt {
+                                meta = with_bot_instructions(meta, bot);
+                            } else if profile.claude_system_prompt {
+                                meta = with_claude_instructions(meta, bot);
+                            } else if profile.codex_developer_instructions {
+                                meta = with_codex_instructions(meta, bot);
+                            }
                         }
                     }
                     if let Some(allowlist) = &tool_allowlist {
@@ -236,11 +242,20 @@ pub(super) async fn run_command_loop(
                             // `session/new` meta needs nothing more. The rest
                             // get one fence ahead of their first user turn.
                             if let Some(bot) = &bot {
-                                if !instructions_in_config && !profile.antigravity_system_prompt {
+                                let native_entry = profile.antigravity_system_prompt
+                                    || profile.claude_system_prompt
+                                    || profile.codex_developer_instructions;
+                                if !instructions_in_config && !native_entry {
                                     req_state
                                         .lock()
                                         .set_bot_preamble(&session_id.0, bot_preamble(bot));
                                 }
+                                // Start standing-instruction version tracking for
+                                // SOUL / host-work-rules hot updates (independent
+                                // of memory, skills and connectors).
+                                req_state
+                                    .lock()
+                                    .set_session_standing(&session_id.0, bot);
                             }
                             // Story 8: the registration metadata is built once —
                             // durable sessions register immediately; ephemeral
@@ -320,8 +335,17 @@ pub(super) async fn run_command_loop(
                             {
                                 let mut state = req_state.lock();
                                 state.set_session_root(session_id.0.clone(), PathBuf::from(&cwd));
-                                if bot.is_some() {
+                                if let Some(package) = &bot {
                                     state.mark_bot_session(session_id.0.clone());
+                                    // A bot configured for full access gets
+                                    // the host bypass from session creation:
+                                    // the first tool call can arrive before
+                                    // any frontend mode pick round-trip.
+                                    if package.permission_bias
+                                        == crate::bots::PermissionBias::FullAccess
+                                    {
+                                        state.set_session_full_access(&session_id.0, true);
+                                    }
                                 }
                                 if ephemeral {
                                     state.mark_ephemeral(session_id.0.clone());
@@ -568,6 +592,11 @@ pub(super) async fn run_command_loop(
                             &req_persistence,
                             &session_id.0,
                         );
+                        // Session load/resume is a fresh context: recheck the
+                        // standing SOUL/work-rules versions on the next turn.
+                        req_state
+                            .lock()
+                            .recheck_session_standing(&session_id.0, req_persistence.as_deref());
                     }
                     if child_origin.is_none() {
                         if let (Ok(outcome), Some(persistence)) = (&result, &req_persistence) {
@@ -692,6 +721,9 @@ pub(super) async fn run_command_loop(
                             &req_persistence,
                             &session_id.0,
                         );
+                        req_state
+                            .lock()
+                            .recheck_session_standing(&session_id.0, req_persistence.as_deref());
                     }
                     send_reply(&task_slot, result);
                 });
@@ -868,6 +900,21 @@ pub(super) async fn run_command_loop(
                     Some(preamble) => prepend_preamble(content, &preamble),
                     None => content,
                 };
+                // Hot standing-instruction update: before the turn executes,
+                // recheck the SOUL and host-work-rules content hashes and
+                // deliver any changed version with an explicit supersedes
+                // prefix. The pending update stays until the turn succeeds, so
+                // a failed send is retried on the next turn.
+                let standing_update = {
+                    let mut state = driver_state.lock();
+                    state.ensure_session_standing(&session_id.0, persistence.as_deref());
+                    state.prepare_standing_update(&session_id.0)
+                };
+                let content = match &standing_update {
+                    Some(update) => prepend_preamble(content, &update.render()),
+                    None => content,
+                };
+                let turn_standing_update = standing_update.clone();
                 driver_state
                     .lock()
                     .set_active_turn_id(&session_id.0, turn_id.clone());
@@ -1063,6 +1110,15 @@ pub(super) async fn run_command_loop(
                     }
                     match outcome {
                         Ok(stop_reason) => {
+                            // The standing-instructions update was delivered
+                            // in this turn: record its hashes so the next turn
+                            // does not inject it again. A failed turn leaves
+                            // the pending update for retry.
+                            if let Some(update) = &turn_standing_update {
+                                turn_state
+                                    .lock()
+                                    .commit_standing_update(&session_id.0, update);
+                            }
                             if !is_ephemeral {
                                 if let Some(persistence) = &turn_persistence {
                                     if let Err(error) =

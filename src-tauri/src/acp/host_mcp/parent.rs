@@ -851,6 +851,7 @@ impl HostPlanServer {
                 "bot_reply" => crate::acp::host_mcp::bot_tools::peer_reply(
                     &dispatch,
                     &bot.slug,
+                    auth.real_session_id.as_deref(),
                     input,
                     now,
                 ),

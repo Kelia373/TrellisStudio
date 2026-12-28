@@ -16,6 +16,7 @@
  */
 
 import type { SessionId, SessionModeState } from '@/lib/acp-api'
+import { HOST_ASK_MODE_ID, HOST_FULL_ACCESS_MODE_ID } from '@/lib/agents/permission-tiers'
 import type { PermissionBias } from '@/lib/bots-api'
 
 export interface BotPermissionModePick {
@@ -111,9 +112,23 @@ export function pickBotPermissionMode(
   modes: SessionModeState | null | undefined
 ): BotPermissionModePick | null {
   if (!bias || bias === 'same-as-chat') return null
-  if (!modes || modes.availableModes.length === 0) return null
+  if (!modes || modes.availableModes.length === 0) {
+    // Engines like OpenCode advertise no native permission modes; the host
+    // applies the unified tier from the synthetic host mode ids so a bot's
+    // Ask / Full access bias still takes effect on every chat it starts.
+    return {
+      modeId: bias === 'ask' ? HOST_ASK_MODE_ID : HOST_FULL_ACCESS_MODE_ID,
+      policy: bias
+    }
+  }
   const modeId = bias === 'ask' ? pickAskModeId(modes) : pickFullAccessModeId(modes)
-  return modeId ? { modeId, policy: bias } : null
+  if (modeId) return { modeId, policy: bias }
+  // The engine advertises modes but none matches the bot's bias: fall back
+  // to the host-managed tier rather than silently running with no policy.
+  return {
+    modeId: bias === 'ask' ? HOST_ASK_MODE_ID : HOST_FULL_ACCESS_MODE_ID,
+    policy: bias
+  }
 }
 
 /**

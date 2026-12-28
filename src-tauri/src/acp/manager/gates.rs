@@ -882,6 +882,12 @@ pub(super) struct AgentRuntimeProfile {
     /// on `session/new`, so a bot's standing instructions go there instead of
     /// ahead of the first prompt.
     pub(super) antigravity_system_prompt: bool,
+    /// Claude Agent ACP accepts `_meta.systemPrompt = { append: ... }` on
+    /// `session/new` (`systemPrompt.append` in the SDK).
+    pub(super) claude_system_prompt: bool,
+    /// Codex ACP maps `_meta.jetbrains.air.customInstructions` onto the new
+    /// thread's `developerInstructions`.
+    pub(super) codex_developer_instructions: bool,
 }
 
 /// True for the managed Claude ACP agent and for a process launched from the
@@ -925,6 +931,58 @@ pub(super) fn with_bot_instructions(meta: Option<Meta>, bot: &crate::bots::Sessi
     meta.insert(
         "antigravity".to_string(),
         serde_json::json!({ "systemPrompt": { "append": bot.instructions } }),
+    );
+    Some(meta)
+}
+
+/// `meta` plus a bot's standing instructions as Claude Agent ACP's
+/// `_meta.systemPrompt.append` (`{ mode, content }`-era clients also accept the
+/// object form; the adapter forwards `{ append }` straight to the SDK preset).
+pub(super) fn with_claude_instructions(
+    meta: Option<Meta>,
+    bot: &crate::bots::SessionPackage,
+) -> Option<Meta> {
+    if bot.instructions.trim().is_empty() {
+        return meta;
+    }
+    let mut meta = meta.unwrap_or_default();
+    meta.insert(
+        "systemPrompt".to_string(),
+        serde_json::json!({ "append": bot.instructions }),
+    );
+    Some(meta)
+}
+
+/// `meta` plus a bot's standing instructions as Codex ACP custom instructions,
+/// which codex-acp passes to a new thread as `developerInstructions`
+/// (`_meta.jetbrains.air.customInstructions`). Existing `jetbrains.air` fields
+/// are preserved.
+pub(super) fn with_codex_instructions(
+    meta: Option<Meta>,
+    bot: &crate::bots::SessionPackage,
+) -> Option<Meta> {
+    if bot.instructions.trim().is_empty() {
+        return meta;
+    }
+    let mut meta = meta.unwrap_or_default();
+    let mut jetbrains = meta
+        .get("jetbrains")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut air = jetbrains
+        .get("air")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    air.insert(
+        "customInstructions".to_string(),
+        serde_json::Value::String(bot.instructions.clone()),
+    );
+    jetbrains.insert("air".to_string(), serde_json::Value::Object(air));
+    meta.insert(
+        "jetbrains".to_string(),
+        serde_json::Value::Object(jetbrains),
     );
     Some(meta)
 }
@@ -1029,6 +1087,20 @@ impl AgentRuntimeProfile {
                 .config_id
                 .as_deref()
                 .is_some_and(|id| id == crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID),
+            claude_system_prompt: requests_summarized_thinking(config)
+                || config
+                    .args
+                    .iter()
+                    .any(|arg| arg.contains("claude-agent-acp")),
+            codex_developer_instructions: config
+                .config_id
+                .as_deref()
+                .is_some_and(|id| id == crate::acp::codex_adapter::CODEX_ACP_AGENT_ID
+                    || id.ends_with(":codex-acp"))
+                || config
+                    .args
+                    .iter()
+                    .any(|arg| arg.contains("codex-acp")),
         }
     }
 }

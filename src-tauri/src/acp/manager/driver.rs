@@ -417,6 +417,18 @@ pub(super) async fn handle_session_notification(
         state.note_tool_call(&session_id, &tool_call_id, kind, paths, title, raw_input);
         state.bind_tool_call(tool_call_id, session_id.clone());
     }
+    // Context compaction (OpenCode reports started/completed markers on
+    // session_info_update) can drop the standing instructions from the model
+    // context: force the next turn to re-deliver the latest SOUL/work rules.
+    if matches!(
+        &notification.update,
+        agent_client_protocol::schema::v1::SessionUpdate::SessionInfoUpdate(_)
+    ) && session_info_notices(&notification.update)
+        .compaction
+        .is_some()
+    {
+        state.lock().mark_standing_recheck(&session_id);
+    }
     // AD-8: gate native `session_info_update` fan-out. When the host already
     // owns a higher-precedence title (`BackgroundGenerated` from a prior
     // background-gen flow, or a future `LocalAlias`), suppress the agent's

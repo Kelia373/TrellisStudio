@@ -25,6 +25,7 @@ import {
 import { useResolvedSupportedAcpAgents } from '@/hooks/use-resolved-supported-acp-agents'
 import type { SessionConfigOption } from '@/lib/acp-api'
 import { canonicalAgentDisplayName } from '@/lib/agents/acp-registry'
+import { useApiProvidersRevision } from '@/lib/api-provider-events'
 import { type ApiProviderView, listApiProviders } from '@/lib/api-providers'
 import { engineBindingToSelection, selectionToEngineBinding } from '@/lib/bot-model-binding'
 import type { EngineBinding } from '@/lib/bots-api'
@@ -100,9 +101,12 @@ export function BotModelPicker({
   const agentOptionsCache = useAcpStore((state) => state.agentOptionsCache)
   const supportedAgents = useResolvedSupportedAcpAgents(agentConfigs)
   const activation = useActivatedAgents()
+  const providersRevision = useApiProvidersRevision()
   const [providers, setProviders] = useState<ApiProviderView[]>([])
 
   useEffect(() => {
+    // Re-read providers when an API account changes its models.
+    void providersRevision
     let alive = true
     void listApiProviders().then((outcome) => {
       if (alive && outcome.ok) setProviders(outcome.data ?? [])
@@ -110,7 +114,7 @@ export function BotModelPicker({
     return () => {
       alive = false
     }
-  }, [])
+  }, [providersRevision])
 
   const selection = useMemo(
     () => engineBindingToSelection(value, agentConfigs),

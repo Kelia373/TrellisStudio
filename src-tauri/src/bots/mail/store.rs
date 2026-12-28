@@ -28,6 +28,10 @@ pub struct NewSystemMail<'a> {
     pub msg_type: MailMessageType,
     pub body: &'a str,
     pub status: MailStatus,
+    /// Session in which `from_bot_slug` authored this reply/receipt (its
+    /// current chat or home chat). Stored so a later response can be routed
+    /// back to that bot's session instead of opening a fresh task chat.
+    pub origin_session_id: Option<&'a str>,
 }
 
 /// Fully validated/normalized bot_send input, ready for one DB transaction.
@@ -304,13 +308,22 @@ impl MailStore {
                 original.id
             )));
         }
-        let max_hop: i64 = tx
-            .query_row(
-                "SELECT COALESCE(MAX(hop_count), 0) FROM bot_mail WHERE thread_id = ?1",
-                params![original.thread_id],
-                |row| row.get(0),
-            )?;
-        let hop_count = max_hop as u32 + 1;
+        let max_hop: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(hop_count), 0) FROM bot_mail WHERE thread_id = ?1",
+            params![original.thread_id],
+            |row| row.get(0),
+        )?;
+        // A NACK is a terminal one-way receipt: it must not consume the
+        // thread's collaboration hop budget (otherwise system notices exhaust
+        // max_hops by themselves). Real replies still count as one hop.
+        let hop_count = match mail.msg_type {
+            MailMessageType::Nack => original.hop_count,
+            _ => max_hop as u32 + 1,
+        };
+        let origin_session_id = normalize_optional(
+            mail.origin_session_id.map(str::to_string),
+        )
+        .or_else(|| original.origin_session_id.clone());
         let id = new_id();
         let subject = reply_subject(mail.msg_type, &original.subject);
         tx.execute(
@@ -330,7 +343,7 @@ impl MailStore {
                 original.id,
                 hop_count,
                 mail.status.as_str(),
-                original.origin_session_id,
+                origin_session_id,
                 now_ms,
                 original.worktree_path,
             ],

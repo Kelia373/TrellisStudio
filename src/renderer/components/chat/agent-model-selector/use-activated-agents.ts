@@ -10,6 +10,7 @@ import {
 } from '@/lib/agents/provider-agent-sync'
 import { registryConfigId } from '@/lib/agents/registry-config-id'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
+import { useApiProvidersRevision } from '@/lib/api-provider-events'
 import type { ApiProviderView } from '@/lib/api-providers'
 import { listApiProviders } from '@/lib/api-providers'
 
@@ -50,12 +51,15 @@ export function useActivatedAgents(): ActivatedAgents {
   const codex = useCodexAccounts({ usage: false })
   const antigravity = useAntigravityAccounts({ usage: false })
   const commandCode = useCommandCodeAccounts({ usage: false })
+  const providersRevision = useApiProvidersRevision()
   const [apiProviders, setApiProviders] = useState<{
     loaded: boolean
     providers: ApiProviderView[]
   }>({ loaded: false, providers: [] })
 
   useEffect(() => {
+    // Re-read providers whenever an API account is saved/probed/deleted.
+    void providersRevision
     let cancelled = false
     const refresh = (): void => {
       void listApiProviders()
@@ -81,7 +85,7 @@ export function useActivatedAgents(): ActivatedAgents {
       window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [])
+  }, [providersRevision])
 
   const oauth = useMemo(() => {
     const sources = [

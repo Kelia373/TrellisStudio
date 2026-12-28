@@ -58,6 +58,7 @@ import {
   getInstalledCompatibleAgents,
   type SupportedAcpAgentEntry
 } from '@/lib/agents/supported-acp-agents'
+import { refreshModelCatalogsForApiProviders } from '@/lib/api-provider-model-sync'
 import {
   type ApiProviderHealth,
   type ApiProviderKind,
@@ -333,8 +334,9 @@ export function OpenCodeProviderSettings(): React.JSX.Element {
         }
         setVerdicts((current) => ({ ...current, ...nextVerdicts }))
         if (discovered.size > 0) {
-          setProviders((current) =>
-            current.map((provider) => {
+          let updated: ApiProviderView[] = []
+          setProviders((current) => {
+            updated = current.map((provider) => {
               if (provider.models.length > 0) return provider
               const models = discovered.get(provider.id)
               if (!models) return provider
@@ -344,7 +346,20 @@ export function OpenCodeProviderSettings(): React.JSX.Element {
                 defaultModel: provider.defaultModel ?? models[0] ?? null
               }
             })
-          )
+            return updated
+          })
+          // Models discovered by the probe are persisted by the host; refresh
+          // the chat/Bot model catalogs immediately (no app restart needed).
+          const merged = list.map((provider) => {
+            const models = discovered.get(provider.id)
+            if (!models || provider.models.length > 0) return provider
+            return {
+              ...provider,
+              models,
+              defaultModel: provider.defaultModel ?? models[0] ?? null
+            }
+          })
+          void refreshModelCatalogsForApiProviders(merged.length > 0 ? merged : updated)
         }
       }
       setLastQuotaCheckedAt(earliest ?? Date.now())
@@ -353,19 +368,20 @@ export function OpenCodeProviderSettings(): React.JSX.Element {
     [language, refreshApiQuotas]
   )
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const refresh = useCallback(async (): Promise<ApiProviderView[]> => {
     const outcome = await listApiProviders()
     setLoading(false)
     if (!outcome.ok) {
       setLoadError(outcome.message ?? 'Could not read the API accounts')
       toast.error('Could not read the API accounts', { description: outcome.message })
-      return
+      return []
     }
     setLoadError(null)
     const loaded = outcome.data ?? []
     setProviders(loaded)
     useQuotaStore.getState().setApiProviders(loaded)
     void refreshAccounts(loaded, { probeHealth: false })
+    return loaded
   }, [refreshAccounts])
 
   useEffect(() => {
@@ -394,7 +410,8 @@ export function OpenCodeProviderSettings(): React.JSX.Element {
       return next
     })
     removeApiQuota(target.id)
-    await refresh()
+    const loaded = await refresh()
+    void refreshModelCatalogsForApiProviders(loaded)
     toast.success(`Deleted ${target.name} and its key`)
   }
 
@@ -413,7 +430,8 @@ export function OpenCodeProviderSettings(): React.JSX.Element {
       toast.error('Could not save the API account', { description: outcome.message })
       return false
     }
-    await refresh()
+    const loaded = await refresh()
+    void refreshModelCatalogsForApiProviders(loaded)
     return true
   }
 

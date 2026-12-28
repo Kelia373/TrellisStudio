@@ -54,6 +54,11 @@ import {
   isClaudeAccountSignedOutError,
   isCodexAccountSignedOutError
 } from '@/lib/agents/acp-spawn-errors'
+import {
+  HOST_FULL_ACCESS_MODE_ID,
+  hostPermissionModeId,
+  isHostPermissionModeId
+} from '@/lib/agents/permission-tiers'
 import { serializeSelectionContexts } from '@/lib/composer/selection-context'
 import { restoreConversationLabels, stripConversationEnvelopes } from '@/lib/conversation-envelope'
 import { splitReadOnlyGuard } from '@/lib/github-handoff/read-only-guard'
@@ -1813,6 +1818,27 @@ export async function reapplyPersistedComposerOptions(
     const live = get().sessions[sessionId]
     const current = currentSessionModel(live)
     if (current !== modelAtReadStart) return // model changed during read
+    // Host-managed permission tiers (OpenCode / Antigravity full access and
+    // ask/accept-edits) are not engine config options; restore them from the
+    // saved mode id so a resumed/new process really runs with full access.
+    if (saved.modeId && isHostPermissionModeId(saved.modeId)) {
+      const liveHostMode = live?.hostPermissionTier
+        ? hostPermissionModeId(live.hostPermissionTier)
+        : live?.hostFullAccess
+          ? HOST_FULL_ACCESS_MODE_ID
+          : undefined
+      if (liveHostMode !== saved.modeId) {
+        try {
+          await get().setMode(sessionId, saved.modeId)
+        } catch (err) {
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp.reapplyComposerOptions',
+            message: `failed to re-apply host permission tier on session ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
+          })
+        }
+      }
+    }
     const agentWide = savedAgentWideValues(saved, live?.configOptions ?? [])
     const applyValues = (values: OptionValues, modelId: string | null) =>
       applyOptionValues(get, sessionId, values, {

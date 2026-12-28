@@ -297,6 +297,37 @@ fn a_bot_overlay_writes_the_managed_agents_file_and_links_its_skills() {
 }
 
 #[test]
+fn an_acp_opencode_bot_overlay_writes_agents_md_for_native_system_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let package = bot(
+        "# How you work\n\nKeep the docs true.\n\n# Host work rules\n\nAlways create an Item first.",
+        None,
+    );
+    let overlay = OpenCodeOverlay::create_for_bot_acp(
+        dir.path(),
+        None,
+        ChannelOptions::default(),
+        &package,
+        None,
+    )
+    .unwrap();
+    let agents = std::fs::read_to_string(overlay.config_dir().join(AGENTS_FILE)).unwrap();
+    assert!(agents.contains("Keep the docs true."));
+    assert!(agents.contains("Always create an Item first."));
+    let config: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(overlay.config_dir().join("opencode.json")).unwrap(),
+    )
+    .unwrap();
+    // The isolated config still forces edit/shell to ask so the host tiers
+    // (Full access auto-approval included) govern them.
+    assert!(config["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|rule| rule["action"] == json!("shell") && rule["effect"] == json!("ask")));
+}
+
+#[test]
 fn a_bot_overlay_builds_a_unique_skills_dir_from_resolved_skills_without_global_collision() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().join("base");

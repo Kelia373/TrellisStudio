@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { HOST_ACCEPT_EDITS_MODE_ID, HOST_ASK_MODE_ID } from '@/lib/agents/permission-tiers'
+import {
+  HOST_ACCEPT_EDITS_MODE_ID,
+  HOST_ASK_MODE_ID,
+  HOST_FULL_ACCESS_MODE_ID
+} from '@/lib/agents/permission-tiers'
 
 const { toastError, toastWarning } = vi.hoisted(() => ({
   toastError: vi.fn(),
@@ -1316,6 +1320,22 @@ describe('per-model option values (spec-model-options-persist-with-model)', () =
 
     expect(wire).toEqual(['model=opus', 'effort=high'])
     expect(effortOf('s1')).toBe('high')
+  })
+
+  it('live reapply restores a saved host full-access tier onto the restarted agent', async () => {
+    seedChat('s1', 'opus', 'high')
+    stored[RECORD_KEY] = { modeId: HOST_FULL_ACCESS_MODE_ID }
+    const calls: string[] = []
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+      calls.push(command)
+      return undefined
+    })
+
+    await reapplyPersistedComposerOptions(useAcpStore.getState as never, 's1', CONFIG)
+
+    expect(calls).toContain('acp_set_session_full_access')
+    expect(useAcpStore.getState().sessions.s1.hostFullAccess).toBe(true)
+    expect(useAcpStore.getState().sessions.s1.hostPermissionTier).toBe('full-access')
   })
 
   it('live reapply sets the saved model first, then that model’s values and the agent-wide mode', async () => {

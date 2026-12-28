@@ -24,6 +24,7 @@ import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { useInterfaceOverlayOpen } from '@/hooks/use-native-webview-occlusion'
 import { useOskViewport } from '@/hooks/use-osk-viewport'
 import { useRegionFontZoom } from '@/hooks/use-region-font-zoom'
+import { useSessionTurnBusy } from '@/hooks/use-session-turn-busy'
 import type { AvailableCommand, ContentBlock, PlanEntry, SessionId } from '@/lib/acp-api'
 import { formatAcpAgentError } from '@/lib/agents/acp-spawn-errors'
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
@@ -45,7 +46,7 @@ import { useConnectionStatusStore } from '@/stores/connection-status-store'
 import { useGitSheetStore } from '@/stores/git-sheet-store'
 import { hydrateGithubChatLinks } from '@/stores/github-chat-links-store'
 import { useProjectStore } from '@/stores/project-store'
-import { isAgentDeadError, sessionTurnBusy } from '@/stores/prompt-queue-orchestration'
+import { isAgentDeadError } from '@/stores/prompt-queue-orchestration'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
 import { useChatColumnWidth } from '@/stores/shell-layout-store'
 import { agentChatTabId, useWorkspaceStore } from '@/stores/workspace-store'
@@ -962,11 +963,14 @@ export function AgentChatPanel({
           },
     [quickChat, session, projects]
   )
+  // One shared running-state answer for the composer Stop button, the bottom
+  // running cue and the chat/Bot status surfaces (background wake included).
+  const liveTurnBusy = useSessionTurnBusy(sessionId)
   // Keep the bottom cue visible for the complete turn, including while thought,
   // tool, and agent-message surfaces stream their own local progress.
   // Agent work outside a prompt turn (a turn Claude Code started itself after a
   // background task finished) shows the same cue, Stop and queue as a turn.
-  const showRunningIndicator = sessionTurnBusy(session ?? undefined)
+  const showRunningIndicator = liveTurnBusy
   // Lightweight first-response phases under the transcript during a launch or
   // a cold history wake, so waiting never reads as a stalled app.
   const hasAgentOutput = useChatHasAgentOutput(sessionId, isVisible)
@@ -1151,12 +1155,12 @@ export function AgentChatPanel({
   // Failed launches keep the Retry affordance even without a user prompt in
   // the transcript (the retry relaunches without re-sending).
   const isFailedLaunch = session.status === 'error' && Boolean(session.launchConfigId)
-  const canOfferRetry = (canRetryLastUserTurn || isFailedLaunch) && !sessionTurnBusy(session)
+  const canOfferRetry = (canRetryLastUserTurn || isFailedLaunch) && !liveTurnBusy
   // The error notice's "Resume chat" for a stopped chat whose resume failed
   // reopens without re-sending, so it needs no user turn in the transcript.
   const isClosedResumeFailure =
     isClosed && !discoveredReopenContext && isResumeFailureError(session.lastError)
-  const canOfferNoticeRetry = (canOfferRetry || isClosedResumeFailure) && !sessionTurnBusy(session)
+  const canOfferNoticeRetry = (canOfferRetry || isClosedResumeFailure) && !liveTurnBusy
   const retryDiscoveredReopen = discoveredReopenContext
     ? () => {
         void openDiscoveredSession(
@@ -1446,7 +1450,7 @@ export function AgentChatPanel({
           <ChatInputBar
             session={composerSession ?? session}
             projectRoot={skillsProjectRoot}
-            busy={sessionTurnBusy(session)}
+            busy={liveTurnBusy}
             disabled={olderReadOnly || (isClosed && !isResumableStop)}
             notice={composerNotice}
             noticeShown={
