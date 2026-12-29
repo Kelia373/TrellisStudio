@@ -180,13 +180,21 @@ export function formatHealthVerdict(
 ): HealthVerdict {
   const zh = language === 'zh-CN'
   if (outcome.ok && outcome.data?.ok) {
-    const { latencyMs, modelCount } = outcome.data
+    const { latencyMs, modelCount, message } = outcome.data
     if (typeof modelCount === 'number') {
       return {
         ok: true,
         message: zh
           ? `连接成功（延迟 ${latencyMs} ms · 检测到 ${modelCount} 个模型）`
           : `Connected (${latencyMs} ms · ${modelCount} ${modelCount === 1 ? 'model' : 'models'} detected)`
+      }
+    }
+    if (/model list/i.test(message ?? '') || /manually/i.test(message ?? '')) {
+      return {
+        ok: true,
+        message: zh
+          ? `端点连通（延迟 ${latencyMs} ms；该服务未开放模型列表自动探测，请手动填写模型 ID）。`
+          : `Endpoint reachable (${latencyMs} ms). This service does not expose a model list; enter the model ID manually.`
       }
     }
     return {
@@ -421,7 +429,9 @@ export function OpenCodeProviderSettings(): React.JSX.Element {
       name: draft.name.trim(),
       kind: draft.kind,
       baseUrl: draft.baseUrl.trim(),
-      ...(draft.id ? { models: draft.models ?? [], defaultModel: draft.defaultModel ?? null } : {}),
+      ...(draft.id || (draft.models?.length ?? 0) > 0
+        ? { models: draft.models ?? [], defaultModel: draft.defaultModel ?? null }
+        : {}),
       ...(draft.agentId.trim() ? { agentId: draft.agentId.trim() } : {}),
       // Omitted keeps the stored key; an explicit clear sends the empty string.
       apiKey: draft.clearKey ? '' : draft.apiKey ? draft.apiKey : undefined
@@ -934,12 +944,21 @@ function ProviderDialog({
   const [saving, setSaving] = useState(false)
   const [testingHealth, setTestingHealth] = useState(false)
   const [healthVerdict, setHealthVerdict] = useState<HealthVerdict | null>(null)
+  /** True once the user picks a protocol by hand; auto-detect only overrides it on failure. */
+  const [kindManual, setKindManual] = useState(false)
+  const [autoDetectedKind, setAutoDetectedKind] = useState<ApiProviderKind | null>(null)
 
   const installedAgents = useMemo(
     () => getInstalledCompatibleAgents(catalogEntries, form.kind),
     [catalogEntries, form.kind]
   )
   const checkingAgents = catalogChecking && catalogEntries.length === 0
+  const detectedKindLabel = (kind: ApiProviderKind): string =>
+    language === 'zh-CN'
+      ? kind === 'anthropic'
+        ? 'Anthropic'
+        : 'OpenAI 兼容'
+      : PROVIDER_KIND_LABEL[kind]
 
   // Keep the selected agent aligned with the live installed catalog as it resolves.
   useEffect(() => {
@@ -953,7 +972,10 @@ function ProviderDialog({
   const update = (patch: Partial<ProviderDraft>, resetHealth = false): void => {
     setForm((current) => ({ ...current, ...patch }))
     setErrors({})
-    if (resetHealth) setHealthVerdict(null)
+    if (resetHealth) {
+      setHealthVerdict(null)
+      setAutoDetectedKind(null)
+    }
   }
 
   /** Switching protocol keeps a still-installed compatible body or picks the first installed one. */
@@ -964,8 +986,68 @@ function ProviderDialog({
       kind,
       agentId: pickInstalledAgentId(nextInstalled, current.agentId)
     }))
+    setKindManual(true)
+    setAutoDetectedKind(null)
     setErrors({})
     setHealthVerdict(null)
+  }
+
+  const canProbe = (): boolean => {
+    const typedKey = form.apiKey.trim()
+    const canUseStoredKey = Boolean(form.id) && form.hasApiKey && !form.clearKey
+    return Boolean(typedKey) || canUseStoredKey
+  }
+
+  /**
+   * Run the health probe with protocol auto-detection. A manually chosen
+   * protocol is tried first; if it fails, the host's auto-detect finds the
+   * other dialect. On success the form switches to the detected protocol and
+   * adopts its model list.
+   */
+  const probeHealth = async (): Promise<{
+    outcome: ApiProviderOutcome<ApiProviderHealth>
+    detectedKind?: ApiProviderKind
+    models?: string[]
+  }> => {
+    const baseUrl = form.baseUrl.trim()
+    const typedKey = form.apiKey.trim()
+    const shared = {
+      baseUrl,
+      ...(typedKey ? { apiKey: typedKey } : {}),
+      ...(form.id && !form.clearKey ? { providerId: form.id } : {})
+    }
+    let outcome: ApiProviderOutcome<ApiProviderHealth>
+    if (kindManual) {
+      outcome = await checkApiProviderHealth({ ...shared, kind: form.kind })
+      if (!(outcome.ok && outcome.data?.ok)) {
+        const auto = await checkApiProviderHealth({ ...shared, autoDetect: true })
+        if (auto.ok && auto.data?.ok) outcome = auto
+      }
+    } else {
+      outcome = await checkApiProviderHealth({ ...shared, autoDetect: true })
+    }
+    const data = outcome.ok && outcome.data?.ok ? outcome.data : undefined
+    const detectedKind = data?.detectedKind
+    const models = data?.models?.length ? data.models : undefined
+    if (detectedKind) {
+      const switched = detectedKind !== form.kind
+      setAutoDetectedKind(!kindManual || switched ? detectedKind : null)
+      const detected = detectedKind
+      const nextInstalled = getInstalledCompatibleAgents(catalogEntries, detected)
+      setForm((current) => {
+        const switching = current.kind !== detected
+        const adoptingModels = Boolean(models && current.models?.length !== models.length)
+        if (!switching && !adoptingModels) return current
+        return {
+          ...current,
+          ...(switching
+            ? { kind: detected, agentId: pickInstalledAgentId(nextInstalled, current.agentId) }
+            : {}),
+          ...(models ? { models, defaultModel: current.defaultModel ?? models[0] ?? null } : {})
+        }
+      })
+    }
+    return { outcome, detectedKind, models }
   }
 
   const submit = async (): Promise<void> => {
@@ -973,7 +1055,31 @@ function ProviderDialog({
     setErrors(found)
     if (Object.keys(found).length > 0) return
     setSaving(true)
-    const saved = await onSave(form)
+    let draftToSave = form
+    if (canProbe()) {
+      const probed = await probeHealth()
+      if (probed.detectedKind && probed.detectedKind !== draftToSave.kind) {
+        const nextInstalled = getInstalledCompatibleAgents(catalogEntries, probed.detectedKind)
+        draftToSave = {
+          ...draftToSave,
+          kind: probed.detectedKind,
+          agentId: pickInstalledAgentId(nextInstalled, draftToSave.agentId),
+          ...(probed.models
+            ? {
+                models: probed.models,
+                defaultModel: draftToSave.defaultModel ?? probed.models[0] ?? null
+              }
+            : {})
+        }
+      } else if (probed.models && !draftToSave.models?.length) {
+        draftToSave = {
+          ...draftToSave,
+          models: probed.models,
+          defaultModel: draftToSave.defaultModel ?? probed.models[0] ?? null
+        }
+      }
+    }
+    const saved = await onSave(draftToSave)
     setSaving(false)
     if (saved) onClose()
   }
@@ -994,9 +1100,7 @@ function ProviderDialog({
       })
       return
     }
-    const typedKey = form.apiKey.trim()
-    const canUseStoredKey = Boolean(form.id) && form.hasApiKey && !form.clearKey
-    if (!typedKey && !canUseStoredKey) {
+    if (!canProbe()) {
       setHealthVerdict({
         ok: false,
         message:
@@ -1007,12 +1111,7 @@ function ProviderDialog({
       return
     }
     setTestingHealth(true)
-    const outcome = await checkApiProviderHealth({
-      kind: form.kind,
-      baseUrl,
-      ...(typedKey ? { apiKey: typedKey } : {}),
-      ...(form.id && !form.clearKey ? { providerId: form.id } : {})
-    })
+    const { outcome } = await probeHealth()
     setTestingHealth(false)
     setHealthVerdict(formatHealthVerdict(outcome, language))
   }
@@ -1110,6 +1209,17 @@ function ProviderDialog({
               )}
             </div>
           </div>
+
+          {autoDetectedKind && (
+            <p
+              data-testid="api-auto-detected-notice"
+              className="-mt-2 text-xs leading-relaxed text-muted-foreground"
+            >
+              {language === 'zh-CN'
+                ? `已自动识别为 ${detectedKindLabel(autoDetectedKind)}`
+                : `Automatically detected ${detectedKindLabel(autoDetectedKind)}.`}
+            </p>
+          )}
 
           {!checkingAgents && installedAgents.length === 0 ? (
             <div className="-mt-1.5 flex items-start gap-2 rounded-lg border border-warning/25 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-warning">

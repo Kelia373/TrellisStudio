@@ -19,6 +19,9 @@ const STORED_VALUE_VERSION: u64 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApiProviderKind {
+    /// Wire name is `openai-compatible` (the frontend slug agrees); the legacy
+    /// hyphenated spelling is accepted as a read alias.
+    #[serde(rename = "openai-compatible", alias = "open-ai-compatible")]
     OpenAiCompatible,
     Anthropic,
 }

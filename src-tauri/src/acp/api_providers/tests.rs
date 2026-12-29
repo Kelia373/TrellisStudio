@@ -205,6 +205,7 @@ async fn a_health_handshake_persists_discovered_models_when_saved_list_is_empty(
             kind: None,
             base_url: Some(format!("http://{addr}")),
             api_key: None,
+            auto_detect: false,
         })
         .await
         .unwrap();
@@ -232,6 +233,7 @@ fn a_health_target_for_an_existing_provider_reads_the_saved_key_when_none_is_res
             kind: Some(ApiProviderKind::Anthropic),
             base_url: Some("https://api.example.com".into()),
             api_key: None,
+            auto_detect: false,
         })
         .unwrap();
     assert_eq!(target.kind, ApiProviderKind::Anthropic);
@@ -245,6 +247,7 @@ fn a_health_target_for_an_existing_provider_reads_the_saved_key_when_none_is_res
             kind: None,
             base_url: None,
             api_key: Some("sk-fresh".into()),
+            auto_detect: false,
         })
         .unwrap();
     assert_eq!(fresh.kind, ApiProviderKind::Anthropic);
@@ -690,4 +693,127 @@ fn provider_runtime_env_refuses_an_incompatible_or_keyless_provider() {
     let error = provider_runtime_env(&ok, "").unwrap_err();
     assert!(matches!(error, ApiProviderError::Invalid(_)));
     assert!(!error.to_string().contains("sk"));
+}
+
+#[test]
+fn openai_compatible_kind_uses_the_single_hyphen_wire_name_and_accepts_the_legacy_alias() {
+    assert_eq!(
+        serde_json::to_string(&ApiProviderKind::OpenAiCompatible).unwrap(),
+        "\"openai-compatible\""
+    );
+    assert_eq!(
+        serde_json::to_string(&ApiProviderKind::Anthropic).unwrap(),
+        "\"anthropic\""
+    );
+    assert_eq!(
+        serde_json::from_str::<ApiProviderKind>("\"openai-compatible\"").unwrap(),
+        ApiProviderKind::OpenAiCompatible
+    );
+    assert_eq!(
+        serde_json::from_str::<ApiProviderKind>("\"open-ai-compatible\"").unwrap(),
+        ApiProviderKind::OpenAiCompatible
+    );
+    assert_eq!(
+        serde_json::from_str::<ApiProviderKind>("\"anthropic\"").unwrap(),
+        ApiProviderKind::Anthropic
+    );
+    assert!(serde_json::from_str::<ApiProviderKind>("\"openai_compatible\"").is_err());
+
+    let schema = serde_json::to_value(schemars::schema_for!(ApiProviderKind)).unwrap();
+    let rendered = schema.to_string();
+    assert!(rendered.contains("\"openai-compatible\""), "{rendered}");
+    assert!(rendered.contains("\"anthropic\""), "{rendered}");
+    assert!(!rendered.contains("open-ai-compatible"), "{rendered}");
+}
+
+#[test]
+fn the_health_request_wire_shape_accepts_optional_kind_and_auto_detect() {
+    let auto: CheckApiProviderHealthRequest = serde_json::from_value(json!({
+        "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+        "apiKey": "sk-auto-wire",
+        "autoDetect": true
+    }))
+    .unwrap();
+    assert!(auto.kind.is_none());
+    assert!(auto.auto_detect);
+    assert!(!format!("{auto:?}").contains("sk-auto-wire"));
+
+    let (_dir, store, _vault, service) = fixture();
+    let providers = ApiProviders::new(&store, service);
+    let target = providers.resolve_health_target(&auto).unwrap();
+    assert_eq!(target.kind, ApiProviderKind::Anthropic);
+    assert!(target.auto_detect);
+    assert_eq!(target.api_key.as_deref(), Some("sk-auto-wire"));
+}
+
+#[test]
+fn saving_an_openai_compatible_request_from_the_wire_works_and_stores_the_slug() {
+    let (_dir, store, _vault, service) = fixture();
+    let providers = ApiProviders::new(&store, service);
+    let request: SaveApiProviderRequest = serde_json::from_value(json!({
+        "name": "Aliyun Token Plan",
+        "kind": "openai-compatible",
+        "baseUrl": "https://api.example.com/v1",
+        "apiKey": "sk-save-wire"
+    }))
+    .unwrap();
+    let saved = providers.save(request).unwrap();
+    assert_eq!(saved.config.kind, ApiProviderKind::OpenAiCompatible);
+    assert!(saved.has_api_key);
+    let stored = store.peek(STORE_KEY).unwrap().unwrap();
+    assert_eq!(stored["data"][0]["kind"], json!("openai-compatible"));
+
+    let legacy: SaveApiProviderRequest = serde_json::from_value(json!({
+        "name": "Legacy Relay",
+        "kind": "open-ai-compatible",
+        "baseUrl": "https://api.example.com/v1"
+    }))
+    .unwrap();
+    let saved_legacy = providers.save(legacy).unwrap();
+    assert_eq!(saved_legacy.config.kind, ApiProviderKind::OpenAiCompatible);
+    let listed = providers.list().unwrap();
+    assert_eq!(listed.len(), 2);
+}
+
+#[tokio::test]
+async fn a_check_health_request_from_the_wire_with_openai_compatible_kind_probes_models() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let read = stream.read(&mut buf).await.unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..read]).to_string();
+        let body = r#"{"data":[{"id":"qwen-max"}]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        request
+    });
+    let request: CheckApiProviderHealthRequest = serde_json::from_value(json!({
+        "kind": "openai-compatible",
+        "baseUrl": format!("http://{addr}"),
+        "apiKey": "sk-wire-health"
+    }))
+    .unwrap();
+    let (_dir, store, _vault, service) = fixture();
+    let providers = ApiProviders::new(&store, service);
+
+    let health = providers.check_health(request).await.unwrap();
+    assert!(health.ok, "{health:?}");
+    assert_eq!(
+        health.detected_kind,
+        Some(ApiProviderKind::OpenAiCompatible)
+    );
+    assert_eq!(health.models, vec!["qwen-max"]);
+    let wire = serde_json::to_value(&health).unwrap();
+    assert_eq!(wire["detectedKind"], json!("openai-compatible"));
+    let seen = handle.await.unwrap();
+    assert!(seen.starts_with("GET /models "), "{seen}");
+    assert!(seen
+        .to_ascii_lowercase()
+        .contains("authorization: bearer sk-wire-health"));
 }

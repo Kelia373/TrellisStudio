@@ -96,12 +96,7 @@ pub async fn api_providers_check_health(
     let target = providers
         .resolve_health_target(&request)
         .map_err(|error| error.to_string())?;
-    let health = crate::acp::api_providers::check_health(
-        target.kind,
-        &target.base_url,
-        target.api_key.as_deref().unwrap_or(""),
-    )
-    .await;
+    let health = crate::acp::api_providers::probe_target(&target).await;
     if let Err(error) = providers.persist_discovered_models(&request, &health) {
         log::warn!(
             "[api-providers] could not persist discovered models after health check: {}",
