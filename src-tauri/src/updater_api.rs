@@ -51,25 +51,7 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Fetch + parse the per-channel manifest.
-///
-/// Validates `channel` via [`UpdateChannel::parse`] (the single source of
-/// truth for the accepted values + URLs), then GETs the manifest with a
-/// `User-Agent` + 120s timeout. Returns the parsed manifest JSON, or an
-/// `Err(String)` describing the failure (unknown channel, network error,
-/// non-2xx, or non-object body).
-///
-/// No live network is exercised for an unknown channel — the parse fails first.
-pub async fn fetch_channel_manifest(channel: &str) -> Result<serde_json::Value, String> {
-    let parsed = UpdateChannel::parse(channel)
-        .ok_or_else(|| format!("unknown update channel: {channel}"))?;
-    let url = parsed.manifest_url();
-    log::info!(
-        "[updater] fetching channel manifest channel={} url={}",
-        channel,
-        url
-    );
-
+async fn fetch_manifest_url(url: &'static str) -> Result<serde_json::Value, String> {
     let response = http_client()?
         .get(url)
         .header("Accept", "application/json")
@@ -80,8 +62,7 @@ pub async fn fetch_channel_manifest(channel: &str) -> Result<serde_json::Value, 
     let status = response.status();
     if !status.is_success() {
         log::warn!(
-            "[updater] channel manifest fetch failed channel={} url={} status={}",
-            channel,
+            "[updater] channel manifest fetch failed url={} status={}",
             url,
             status
         );
@@ -93,22 +74,80 @@ pub async fn fetch_channel_manifest(channel: &str) -> Result<serde_json::Value, 
         .await
         .map_err(|e| format!("failed to decode channel manifest from {url}: {e}"))?;
 
-    if !body.is_object() {
-        log::warn!(
-            "[updater] channel manifest is not a JSON object channel={} url={}",
-            channel,
-            url
-        );
-        return Err(format!("channel manifest {url} is not a JSON object"));
-    }
-
-    log::info!(
-        "[updater] channel manifest fetch ok channel={} url={} status={}",
-        channel,
-        url,
-        status
-    );
     Ok(body)
+}
+
+/// Try each manifest source in order until one returns a JSON object. Network
+/// failures, non-2xx responses, decode errors, and non-object bodies all fall
+/// through to the next source (stable: R2 mirror → GitHub Releases fallback).
+async fn fetch_first_manifest_object<F, Fut>(
+    channel: &str,
+    urls: &'static [&'static str],
+    mut fetch: F,
+) -> Result<serde_json::Value, String>
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, String>>,
+{
+    let mut last_error = None;
+    for (index, url) in urls.iter().enumerate() {
+        match fetch(url).await {
+            Ok(body) if body.is_object() => {
+                if index > 0 {
+                    log::info!(
+                        "[updater] channel manifest fetched from fallback channel={} url={}",
+                        channel,
+                        url
+                    );
+                }
+                return Ok(body);
+            }
+            Ok(_) => {
+                log::warn!(
+                    "[updater] channel manifest is not a JSON object channel={} url={}",
+                    channel,
+                    url
+                );
+                last_error = Some(format!("channel manifest {url} is not a JSON object"));
+            }
+            Err(error) => {
+                if index + 1 < urls.len() {
+                    log::warn!(
+                        "[updater] channel manifest source failed channel={} url={} error={}; trying fallback",
+                        channel,
+                        url,
+                        error
+                    );
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| format!("unknown update channel: {channel}")))
+}
+
+/// Fetch + parse the per-channel manifest.
+///
+/// Validates `channel` via [`UpdateChannel::parse`] (the single source of
+/// truth for the accepted values + URLs), then tries each manifest source in
+/// order with a `User-Agent` + 120s timeout. Stable prefers the R2 mirror at
+/// `dl.marginworks.org` and falls back to GitHub Releases on network failure or
+/// non-2xx. Returns the parsed manifest JSON, or an `Err(String)` describing
+/// the final failure (unknown channel, network error, non-2xx, or non-object
+/// body).
+///
+/// No live network is exercised for an unknown channel — the parse fails first.
+pub async fn fetch_channel_manifest(channel: &str) -> Result<serde_json::Value, String> {
+    let parsed = UpdateChannel::parse(channel)
+        .ok_or_else(|| format!("unknown update channel: {channel}"))?;
+    let urls = parsed.manifest_urls();
+    log::info!(
+        "[updater] fetching channel manifest channel={} urls={:?}",
+        channel,
+        urls
+    );
+
+    fetch_first_manifest_object(channel, urls, fetch_manifest_url).await
 }
 
 /// Desktop command: fetch the per-channel update manifest server-side (where

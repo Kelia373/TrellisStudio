@@ -22,11 +22,127 @@ async fn fetch_channel_manifest_rejects_unknown_channel_without_network() {
 fn channel_manifest_urls_match_server_update() {
     assert_eq!(
         UpdateChannel::Stable.manifest_url(),
-        "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json"
+        "https://dl.marginworks.org/trellis/latest-stable.json"
+    );
+    assert_eq!(
+        UpdateChannel::Stable.manifest_urls(),
+        &[
+            "https://dl.marginworks.org/trellis/latest-stable.json",
+            "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json",
+        ][..]
     );
     assert_eq!(
         UpdateChannel::Nightly.manifest_url(),
         "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json"
+    );
+    assert_eq!(
+        UpdateChannel::Nightly.manifest_urls(),
+        &["https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json"][..]
+    );
+}
+
+#[tokio::test]
+async fn fetch_first_manifest_object_uses_primary_without_touching_fallback() {
+    use std::cell::RefCell;
+    let calls = RefCell::new(Vec::new());
+    let result = fetch_first_manifest_object(
+        "stable",
+        UpdateChannel::Stable.manifest_urls(),
+        |url| {
+            calls.borrow_mut().push(url);
+            std::future::ready(Ok(serde_json::json!({ "version": "1.0.1" })))
+        },
+    )
+    .await
+    .expect("primary manifest succeeds");
+    assert_eq!(result["version"], "1.0.1");
+    assert_eq!(*calls.borrow(), vec![UpdateChannel::Stable.manifest_urls()[0]]);
+}
+
+#[tokio::test]
+async fn fetch_first_manifest_object_falls_back_to_github_on_network_error() {
+    use std::cell::RefCell;
+    let calls = RefCell::new(Vec::new());
+    let result = fetch_first_manifest_object(
+        "stable",
+        UpdateChannel::Stable.manifest_urls(),
+        |url| {
+            calls.borrow_mut().push(url);
+            let outcome = if url.starts_with("https://dl.marginworks.org/") {
+                Err(format!("network error fetching channel manifest from {url}: timed out"))
+            } else {
+                Ok(serde_json::json!({ "version": "1.0.1", "platforms": {} }))
+            };
+            std::future::ready(outcome)
+        },
+    )
+    .await
+    .expect("fallback manifest succeeds");
+    assert_eq!(result["version"], "1.0.1");
+    assert_eq!(
+        *calls.borrow(),
+        UpdateChannel::Stable.manifest_urls().to_vec()
+    );
+}
+
+#[tokio::test]
+async fn fetch_first_manifest_object_falls_back_on_non_2xx_and_non_object_body() {
+    use std::cell::RefCell;
+    let calls = RefCell::new(Vec::new());
+    let result = fetch_first_manifest_object(
+        "stable",
+        UpdateChannel::Stable.manifest_urls(),
+        |url| {
+            calls.borrow_mut().push(url);
+            let outcome = if url.starts_with("https://dl.marginworks.org/") {
+                Err(format!("channel manifest {url} returned HTTP 503"))
+            } else {
+                Ok(serde_json::json!({ "version": "1.0.1" }))
+            };
+            std::future::ready(outcome)
+        },
+    )
+    .await
+    .expect("fallback after 503 succeeds");
+    assert_eq!(result["version"], "1.0.1");
+    assert_eq!(calls.borrow().len(), 2);
+
+    calls.borrow_mut().clear();
+    let result = fetch_first_manifest_object(
+        "stable",
+        UpdateChannel::Stable.manifest_urls(),
+        |url| {
+            calls.borrow_mut().push(url);
+            let outcome = if url.starts_with("https://dl.marginworks.org/") {
+                Ok(serde_json::json!("not an object"))
+            } else {
+                Ok(serde_json::json!({ "version": "1.0.1" }))
+            };
+            std::future::ready(outcome)
+        },
+    )
+    .await
+    .expect("fallback after non-object body succeeds");
+    assert_eq!(result["version"], "1.0.1");
+    assert_eq!(calls.borrow().len(), 2);
+}
+
+#[tokio::test]
+async fn fetch_first_manifest_object_reports_last_source_error() {
+    let err = fetch_first_manifest_object(
+        "stable",
+        UpdateChannel::Stable.manifest_urls(),
+        |url| {
+            let outcome = Err(format!("channel manifest {url} returned HTTP 404"));
+            std::future::ready(outcome)
+        },
+    )
+    .await
+    .expect_err("all sources fail");
+    assert!(
+        err.contains("https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json")
+            && err.contains("HTTP 404"),
+        "unexpected error: {err}"
     );
 }
 
@@ -114,4 +230,51 @@ fn stable_and_nightly_manifests_never_cross() {
         assert!(!endpoint.contains("nightly"), "{endpoint}");
         assert_ne!(endpoint, nightly);
     }
+}
+
+#[test]
+fn tauri_conf_updater_endpoints_prefer_r2_mirror_then_github() {
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../../tauri.conf.json")).expect("tauri.conf.json");
+    let endpoints: Vec<&str> = config["plugins"]["updater"]["endpoints"]
+        .as_array()
+        .expect("stable updater endpoints")
+        .iter()
+        .map(|endpoint| endpoint.as_str().expect("endpoint string"))
+        .collect();
+    assert_eq!(
+        endpoints,
+        vec![
+            "https://dl.marginworks.org/trellis/latest.json",
+            "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest.json",
+        ]
+    );
+}
+
+#[test]
+fn dev_builds_disable_the_desktop_updater() {
+    // Dev config explicitly disables the updater plugin.
+    let dev_config: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tauri.conf.dev.json"
+    ))
+    .expect("tauri.conf.dev.json");
+    assert_eq!(
+        dev_config["plugins"]["updater"]["active"],
+        serde_json::Value::Bool(false)
+    );
+
+    // lib.rs must only register the updater plugin for release builds; a debug
+    // binary must never offer to overwrite itself or the installed app.
+    let lib_rs = include_str!("../lib.rs");
+    assert!(
+        lib_rs.contains("#[cfg(debug_assertions)]\n    let mut builder = builder;"),
+        "debug builds must keep the updater plugin unregistered"
+    );
+    assert!(
+        lib_rs.contains(
+            "#[cfg(not(debug_assertions))]\n    let mut builder = builder.plugin(tauri_plugin_updater::Builder::new().build());"
+        ),
+        "release builds must register the signed updater plugin"
+    );
+    assert_eq!(crate::identity::is_dev_build(), cfg!(debug_assertions));
 }

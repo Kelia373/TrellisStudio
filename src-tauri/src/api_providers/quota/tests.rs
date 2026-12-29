@@ -74,6 +74,10 @@ async fn bailian_token_plan_is_unsupported_with_clear_message_without_a_probe() 
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         "https://bailian.aliyuncs.com/v1",
+        "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+        "https://coding.dashscope.aliyuncs.com/v1",
+        "https://maas.aliyuncs.com/v1",
+        "https://custom.bailian.aliyuncs.com/v1",
     ] {
         let quota =
             fetch_quota_with_timeout(base_url, "sk-secret", Duration::from_millis(10)).await;
@@ -87,6 +91,22 @@ async fn bailian_token_plan_is_unsupported_with_clear_message_without_a_probe() 
             "{base_url}"
         );
     }
+}
+
+#[test]
+fn bailian_host_suffix_matching_does_not_accept_lookalikes() {
+    assert!(super::is_known_unsupported_quota_host(
+        "token-plan.cn-beijing.maas.aliyuncs.com"
+    ));
+    assert!(super::is_known_unsupported_quota_host(
+        "coding.dashscope.aliyuncs.com"
+    ));
+    assert!(!super::is_known_unsupported_quota_host(
+        "evilmaas.aliyuncs.com"
+    ));
+    assert!(!super::is_known_unsupported_quota_host(
+        "maas.aliyuncs.com.evil.example"
+    ));
 }
 
 #[tokio::test]

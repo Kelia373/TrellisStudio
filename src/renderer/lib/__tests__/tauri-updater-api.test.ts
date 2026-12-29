@@ -322,7 +322,7 @@ describe('tauri-updater-api', () => {
       vi.mocked(check).mockRejectedValue(new Error('network down'))
 
       await expect(checkForUpdates()).rejects.toThrow(
-        'Failed to check for updates from https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest.json: network down'
+        'Failed to check for updates from https://dl.marginworks.org/trellis/latest.json: network down'
       )
     })
 
@@ -360,7 +360,7 @@ describe('tauri-updater-api', () => {
       vi.mocked(check).mockRejectedValue({ status: 500, url: 'latest.json' })
 
       await expect(checkForUpdates()).rejects.toThrow(
-        'Failed to check for updates from https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest.json: {"status":500,"url":"latest.json"}'
+        'Failed to check for updates from https://dl.marginworks.org/trellis/latest.json: {"status":500,"url":"latest.json"}'
       )
       expect(mockFetch).not.toHaveBeenCalled()
     })

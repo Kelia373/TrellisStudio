@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { readFile, writeFile } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { basename, resolve } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
@@ -102,6 +102,136 @@ function releaseUrlAssetName(url, tag, description) {
   }
 }
 
+// The public Cloudflare R2 mirror that serves the same signed assets for fast
+// downloads in mainland China. Only this HTTPS origin and release layout is a
+// valid R2 manifest target.
+export const R2_PUBLIC_ORIGIN = 'https://dl.marginworks.org'
+export const R2_PUBLIC_RELEASE_PREFIX = '/trellis/releases/'
+
+function normalizeR2BaseUrl(baseUrl, version) {
+  assertNonEmptyString(baseUrl, 'R2 base URL')
+  let parsed
+  try {
+    parsed = new URL(baseUrl)
+  } catch {
+    throw new Error('R2 base URL must be a valid URL')
+  }
+  const expectedPath = `${R2_PUBLIC_RELEASE_PREFIX}${encodeURIComponent(version)}/`
+  const normalizedPath = parsed.pathname.endsWith('/') ? parsed.pathname : `${parsed.pathname}/`
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.hostname !== 'dl.marginworks.org' ||
+    parsed.port !== '' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.search !== '' ||
+    parsed.hash !== '' ||
+    normalizedPath !== expectedPath
+  ) {
+    throw new Error(`R2 base URL must be ${R2_PUBLIC_ORIGIN}${expectedPath} for version ${version}`)
+  }
+  return `${parsed.origin}${normalizedPath}`
+}
+
+function r2ReleaseUrlAssetName(url, baseUrl, description) {
+  let parsed
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new Error(`${description} must be a valid URL`)
+  }
+  const base = new URL(baseUrl)
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.hostname !== 'dl.marginworks.org' ||
+    parsed.port !== '' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.search !== '' ||
+    parsed.hash !== '' ||
+    !parsed.pathname.startsWith(base.pathname)
+  ) {
+    throw new Error(`${description} must target the R2 mirror under ${baseUrl}`)
+  }
+  const encodedName = parsed.pathname.slice(base.pathname.length)
+  if (!encodedName || encodedName.includes('/')) {
+    throw new Error(`${description} must identify one R2 release asset`)
+  }
+  let assetName
+  try {
+    assetName = decodeURIComponent(encodedName)
+  } catch {
+    throw new Error(`${description} contains an invalid encoded asset name`)
+  }
+  if (basename(assetName) !== assetName) {
+    throw new Error(`${description} asset name must not contain a path`)
+  }
+  return assetName
+}
+
+/**
+ * Build the R2-specific manifest from the already-validated GitHub manifest.
+ * Every platform URL is rewritten to
+ * `https://dl.marginworks.org/trellis/releases/<version>/<assetName>` and
+ * revalidated against the collected asset list so the mirror manifest can
+ * never point at a file that is not part of this release. `signature`,
+ * `version`, `notes`, and `pub_date` are preserved unchanged.
+ */
+export function buildR2Manifest({ manifest, version, baseUrl, assetNames, releaseTag }) {
+  assertPlainObject(manifest, 'Merged updater manifest')
+  assertNonEmptyString(version, 'version')
+  if (manifest.version !== version) {
+    throw new Error(
+      `Updater manifest version mismatch: has ${String(manifest.version)}, expected ${version}`
+    )
+  }
+  if (typeof manifest.notes !== 'string') throw new Error('notes must be a string')
+  assertNonEmptyString(manifest.pub_date, 'pub_date')
+  assertPlainObject(manifest.platforms, 'Merged updater manifest platforms')
+  if (!assetNames || typeof assetNames[Symbol.iterator] !== 'function') {
+    throw new Error('Collected asset names are required to build the R2 manifest')
+  }
+  const collected = new Set(assetNames)
+  const normalizedBaseUrl = normalizeR2BaseUrl(baseUrl, version)
+  const platforms = {}
+  for (const [key, record] of Object.entries(manifest.platforms)) {
+    assertPlainObject(record, `Updater record ${key}`)
+    assertNonEmptyString(record.url, `Updater record ${key} url`)
+    assertNonEmptyString(record.signature, `Updater record ${key} signature`)
+    const assetName = releaseUrlAssetName(
+      record.url.trim(),
+      releaseTag,
+      `Updater record ${key} url`
+    )
+    if (!collected.has(assetName)) {
+      throw new Error(`R2 updater record ${key} references uncollected release asset ${assetName}`)
+    }
+    if (!collected.has(`${assetName}.sig`)) {
+      throw new Error(
+        `R2 updater record ${key} is missing collected signature asset ${assetName}.sig`
+      )
+    }
+    const url = `${normalizedBaseUrl}${encodeURIComponent(assetName)}`
+    const validatedName = r2ReleaseUrlAssetName(
+      url,
+      normalizedBaseUrl,
+      `R2 updater record ${key} url`
+    )
+    if (validatedName !== assetName || !collected.has(validatedName)) {
+      throw new Error(
+        `R2 updater record ${key} references uncollected release asset ${validatedName}`
+      )
+    }
+    platforms[key] = { url, signature: record.signature.trim() }
+  }
+  return {
+    version,
+    notes: manifest.notes,
+    pub_date: manifest.pub_date,
+    platforms
+  }
+}
+
 /**
  * Resolve the GitHub release tag the channel's assets live under.
  *
@@ -124,7 +254,9 @@ export async function mergeUpdaterManifests({
   pubDate,
   channel = 'stable',
   tag,
-  platforms: platformSelection
+  platforms: platformSelection,
+  r2BaseUrl,
+  r2OutputPath
 }) {
   assertNonEmptyString(version, 'version')
   assertNonEmptyString(pubDate, 'pub_date')
@@ -132,9 +264,19 @@ export async function mergeUpdaterManifests({
   if (!Array.isArray(inputPaths) || inputPaths.length === 0) {
     throw new Error('At least one updater manifest is required')
   }
+  if ((r2BaseUrl === undefined) !== (r2OutputPath === undefined)) {
+    throw new Error('r2BaseUrl and r2OutputPath must be provided together')
+  }
+  if (r2OutputPath !== undefined) {
+    assertNonEmptyString(r2OutputPath, 'r2OutputPath')
+    if (resolve(r2OutputPath) === resolve(outputPath)) {
+      throw new Error('r2OutputPath must differ from outputPath')
+    }
+  }
 
   const releaseTag = resolveReleaseTag(channel, tag, version)
   const platforms = {}
+  const collectedAssets = new Set()
   for (const inputPath of inputPaths) {
     const manifest = JSON.parse(await readFile(inputPath, 'utf8'))
     assertPlainObject(manifest, `Updater manifest ${inputPath}`)
@@ -145,6 +287,7 @@ export async function mergeUpdaterManifests({
     }
     assertStringArray(manifest.assetNames, `Updater manifest assetNames in ${inputPath}`)
     const assetNames = new Set(manifest.assetNames)
+    for (const name of manifest.assetNames) collectedAssets.add(name)
     assertPlainObject(manifest.platforms, `Updater manifest platforms in ${inputPath}`)
 
     for (const [key, record] of Object.entries(manifest.platforms)) {
@@ -184,13 +327,35 @@ export async function mergeUpdaterManifests({
   }
 
   const output = { version, notes, pub_date: pubDate, platforms }
+  const r2Output =
+    r2BaseUrl !== undefined
+      ? buildR2Manifest({
+          manifest: output,
+          version,
+          baseUrl: r2BaseUrl,
+          assetNames: collectedAssets,
+          releaseTag
+        })
+      : undefined
+
+  // Only write after both manifests pass validation so a bad R2 base URL or
+  // missing asset never leaves a half-written pair behind.
   await writeFile(outputPath, `${JSON.stringify(output, null, 2)}\n`)
+  if (r2Output !== undefined) {
+    await writeFile(r2OutputPath, `${JSON.stringify(r2Output, null, 2)}\n`)
+  }
   return output
 }
 
 async function runCli() {
   const argv = process.argv.slice(2)
-  const options = { channel: undefined, tag: undefined, platforms: undefined }
+  const options = {
+    channel: undefined,
+    tag: undefined,
+    platforms: undefined,
+    r2BaseUrl: undefined,
+    r2OutputPath: undefined
+  }
   const positional = []
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -206,6 +371,12 @@ async function runCli() {
         .map((entry) => entry.trim())
         .filter(Boolean)
       index += 1
+    } else if (arg === '--base-url') {
+      options.r2BaseUrl = argv[index + 1]
+      index += 1
+    } else if (arg === '--r2-output') {
+      options.r2OutputPath = argv[index + 1]
+      index += 1
     } else {
       positional.push(arg)
     }
@@ -214,7 +385,7 @@ async function runCli() {
   const [outputPath, version, notesPath, pubDate, ...inputPaths] = positional
   if (!outputPath || !version || !notesPath || !pubDate || inputPaths.length === 0) {
     throw new Error(
-      'Usage: merge-updater-manifests.mjs [--channel <stable|nightly>] [--tag <tag>] [--platforms <csv>] <output> <version> <notes-file> <pub-date> <manifest> [manifest...]'
+      'Usage: merge-updater-manifests.mjs [--channel <stable|nightly>] [--tag <tag>] [--platforms <csv>] [--base-url <r2-release-base-url> --r2-output <r2-manifest>] <output> <version> <notes-file> <pub-date> <manifest> [manifest...]'
     )
   }
   await mergeUpdaterManifests({
@@ -225,7 +396,9 @@ async function runCli() {
     pubDate,
     channel: options.channel,
     tag: options.tag,
-    platforms: options.platforms
+    platforms: options.platforms,
+    r2BaseUrl: options.r2BaseUrl,
+    r2OutputPath: options.r2OutputPath
   })
 }
 

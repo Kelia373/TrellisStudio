@@ -21,6 +21,7 @@ import {
   compareVersions,
   DEFAULT_UPDATE_CHANNEL,
   getChannelManifestUrl,
+  getChannelManifestUrls,
   getChannelReleasePageUrl,
   normalizeUpdateChannel,
   normalizeVersion,
@@ -90,11 +91,21 @@ describe('compareVersions — SemVer prerelease precedence', () => {
 describe('channel URL selection', () => {
   it('returns the manifest URL for each channel per the spec hosting scheme', () => {
     expect(getChannelManifestUrl('stable')).toBe(
-      'https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json'
+      'https://dl.marginworks.org/trellis/latest-stable.json'
     )
     expect(getChannelManifestUrl('nightly')).toBe(
       'https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json'
     )
+  })
+
+  it('orders the R2 mirror first and GitHub Releases as the stable fallback', () => {
+    expect(getChannelManifestUrls('stable')).toEqual([
+      'https://dl.marginworks.org/trellis/latest-stable.json',
+      'https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json'
+    ])
+    expect(getChannelManifestUrls('nightly')).toEqual([
+      'https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json'
+    ])
   })
 
   it('returns the release page URL for manual download fallbacks', () => {

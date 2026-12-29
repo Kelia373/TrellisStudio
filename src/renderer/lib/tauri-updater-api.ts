@@ -17,8 +17,9 @@ import { keepPreviousVersion, setCurrentVersion } from './tauri-rollback-api'
 // Stable signed-manifest alias published alongside `latest-stable.json` so the
 // Tauri updater plugin's build-time `endpoints` config (which cannot be
 // overridden per check from the renderer) keeps resolving for stable users.
-const STABLE_UPDATE_MANIFEST_URL =
-  'https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest.json'
+// The R2 mirror at dl.marginworks.org is the primary source; GitHub Releases
+// is the built-in second endpoint fallback.
+const STABLE_UPDATE_MANIFEST_URL = 'https://dl.marginworks.org/trellis/latest.json'
 const UPSTREAM_LATEST_RELEASE_URL =
   'https://api.github.com/repos/Kelia373/TrellisStudio/releases/latest'
 const AUR_UPDATE_CHECK_TIMEOUT_MS = 8000
@@ -45,12 +46,19 @@ export type UpdateChannel = 'stable' | 'nightly'
 
 export const DEFAULT_UPDATE_CHANNEL: UpdateChannel = 'stable'
 
-// The fetch source of truth is `server_update::UpdateChannel::manifest_url()`
-// (src-tauri/src/server_update.rs); this constant is now only the error-message
-// + release-page source. Keep them in sync when editing.
+// The fetch source of truth is `server_update::UpdateChannel::manifest_urls()`
+// (src-tauri/src/server_update.rs); these constants are now only the
+// error-message + release-page source. Keep them in sync when editing. Stable
+// prefers the R2 mirror and falls back to GitHub Releases inside the Rust
+// `updater_fetch_channel_manifest` command.
 const CHANNEL_MANIFEST_URLS: Record<UpdateChannel, string> = {
-  stable: 'https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json',
+  stable: 'https://dl.marginworks.org/trellis/latest-stable.json',
   nightly: 'https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json'
+}
+
+const CHANNEL_MANIFEST_FALLBACK_URLS: Record<UpdateChannel, readonly string[]> = {
+  stable: ['https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json'],
+  nightly: []
 }
 
 const CHANNEL_RELEASE_PAGE_URLS: Record<UpdateChannel, string> = {
@@ -60,6 +68,10 @@ const CHANNEL_RELEASE_PAGE_URLS: Record<UpdateChannel, string> = {
 
 export function getChannelManifestUrl(channel: UpdateChannel): string {
   return CHANNEL_MANIFEST_URLS[channel]
+}
+
+export function getChannelManifestUrls(channel: UpdateChannel): readonly string[] {
+  return [CHANNEL_MANIFEST_URLS[channel], ...CHANNEL_MANIFEST_FALLBACK_URLS[channel]]
 }
 
 export function getChannelReleasePageUrl(channel: UpdateChannel): string {

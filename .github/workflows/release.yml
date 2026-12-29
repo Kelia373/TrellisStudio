@@ -392,6 +392,7 @@ jobs:
             printf '%s\n\n' "$RELEASE_BODY"
             printf '### Installation (Windows x64)\n\n'
             printf 'Download the Windows x64 installer (`.exe` / `.msi`) from the **Assets** section below. Auto-updater signatures (`.sig`) and stable update manifests (`latest.json`, `latest-stable.json`) are included.\n\n'
+            printf '> - **高速镜像（Cloudflare R2，国内加速）**: 安装包与更新清单同步发布于 `https://dl.marginworks.org/trellis/`（`latest.json` / `latest-stable.json` 均指向该镜像的版本化路径）；GitHub Releases 作为备用更新源保留。\n'
             printf '> - **Portable (no installer)**: Download `Trellis_%s_x64-portable.zip`, extract the `Trellis/` folder, and run `trellis-studio.exe` directly (includes `rg.exe`; requires Windows 10/11 WebView2 runtime).\n' "$VERSION"
           } > release-notes.md
 
@@ -417,12 +418,18 @@ jobs:
           node scripts/release/merge-updater-manifests.mjs \
             --channel stable \
             --platforms windows-x64 \
+            --base-url "https://dl.marginworks.org/trellis/releases/${VERSION}/" \
+            --r2-output latest-stable.r2.json \
             latest-stable.json "$VERSION" release-notes.md "$PUB_DATE" "${manifests[@]}"
 
           # The `latest.json` alias keeps the Tauri updater plugin's build-time
           # endpoint (which cannot be overridden per check from the renderer)
-          # resolving for stable users.
+          # resolving for stable users. The `.r2.json` copies are the
+          # Cloudflare R2 manifests whose platform URLs point at
+          # dl.marginworks.org; they are uploaded to R2 only and never replace
+          # the GitHub Releases manifests above.
           cp latest-stable.json latest.json
+          cp latest-stable.r2.json latest.r2.json
 
           # The portable archive travels in its own artifact and is validated
           # after the updater manifests are merged, so it never becomes an
@@ -466,6 +473,29 @@ jobs:
           done < <(find release-assets -maxdepth 1 -type f -print0 | sort -z)
           assets+=(latest-stable.json latest.json)
           gh release upload "$TAG" "${assets[@]}" --clobber
+
+      - name: Upload validated release to Cloudflare R2 mirror
+        env:
+          VERSION: ${{ needs.changelog.outputs.normalized_version }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: marginworks-dl
+          R2_PREFIX: trellis
+        run: |
+          if [[ -z "$R2_ACCOUNT_ID" && -z "$R2_ACCESS_KEY_ID" && -z "$R2_SECRET_ACCESS_KEY" ]]; then
+            echo "::warning::Cloudflare R2 secrets are not configured; skipping dl.marginworks.org mirror upload."
+            exit 0
+          fi
+          if [[ -z "$R2_ACCOUNT_ID" || -z "$R2_ACCESS_KEY_ID" || -z "$R2_SECRET_ACCESS_KEY" ]]; then
+            echo "Incomplete Cloudflare R2 configuration: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY must all be set." >&2
+            exit 1
+          fi
+          node scripts/release/upload-r2-release.mjs \
+            --assets-dir release-assets \
+            --version "$VERSION" \
+            --latest-stable latest-stable.r2.json \
+            --latest latest.r2.json
 
       - name: Publish draft release
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7

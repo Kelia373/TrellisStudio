@@ -237,12 +237,58 @@ fn removed_insider_channel_loads_as_stable() {
 fn channel_manifest_urls_match_hosting_scheme() {
     assert_eq!(
         UpdateChannel::Stable.manifest_url(),
-        "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json"
+        "https://dl.marginworks.org/trellis/latest-stable.json"
+    );
+    assert_eq!(
+        UpdateChannel::Stable.manifest_urls(),
+        &[
+            "https://dl.marginworks.org/trellis/latest-stable.json",
+            "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json",
+        ][..]
     );
     assert_eq!(
         UpdateChannel::Nightly.manifest_url(),
         "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json"
     );
+}
+
+#[test]
+fn validate_binary_url_accepts_r2_mirror_origin() {
+    validate_binary_url(
+        "https://dl.marginworks.org/trellis/releases/1.0.1/Trellis_1.0.1_x64-setup.exe",
+    )
+    .expect("R2 mirror origin accepted");
+    validate_binary_url(
+        "https://dl.marginworks.org/trellis/releases/1.0.1/troupe-server",
+    )
+    .expect("R2 mirror server asset accepted");
+}
+
+#[test]
+fn validate_binary_url_accepts_github_release_assets_cdn() {
+    validate_binary_url(
+        "https://release-assets.githubusercontent.com/github-production-release-asset/1/file.exe",
+    )
+    .expect("GitHub release assets CDN accepted");
+}
+
+#[test]
+fn validate_binary_url_rejects_r2_lookalikes_and_other_paths() {
+    for url in [
+        "http://dl.marginworks.org/trellis/releases/1.0.1/Trellis.exe",
+        "https://dl.marginworks.org.evil.example/trellis/releases/1.0.1/Trellis.exe",
+        "https://evil-dl.marginworks.org/trellis/releases/1.0.1/Trellis.exe",
+        "https://dl.marginworks.org/other/releases/1.0.1/Trellis.exe",
+        "https://dl.marginworks.org/trellis/../other/Trellis.exe",
+        "https://dl.marginworks.org/trellis",
+        "https://example.com/trellis/releases/1.0.1/Trellis.exe",
+    ] {
+        let err = validate_binary_url(url).expect_err("non-whitelisted R2 URL rejected");
+        assert!(
+            err.to_string().contains("outside the allowed origins"),
+            "unexpected error for {url}: {err}"
+        );
+    }
 }
 
 // --- URL-origin constraint (defense-in-depth before the signature check) ---

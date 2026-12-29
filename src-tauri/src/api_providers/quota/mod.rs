@@ -285,8 +285,12 @@ fn is_known_unsupported_quota_host(host: &str) -> bool {
     host == "dashscope.aliyuncs.com"
         || host == "dashscope-intl.aliyuncs.com"
         || host == "bailian.aliyuncs.com"
+        || host == "maas.aliyuncs.com"
         || host.starts_with("dashscope.")
         || host.starts_with("bailian.")
+        || host.ends_with(".maas.aliyuncs.com")
+        || host.ends_with(".dashscope.aliyuncs.com")
+        || host.ends_with(".bailian.aliyuncs.com")
 }
 
 fn unsupported_quota(checked_at: i64) -> ApiProviderQuota {
