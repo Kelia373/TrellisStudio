@@ -101,11 +101,9 @@ pub(super) type ProviderAgents = parking_lot::Mutex<HashMap<AgentId, ProviderAge
 /// host-managed API provider channel).
 #[must_use]
 pub(crate) fn is_opencode_agent_config(config: &AgentConfig) -> bool {
-    let command = std::path::Path::new(&config.command)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or(&config.command)
-        .to_ascii_lowercase();
+    let trimmed = config.command.trim().trim_matches('"');
+    let leaf = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let command = leaf.to_ascii_lowercase();
     command.starts_with("opencode")
         || config
             .config_id
