@@ -579,6 +579,81 @@ describe('ACP agent plan store', () => {
     ])
   })
 
+  it('openHistorySession restores the host-folded plan when no snapshot fence or durable tool call exists', async () => {
+    setCachedSessionPayload('sess-host-plan', {
+      metadata: {
+        id: 'sess-host-plan',
+        agentId: 'agent-x',
+        title: 'Host plan',
+        cwd: '/w',
+        createdAt: 1,
+        lastActivityAt: 2,
+        messageCount: 1,
+        status: 'closed'
+      },
+      messages: [
+        {
+          id: 'm-agent',
+          role: 'agent',
+          blocks: [{ type: 'text', text: 'All steps finished.' }],
+          streaming: false,
+          timestamp: 1,
+          seq: 2
+        }
+      ],
+      plan: [
+        { content: 'Step 1', status: 'completed' },
+        { content: 'Step 2', status: 'completed' },
+        { content: 'Step 3', status: 'in_progress' }
+      ]
+    })
+    await useAcpStore.getState().openHistorySession('sess-host-plan')
+    expect(useAcpStore.getState().plans['sess-host-plan']).toEqual([
+      { content: 'Step 1', status: 'completed' },
+      { content: 'Step 2', status: 'completed' },
+      { content: 'Step 3', status: 'pending' }
+    ])
+  })
+
+  it('live plan updates progress 0/5 -> 2/5 -> 5/5 and keep the final state', () => {
+    seedSession('sess-progress', 'agent-1', false)
+    const entries = (completed: number, running: number) =>
+      Array.from({ length: 5 }, (_, index) => ({
+        content: `Step ${index + 1}`,
+        status:
+          index < completed
+            ? ('completed' as const)
+            : index === completed && running
+              ? ('in_progress' as const)
+              : ('pending' as const)
+      }))
+    useAcpStore.getState()._onPlanUpdate({
+      agentId: 'agent-1',
+      sessionId: 'sess-progress',
+      plan: { entries: entries(0, 1) }
+    })
+    expect(
+      useAcpStore.getState().plans['sess-progress']?.filter((e) => e.status === 'completed')
+    ).toHaveLength(0)
+    useAcpStore.getState()._onPlanUpdate({
+      agentId: 'agent-1',
+      sessionId: 'sess-progress',
+      plan: { entries: entries(2, 1) }
+    })
+    expect(
+      useAcpStore.getState().plans['sess-progress']?.filter((e) => e.status === 'completed')
+    ).toHaveLength(2)
+    useAcpStore.getState()._onPlanUpdate({
+      agentId: 'agent-1',
+      sessionId: 'sess-progress',
+      plan: { entries: entries(5, 0) }
+    })
+    expect(useAcpStore.getState().plans['sess-progress']).toHaveLength(5)
+    expect(
+      useAcpStore.getState().plans['sess-progress']?.every((e) => e.status === 'completed')
+    ).toBe(true)
+  })
+
   it('openHistorySession leaves plans[id] empty and warns when the fence JSON is malformed', async () => {
     setCachedSessionPayload('sess-malformed', {
       metadata: {

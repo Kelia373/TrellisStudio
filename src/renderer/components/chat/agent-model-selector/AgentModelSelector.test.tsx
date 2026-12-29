@@ -2526,3 +2526,38 @@ describe('agent-rejected option values — agent scoping & write chain (#1489 ro
     })
   })
 })
+
+describe('AgentModelSelector locked Bot session (effort only)', () => {
+  it('shows only the current model name and lets effort change without exposing agent/model switches', () => {
+    const onSetConfig = vi.fn()
+    const onSetModel = vi.fn()
+    renderSelector({ lockSelection: true, onSetConfig, onSetModel })
+
+    const trigger = screen.getByTestId('agent-model-selector-trigger')
+    expect(trigger).toHaveAttribute('data-locked-selection', 'true')
+    expect(trigger).toHaveTextContent('Opus 5.5')
+    expect(trigger).toHaveAttribute('aria-label', expect.stringContaining('Opus 5.5'))
+    expect(trigger.getAttribute('aria-label')).not.toContain('Switch agent')
+
+    fireEvent.click(trigger)
+    expect(screen.getByTestId('locked-model-effort-panel')).toBeInTheDocument()
+    // No agent tabs, model list, search, or Fast toggle in a locked Bot chat.
+    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.queryByLabelText('Search models and agents')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Sonnet 5.5' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Fast/ })).toBeNull()
+
+    const effort = screen.getByRole('group', { name: 'Effort' })
+    fireEvent.click(within(effort).getByRole('button', { name: 'Medium' }))
+    expect(onSetConfig).toHaveBeenCalledWith('reasoning', 'medium')
+    expect(onSetModel).not.toHaveBeenCalled()
+  })
+
+  it('renders a non-interactive model label when the current model has no effort option', () => {
+    renderSelector({ lockSelection: true, thoughtLevel: null })
+    const trigger = screen.getByTestId('agent-model-selector-trigger')
+    expect(trigger).toHaveAttribute('data-locked-selection', 'true')
+    expect(trigger).toBeDisabled()
+    expect(trigger).toHaveTextContent('Opus 5.5')
+  })
+})

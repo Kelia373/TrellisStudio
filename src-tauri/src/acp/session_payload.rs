@@ -259,6 +259,12 @@ pub struct MaterializedSessionPayload {
     /// absent) so both transports carry a byte-identical shape; pre-feature
     /// payloads simply materialize an empty array.
     pub switches: Vec<MaterializedAgentSwitch>,
+    /// Latest execution plan folded from durable `plan_update` records and
+    /// plan/todo tool calls, in renderer `PlanEntry` shape. Absent when the
+    /// session never mentioned a plan; an empty array means the plan was
+    /// explicitly cleared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Vec<Value>>,
     /// Restored file-change summaries for the WHOLE session (never just a
     /// tail window), in first-seq order. Always serialized (as `[]` when
     /// none) — legacy sessions recorded before the summary fields existed
@@ -374,10 +380,241 @@ pub fn materialize_session_payload(
         metadata: payload_metadata,
         messages,
         switches,
+        plan: fold_session_plan(records),
         tool_calls,
         commands: last_command_list(records),
         controls: ControlsFold::of_records(records).controls(),
     }
+}
+
+/// Fold the session's durable plan records in order: `plan_update` replaces the
+/// list (empty clears), while plan/todo tool calls apply their full list or
+/// merge by id/content. Mirrors the renderer's `plan-session.ts` contract.
+fn fold_session_plan(records: &[PersistedEventRecord]) -> Option<Vec<Value>> {
+    let mut current: Option<Vec<Value>> = None;
+    let mut seen = false;
+    for record in records {
+        if record.type_ == "plan_update" {
+            if let Some(entries) = plan_update_entries(&record.payload) {
+                current = Some(entries);
+                seen = true;
+            }
+            continue;
+        }
+        if record.type_ != "tool_call" && record.type_ != "tool_call_update" {
+            continue;
+        }
+        let Some(tool) = record.payload.get(if record.type_ == "tool_call" {
+            "toolCall"
+        } else {
+            "update"
+        }) else {
+            continue;
+        };
+        let Some(obj) = tool.as_object() else {
+            continue;
+        };
+        if !is_durable_plan_tool(obj) {
+            continue;
+        }
+        let Some((incoming, merge)) = durable_plan_tool_list(obj) else {
+            continue;
+        };
+        if incoming.is_empty() {
+            if merge {
+                continue;
+            }
+            if !matches!(
+                obj.get("status").and_then(Value::as_str),
+                Some("completed" | "failed")
+            ) {
+                continue;
+            }
+            current = Some(Vec::new());
+            seen = true;
+            continue;
+        }
+        let next = if merge {
+            merge_plan_entries(current.as_deref().unwrap_or(&[]), incoming)
+        } else {
+            incoming
+        };
+        current = Some(next);
+        seen = true;
+    }
+    if seen {
+        Some(current.unwrap_or_default())
+    } else {
+        None
+    }
+}
+
+fn plan_entry_from_value(item: &Value) -> Option<Value> {
+    let record = item.as_object()?;
+    let content = ["content", "step", "text"]
+        .iter()
+        .find_map(|key| record.get(*key).and_then(Value::as_str))?
+        .trim();
+    if content.is_empty() {
+        return None;
+    }
+    let mut entry = serde_json::Map::new();
+    entry.insert("content".to_string(), Value::String(content.to_string()));
+    if let Some(id) = record.get("id").and_then(Value::as_str) {
+        let id = id.trim();
+        if !id.is_empty() {
+            entry.insert("id".to_string(), Value::String(id.to_string()));
+        }
+    }
+    let status = record
+        .get("status")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase().replace([' ', '-'], "_"));
+    if let Some(status) = status.filter(|value| !value.is_empty()) {
+        let normalized = match status.as_str() {
+            "inprogress" | "running" => "in_progress",
+            "complete" | "done" => "completed",
+            "canceled" => "cancelled",
+            "todo" | "not_started" => "pending",
+            other => other,
+        };
+        entry.insert("status".to_string(), Value::String(normalized.to_string()));
+    }
+    if let Some(priority) = record
+        .get("priority")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| matches!(value.as_str(), "high" | "medium" | "low"))
+    {
+        entry.insert("priority".to_string(), Value::String(priority));
+    }
+    if let Some(detail) = ["detail", "description"]
+        .iter()
+        .find_map(|key| record.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != content)
+    {
+        entry.insert("detail".to_string(), Value::String(detail.to_string()));
+    }
+    if let Some(meta) = record.get("_meta") {
+        entry.insert("_meta".to_string(), meta.clone());
+    }
+    Some(Value::Object(entry))
+}
+
+fn plan_entries_array(items: &[Value]) -> Vec<Value> {
+    items.iter().filter_map(plan_entry_from_value).collect()
+}
+
+fn plan_update_entries(payload: &Value) -> Option<Vec<Value>> {
+    let plan = payload.get("plan");
+    let entries = plan
+        .and_then(|value| value.get("entries"))
+        .or_else(|| payload.get("entries"))
+        .or_else(|| plan.filter(|value| value.is_array()))?;
+    let list = entries.as_array()?;
+    Some(plan_entries_array(list))
+}
+
+fn plan_tool_leaf(name: &str) -> String {
+    let slashed = name.rsplit(['/', ':']).next().unwrap_or(name);
+    let leaf = slashed.rsplit("__").next().unwrap_or(slashed);
+    leaf.trim().to_ascii_lowercase().replace('-', "_")
+}
+
+fn is_durable_plan_tool(tool: &serde_json::Map<String, Value>) -> bool {
+    if tool.get("planTool").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    let mut names: Vec<&str> = Vec::new();
+    if let Some(title) = tool.get("title").and_then(Value::as_str) {
+        names.push(title);
+    }
+    if let Some(name) = tool
+        .get("_meta")
+        .and_then(Value::as_object)
+        .and_then(|meta| meta.get("claudeCode"))
+        .and_then(Value::as_object)
+        .and_then(|claude| claude.get("toolName"))
+        .and_then(Value::as_str)
+    {
+        names.push(name);
+    }
+    if let Some(name) = tool
+        .get("rawInput")
+        .and_then(Value::as_object)
+        .and_then(|input| {
+            input
+                .get("_toolName")
+                .and_then(Value::as_str)
+                .or_else(|| input.get("toolName").and_then(Value::as_str))
+        })
+    {
+        names.push(name);
+    }
+    names.iter().any(|name| {
+        matches!(
+            plan_tool_leaf(name).as_str(),
+            "plan" | "todowrite" | "todo_write" | "update_plan" | "updatetodos" | "update_todos"
+        )
+    })
+}
+
+fn durable_plan_tool_list(tool: &serde_json::Map<String, Value>) -> Option<(Vec<Value>, bool)> {
+    let raw = tool.get("rawInput").and_then(Value::as_object);
+    let list = tool
+        .get("planEntries")
+        .and_then(Value::as_array)
+        .or_else(|| {
+            raw.and_then(|input| {
+                ["todos", "plan", "entries", "tasks"]
+                    .iter()
+                    .find_map(|key| input.get(*key).and_then(Value::as_array))
+            })
+        })?;
+    let merge = tool.get("planMerge").and_then(Value::as_bool) == Some(true)
+        || raw
+            .and_then(|input| input.get("merge"))
+            .and_then(Value::as_bool)
+            == Some(true);
+    Some((plan_entries_array(list), merge))
+}
+
+fn merge_plan_entries(current: &[Value], incoming: Vec<Value>) -> Vec<Value> {
+    let mut merged: Vec<Value> = current.to_vec();
+    for item in incoming {
+        let item_id = item.get("id").and_then(Value::as_str).unwrap_or("").trim();
+        let item_content = item
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let index = merged.iter().position(|entry| {
+            if !item_id.is_empty() {
+                entry.get("id").and_then(Value::as_str).unwrap_or("").trim() == item_id
+            } else {
+                entry
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    == item_content
+            }
+        });
+        match index {
+            Some(idx) => {
+                if let (Some(existing), Some(patch)) =
+                    (merged[idx].as_object_mut(), item.as_object())
+                {
+                    for (key, value) in patch {
+                        existing.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            None => merged.push(item),
+        }
+    }
+    merged
 }
 
 #[must_use]

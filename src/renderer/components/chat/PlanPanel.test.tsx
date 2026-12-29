@@ -78,6 +78,26 @@ describe('PlanPanel', () => {
     expect(await screen.findByText('Task 0')).toHaveClass('line-through')
   })
 
+  it('updates the header progress from 0/5 to 2/5 to 5/5 as statuses change', () => {
+    const entries = (completed: number, running: number) =>
+      Array.from({ length: 5 }, (_, index) => ({
+        content: `Step ${index + 1}`,
+        status:
+          index < completed
+            ? 'completed'
+            : index === completed && running
+              ? 'in_progress'
+              : 'pending'
+      }))
+    const { rerender } = render(<PlanPanel entries={entries(0, 1)} />)
+    expect(screen.getByRole('button', { name: /Plan, 0 of 5 tasks/ })).toBeInTheDocument()
+    rerender(<PlanPanel entries={entries(2, 1)} />)
+    expect(screen.getByRole('button', { name: /Plan, 2 of 5 tasks/ })).toBeInTheDocument()
+    rerender(<PlanPanel entries={entries(5, 0)} />)
+    const finished = screen.getByRole('button', { name: /Plan, 5 of 5 tasks/ })
+    expect(finished).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('collapses to just the header when the chevron toggle is clicked', async () => {
     const { container } = render(
       <PlanPanel

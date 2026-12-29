@@ -282,7 +282,14 @@ vi.mock('@/stores/acp-store', () => {
     // useAcpMessages mock serves one flat list for ANY session, so the map
     // is a Proxy answering every key with messagesRef.
     messages: new Proxy({}, { get: () => messagesRef.current }),
-    sessions: sessionsMapRef.current,
+    // `useAcpSession` falls back to the single seeded `sessionRef`; mirror that
+    // fallback for store selectors (e.g. useSessionTurnBusy) too.
+    sessions: new Proxy(sessionsMapRef.current, {
+      get: (target, key) =>
+        typeof key === 'string'
+          ? (target[key] ?? (sessionRef.current?.id === key ? sessionRef.current : undefined))
+          : undefined
+    }),
     configToLiveAgent: {},
     preparedSessions: preparedSessionsRef.current,
     agentOptionsCache: optionsCacheRef.current,

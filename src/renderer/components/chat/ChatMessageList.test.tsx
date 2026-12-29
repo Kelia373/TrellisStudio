@@ -1240,3 +1240,35 @@ describe('ChatMessageList item wake capsule', () => {
     expect(useShellLayoutStore.getState().sidePanelVisibleByProject['bot:arch']).toBe(true)
   })
 })
+
+describe('ChatMessageList peer mail', () => {
+  it('renders peer mail as a folded bubble while ordinary user messages stay untouched', () => {
+    const peerPrompt = [
+      'Peer mail received. Type: handoff. From bot: arch. To bot: dev. Thread: t-1. Subject: Review release.',
+      '',
+      'Please review the release branch.',
+      '',
+      'Related item id: item-9',
+      '',
+      'Reply to the sender with the `bot_reply` tool using mail_id `mail-3` when done.'
+    ].join('\n')
+    const peerMessage = {
+      id: 'peer-1',
+      role: 'user' as const,
+      blocks: [{ type: 'text' as const, text: peerPrompt }],
+      streaming: false,
+      timestamp: 6_000,
+      seq: 6
+    }
+    const items = [userItem, finalAgentItem, ...buildTimeline([peerMessage], [])]
+    render(<ChatMessageList items={items} sessionId="session-1" showRunningIndicator={false} />)
+
+    const peer = screen.getByTestId('peer-mail-peer-1')
+    expect(peer).toHaveAttribute('data-state', 'collapsed')
+    expect(peer).toHaveTextContent('arch')
+    expect(peer).toHaveTextContent('Review release')
+    expect(screen.queryByText(/Peer mail received|bot_reply|Related item id/)).toBeNull()
+    // The owner's ordinary message renders through the normal user bubble.
+    expect(screen.getByTestId('message-user-1')).toHaveTextContent('Please investigate')
+  })
+})

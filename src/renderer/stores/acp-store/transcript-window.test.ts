@@ -2165,3 +2165,113 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     expect(_clampedToolCallIdsSizeForTesting()).toBeLessThanOrEqual(cap)
   })
 })
+
+describe('acp-store history continuity across switches and background events', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ;(invoke as ReturnType<typeof vi.fn>).mockReset()
+    _resetCoalesceForTesting()
+    _resetLoadingOlderForTesting()
+    _clearPayloadCacheForTesting()
+    useAcpStore.setState(FRESH)
+  })
+
+  function buildMessages(count: number): ChatMessage[] {
+    return Array.from({ length: count }, (_, i) => ({
+      id: `m${i}`,
+      role: i % 2 === 0 ? 'user' : 'agent',
+      blocks: [{ type: 'text', text: `msg ${i}` }],
+      streaming: false,
+      timestamp: i,
+      seq: i
+    }))
+  }
+
+  it('keeps a trimmed long session pageable to the head after background events and a window switch', async () => {
+    const sid = 's-long-switch'
+    seedSession(sid, 'agent-1', true)
+    const full = buildMessages(420)
+    setCachedSessionPayload(sid, {
+      metadata: {
+        id: sid,
+        agentId: 'agent-1',
+        title: 'Long',
+        cwd: '/work',
+        projectId: 'p1',
+        createdAt: 0,
+        lastActivityAt: 0,
+        messageCount: 420,
+        status: 'active',
+        lastSeq: 419
+      },
+      messages: full
+    })
+    // Live window already trimmed to the newest 300 messages.
+    useAcpStore.setState({ messages: { [sid]: full.slice(120) } })
+
+    // The window is hidden/switched away and background activity arrives: the
+    // live store must ingest it immediately, and the next coalesced flush
+    // trims the head without losing the scroll-back ability.
+    document.dispatchEvent(new Event('visibilitychange'))
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-1',
+      sessionId: sid,
+      turnId: 'turn-bg',
+      content: [{ type: 'text', text: 'background prompt' }]
+    })
+    useAcpStore.getState()._onMessageChunk({
+      agentId: 'agent-1',
+      sessionId: sid,
+      role: 'agent',
+      content: { type: 'text', text: 'background reply' }
+    })
+    _flushCoalescedForTesting()
+    const live = useAcpStore.getState().messages[sid]
+    expect(live[live.length - 1]?.blocks[0]?.text).toContain('background reply')
+    expect(live.some((message) => message.id === 'turn:turn-bg')).toBe(true)
+
+    // Switch back and scroll up repeatedly until the head is reached.
+    let guard = 0
+    while (!isHistoryHeadLoaded(sid, useAcpStore.getState().messages[sid]) && guard < 20) {
+      const result = await useAcpStore.getState().loadOlderMessages(sid, 50)
+      if (result === 'head') break
+      guard += 1
+    }
+    const history = useAcpStore.getState().messages[sid]
+    expect(history[0]?.id).toBe('m0')
+    const ids = new Set(history.map((message) => message.id))
+    for (let i = 0; i < 420; i += 1) expect(ids.has(`m${i}`)).toBe(true)
+    expect(ids.has('turn:turn-bg')).toBe(true)
+  })
+
+  it('ingests a background peer-mail wake from another agent id incrementally', () => {
+    const sid = 's-bg-peer'
+    seedSession(sid, 'agent-1', false)
+    const peerPrompt = [
+      'Peer mail received. Type: handoff. From bot: bot-3. To bot: bot-2. Thread: t-1. Subject: Ship it.',
+      '',
+      'Please handle the release.',
+      '',
+      'Reply to the sender with the `bot_reply` tool using mail_id `mail-9` when done.'
+    ].join('\n')
+    useAcpStore.getState()._onUserPrompt({
+      agentId: 'agent-dispatcher',
+      sessionId: sid,
+      turnId: 'bot-wake-9',
+      content: [{ type: 'text', text: peerPrompt }]
+    })
+    expect(useAcpStore.getState().messages[sid]?.map((message) => message.id)).toEqual([
+      'turn:bot-wake-9'
+    ])
+    useAcpStore.getState()._onMessageChunk({
+      agentId: 'agent-dispatcher',
+      sessionId: sid,
+      role: 'agent',
+      content: { type: 'text', text: 'On it.' }
+    })
+    _flushCoalescedForTesting()
+    const messages = useAcpStore.getState().messages[sid]
+    expect(messages.some((message) => message.role === 'agent')).toBe(true)
+    expect(JSON.stringify(messages.at(-1)?.blocks)).toContain('On it.')
+  })
+})

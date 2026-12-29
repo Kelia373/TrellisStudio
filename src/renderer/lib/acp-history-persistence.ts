@@ -4,6 +4,7 @@ import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
 import type { BotSessionKind, PersistedSessionSummary } from '@shared/types/web-protocol.types'
 import type {
   AvailableCommand,
+  PlanEntry,
   SessionConfigOption,
   SessionModelState,
   SessionModeState,
@@ -164,6 +165,12 @@ export interface SessionPayload {
    * field existed (pre-feature chats → no separators, rendering unchanged).
    */
   switches?: AgentSwitchRecord[]
+  /**
+   * Latest execution plan folded by the host from durable `plan_update`
+   * records and plan/todo tool calls. Absent when the session never had a
+   * plan; an empty array means the plan was explicitly cleared.
+   */
+  plan?: PlanEntry[]
   /**
    * The session's last known slash-command list. Absent when the host knows
    * of none, and on older hosts.

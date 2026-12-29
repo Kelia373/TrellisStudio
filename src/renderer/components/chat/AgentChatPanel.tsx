@@ -662,6 +662,8 @@ export function AgentChatPanel({
   // snapshot, else the ones saved for that model).
   const handleSetModel = useCallback(
     async (modelId: string, values?: OptionValues) => {
+      // Bot sessions lock agent/model; change them in Bot settings instead.
+      if (session?.botSlug) return
       if (switchToConfigId) {
         // Mirror the launcher's dual-write: when the target's model resolves
         // via a config option (not the native models state), record it in
@@ -718,6 +720,7 @@ export function AgentChatPanel({
       composerSession,
       isDeferredWakeResumable,
       pickModel,
+      session?.botSlug,
       sessionId,
       startAutoResume,
       switchToConfigId
@@ -730,6 +733,7 @@ export function AgentChatPanel({
         (o) => o.category === MODEL_CATEGORY
       )
       if (typeof valueId === 'string' && configId === modelConfigOption?.id) {
+        if (session?.botSlug) return
         await handleSetModel(valueId)
         return
       }
@@ -775,6 +779,7 @@ export function AgentChatPanel({
       isDeferredWakeResumable,
       setConfigOption,
       setSwitchPendingOption,
+      session?.botSlug,
       sessionId,
       startAutoResume,
       switchToConfigId

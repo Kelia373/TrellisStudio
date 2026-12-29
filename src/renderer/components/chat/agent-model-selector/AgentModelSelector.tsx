@@ -119,6 +119,12 @@ interface AgentModelSelectorProps {
    * else already moves the pill, such as the composer's first-send morph.
    */
   compactSlide?: boolean
+  /**
+   * Bot sessions lock the agent and model: the control shows the current
+   * model name and exposes only this model's reasoning effort. Changing the
+   * agent/model happens in the Bot settings instead.
+   */
+  lockSelection?: boolean
 }
 
 /**
@@ -151,6 +157,111 @@ function useComposerAgentLabel(sessionId: string): {
 }
 
 /**
+ * Bot chats lock the agent/model. The pill shows only the current model name
+ * and opens a compact effort-only panel for this session (the choice is sent
+ * through the session's config setter and never rewritten into Bot settings).
+ */
+function LockedModelEffortSelector({
+  modelName,
+  modelLabel,
+  thoughtLevel,
+  disabled,
+  onPickEffort
+}: {
+  modelName: string | undefined
+  modelLabel: string
+  thoughtLevel: SessionConfigOption | null
+  disabled: boolean
+  onPickEffort: (valueId: string) => void | Promise<void>
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const effortSelect = useOptimisticSelect(selectValue(thoughtLevel?.currentValue), onPickEffort)
+  const options = thoughtLevel ? flattenConfigOptionValues(thoughtLevel) : []
+  const effortName = options.find((option) => option.value === effortSelect.displayValue)?.name
+  const pillText = modelName ?? effortName ?? modelLabel
+  const hasEffortChoice = Boolean(thoughtLevel && options.length > 0)
+  const pill = (
+    <ComposerPill
+      disabled={disabled || !hasEffortChoice}
+      pending={effortSelect.pending}
+      chevron={hasEffortChoice}
+      aria-label={
+        [modelName ?? modelLabel, effortName]
+          .filter((part): part is string => Boolean(part))
+          .join('. ') || 'Model'
+      }
+      data-testid="agent-model-selector-trigger"
+      data-locked-selection="true"
+      className="max-w-[240px] shrink-0 whitespace-nowrap"
+    >
+      <span className="truncate">{pillText}</span>
+      {!disabled && modelName && effortName ? (
+        <span className="shrink-0 text-muted-foreground">{effortName}</span>
+      ) : null}
+    </ComposerPill>
+  )
+  if (!hasEffortChoice) return <span className="inline-flex min-w-0 items-center">{pill}</span>
+  return (
+    <span className="inline-flex min-w-0 items-center">
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverAnchor asChild>
+          <PopoverTrigger asChild disabled={disabled}>
+            {pill}
+          </PopoverTrigger>
+        </PopoverAnchor>
+        <AnimatedMenuContent
+          open={open}
+          align="end"
+          side="top"
+          sideOffset={12}
+          collisionPadding={12}
+          updatePositionStrategy="always"
+          contentClassName="z-[100] max-w-[calc(100vw-1rem)]"
+          surface="panel"
+          className="p-0"
+        >
+          <div data-testid="locked-model-effort-panel" className="flex w-64 flex-col gap-2.5 p-3">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                Model
+              </span>
+              <span className="truncate text-xs font-medium text-foreground">
+                {modelName ?? modelLabel}
+              </span>
+            </div>
+            {hasEffortChoice && thoughtLevel ? (
+              <fieldset aria-label="Effort" className="m-0 flex flex-wrap gap-1 border-0 p-0">
+                {options.map((option) => {
+                  const selected = option.value === effortSelect.displayValue
+                  return (
+                    <button
+                      key={String(option.value)}
+                      type="button"
+                      disabled={disabled}
+                      aria-pressed={selected}
+                      aria-label={option.name}
+                      onClick={() => effortSelect.select(option.value)}
+                      className={cn(
+                        'rounded-md border px-2 py-1 text-2xs font-medium transition-colors duration-150 ease-out focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-60',
+                        selected
+                          ? 'border-foreground/20 bg-foreground/10 text-foreground'
+                          : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                      )}
+                    >
+                      {option.name}
+                    </button>
+                  )
+                })}
+              </fieldset>
+            ) : null}
+          </div>
+        </AnimatedMenuContent>
+      </Popover>
+    </span>
+  )
+}
+
+/**
  * The composer's model, effort, and agent selector. Desktop: a 320px popover
  * above the pill. Mobile web: a bottom sheet with 44px targets. Both render
  * the same `SelectorPanel`.
@@ -176,7 +287,8 @@ export function AgentModelSelector({
   onOpenChange,
   v2PanelProps,
   compact = false,
-  compactSlide = true
+  compactSlide = true,
+  lockSelection = false
 }: AgentModelSelectorProps): React.JSX.Element | null {
   const isMobile = useMobileWebShell()
   const reducedMotion = useReducedMotion() ?? false
@@ -308,6 +420,21 @@ export function AgentModelSelector({
   }
 
   if (!show) return null
+
+  if (lockSelection) {
+    return (
+      <LockedModelEffortSelector
+        modelName={modelName}
+        modelLabel={agent.name}
+        thoughtLevel={thoughtLevel}
+        disabled={disabled}
+        onPickEffort={(valueId) => {
+          if (!thoughtLevel) return
+          return onSetConfig(thoughtLevel.id, valueId)
+        }}
+      />
+    )
+  }
 
   // Launcher: the pill also tells the model list state, as the old model chip did.
   const statusText = modelName

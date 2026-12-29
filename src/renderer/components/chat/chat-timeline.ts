@@ -1,6 +1,7 @@
 import type { ToolCall } from '@/lib/acp-api'
 import type { AgentSwitchRecord } from '@/lib/acp-history-persistence'
 import { isOrcaItemWakeText } from '@/lib/bot-item-wake'
+import { type PeerMailInfo, parsePeerMailBlocks } from '@/lib/peer-mail'
 import { isPlanToolCall, stripTermulPlanFences } from '@/lib/plan-session'
 import type { AgentReloadMark, ChatMessage } from '@/stores/acp-store'
 import { isBotActivityToolCall } from './activity-row/adapters/bot-activity-tools'
@@ -30,6 +31,8 @@ export type TimelineItem =
       message: ChatMessage
       /** Owner item wake rendered as a compact item capsule, not a user bubble. */
       itemWake?: ItemWakeInfo
+      /** Peer mail delivered by another Bot, rendered as an Orca folded bubble. */
+      peerMail?: PeerMailInfo
       /** True when this visible reply ends its turn. */
       isTurnTail?: boolean
       /** All agent narration in the turn, used by the turn-level copy action. */
@@ -159,12 +162,17 @@ export function buildTimeline(
 
   messages.forEach((message, i) => {
     const itemWake = parseItemWake(message) ?? undefined
+    const peerMail =
+      message.role === 'user' && !itemWake && !message.subagentUpdate
+        ? (parsePeerMailBlocks(message.blocks) ?? undefined)
+        : undefined
     stamped.push({
       item: {
         kind: 'message',
         key: message.id,
         message,
-        ...(itemWake ? { itemWake } : {})
+        ...(itemWake ? { itemWake } : {}),
+        ...(peerMail ? { peerMail } : {})
       },
       seq: message.seq,
       ts: message.timestamp,

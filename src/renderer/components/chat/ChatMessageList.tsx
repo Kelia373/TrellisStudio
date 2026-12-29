@@ -5,7 +5,8 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef
+  useRef,
+  useState
 } from 'react'
 import {
   BOTTOM_THRESHOLD_PX,
@@ -41,6 +42,7 @@ import {
 } from './chat-timeline'
 import { ItemWakeCapsule } from './ItemWakeCapsule'
 import { opencodeStatusLine } from './opencode-status'
+import { PeerMailBubble } from './PeerMailBubble'
 import { RowReveal } from './RowReveal'
 import { SelectionContextLayer } from './SelectionContextLayer'
 import { SubagentGroup } from './SubagentGroup'
@@ -82,7 +84,7 @@ export const FIRST_PAINT_TAIL_ROWS = 20
 function estimateRowSize(item: TurnTimelineItem | undefined): number {
   switch (item?.kind) {
     case 'message':
-      return item.message.role === 'user' ? (item.itemWake ? 36 : 72) : 160
+      return item.message.role === 'user' ? (item.itemWake || item.peerMail ? 36 : 72) : 160
     case 'activity':
     case 'tool':
     case 'thought-group':
@@ -126,7 +128,7 @@ interface ChatMessageListProps {
 function lastMessageIndex(items: TurnTimelineItem[]): number {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item?.kind === 'message' && !item.itemWake) return i
+    if (item?.kind === 'message' && !item.itemWake && !item.peerMail) return i
   }
   return -1
 }
@@ -301,20 +303,79 @@ function VirtualizedTimeline({
   // range notifications. `anchorTo: 'end'` keeps the reader's position across
   // the prepend.
   const loadingOlderRef = useRef(false)
+  const olderRetryRef = useRef<{ sessionId: SessionId; count: number; timer: number | null }>({
+    sessionId,
+    count: 0,
+    timer: null
+  })
+  const [olderRetryNonce, setOlderRetryNonce] = useState(0)
+  useEffect(() => {
+    if (olderRetryRef.current.sessionId === sessionId) return
+    if (olderRetryRef.current.timer !== null) {
+      window.clearTimeout(olderRetryRef.current.timer)
+    }
+    olderRetryRef.current = { sessionId, count: 0, timer: null }
+    loadingOlderRef.current = false
+  }, [sessionId])
+  useEffect(
+    () => () => {
+      if (olderRetryRef.current.timer !== null) {
+        window.clearTimeout(olderRetryRef.current.timer)
+        olderRetryRef.current.timer = null
+      }
+    },
+    []
+  )
   const startIndex = virtualizer.range?.startIndex
   useEffect(() => {
+    // `olderRetryNonce` is an intentional retrigger token for failed/deduped
+    // scroll-back loads.
+    void olderRetryNonce
     if (startIndex === undefined || startIndex > 0) return
     if (groupedItems.length === 0 || loadingOlderRef.current) return
     if (viewportEl === null || pinned) return
     if (viewportEl.scrollHeight <= viewportEl.clientHeight) return
     loadingOlderRef.current = true
+    const lengthBefore = useAcpStore.getState().messages[sessionId]?.length ?? 0
+    const depsBefore = groupedItems.length
     void useAcpStore
       .getState()
       .loadOlderMessages(sessionId, 50)
+      .then((result) => {
+        const retry = olderRetryRef.current
+        if (result === 'failed') {
+          // A failed read (e.g. a stale payload race) leaves the list
+          // unchanged, so no dependency change would retrigger this effect.
+          // Retry a bounded number of times while parked at the top.
+          if (retry.count < 2) {
+            retry.count += 1
+            retry.timer = window.setTimeout(() => {
+              retry.timer = null
+              setOlderRetryNonce((nonce) => nonce + 1)
+            }, 160)
+          }
+          return
+        }
+        const lengthAfter = useAcpStore.getState().messages[sessionId]?.length ?? 0
+        const progressed = lengthAfter > lengthBefore
+        if (progressed) retry.count = 0
+        if (result === 'loaded' && !progressed && depsBefore === groupedItems.length) {
+          // If the prepend was completely deduped (window unchanged), retrigger
+          // a bounded number of times so paging continues toward the head
+          // instead of stalling (and never loops forever).
+          if (retry.count < 2) {
+            retry.count += 1
+            retry.timer = window.setTimeout(() => {
+              retry.timer = null
+              setOlderRetryNonce((nonce) => nonce + 1)
+            }, 0)
+          }
+        }
+      })
       .finally(() => {
         loadingOlderRef.current = false
       })
-  }, [startIndex, groupedItems.length, sessionId, viewportEl, pinned])
+  }, [startIndex, groupedItems.length, sessionId, viewportEl, pinned, olderRetryNonce])
 
   // When the reader returns to the live edge, drop the per-session backfill
   // allowance so the next coalesced flush trims the window back to the live
@@ -403,6 +464,17 @@ function VirtualizedTimeline({
         </RowReveal>
       )
     }
+    if (item.kind === 'message' && item.peerMail) {
+      return (
+        <RowReveal animate={enter.animate(item.key)} staggerIndex={enter.staggerIndex(item.key)}>
+          <PeerMailBubble
+            peerMail={item.peerMail}
+            messageId={item.message.id}
+            timestamp={item.message.timestamp}
+          />
+        </RowReveal>
+      )
+    }
     // CAP-2 (spec-in-chat-agent-switch): borderless agent-switch separator.
     if (item.kind === 'switch') {
       return <AgentSwitchSeparator switch={item.switch} />
@@ -448,7 +520,12 @@ function VirtualizedTimeline({
           <MessageScrollerItem
             key={item.key}
             messageId={item.key}
-            scrollAnchor={item.kind === 'message' && item.message.role === 'user' && !item.itemWake}
+            scrollAnchor={
+              item.kind === 'message' &&
+              item.message.role === 'user' &&
+              !item.itemWake &&
+              !item.peerMail
+            }
           >
             {renderItemContent(item, firstIndex + offset)}
           </MessageScrollerItem>
@@ -474,7 +551,12 @@ function VirtualizedTimeline({
             key={virtualItem.key}
             ref={virtualizer.measureElement}
             messageId={item.key}
-            scrollAnchor={item.kind === 'message' && item.message.role === 'user' && !item.itemWake}
+            scrollAnchor={
+              item.kind === 'message' &&
+              item.message.role === 'user' &&
+              !item.itemWake &&
+              !item.peerMail
+            }
             data-index={virtualItem.index}
             style={{ position: 'absolute', left: 0, width: '100%' }}
           >

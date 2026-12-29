@@ -1736,3 +1736,81 @@ fn controls_come_from_config_updates_when_the_log_has_no_session_created() {
     assert!(!payload.contains_key("modes"));
     assert_eq!(payload["controlsSeq"], json!(6));
 }
+
+#[test]
+fn plan_updates_materialize_the_latest_progress_for_history_replay() {
+    let plan = |completed: usize, running: usize| {
+        let entries: Vec<Value> = (0..5)
+            .map(|index| {
+                let status = if index < completed {
+                    "completed"
+                } else if index == completed && running > 0 {
+                    "in_progress"
+                } else {
+                    "pending"
+                };
+                json!({"content": format!("Step {}", index + 1), "status": status, "priority": "medium"})
+            })
+            .collect();
+        json!({"agentId": "runtime-1", "sessionId": "session-1", "plan": {"entries": entries}})
+    };
+    let payload = wire_payload(&[
+        user_prompt(1, Some("turn-1"), "plan it"),
+        record(2, "plan_update", plan(0, 1)),
+        record(3, "plan_update", plan(2, 1)),
+        record(4, "plan_update", plan(5, 0)),
+        prompt_complete(5, "turn-1"),
+    ]);
+    let entries = payload["plan"].as_array().expect("plan is serialized");
+    assert_eq!(entries.len(), 5);
+    assert!(entries.iter().all(|entry| entry["status"] == "completed"));
+    assert_eq!(entries[0]["content"], "Step 1");
+}
+
+#[test]
+fn durable_plan_tool_calls_merge_and_replace_in_the_materialized_plan() {
+    let payload = wire_payload(&[
+        user_prompt(1, Some("turn-1"), "do it"),
+        record(
+            2,
+            "tool_call",
+            json!({
+                "toolCall": {
+                    "toolCallId": "todo-1",
+                    "title": "TodoWrite",
+                    "status": "completed",
+                    "planTool": true,
+                    "planEntries": [
+                        {"id": "a", "content": "First", "status": "pending"},
+                        {"id": "b", "content": "Second", "status": "pending"}
+                    ],
+                    "planMerge": false
+                }
+            }),
+        ),
+        record(
+            3,
+            "tool_call_update",
+            json!({
+                "update": {
+                    "toolCallId": "todo-1",
+                    "title": "TodoWrite",
+                    "status": "completed",
+                    "planTool": true,
+                    "planEntries": [
+                        {"id": "a", "content": "First", "status": "completed"}
+                    ],
+                    "planMerge": true
+                }
+            }),
+        ),
+        prompt_complete(4, "turn-1"),
+    ]);
+    assert_eq!(
+        payload["plan"],
+        json!([
+            {"id": "a", "content": "First", "status": "completed"},
+            {"id": "b", "content": "Second", "status": "pending"}
+        ])
+    );
+}

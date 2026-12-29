@@ -1010,6 +1010,15 @@ async function openHistorySessionInner(
           source: 'planRehydrate',
           message: `Malformed termul-plan fence in history session ${id}; leaving plans empty`
         })
+      } else if (Array.isArray(payload.plan)) {
+        // Host-folded latest plan from durable plan_update / plan tool records.
+        // Empty means the plan was explicitly cleared on the host.
+        if (payload.plan.length > 0) {
+          const restored = turnLive
+            ? payload.plan
+            : (settleRunningPlan(payload.plan) ?? payload.plan)
+          set((s) => ({ plans: { ...s.plans, [id]: restored } }))
+        }
       } else {
         const fromTools = replayDurablePlan(get().toolCalls[id])
         if (fromTools && fromTools.length > 0) {
