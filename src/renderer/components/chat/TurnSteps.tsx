@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, useCallback, useMemo, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Spinner } from '@/components/ui/spinner'
 import type { ToolCall } from '@/lib/acp-api'
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
@@ -24,6 +24,14 @@ import { WorkRunGroup, type WorkRunItem } from './WorkRunGroup'
 /** Steps a turn shows at first, and how many each "Show earlier" adds. */
 const TURN_STEP_WINDOW = 40
 const TURN_STEP_PAGE = 50
+
+/**
+ * How long the live "Calling …" line survives a gap between tool calls. Tool
+ * switches arrive as two store flushes (old call settles, new call starts); a
+ * short hold keeps the line mounted with a stable height instead of flashing
+ * off and back on.
+ */
+export const LIVE_DETAIL_HOLD_MS = 500
 
 /**
  * How far each turn was expanded, by its first item's key. A tab switch
@@ -123,15 +131,63 @@ export function useTurnStepWindow(turnKey: string): TurnStepWindow {
     () => expandedStepLimits.get(turnKey) ?? TURN_STEP_WINDOW
   )
   const reveal = useCallback((count: number) => setStepLimit((limit) => Math.max(limit, count)), [])
-  return {
-    stepLimit,
-    showEarlier: () => {
-      const next = stepLimit + TURN_STEP_PAGE
+  const showEarlier = useCallback(() => {
+    setStepLimit((limit) => {
+      const next = limit + TURN_STEP_PAGE
       expandedStepLimits.set(turnKey, next)
-      setStepLimit(next)
+      return next
+    })
+  }, [turnKey])
+  return { stepLimit, showEarlier, reveal }
+}
+
+/**
+ * Hold a live tool detail across short gaps between calls, while status lines
+ * (compaction/retry/status) clear immediately. Returns null when inactive or
+ * when the hold has elapsed without a new running call.
+ */
+function useHeldToolDetail(runningDetail: string | null, active: boolean): string | null {
+  const [held, setHeld] = useState<string | null>(runningDetail)
+  const heldRef = useRef<string | null>(runningDetail)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!active) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      heldRef.current = null
+      setHeld(null)
+      return
+    }
+    if (runningDetail !== null) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      heldRef.current = runningDetail
+      setHeld(runningDetail)
+      return
+    }
+    if (heldRef.current !== null && timerRef.current === null) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null
+        heldRef.current = null
+        setHeld(null)
+      }, LIVE_DETAIL_HOLD_MS)
+    }
+  }, [active, runningDetail])
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
     },
-    reveal
-  }
+    []
+  )
+
+  if (!active) return null
+  return runningDetail ?? held
 }
 
 interface TurnStepsProps {
@@ -151,6 +207,11 @@ interface TurnStepsProps {
   nested?: boolean
   /** Custom renderer for user-role messages inside the steps (e.g. parent follow-ups in SubagentPanel). */
   renderUserMessage?: (message: ChatMessageType) => ReactNode
+  /**
+   * The turn settled successfully after an intermediate tool failure: keep
+   * the failure legible in its own row but drop the alarm red styling.
+   */
+  softFailures?: boolean
 }
 
 /** A turn's steps in order: work runs, subagent groups, thoughts and narration between them. */
@@ -164,35 +225,56 @@ export function TurnSteps({
   enter,
   filePathContext,
   nested = false,
-  renderUserMessage
+  renderUserMessage,
+  softFailures = false
 }: TurnStepsProps): React.JSX.Element {
   const { workRuns, subagentGroups } = layout
   const { stepLimit, showEarlier } = stepWindow
   const lastItem = items[items.length - 1]
+  const stepKeys = useMemo(
+    () =>
+      items
+        .filter((item) => {
+          const run = workRuns.get(item.key)
+          if (run) return run.items[0] === item
+          const group = subagentGroups.get(item.key)
+          if (group) return group.key === item.key
+          return item.kind === 'thought-group' || item.kind === 'message'
+        })
+        .map((item) => item.key),
+    [items, workRuns, subagentGroups]
+  )
+  // While a live turn keeps streaming, new steps grow the tail only. Widen
+  // the visible window by the same count during render (React restarts this
+  // render before committing), so the top visible row is never trimmed away
+  // even for one commit: its key and DOM node stay put and the reader's
+  // scroll anchor does not jump.
+  const [liveExtraSteps, setLiveExtraSteps] = useState(0)
+  const previousStepCountRef = useRef(stepKeys.length)
+  if (stepKeys.length > previousStepCountRef.current) {
+    const added = stepKeys.length - previousStepCountRef.current
+    previousStepCountRef.current = stepKeys.length
+    if (active) setLiveExtraSteps((extra) => extra + added)
+  } else if (stepKeys.length < previousStepCountRef.current) {
+    previousStepCountRef.current = stepKeys.length
+  }
+  const effectiveStepLimit = stepLimit + liveExtraSteps
   const { hiddenSteps, hiddenKeys } = useMemo(() => {
-    const stepKeys = items
-      .filter((item) => {
-        const run = workRuns.get(item.key)
-        if (run) return run.items[0] === item
-        const group = subagentGroups.get(item.key)
-        if (group) return group.key === item.key
-        return item.kind === 'thought-group' || item.kind === 'message'
-      })
-      .map((item) => item.key)
-    const hidden = Math.max(0, stepKeys.length - stepLimit)
+    const hidden = Math.max(0, stepKeys.length - effectiveStepLimit)
     return { hiddenSteps: hidden, hiddenKeys: new Set(stepKeys.slice(0, hidden)) }
-  }, [items, workRuns, subagentGroups, stepLimit])
+  }, [stepKeys, effectiveStepLimit])
 
-  const liveDetail = useMemo(() => {
+  const trimmedStatusLine = active ? statusLine?.trim() || null : null
+  const runningToolDetail = useMemo(() => {
     if (!active) return null
-    const line = statusLine?.trim()
-    if (line) return line
     const hasRunningTool = items.some(
       (item) => item.kind === 'tool' && isToolCallRunning(item.tool)
     )
     if (!hasRunningTool) return null
-    return describeActiveTurn(items, statusLine)
-  }, [active, items, statusLine])
+    return describeActiveTurn(items, null)
+  }, [active, items])
+  const heldToolDetail = useHeldToolDetail(runningToolDetail, active)
+  const liveDetail = active ? (trimmedStatusLine ?? heldToolDetail) : null
 
   return (
     <div data-testid="turn-steps-body" className="w-full min-w-0 max-w-full overflow-hidden">
@@ -236,6 +318,7 @@ export function TurnSteps({
               // Lets a still-streaming thought inside the run keep streaming.
               isLiveTail={active && run.items[run.items.length - 1] === lastItem}
               failed={run.failed}
+              softFailure={softFailures}
               enter={enter}
               filePathContext={filePathContext}
             />

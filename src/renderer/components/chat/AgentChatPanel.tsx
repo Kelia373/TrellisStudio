@@ -1234,6 +1234,26 @@ export function AgentChatPanel({
     errorNotice
   )
 
+  // Status hints float over the transcript instead of sitting in the flex flow
+  // above it. Inserting a flow strip on a cold wake / history switch resized
+  // the timeline and shifted the whole conversation by the strip's height.
+  const resumingHistory = isClosed && isOpeningHistory && !isLaunchingSession
+  const timelineStatusOverlay = chatPhase ? (
+    <ChatPhaseStatus
+      phase={chatPhase}
+      className="pointer-events-auto w-fit rounded-full border border-border/60 bg-background/85 px-2.5 py-1 shadow-sm backdrop-blur-sm"
+    />
+  ) : resumingHistory ? (
+    <div
+      role="status"
+      aria-live="polite"
+      className="pointer-events-auto flex w-fit items-center gap-2 rounded-full border border-border/60 bg-background/85 px-2.5 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
+    >
+      <Spinner size={12} decorative />
+      Resuming chat…
+    </div>
+  ) : null
+
   const chat = (
     // biome-ignore lint/a11y/noStaticElementInteractions: onFocus / onBlur only observe bubbled focus to track approval prompts; the root is not itself interactive
     <div
@@ -1267,16 +1287,6 @@ export function AgentChatPanel({
       />
       {canvasContextMenu}
       <PendingRestartBanner sessionId={sessionId} />
-      {isClosed && isOpeningHistory && !isLaunchingSession && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`flex items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground ${STATUS_RAIL_GUTTER_X}`}
-        >
-          <Spinner size={12} decorative />
-          Resuming chat…
-        </div>
-      )}
       {isClosed &&
         !isOpeningHistory &&
         !isLaunchingSession &&
@@ -1330,6 +1340,7 @@ export function AgentChatPanel({
         isMobileShell={isMobileShell}
         reduced={reducedMotion}
         hero={<ChatEmptyState sessionId={session.id} />}
+        statusOverlay={timelineStatusOverlay}
       >
         <SkillFilesProvider projectRoot={skillsProjectRoot} botSlug={session?.botSlug}>
           <ChatTimelineView
@@ -1344,13 +1355,6 @@ export function AgentChatPanel({
           />
         </SkillFilesProvider>
       </ChatTimelineStage>
-      {chatPhase && (
-        <div className={`${CHAT_GUTTER_X} pb-1 pt-1`}>
-          <div className="chat-column">
-            <ChatPhaseStatus phase={chatPhase} />
-          </div>
-        </div>
-      )}
       <ReloadChatConfirmDialog sessionId={sessionId} />
       <InterruptedSessionBanner sessionId={sessionId} />
       {showPromptReconcile &&

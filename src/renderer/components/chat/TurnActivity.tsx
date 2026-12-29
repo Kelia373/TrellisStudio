@@ -18,7 +18,6 @@ import { layoutTurnSteps, TurnSteps, useTurnStepWindow } from './TurnSteps'
 import type { ParentTurn } from './tool-call-summary'
 import { earliestTurnTimestamp } from './turn-activity-live'
 import type { EnterTracker } from './use-enter-tracker'
-import { DiffStat } from './WorkRunGroup'
 
 interface TurnActivityProps {
   items: TimelineItem[]
@@ -53,6 +52,10 @@ function TurnActivityComponent({
   const reduced = useReducedMotion() ?? false
   const [open, setOpen] = useState(active || (!attentionRequired && !hasFinalResponse))
   const wasActive = useRef(active)
+  // A manual fold during a live turn is the reader's choice for the rest of
+  // that turn. Auto-open effects (new output, the trailing reply starting,
+  // attention flags changing) must never yank the disclosure back open.
+  const userCollapsedRef = useRef(false)
   const [fallbackStartedAt] = useState(() => Date.now())
   const [now, setNow] = useState(() => Date.now())
 
@@ -65,16 +68,23 @@ function TurnActivityComponent({
 
   useEffect(() => {
     if (active) {
-      setOpen(true)
+      if (!userCollapsedRef.current) setOpen(true)
     } else if (wasActive.current && (hasFinalResponse || attentionRequired)) {
+      userCollapsedRef.current = false
       setOpen(false)
     }
     wasActive.current = active
   }, [active, attentionRequired, hasFinalResponse])
 
+  const handleOpenChange = (next: boolean): void => {
+    if (!next && active) userCollapsedRef.current = true
+    else if (next) userCollapsedRef.current = false
+    setOpen(next)
+  }
+
   const duration = formatTurnDuration(durationMs)
   const layout = useMemo(() => layoutTurnSteps(items), [items])
-  const { summary, subagentGroups } = layout
+  const { subagentGroups } = layout
   // Subagents stay in the transcript when the turn folds: a closed turn
   // shows its subagent groups, in launch order, under its header. They move
   // there once the steps have folded away, so a group never shows twice.
@@ -96,9 +106,14 @@ function TurnActivityComponent({
   useEffect(() => {
     if (revealNonce === null || revealNonce === revealedNonce.current) return
     revealedNonce.current = revealNonce
-    setOpen(true)
+    // Revealing a card is an explicit request, so it still opens a settled
+    // turn — but a live turn the reader folded stays theirs to reopen.
+    if (!(active && userCollapsedRef.current)) {
+      userCollapsedRef.current = false
+      setOpen(true)
+    }
     reveal(stepCount)
-  }, [revealNonce, stepCount, reveal])
+  }, [revealNonce, stepCount, reveal, active])
   const turnStartedAt = startedAt ?? earliestTurnTimestamp(items) ?? fallbackStartedAt
   const liveDuration = active ? formatTurnDuration(Math.max(0, now - turnStartedAt)) : null
   // Keep the Level 1 header strictly fixed to status + duration; live tool
@@ -156,7 +171,7 @@ function TurnActivityComponent({
   return (
     <Collapsible
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={handleOpenChange}
       className="my-1 w-full min-w-0 max-w-full overflow-hidden"
     >
       <CollapsibleTrigger
@@ -187,7 +202,6 @@ function TurnActivityComponent({
             {liveDuration}
           </span>
         ) : null}
-        {summary ? <DiffStat added={summary.added} removed={summary.removed} /> : null}
         {attentionRequired && !active ? <span className="shrink-0">· needs attention</span> : null}
       </CollapsibleTrigger>
       {!open && stepsFolded && pinnedGroups.length > 0 ? (
@@ -216,6 +230,7 @@ function TurnActivityComponent({
               parentTurn={parentTurn}
               enter={enter}
               filePathContext={filePathContext}
+              softFailures={!active && hasFinalResponse && !attentionRequired}
             />
           </div>
         </CollapseExpandMotion>

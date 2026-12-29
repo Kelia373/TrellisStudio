@@ -3362,6 +3362,43 @@ describe('AgentChatPanel launch and cold-wake phases', () => {
     expect(screen.getByTestId('chat-phase-status')).toHaveTextContent('Thinking…')
   })
 
+  it('floats the engine-start hint without inserting a flow banner above the transcript', () => {
+    sessionRef.current = mockAcpSession({
+      id: 's-launch',
+      agentId: '',
+      cwd: '/w',
+      status: 'initializing',
+      activeTurn: true
+    })
+    launchingRef.current = { 's-launch': true }
+    messagesRef.current = [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hello' }] }]
+    const { container } = render(<AgentChatPanel sessionId="s-launch" isVisible />)
+    const status = screen.getByTestId('chat-phase-status')
+    expect(status).toHaveTextContent('Starting engine…')
+    const overlay = status.closest('[data-chat-phase-overlay]') as HTMLElement | null
+    const stage = container.querySelector('[data-chat-timeline-stage]') as HTMLElement | null
+    expect(overlay).not.toBeNull()
+    expect(overlay).toHaveClass('absolute')
+    expect(overlay?.parentElement).toBe(stage)
+    // A flow-level strip with the phase text must not exist anywhere.
+    const flowStrips = Array.from(container.querySelectorAll('.border-b')).filter((el) =>
+      el.textContent?.includes('Starting engine')
+    )
+    expect(flowStrips).toHaveLength(0)
+  })
+
+  it('floats the resuming hint as a zero-height overlay instead of pushing the transcript', () => {
+    seedLiveSession('s1')
+    openingRef.current = { s1: true }
+    const { container } = render(<AgentChatPanel sessionId="s1" isVisible />)
+    const banner = screen.getByText('Resuming chat…')
+    const overlay = banner.closest('[data-chat-phase-overlay]') as HTMLElement | null
+    expect(overlay).not.toBeNull()
+    expect(overlay).toHaveClass('absolute')
+    expect(overlay?.parentElement).toBe(container.querySelector('[data-chat-timeline-stage]'))
+    expect(container.querySelector('[data-chat-timeline-stage]')?.contains(banner)).toBe(true)
+  })
+
   it('omits the persistent deferredWake gray bar and keeps model/mode controls interactive', async () => {
     sessionRef.current = mockAcpSession({
       id: 's1',

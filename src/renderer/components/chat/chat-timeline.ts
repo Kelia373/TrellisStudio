@@ -449,20 +449,55 @@ export function spliceReloadMarker(
   if (hasOlderItem || emptyAtReload) items.splice(first, 0, marker)
 }
 
+const USER_ACTION_FAILURE_PATTERN =
+  /\b(rejected|denied|declined|refused|not\s+approved|permission\s+denied)\b|拒绝|拒绝授权|未批准/i
+
+/**
+ * A failed tool call that asks the owner to do something (a rejected
+ * permission, an explicit denial) is still an attention item even when the
+ * agent managed to write a closing reply. Ordinary intermediate failures
+ * (a 404/401 fetch, a failed command the agent routed around) are not.
+ */
+function toolFailureNeedsUserAction(
+  tool: Extract<TimelineItem, { kind: 'tool' }>['tool']
+): boolean {
+  const error = typeof tool.error === 'string' ? tool.error : ''
+  let text = `${tool.title ?? ''} ${error}`
+  const output = tool.rawOutput
+  if (typeof output === 'string') text += ` ${output}`
+  const content = tool.content ?? []
+  for (const item of content) {
+    if (item.type === 'content') {
+      const inner = (item as { content?: { text?: string } }).content
+      if (inner?.text) text += ` ${inner.text}`
+    }
+  }
+  return USER_ACTION_FAILURE_PATTERN.test(text)
+}
+
 /**
  * A failed or unfinished tool call flags the turn. Subagents are left out:
  * their group shows each one's state, and a background one is meant to
  * outlive the turn.
+ *
+ * Once the turn has settled with a substantive final response, an ordinary
+ * intermediate tool failure is not a turn failure: the agent recovered and
+ * answered. Only a failure that itself needs the owner (a denied/rejected
+ * action) keeps the top-level alert, while the failing row stays legible in
+ * the expanded steps with a quiet hint.
  */
-export function activityNeedsAttention(items: TimelineItem[]): boolean {
-  return items.some(
-    (item) =>
-      item.kind === 'tool' &&
-      !isSubagentCall(item.tool) &&
-      (item.tool.status === 'failed' ||
-        item.tool.status === 'pending' ||
-        item.tool.status === 'in_progress')
-  )
+export function activityNeedsAttention(
+  items: TimelineItem[],
+  { settledWithFinalResponse = false }: { settledWithFinalResponse?: boolean } = {}
+): boolean {
+  return items.some((item) => {
+    if (item.kind !== 'tool' || isSubagentCall(item.tool)) return false
+    const status = item.tool.status
+    if (status === 'pending' || status === 'in_progress') return true
+    if (status !== 'failed') return false
+    if (settledWithFinalResponse && !toolFailureNeedsUserAction(item.tool)) return false
+    return true
+  })
 }
 
 /**
@@ -595,7 +630,9 @@ export function groupTurnActivity(items: TimelineItem[], activeTurn: boolean): T
         active,
         durationMs,
         startedAt: liveStartedAt,
-        attentionRequired: activityNeedsAttention(activityItems),
+        attentionRequired: activityNeedsAttention(activityItems, {
+          settledWithFinalResponse: !active && visibleResponses.length > 0
+        }),
         hasFinalResponse: visibleResponses.length > 0
       })
     }

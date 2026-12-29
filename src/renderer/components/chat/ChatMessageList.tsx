@@ -1,6 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   type MutableRefObject,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -158,6 +159,80 @@ interface TimelineRenderProps {
   notes: readonly ThreadNote[]
   noteSources: ReadonlyMap<string, NoteSourceState>
   railBridge: MutableRefObject<NoteRailBridge | null>
+}
+
+interface MeasuredTimelineRowProps {
+  measureElement: (node: Element | null) => void
+  start: number
+  index: number
+  itemKey: string
+  scrollAnchor: boolean
+  /**
+   * The grouped item this row renders. Its identity changes when streaming
+   * prose/tools update the row's content, forcing a synchronous re-measure
+   * before the browser paints the new height.
+   */
+  itemContent: TurnTimelineItem
+  children: ReactNode
+}
+
+/**
+ * One absolutely positioned virtual row that keeps its own height honest.
+ *
+ * The virtualizer already observes rows it mounts, but relying on a single
+ * observer leaves two gaps that made expanded bubbles overlap the next
+ * message: a row can grow from local state (PeerMail preview/expanded, a card
+ * unfold, a loaded image) without the list re-rendering, and a content commit
+ * can change height between layout and the observer callback. Measuring in a
+ * layout effect and from a row-local ResizeObserver closes both gaps, and
+ * writing `top` in the React style keeps re-renders and direct DOM updates
+ * agreeing on the row's position.
+ */
+function MeasuredTimelineRow({
+  measureElement,
+  start,
+  index,
+  itemKey,
+  scrollAnchor,
+  itemContent,
+  children
+}: MeasuredTimelineRowProps): React.JSX.Element {
+  const nodeRef = useRef<HTMLDivElement | null>(null)
+  const setNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      nodeRef.current = node
+      measureElement(node)
+    },
+    [measureElement]
+  )
+  useLayoutEffect(() => {
+    const node = nodeRef.current
+    // `itemContent` is the dependency trigger: its identity changes with the
+    // row's rendered payload, so re-measure whenever the content commits.
+    void itemContent
+    if (node) measureElement(node)
+  }, [measureElement, itemContent])
+  useEffect(() => {
+    const node = nodeRef.current
+    if (!node || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (node.isConnected) measureElement(node)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [measureElement])
+  return (
+    <MessageScrollerItem
+      ref={setNode}
+      messageId={itemKey}
+      scrollAnchor={scrollAnchor}
+      data-index={index}
+      data-timeline-row={itemKey}
+      style={{ position: 'absolute', left: 0, width: '100%', top: start }}
+    >
+      {children}
+    </MessageScrollerItem>
+  )
 }
 
 /**
@@ -547,21 +622,22 @@ function VirtualizedTimeline({
         const item = groupedItems[virtualItem.index]
         if (!item) return null
         return (
-          <MessageScrollerItem
+          <MeasuredTimelineRow
             key={virtualItem.key}
-            ref={virtualizer.measureElement}
-            messageId={item.key}
+            measureElement={virtualizer.measureElement}
+            start={virtualItem.start}
+            index={virtualItem.index}
+            itemKey={item.key}
             scrollAnchor={
               item.kind === 'message' &&
               item.message.role === 'user' &&
               !item.itemWake &&
               !item.peerMail
             }
-            data-index={virtualItem.index}
-            style={{ position: 'absolute', left: 0, width: '100%' }}
+            itemContent={item}
           >
             {renderItemContent(item, virtualItem.index)}
-          </MessageScrollerItem>
+          </MeasuredTimelineRow>
         )
       })}
       <NotePulseOverlay pulse={notePulse} />

@@ -210,9 +210,13 @@ function ThoughtGroupComponent({ messages, isLiveTail }: ThoughtGroupProps): Rea
   })
   const showExpandToggle = expanded || overflows
 
+  // A live thought opens when it starts streaming, but never collapses itself
+  // once the tool/reply that follows ends the stream: auto-closing here made
+  // an expanded activity list jump every time a thought finished and a tool
+  // took over. History thoughts still start folded; the reader can toggle.
   useEffect(() => {
     if (userOverride.current) return
-    setOpen(isStreaming)
+    if (isStreaming) setOpen(true)
   }, [isStreaming])
 
   // Reset expanded state when collapsing
