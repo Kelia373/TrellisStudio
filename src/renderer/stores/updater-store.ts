@@ -10,6 +10,7 @@ import {
 import {
   clearPendingUpdate,
   DEFAULT_UPDATE_CHANNEL,
+  isUpdateChannelAvailable,
   isUpdateDownloaded,
   registerUpdateEventHandlers,
   type TauriUpdaterEventHandlers,
@@ -18,7 +19,12 @@ import {
   getAutoUpdateEnabled as tauriGetAutoUpdateEnabled,
   getUpdaterState as tauriGetUpdaterState,
   installAndRestart as tauriInstallAndRestart,
+  isInManualUpdateMode as tauriIsInManualUpdateMode,
+  isPortableInstall as tauriIsPortableInstall,
+  reconcilePendingUpdateInstall as tauriReconcilePendingUpdateInstall,
   setAutoUpdateEnabled as tauriSetAutoUpdateEnabled,
+  setPortableInstallMode as tauriSetPortableInstallMode,
+  setPortableInstallStatus as tauriSetPortableInstallStatus,
   type UpdateChannel
 } from '@/lib/tauri-updater-api'
 import {
@@ -41,6 +47,11 @@ let isInitialized = false
 let initializationPromise: Promise<void> | null = null
 let hasCompletedStartupAutoCheck = false
 let updaterLifecycleGeneration = 0
+// Bumped on a channel switch / explicit reset so results from an in-flight
+// check or download are discarded instead of written into the new channel.
+let updaterOperationGeneration = 0
+// A manual check requested while a background check was already running.
+let queuedManualCheck = false
 
 /**
  * `tauri dev` / `bun run dev` builds have Tauri's injected globals and Vite's
@@ -88,12 +99,21 @@ export interface UpdaterStoreState {
   lastChecked: Date | null
   autoUpdateEnabled: boolean
   releaseNotes: string | null
+  releaseNotesI18n: Record<string, string> | null
   hasActiveTerminals: boolean
   isManualUpdateMode: boolean
+  /** True for Windows portable zip builds: updates always open the zip URL. */
+  isPortableInstall: boolean
+  /** True when the portable probe failed/timed out: updates fall back to manual. */
+  isPortableInstallUnknown: boolean
+  /** Target version of an install that did not take effect on the last launch. */
+  failedUpdateVersion: string | null
+  /** Monotonic id bumped by a manual check that found an update; bypasses the reminder quiet period. */
+  manualUpdatePromptId: number
   updateChannel: UpdateChannel
 
   // Actions
-  checkForUpdates: () => Promise<void>
+  checkForUpdates: (options?: { manual?: boolean }) => Promise<void>
   downloadUpdate: () => Promise<void>
   installAndRestart: () => Promise<void>
   skipVersion: (version: string) => Promise<void>
@@ -132,17 +152,38 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
   lastChecked: null,
   autoUpdateEnabled: true,
   releaseNotes: null,
+  releaseNotesI18n: null,
   hasActiveTerminals: false,
   isManualUpdateMode: false,
+  isPortableInstall: false,
+  isPortableInstallUnknown: false,
+  failedUpdateVersion: null,
+  manualUpdatePromptId: 0,
   updateChannel: 'stable',
 
   /**
-   * Check for available updates via the Tauri updater plugin
+   * Check for available updates via the Tauri updater plugin.
+   *
+   * `manual: true` marks a user-initiated check from About/menu: when a newer
+   * version is found it bumps `manualUpdatePromptId` so the renderer shows the
+   * update toast immediately, bypassing the 24-hour "remind me tomorrow"
+   * quiet period that background checks honor.
    */
-  checkForUpdates: async (): Promise<void> => {
+  checkForUpdates: async (options?: { manual?: boolean }): Promise<void> => {
     if (isDevDesktopBuild()) return
-    const { isChecking, updateChannel } = get()
-    if (isChecking) return
+    const { isChecking, updateChannel, isPortableInstall, isPortableInstallUnknown } = get()
+    if (isChecking) {
+      // Keep the user's manual intent: when the background check finishes and
+      // finds an update, it still bumps manualUpdatePromptId so the toast shows.
+      if (options?.manual === true) queuedManualCheck = true
+      return
+    }
+    const isManualCheck = options?.manual === true
+    const generation = updaterOperationGeneration
+    const channelAtStart = updateChannel
+    const isStale = (): boolean =>
+      generation !== updaterOperationGeneration || get().updateChannel !== channelAtStart
+    const portableAtStart = isPortableInstall || isPortableInstallUnknown
 
     set({ isChecking: true, error: null, errorSource: null })
 
@@ -151,25 +192,40 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       set({ hasActiveTerminals: activeTerminals })
 
       const updateInfo = await tauriCheckForUpdates(updateChannel)
+      if (isStale()) return
       const checkedAt = new Date()
+      const manualRequested = isManualCheck || queuedManualCheck
+      queuedManualCheck = false
 
       if (!updateInfo) {
         await clearPendingUpdate()
+        if (isStale()) return
         set({
           updateAvailable: false,
           downloaded: false,
           version: null,
           downloadProgress: 0,
           releaseNotes: null,
+          releaseNotesI18n: null,
           error: null,
           lastChecked: checkedAt,
-          isManualUpdateMode: false
+          isManualUpdateMode: false,
+          failedUpdateVersion: null
         })
         return
       }
 
       const skippedVersion = await getSkippedVersion()
+      if (isStale()) return
       const shouldSkipVersion = await isVersionSkipped(updateInfo.version)
+      if (isStale()) return
+      // A portable zip has no NSIS install location: always use the manual
+      // "download the portable zip" flow instead of the in-app installer. An
+      // unknown probe is treated the same way (fail closed, manual updates).
+      if (isPortableInstall) tauriSetPortableInstallMode(true)
+      else if (isPortableInstallUnknown) tauriSetPortableInstallStatus('unknown')
+      const manualMode = updateInfo.installMode === 'manual' || portableAtStart
+      const releaseNotesI18n = updateInfo.releaseNotesI18n ?? null
 
       if (shouldSkipVersion) {
         set({
@@ -178,39 +234,50 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
           downloaded: false,
           version: updateInfo.version,
           releaseNotes: updateInfo.releaseNotes ?? null,
+          releaseNotesI18n,
           downloadProgress: 0,
           error: null,
           lastChecked: checkedAt,
-          isManualUpdateMode: updateInfo.installMode === 'manual'
+          isManualUpdateMode: manualMode,
+          failedUpdateVersion: null
         })
         return
       }
 
       if (skippedVersion && skippedVersion !== updateInfo.version) {
         await clearSkippedVersion()
+        if (isStale()) return
         set({ skippedVersion: null })
       }
 
       // A re-check that finds the version already downloaded keeps it ready to
       // install; the facade keeps the downloaded package for the same version.
-      const alreadyDownloaded = isUpdateDownloaded(updateInfo.version)
+      const alreadyDownloaded = !manualMode && isUpdateDownloaded(updateInfo.version)
       set({
         updateAvailable: true,
         downloaded: alreadyDownloaded,
         version: updateInfo.version,
         releaseNotes: updateInfo.releaseNotes ?? null,
+        releaseNotesI18n,
         downloadProgress: alreadyDownloaded ? 100 : 0,
         error: null,
         lastChecked: checkedAt,
+        failedUpdateVersion: null,
         // The update mode, not the channel, decides the UI: a nightly whose
-        // signed check fell back to the release page is a manual update.
-        isManualUpdateMode: updateInfo.installMode === 'manual'
+        // signed check fell back to the release page is a manual update, and a
+        // portable zip always updates by opening the zip download.
+        isManualUpdateMode: manualMode,
+        manualUpdatePromptId: manualRequested
+          ? get().manualUpdatePromptId + 1
+          : get().manualUpdatePromptId
       })
     } catch (err) {
+      if (isStale()) return
+      queuedManualCheck = false
       const errorMessage = err instanceof Error ? err.message : 'Failed to check for updates'
       set({ error: errorMessage, errorSource: 'check' })
     } finally {
-      set({ isChecking: false })
+      if (!isStale()) set({ isChecking: false })
     }
   },
 
@@ -218,11 +285,22 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
    * Download the available update via the Tauri updater plugin
    */
   downloadUpdate: async (): Promise<void> => {
-    const { isDownloading, updateAvailable } = get()
+    const {
+      isDownloading,
+      updateAvailable,
+      isManualUpdateMode,
+      isPortableInstall,
+      isPortableInstallUnknown,
+      updateChannel
+    } = get()
     if (isDownloading || !updateAvailable) return
     // Capture the mode before awaiting: a check that finishes mid-download
     // must not turn an opened release page into a staged update.
-    const isManualAction = get().isManualUpdateMode
+    const isManualAction = isManualUpdateMode || isPortableInstall || isPortableInstallUnknown
+    if (isPortableInstall) tauriSetPortableInstallMode(true)
+    else if (isPortableInstallUnknown) tauriSetPortableInstallStatus('unknown')
+    const generation = updaterOperationGeneration
+    const channelAtStart = updateChannel
 
     set({
       isDownloading: true,
@@ -234,13 +312,27 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
 
     try {
       const result = await tauriDownloadUpdate((progress) => {
+        // Progress from a superseded channel/generation is dropped.
+        if (generation !== updaterOperationGeneration || get().updateChannel !== channelAtStart) {
+          return
+        }
         get()._setDownloadProgress(progress)
       })
 
-      if (result.success && isManualAction) {
+      if (generation !== updaterOperationGeneration || get().updateChannel !== channelAtStart) {
+        return
+      }
+
+      const facadeSwitchedToManual = tauriIsInManualUpdateMode()
+      if (result.success && (isManualAction || facadeSwitchedToManual)) {
         // A manual update only opened the release page: nothing is staged, so
         // it must not look like a downloaded, ready-to-install update.
-        set({ downloaded: false, downloadProgress: 0, error: null })
+        set({
+          downloaded: false,
+          downloadProgress: 0,
+          error: null,
+          ...(facadeSwitchedToManual ? { isManualUpdateMode: true } : {})
+        })
       } else if (result.success) {
         set({
           downloaded: true,
@@ -251,12 +343,21 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
         set({
           error: result.error ?? 'Failed to download update',
           errorSource: 'download',
-          downloaded: false
+          downloaded: false,
+          downloadProgress: 0
         })
       }
     } catch (err) {
+      if (generation !== updaterOperationGeneration || get().updateChannel !== channelAtStart) {
+        return
+      }
       const errorMessage = err instanceof Error ? err.message : 'Failed to download update'
-      set({ error: errorMessage, errorSource: 'download' })
+      set({
+        error: errorMessage,
+        errorSource: 'download',
+        downloaded: false,
+        downloadProgress: 0
+      })
     } finally {
       set({ isDownloading: false, isPreparingDownload: false })
     }
@@ -266,20 +367,51 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
    * Install the downloaded update and restart the application
    */
   installAndRestart: async (): Promise<void> => {
-    const { downloaded, isManualUpdateMode, updateAvailable } = get()
-    // A manual update has nothing to stage: this opens its release page.
-    if (!downloaded && !(isManualUpdateMode && updateAvailable)) return
+    const {
+      downloaded,
+      isManualUpdateMode,
+      isPortableInstall,
+      isPortableInstallUnknown,
+      updateAvailable,
+      updateChannel
+    } = get()
+    const portable = isPortableInstall || isPortableInstallUnknown
+    // A manual/portable update has nothing to stage: this opens its download page.
+    if (!downloaded && !((isManualUpdateMode || portable) && updateAvailable)) return
+    if (isPortableInstall) tauriSetPortableInstallMode(true)
+    else if (isPortableInstallUnknown) tauriSetPortableInstallStatus('unknown')
+    const generation = updaterOperationGeneration
+    const channelAtStart = updateChannel
 
     set({ error: null, errorSource: null })
 
     try {
       const result = await tauriInstallAndRestart()
+      if (generation !== updaterOperationGeneration || get().updateChannel !== channelAtStart) {
+        return
+      }
       if (!result.success) {
-        set({ error: result.error ?? 'Failed to install update', errorSource: 'install' })
+        // The facade drops the staged package on failure; mirror that in the
+        // store so a retry re-downloads and re-verifies instead of reinstalling
+        // a failed package. The previous app version keeps running.
+        set({
+          error: result.error ?? 'Failed to install update',
+          errorSource: 'install',
+          downloaded: false,
+          downloadProgress: 0
+        })
       }
     } catch (err) {
+      if (generation !== updaterOperationGeneration || get().updateChannel !== channelAtStart) {
+        return
+      }
       const errorMessage = err instanceof Error ? err.message : 'Failed to install update'
-      set({ error: errorMessage, errorSource: 'install' })
+      set({
+        error: errorMessage,
+        errorSource: 'install',
+        downloaded: false,
+        downloadProgress: 0
+      })
     }
   },
 
@@ -291,7 +423,13 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
 
     try {
       await tauriSkipVersion(version)
-      set({ skippedVersion: version, updateAvailable: false, downloaded: false })
+      set({
+        skippedVersion: version,
+        updateAvailable: false,
+        downloaded: false,
+        releaseNotes: null,
+        releaseNotesI18n: null
+      })
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to skip version'
       set({ error: errorMessage, errorSource: null })
@@ -362,7 +500,27 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
    * if running, resumes on its own cadence.
    */
   setUpdateChannel: async (channel: UpdateChannel): Promise<void> => {
-    set({ error: null, errorSource: null })
+    // A download is in flight: the UI disables the control and the store
+    // refuses the switch so the old channel's bytes can never be installed.
+    if (get().isDownloading || get().isPreparingDownload) return
+    if (!isUpdateChannelAvailable(channel)) {
+      // Early Access (nightly) is not open yet. Keep the current channel and
+      // make sure an old persisted nightly value is rewritten to stable.
+      if (get().updateChannel !== DEFAULT_UPDATE_CHANNEL) {
+        set({ updateChannel: DEFAULT_UPDATE_CHANNEL })
+      }
+      try {
+        await tauriSetUpdateChannel(DEFAULT_UPDATE_CHANNEL)
+      } catch {
+        // Ignore persistence failures; the in-memory state is already stable.
+      }
+      return
+    }
+    // Invalidate any in-flight check/download for the previous channel before
+    // awaiting persistence. Their results will be discarded and handles closed.
+    updaterOperationGeneration += 1
+    queuedManualCheck = false
+    set({ error: null, errorSource: null, isChecking: false })
 
     try {
       await tauriSetUpdateChannel(channel)
@@ -377,6 +535,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
         version: null,
         downloadProgress: 0,
         releaseNotes: null,
+        releaseNotesI18n: null,
         // The manual flag described the previous channel's check, and
         // clearPendingUpdate already reset it in the facade. The next check of
         // this channel sets it again if that check falls back to manual.
@@ -495,9 +654,41 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
         // Only hydrate the persisted channel when the user hasn't already
         // selected one during the async init window — a concurrent
         // setUpdateChannel would otherwise be reverted to the persisted value.
+        // An old persisted `nightly` is safely migrated back to stable because
+        // the Early Access pipeline is not open yet.
         if (get().updateChannel === DEFAULT_UPDATE_CHANNEL) {
-          set({ updateChannel: persistedChannel })
+          if (isUpdateChannelAvailable(persistedChannel)) {
+            set({ updateChannel: persistedChannel })
+          } else {
+            set({ updateChannel: DEFAULT_UPDATE_CHANNEL })
+            try {
+              await tauriSetUpdateChannel(DEFAULT_UPDATE_CHANNEL)
+            } catch {
+              // Best-effort migration; the in-memory channel is already stable.
+            }
+            if (currentGeneration !== updaterLifecycleGeneration) return
+          }
         }
+
+        const failedUpdateVersion = await tauriReconcilePendingUpdateInstall()
+        if (currentGeneration !== updaterLifecycleGeneration) return
+        set({ failedUpdateVersion })
+
+        const portableStatus = await tauriIsPortableInstall()
+        if (currentGeneration !== updaterLifecycleGeneration) return
+        const portableUnknown = portableStatus === null
+        const portable = portableStatus === true
+        if (portableUnknown) tauriSetPortableInstallStatus('unknown')
+        else tauriSetPortableInstallMode(portable)
+        set((current) => ({
+          isPortableInstall: portable,
+          isPortableInstallUnknown: portableUnknown,
+          // A hydrated pending update on a portable/unknown build must go
+          // through the manual flow, never the in-app installer.
+          ...((portable || portableUnknown) && current.updateAvailable
+            ? { isManualUpdateMode: true }
+            : {})
+        }))
 
         if (options?.autoCheck === true && !isDevDesktopBuild() && get().autoUpdateEnabled) {
           await get().runCheckWithRetry(currentGeneration)
@@ -552,6 +743,8 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
 
   stopPeriodicChecks: (): void => {
     updaterLifecycleGeneration += 1
+    updaterOperationGeneration += 1
+    queuedManualCheck = false
     clearPeriodicCheckTimer()
     activeTauriUpdaterUnsubscribe?.()
     activeTauriUpdaterUnsubscribe = null
@@ -592,6 +785,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       downloaded: false,
       downloadProgress: 0,
       releaseNotes: info.releaseNotes ?? null,
+      releaseNotesI18n: info.releaseNotesI18n ?? null,
       error: null
     })
   },
@@ -606,6 +800,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       downloaded: true,
       downloadProgress: 100,
       releaseNotes: info.releaseNotes ?? null,
+      releaseNotesI18n: info.releaseNotesI18n ?? null,
       isDownloading: false,
       error: null
     })
@@ -647,6 +842,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       lastChecked: state.lastChecked ? new Date(state.lastChecked) : null,
       autoUpdateEnabled: current.autoUpdateEnabled,
       releaseNotes: null,
+      releaseNotesI18n: null,
       hasActiveTerminals: hasActiveTerminalSessions(),
       isManualUpdateMode: state.isManualUpdateMode ?? false
     }))
@@ -753,8 +949,13 @@ export function useUpdaterState() {
       lastChecked: state.lastChecked,
       autoUpdateEnabled: state.autoUpdateEnabled,
       releaseNotes: state.releaseNotes,
+      releaseNotesI18n: state.releaseNotesI18n,
       hasActiveTerminals: state.hasActiveTerminals,
       isManualUpdateMode: state.isManualUpdateMode,
+      isPortableInstall: state.isPortableInstall,
+      isPortableInstallUnknown: state.isPortableInstallUnknown,
+      failedUpdateVersion: state.failedUpdateVersion,
+      manualUpdatePromptId: state.manualUpdatePromptId,
       updateChannel: state.updateChannel
     }))
   )
@@ -811,6 +1012,8 @@ export function _resetUpdaterLifecycleForTesting(): void {
   initializationPromise = null
   hasCompletedStartupAutoCheck = false
   updaterLifecycleGeneration += 1
+  updaterOperationGeneration += 1
+  queuedManualCheck = false
   clearPeriodicCheckTimer()
   activeTauriUpdaterUnsubscribe?.()
   activeTauriUpdaterUnsubscribe = null

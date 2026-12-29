@@ -545,7 +545,7 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   Updates: '更新',
   Update: '更新',
   'Update available': '有可用更新',
-  'Nightly update available': '有可用的每夜版更新',
+  'Nightly update available': '发现抢先体验版更新',
   'Update ready to install': '更新已就绪，可安装',
   'Updated to version': '已更新至版本',
   'Up to date': '已是最新版本',

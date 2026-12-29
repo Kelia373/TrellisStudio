@@ -122,9 +122,9 @@ pub struct TurnRequest {
     /// The failed attempt never created a session: open a fresh one instead
     /// of hijacking an older group session.
     pub fresh_session: bool,
-    /// For reply/NACK turns: the original sender's session to deliver into when
-    /// it still exists and belongs to that bot. `None` falls back to the normal
-    /// task session.
+    /// The dispatching/origin chat used as the permission source for
+    /// `same-as-chat` bots. It is never reopened implicitly: an explicit route
+    /// names its target in [`Self::target_session_id`].
     pub origin_session_id: Option<String>,
     /// Exact session id the mail must be delivered into (explicit `chat`
     /// session route or a resolved item/thread/home chat). The driver validates
@@ -336,6 +336,12 @@ fn mail_ref_id(mail: &BotMail) -> String {
         // owner comments reuse the same item session instead of racing two.
         return task_ref(mail.item_id.as_deref(), &mail.thread_id);
     }
+    if matches!(mail.msg_type, MailMessageType::Reply | MailMessageType::Nack) {
+        // Receipts route back to the origin/home chat, which shares the
+        // main-chat slot key so a receipt and a home-chat turn never run
+        // concurrently on the same session.
+        return "bot_home".to_string();
+    }
     match mail.target_chat_mode.as_deref() {
         Some("new") => format!("mail:{}", mail.id),
         Some("session") => match mail.target_session_id.as_deref() {
@@ -354,6 +360,44 @@ fn failure_reason(outcome: &TurnOutcome) -> &str {
         | TurnOutcome::TimedOut(reason) => reason.as_str(),
         TurnOutcome::Completed { .. } => "",
     }
+}
+
+/// Whether a dispatch failure means the target ACP session is gone from the
+/// peer's old process/session map (`Invalid params: session not found`).
+fn is_session_not_found_reason(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("session not found") || lower.contains("session_not_found")
+}
+
+/// A fresh-session variant of a mail turn used once to recover from a stale
+/// target session that the peer process no longer knows. The invalid target
+/// is skipped, but `origin_session_id` stays as the permission source so a
+/// `same-as-chat` bot keeps the dispatching chat's full-access state.
+fn fresh_session_retry_turn(
+    driver: &dyn BotDriver,
+    turn: &TurnRequest,
+    mail: &BotMail,
+) -> TurnRequest {
+    let mut retry = turn.clone();
+    retry.target_session_id = None;
+    retry.session_ref = None;
+    retry.fresh_session = true;
+    if matches!(mail.msg_type, MailMessageType::Reply | MailMessageType::Nack) {
+        // A receipt is never allowed to start an independent task chat when
+        // its target went stale: fall back to the receiving bot's home chat.
+        retry.ref_id = "bot_home".to_string();
+        retry.title = None;
+        if let Some(home) = driver.home_chat_session_id(&mail.to_bot_slug) {
+            if Some(home.as_str()) != turn.target_session_id.as_deref() {
+                retry.target_session_id = Some(home);
+                retry.fresh_session = false;
+                retry.create_home = false;
+                return retry;
+            }
+        }
+        retry.create_home = true;
+    }
+    retry
 }
 
 impl BotDispatch {
@@ -514,6 +558,17 @@ impl BotDispatch {
         &self.groups
     }
 
+    /// Human-readable display name for a bot slug, falling back to the slug
+    /// when the bot manifest cannot be read.
+    fn bot_display_name(&self, slug: &str) -> String {
+        Bots::new(&self.app_data)
+            .get(slug)
+            .ok()
+            .map(|view| view.meta.name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| slug.to_string())
+    }
+
     /// Submit a new bot-authored mail. Returns as soon as the mail and queue
     /// rows are durable; delivery happens on the async dispatcher. The mail
     /// row and its queue wake commit in one transaction, and a caller-supplied
@@ -575,6 +630,9 @@ impl BotDispatch {
             let item_id = self.fuse_mail(&outcome.mail, now)?;
             self.mail
                 .set_submission_escalated_item_id(&outcome.mail.id, &item_id)?;
+            if let Err(error) = self.notify_hop_limit(&outcome.mail, &item_id, now) {
+                log::warn!("[bot-dispatch] hop-limit notice write failed: {error}");
+            }
             return Ok(MailSubmission {
                 mail: outcome.mail,
                 queued: false,
@@ -593,13 +651,31 @@ impl BotDispatch {
     }
 
     /// Reply to a received mail, queueing the reply back to its sender.
+    /// `source_session` is the calling bot's own session (the chat where the
+    /// reply was authored); it becomes this reply's origin so a later reply to
+    /// it routes back to that session rather than a fresh task chat.
     pub fn submit_reply(
         self: &Arc<Self>,
         from_slug: &str,
         mail_id: &str,
         body: &str,
+        source_session: Option<&str>,
         now: i64,
     ) -> Result<MailSubmission, MailError> {
+        let original = self
+            .mail
+            .get(mail_id)?
+            .ok_or_else(|| MailError::NotFound(format!("no mail {mail_id}")))?;
+        if original.msg_type == MailMessageType::Nack {
+            return Err(MailError::InvalidInput(
+                "a NACK is a terminal one-way receipt and cannot be replied to".to_string(),
+            ));
+        }
+        let origin = source_session
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.driver.home_chat_session_id(from_slug));
         let reply = self.mail.insert_system_mail(
             NewSystemMail {
                 from_bot_slug: from_slug,
@@ -607,9 +683,25 @@ impl BotDispatch {
                 msg_type: MailMessageType::Reply,
                 body,
                 status: MailStatus::Queued,
+                origin_session_id: origin.as_deref(),
             },
             now,
         )?;
+        if let Some(item_id) = reply.item_id.as_deref() {
+            if let Ok(items) = BotItems::open(&self.app_data) {
+                match items.record_bot_reply(item_id, from_slug, body, now) {
+                    Ok(Some(detail)) => {
+                        self.publish_slugs(&[detail.item.bot_slug.as_str()]);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        log::warn!(
+                            "[bot-dispatch] could not record reply receipt on item {item_id}: {error}"
+                        );
+                    }
+                }
+            }
+        }
         let submission = self.route_mail(reply, now)?;
         self.publish_slugs(&[&submission.mail.from_bot_slug, &submission.mail.to_bot_slug]);
         Ok(submission)
@@ -752,10 +844,18 @@ impl BotDispatch {
         } else {
             self.config.max_hops
         };
-        if mail.hop_count > max_hops {
+        // Automatic NACK receipts and host item notices are terminal/one-way
+        // notifications, not collaboration turns: they never consume hop
+        // budget and must never be fused into a hop-limit escalation.
+        let terminal_system_notice =
+            mail.msg_type == MailMessageType::Nack || is_item_notice(&mail);
+        if !terminal_system_notice && mail.hop_count > max_hops {
             self.mail.mark_status(&mail.id, MailStatus::Nacked, now)?;
             mail.status = MailStatus::Nacked;
             let item_id = self.fuse_mail(&mail, now)?;
+            if let Err(error) = self.notify_hop_limit(&mail, &item_id, now) {
+                log::warn!("[bot-dispatch] hop-limit notice write failed: {error}");
+            }
             return Ok(MailSubmission {
                 mail,
                 queued: false,
@@ -885,11 +985,15 @@ impl BotDispatch {
     }
 
     fn emit_nack(self: &Arc<Self>, original: &BotMail, reason: &str, now: i64) -> Result<(), MailError> {
-        // System item notices and self-addressed mail must never bounce an
-        // Auto-NACK back into the bot's own main chat as a raw peer prompt.
-        if is_item_notice(original) || original.from_bot_slug == original.to_bot_slug {
+        // System item notices, existing NACK receipts and self-addressed mail
+        // must never bounce an Auto-NACK back into the bot's own main chat as
+        // a raw peer prompt (no `NACK: Re: NACK` chains).
+        if is_item_notice(original)
+            || original.msg_type == MailMessageType::Nack
+            || original.from_bot_slug == original.to_bot_slug
+        {
             log::debug!(
-                "[bot-dispatch] suppressing auto-nack for item notice/self mail {}",
+                "[bot-dispatch] suppressing auto-nack for notice/nack/self mail {}",
                 original.id
             );
             return Ok(());
@@ -910,6 +1014,13 @@ impl BotDispatch {
         let reason = reason.trim();
         let reason = if reason.is_empty() { "target turn failed" } else { reason };
         let body = nack_body(reason);
+        let origin = current
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.driver.home_chat_session_id(&current.to_bot_slug));
         let nack = self.mail.insert_system_mail(
             NewSystemMail {
                 from_bot_slug: &current.to_bot_slug,
@@ -917,6 +1028,7 @@ impl BotDispatch {
                 msg_type: MailMessageType::Nack,
                 body: &body,
                 status: MailStatus::Queued,
+                origin_session_id: origin.as_deref(),
             },
             now,
         )?;
@@ -1004,6 +1116,71 @@ impl BotDispatch {
         };
         self.publish_slugs(&[&owner_slug]);
         Ok(item_id)
+    }
+
+    /// Queue the hop-limit summary as a host item notice on the sending bot's
+    /// original session (recorded `origin_session_id` when it still belongs
+    /// to that bot, else its home chat; `"home"` creates the main home chat
+    /// when none exists yet). Never starts a standalone receipt chat.
+    fn notify_hop_limit(
+        self: &Arc<Self>,
+        mail: &BotMail,
+        item_id: &str,
+        now: i64,
+    ) -> Result<(), MailError> {
+        let thread = self.mail.thread_messages(&mail.thread_id)?;
+        let summary = hop_summary(&thread).replace('\n', "; ");
+        let subject = truncate_chars(&format!("超跳数汇总：{}", mail.subject), 200);
+        let body = format!(
+            "Peer mail thread {} reached {} hops (limit {}). The owner decision was escalated in item #{item_id}. Recent messages: {}",
+            mail.thread_id, mail.hop_count, self.config.max_hops, summary
+        );
+        // The summary belongs to the Item that initiated this tracked work:
+        // wake its owner in the originating session (item.session_id) or its
+        // home chat. Only when the Item cannot be read fall back to the mail
+        // sender's recorded origin / home. Never open a dedicated chat.
+        let item_owner = crate::bots::items::BotItems::open(&self.app_data)
+            .ok()
+            .and_then(|items| items.find_item(item_id).ok().flatten());
+        let (target_slug, item_session) = match item_owner {
+            Some(item) => (item.bot_slug, item.session_id),
+            None => (mail.from_bot_slug.clone(), None),
+        };
+        let origin = item_session
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .filter(|id| self.driver.session_belongs_to_bot(&target_slug, id))
+            .map(str::to_string)
+            .or_else(|| {
+                mail.origin_session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .filter(|id| self.driver.session_belongs_to_bot(&target_slug, id))
+                    .map(str::to_string)
+            });
+        let chat = origin
+            .clone()
+            .or_else(|| self.driver.home_chat_session_id(&target_slug))
+            .unwrap_or_else(|| "home".to_string());
+        let request = SendMailRequest {
+            to_bot_slug: target_slug.clone(),
+            msg_type: MailMessageType::Status,
+            subject,
+            body: truncate_chars(&body, 4000),
+            item_id: Some(item_id.to_string()),
+            thread_id: None,
+            worktree_path: None,
+            diff_only: false,
+            chat: Some(chat),
+            request_id: Some(format!(
+                "{ITEM_NOTICE_REQUEST_PREFIX}{}",
+                uuid::Uuid::new_v4()
+            )),
+        };
+        self.submit_mail_with_origin(&target_slug, request, origin.as_deref(), now)?;
+        Ok(())
     }
 
     /// A background task parked on a permission nobody can answer within the
@@ -1351,7 +1528,8 @@ impl BotDispatch {
                 return;
             }
         };
-        let turn = match self.build_turn(&payload, &entry, &target_bot, &workspace) {
+        let mail_job = matches!(&payload, JobPayload::Mail(_));
+        let mut turn = match self.build_turn(&payload, &entry, &target_bot, &workspace) {
             Ok(Some(turn)) => turn,
             Ok(None) => {
                 // Nothing new since this member's cursor: finish quietly.
@@ -1382,8 +1560,28 @@ impl BotDispatch {
                 self.driver.release(&old).await;
             }
         }
+        let mut session_not_found_retried = false;
         if session.is_none() {
-            match self.driver.open_task_session(&target_bot, &bot, &turn).await {
+            let opened = match self.driver.open_task_session(&target_bot, &bot, &turn).await {
+                Ok(opened) => Ok(opened),
+                Err(reason)
+                    if mail_job
+                        && !session_not_found_retried
+                        && is_session_not_found_reason(&reason) =>
+                {
+                    log::warn!(
+                        "[bot-dispatch] target session for {} is stale ({reason}); rebuilding a fresh session and retrying once",
+                        entry.id
+                    );
+                    session_not_found_retried = true;
+                    if let JobPayload::Mail(mail) = &payload {
+                        turn = fresh_session_retry_turn(self.driver.as_ref(), &turn, mail);
+                    }
+                    self.driver.open_task_session(&target_bot, &bot, &turn).await
+                }
+                Err(reason) => Err(reason),
+            };
+            match opened {
                 Ok(opened) => session = Some(opened),
                 Err(reason) => {
                     self.handle_job_failure(&payload, &target_bot, &reason, now);
@@ -1393,8 +1591,8 @@ impl BotDispatch {
                 }
             }
         }
-        let active = session.clone().expect("session checked");
-        if matches!(&payload, JobPayload::Mail(_)) || group_job {
+        let mut active = session.clone().expect("session checked");
+        if mail_job || group_job {
             self.publish_session_started(&target_bot, &active.session_id.0);
         }
         if let JobPayload::Mail(mail) = &payload {
@@ -1438,12 +1636,8 @@ impl BotDispatch {
                 return;
             }
         }
-        let outcome = self.driver.deliver(&active, &bot, &turn).await;
-        // Close the delegation window even on failure; a reused session starts
-        // with a fresh target set for its next prompt.
-        let delegated_targets = group_delegation
-            .map(|delegation| delegation.close())
-            .unwrap_or_default();
+        let mut stale_session_released = false;
+        let mut outcome = self.driver.deliver(&active, &bot, &turn).await;
         let cancelled_externally = match &payload {
             JobPayload::Mail(mail) => matches!(
                 self.mail.get(&mail.id),
@@ -1451,6 +1645,55 @@ impl BotDispatch {
             ),
             JobPayload::Group { .. } => false,
         };
+        if !cancelled_externally
+            && mail_job
+            && !session_not_found_retried
+            && is_session_not_found_reason(failure_reason(&outcome))
+        {
+            let reason = failure_reason(&outcome).to_string();
+            log::warn!(
+                "[bot-dispatch] delivering {} failed because its session is stale ({reason}); rebuilding a fresh session and retrying once",
+                entry.id
+            );
+            self.driver.release(&active).await;
+            stale_session_released = true;
+            session = None;
+            if let JobPayload::Mail(mail) = &payload {
+                turn = fresh_session_retry_turn(self.driver.as_ref(), &turn, mail);
+            }
+            match self.driver.open_task_session(&target_bot, &bot, &turn).await {
+                Ok(next) => {
+                    if let Ok(mut state) = self.state.lock() {
+                        if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == slot_id) {
+                            slot.session = Some(next.clone());
+                        }
+                    }
+                    if let JobPayload::Mail(mail) = &payload {
+                        if let Err(error) =
+                            self.mail
+                                .update_delivered_session(&mail.id, &next.session_id.0, now_ms())
+                        {
+                            log::warn!(
+                                "[bot-dispatch] could not point mail {} at replacement session: {error}",
+                                mail.id
+                            );
+                        }
+                    }
+                    active = next;
+                    stale_session_released = false;
+                    self.publish_session_started(&target_bot, &active.session_id.0);
+                    outcome = self.driver.deliver(&active, &bot, &turn).await;
+                }
+                Err(error) => {
+                    outcome = TurnOutcome::Failed(error);
+                }
+            }
+        }
+        // Close the delegation window even on failure; a reused session starts
+        // with a fresh target set for its next prompt.
+        let delegated_targets = group_delegation
+            .map(|delegation| delegation.close())
+            .unwrap_or_default();
         let completed = matches!(outcome, TurnOutcome::Completed { .. }) && !cancelled_externally;
         if !completed && !cancelled_externally {
             let reason = failure_reason(&outcome);
@@ -1511,7 +1754,9 @@ impl BotDispatch {
             }
         }
         if !completed && !cancelled_externally {
-            self.driver.release(&active).await;
+            if !stale_session_released {
+                self.driver.release(&active).await;
+            }
             session = None;
         }
         self.finalize_job(
@@ -1558,7 +1803,18 @@ impl BotDispatch {
                 let kind = BotSessionKind::Task;
                 let mut ref_id = task_ref(mail.item_id.as_deref(), &mail.thread_id);
                 let notice = is_item_notice(mail);
-                let mode = mail.target_chat_mode.as_deref();
+                let receipt = matches!(
+                    mail.msg_type,
+                    MailMessageType::Reply | MailMessageType::Nack
+                );
+                // A reply/NACK receipt is never allowed to start a fresh
+                // independent chat: it always routes to the origin session or
+                // the waking bot's home chat.
+                let mode = if receipt {
+                    None
+                } else {
+                    mail.target_chat_mode.as_deref()
+                };
                 let explicit_session = match mode {
                     Some("new" | "home") | None => None,
                     Some("session") => Some(
@@ -1623,12 +1879,35 @@ impl BotDispatch {
                             ref_id = "bot_home".to_string();
                         }
                     }
-                    None if matches!(
-                        mail.msg_type,
-                        MailMessageType::Reply | MailMessageType::Nack
-                    ) => {
-                        // Replies/NACKs keep the origin-session route handled
-                        // below (lenient fallback to an ordinary task session).
+                    None if receipt => {
+                        // Strict receipt route: the session where the thread
+                        // was initiated (carried by the parent mail; legacy
+                        // rows fall back to this row's origin), else the
+                        // receiving bot's home chat. Never a fresh task chat.
+                        let origin = mail
+                            .reply_to_id
+                            .as_deref()
+                            .and_then(|id| self.mail.get(id).ok().flatten())
+                            .and_then(|parent| parent.origin_session_id)
+                            .or_else(|| mail.origin_session_id.clone())
+                            .map(|id| id.trim().to_string())
+                            .filter(|id| !id.is_empty());
+                        let origin = origin.filter(|id| {
+                            self.driver
+                                .session_belongs_to_bot(&mail.to_bot_slug, id)
+                        });
+                        if let Some(id) = origin
+                            .or_else(|| self.driver.home_chat_session_id(&mail.to_bot_slug))
+                        {
+                            target_session_id = Some(id);
+                        } else {
+                            // No recorded origin and no home chat yet: create
+                            // the bot's main home chat (never a dedicated
+                            // receipt/notification chat).
+                            create_home = true;
+                            fresh_session = true;
+                            ref_id = "bot_home".to_string();
+                        }
                     }
                     None => {
                         // Item follow-ups prefer the item's linked session; the
@@ -1678,9 +1957,23 @@ impl BotDispatch {
                 }
                 let prompt = if notice {
                     item_notice_prompt(mail)
+                } else if mail.msg_type == MailMessageType::Nack {
+                    receipt_prompt(mail)
                 } else {
-                    mail_prompt(mail)
+                    mail_prompt(mail, &self.bot_display_name(&mail.from_bot_slug))
                 };
+                let origin_session_id = if receipt {
+                    target_session_id.clone().or_else(|| {
+                        mail.reply_to_id
+                            .as_deref()
+                            .and_then(|id| self.mail.get(id).ok().flatten())
+                            .and_then(|parent| parent.origin_session_id)
+                    })
+                } else {
+                    mail.origin_session_id.clone()
+                }
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty());
                 Ok(Some(TurnRequest {
                     job_id: mail.id.clone(),
                     bot_slug: mail.to_bot_slug.clone(),
@@ -1692,18 +1985,7 @@ impl BotDispatch {
                     prompt,
                     session_ref: None,
                     fresh_session,
-                    origin_session_id: if matches!(
-                        mail.msg_type,
-                        MailMessageType::Reply | MailMessageType::Nack
-                    ) {
-                        mail.origin_session_id
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|id| !id.is_empty())
-                            .map(str::to_string)
-                    } else {
-                        None
-                    },
+                    origin_session_id,
                     target_session_id,
                     title,
                     create_home,
@@ -2433,7 +2715,17 @@ impl BotDispatch {
             .get(&mail_id)
             .map_err(|error| format!("读取派单邮件 `{mail_id}` 失败：{error}"))?
             .ok_or_else(|| format!("派单邮件 `{mail_id}` 不存在或已被删除"))?;
-        if is_item_notice(&mail) || mail.from_bot_slug == bot_slug {
+        // Only a task this bot received from a peer makes the current turn a
+        // delegated child turn. A reply/status/NACK arriving in the original
+        // dispatcher's own session belongs to the dispatching bot, so the
+        // anti-escalation guard must never classify it as a subtask.
+        if is_item_notice(&mail)
+            || mail.from_bot_slug == bot_slug
+            || !matches!(
+                mail.msg_type,
+                MailMessageType::Handoff | MailMessageType::Question
+            )
+        {
             return Ok(None);
         }
         let parent_item_id = match mail.item_id.as_deref() {
@@ -3043,10 +3335,42 @@ fn is_item_notice(mail: &BotMail) -> bool {
         .is_some_and(|id| id.starts_with(ITEM_NOTICE_REQUEST_PREFIX))
 }
 
-fn mail_prompt(mail: &BotMail) -> String {
+/// Prompt for an Auto-NACK receipt. It is a one-way terminal notice: unlike
+/// ordinary peer mail it carries no `bot_reply` instruction, so the waking bot
+/// reports/handles the failure in its own chat instead of bouncing another
+/// reply/NACK into the thread.
+fn receipt_prompt(mail: &BotMail) -> String {
     let mut prompt = format!(
-        "Peer mail received. Type: {}. From bot: {}. To bot: {}. Thread: {}. Subject: {}.\n\n{}",
+        "Peer mail receipt received. Type: {}. From bot: {}. To bot: {}. Thread: {}. Subject: {}.\n\n{}",
         mail.msg_type.as_str(),
+        mail.from_bot_slug,
+        mail.to_bot_slug,
+        mail.thread_id,
+        mail.subject,
+        mail.body
+    );
+    if let Some(item_id) = &mail.item_id {
+        prompt.push_str(&format!("\n\nRelated item id: {item_id}"));
+    }
+    prompt.push_str(
+        "\n\n这是系统自动生成的一次性 NACK 终结回执，不是新的协作请求。处理它时必须：\n\
+         - 不要调用 `bot_reply` 回复这封 NACK，也不要调用 `bot_send` 再发回执或追问；\n\
+         - 直接在当前聊天里向主人说明失败原因、影响与下一步建议，或根据情况调整后续安排。",
+    );
+    prompt
+}
+
+fn mail_prompt(mail: &BotMail, from_display_name: &str) -> String {
+    let from_name = from_display_name.trim();
+    let from_name = if from_name.is_empty() {
+        mail.from_bot_slug.as_str()
+    } else {
+        from_name
+    };
+    let mut prompt = format!(
+        "Peer mail received. Type: {}. From bot: {} (@{}). To bot: {}. Thread: {}. Subject: {}.\n\n{}",
+        mail.msg_type.as_str(),
+        from_name,
         mail.from_bot_slug,
         mail.to_bot_slug,
         mail.thread_id,
@@ -3070,10 +3394,20 @@ fn mail_prompt(mail: &BotMail) -> String {
         "\n\nReply to the sender with the `bot_reply` tool using mail_id `{}` when done. Use `bot_send` for new handoffs, questions or status updates.",
         mail.id
     ));
-    prompt.push_str(&format!(
-        "\n\n协作约束：本任务由 @{} 通过 bot_send 派发给你，你作为子任务执行方由派单方统一对接主人。不要使用 bot_item_add / bot_item_set 将事项设为 needs_you 或附带 pendingAsk 向主人提问；待确认问题、进度和最终结果请通过 bot_reply 回传给 @{}（mail_id `{}`），由其统一决策或汇总到父事项向主人确认。",
-        mail.from_bot_slug, mail.from_bot_slug, mail.id
-    ));
+    match mail.msg_type {
+        MailMessageType::Handoff | MailMessageType::Question => {
+            prompt.push_str(&format!(
+                "\n\n协作约束：本任务由 @{from_name} 通过 bot_send 派发给你，你作为子任务执行方由派单方统一对接主人。不要使用 bot_item_add / bot_item_set 将事项设为 needs_you 或附带 pendingAsk 向主人提问；待确认问题、进度和最终结果请通过 bot_reply 回传给 @{from_name}（mail_id `{}`），由其统一决策或汇总到父事项向主人确认。",
+                mail.id
+            ));
+        }
+        MailMessageType::Reply | MailMessageType::Status => {
+            prompt.push_str(
+                "\n\n这是对端 Bot 回传给你的回复或进度更新，你是原派单方：可以正常汇总结果、更新事项，必要时用 bot_item_set 将事项设为 needs_you 或附带 pendingAsk 向主人确认。",
+            );
+        }
+        MailMessageType::Nack => {}
+    }
     prompt
 }
 

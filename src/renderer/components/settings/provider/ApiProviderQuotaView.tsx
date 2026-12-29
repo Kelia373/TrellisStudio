@@ -64,7 +64,19 @@ export function ApiProviderQuotaView({
     })
   }, [quota])
 
-  if (!quota || quota.status === 'unsupported') return null
+  if (!quota) return null
+  if (quota.status === 'unsupported') {
+    const note = quota.message?.trim()
+    if (!note) return null
+    return (
+      <p
+        data-testid="api-quota-unsupported"
+        className="mt-1 text-xs leading-4 text-muted-foreground"
+      >
+        {note}
+      </p>
+    )
+  }
 
   if (quota.status === 'error') {
     return (

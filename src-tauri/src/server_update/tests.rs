@@ -237,12 +237,58 @@ fn removed_insider_channel_loads_as_stable() {
 fn channel_manifest_urls_match_hosting_scheme() {
     assert_eq!(
         UpdateChannel::Stable.manifest_url(),
-        "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json"
+        "https://dl.marginworks.org/trellis/latest-stable.json"
+    );
+    assert_eq!(
+        UpdateChannel::Stable.manifest_urls(),
+        &[
+            "https://dl.marginworks.org/trellis/latest-stable.json",
+            "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json",
+        ][..]
     );
     assert_eq!(
         UpdateChannel::Nightly.manifest_url(),
         "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json"
     );
+}
+
+#[test]
+fn validate_binary_url_accepts_r2_mirror_origin() {
+    validate_binary_url(
+        "https://dl.marginworks.org/trellis/releases/1.0.1/Trellis_1.0.1_x64-setup.exe",
+    )
+    .expect("R2 mirror origin accepted");
+    validate_binary_url(
+        "https://dl.marginworks.org/trellis/releases/1.0.1/troupe-server",
+    )
+    .expect("R2 mirror server asset accepted");
+}
+
+#[test]
+fn validate_binary_url_accepts_github_release_assets_cdn() {
+    validate_binary_url(
+        "https://release-assets.githubusercontent.com/github-production-release-asset/1/file.exe",
+    )
+    .expect("GitHub release assets CDN accepted");
+}
+
+#[test]
+fn validate_binary_url_rejects_r2_lookalikes_and_other_paths() {
+    for url in [
+        "http://dl.marginworks.org/trellis/releases/1.0.1/Trellis.exe",
+        "https://dl.marginworks.org.evil.example/trellis/releases/1.0.1/Trellis.exe",
+        "https://evil-dl.marginworks.org/trellis/releases/1.0.1/Trellis.exe",
+        "https://dl.marginworks.org/other/releases/1.0.1/Trellis.exe",
+        "https://dl.marginworks.org/trellis/../other/Trellis.exe",
+        "https://dl.marginworks.org/trellis",
+        "https://example.com/trellis/releases/1.0.1/Trellis.exe",
+    ] {
+        let err = validate_binary_url(url).expect_err("non-whitelisted R2 URL rejected");
+        assert!(
+            err.to_string().contains("outside the allowed origins"),
+            "unexpected error for {url}: {err}"
+        );
+    }
 }
 
 // --- URL-origin constraint (defense-in-depth before the signature check) ---
@@ -441,6 +487,140 @@ fn tauri_conf_pubkey_parses_as_minisign_public_key() {
         );
     }
     let _ = parsed;
+}
+
+#[test]
+fn manifest_parses_optional_notes_i18n_and_keeps_old_manifests_compatible() {
+    let manifest: Manifest = serde_json::from_value(serde_json::json!({
+        "version": "1.0.1",
+        "notes": "standard notes",
+        "notes_i18n": { "zh-CN": "中文说明", "en": "English notes" },
+        "platforms": {}
+    }))
+    .expect("manifest with notes_i18n parses");
+    assert_eq!(manifest.notes.as_deref(), Some("standard notes"));
+    let localized = manifest.notes_i18n.expect("localized notes");
+    assert_eq!(localized.get("zh-CN").map(String::as_str), Some("中文说明"));
+    assert_eq!(
+        localized.get("en").map(String::as_str),
+        Some("English notes")
+    );
+
+    let legacy: Manifest = serde_json::from_value(serde_json::json!({
+        "version": "1.0.0",
+        "notes": "legacy notes",
+        "platforms": {}
+    }))
+    .expect("legacy manifest without notes_i18n parses");
+    assert!(legacy.notes_i18n.is_none());
+    assert_eq!(legacy.notes.as_deref(), Some("legacy notes"));
+}
+
+fn server_manifest(version: &str, url: &str, signature: &str) -> Manifest {
+    Manifest {
+        version: version.to_string(),
+        notes: None,
+        notes_i18n: None,
+        pub_date: None,
+        platforms: std::collections::HashMap::from([(
+            SERVER_PLATFORM_KEY.to_string(),
+            PlatformRecord {
+                url: url.to_string(),
+                signature: signature.to_string(),
+            },
+        )]),
+    }
+}
+
+#[tokio::test]
+async fn unreadable_primary_manifest_falls_back_and_verifies_the_github_signature() {
+    let dir = tempdir().expect("tempdir");
+    let bin = write_current_binary(dir.path(), b"OLD BINARY");
+    let pk = test_public_key();
+    let fallback = server_manifest("9.9.9", "https://github.com/asset", &manifest_signature());
+    let outcome = update_from_manifest_sources(
+        &["https://primary/manifest", "https://github.com/fallback"],
+        UpdateChannel::Stable,
+        "1.0.0",
+        SERVER_PLATFORM_KEY,
+        |url| {
+            let fallback = fallback.clone();
+            async move {
+                if url.starts_with("https://primary") {
+                    Err(anyhow!("failed to decode channel manifest: expected value"))
+                } else {
+                    Ok(fallback)
+                }
+            }
+        },
+        |url| async move {
+            assert_eq!(url, "https://github.com/asset");
+            Ok(MESSAGE.to_vec())
+        },
+        |bytes, signature| apply_verified_update(&bin, bytes, signature, &pk),
+    )
+    .await
+    .expect("fallback manifest update succeeds");
+    match outcome {
+        UpdateOutcome::Updated { new_version, .. } => assert_eq!(new_version, "9.9.9"),
+        other => panic!("expected Updated, got {other:?}"),
+    }
+    assert_eq!(fs::read(&bin).expect("read swapped binary"), MESSAGE);
+}
+
+#[tokio::test]
+async fn download_failure_on_primary_falls_back_to_github_and_still_rejects_a_bad_signature() {
+    let dir = tempdir().expect("tempdir");
+    let bin = write_current_binary(dir.path(), b"OLD BINARY");
+    let pk = test_public_key();
+    let primary = server_manifest("9.9.9", "https://dl.marginworks.org/asset", &manifest_signature());
+    let fallback = server_manifest("9.9.9", "https://github.com/asset", &manifest_signature());
+    let outcome = update_from_manifest_sources(
+        &["https://primary/manifest", "https://github.com/fallback"],
+        UpdateChannel::Stable,
+        "1.0.0",
+        SERVER_PLATFORM_KEY,
+        |url| {
+            let manifest = if url.starts_with("https://primary") {
+                primary.clone()
+            } else {
+                fallback.clone()
+            };
+            async move { Ok(manifest) }
+        },
+        |url| async move {
+            if url.contains("marginworks") {
+                Err(anyhow!("server binary returned HTTP 503"))
+            } else {
+                Ok(MESSAGE.to_vec())
+            }
+        },
+        |bytes, signature| apply_verified_update(&bin, bytes, signature, &pk),
+    )
+    .await
+    .expect("github fallback update succeeds");
+    assert!(matches!(outcome, UpdateOutcome::Updated { .. }));
+    assert_eq!(fs::read(&bin).expect("read swapped binary"), MESSAGE);
+
+    // A tampered payload from the fallback must fail verification and leave
+    // the running binary untouched.
+    let tampered = server_manifest("9.9.9", "https://github.com/asset", &manifest_signature());
+    let error = update_from_manifest_sources(
+        &["https://primary/manifest", "https://github.com/fallback"],
+        UpdateChannel::Stable,
+        "1.0.0",
+        SERVER_PLATFORM_KEY,
+        |_url| {
+            let tampered = tampered.clone();
+            async move { Ok(tampered) }
+        },
+        |_url| async move { Ok(b"TAMPERED".to_vec()) },
+        |bytes, signature| apply_verified_update(&bin, bytes, signature, &pk),
+    )
+    .await
+    .expect_err("tampered binary must not verify");
+    assert!(error.to_string().contains("signature verification failed"));
+    assert_eq!(fs::read(&bin).expect("read current binary"), MESSAGE);
 }
 
 #[test]

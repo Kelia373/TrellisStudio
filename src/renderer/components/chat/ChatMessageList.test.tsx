@@ -1240,3 +1240,232 @@ describe('ChatMessageList item wake capsule', () => {
     expect(useShellLayoutStore.getState().sidePanelVisibleByProject['bot:arch']).toBe(true)
   })
 })
+
+describe('ChatMessageList scroll anchor while reading up', () => {
+  it('leaves the reader scroll position alone when live activity appends below', () => {
+    const { rerender } = render(
+      <ChatMessageList items={[userItem, thoughtItem]} sessionId="session-1" showRunningIndicator />
+    )
+    const viewport = document.querySelector(
+      '[data-slot="message-scroller-viewport"]'
+    ) as HTMLDivElement
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => 1200 })
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 })
+    viewport.scrollTop = 200
+    fireEvent.scroll(viewport)
+    const scrollTo = vi.fn()
+    viewport.scrollTo = scrollTo as unknown as typeof viewport.scrollTo
+    const userNode = screen.getByTestId('message-user-1')
+
+    rerender(
+      <ChatMessageList
+        items={[userItem, thoughtItem, toolItem, streamingAgentItem]}
+        sessionId="session-1"
+        showRunningIndicator
+      />
+    )
+
+    expect(viewport.scrollTop).toBe(200)
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(screen.getByTestId('message-user-1')).toBe(userNode)
+    expect(screen.getByRole('button', { name: /^Thought, read 1 file/ })).toBeInTheDocument()
+  })
+})
+
+describe('ChatMessageList virtual row measurement', () => {
+  afterEach(() => {
+    virtualizerOverride.current = null
+  })
+
+  it('re-measures on content growth and keeps absolute row positions in sync', () => {
+    const starts = [0, 100, 200]
+    const measureElement = vi.fn()
+    const scrollToEnd = vi.fn()
+    const instance = {
+      getVirtualItems: () => [
+        { index: 0, key: 'user-1', start: starts[0], end: starts[0] + 100, size: 100, lane: 0 },
+        { index: 1, key: 'peer-1', start: starts[1], end: starts[1] + 100, size: 100, lane: 0 },
+        {
+          index: 2,
+          key: 'agent-final',
+          start: starts[2],
+          end: starts[2] + 100,
+          size: 100,
+          lane: 0
+        }
+      ],
+      getTotalSize: () => starts[2]! + 100,
+      measureElement,
+      scrollToIndex: () => undefined,
+      scrollToEnd,
+      range: { startIndex: 0, endIndex: 2 }
+    }
+    virtualizerOverride.current = () => instance
+
+    const observers: TestResizeObserver[] = []
+    class TestResizeObserver {
+      private readonly targets = new Set<Element>()
+      constructor(private readonly callback: ResizeObserverCallback) {
+        observers.push(this)
+      }
+      observe(target: Element): void {
+        this.targets.add(target)
+      }
+      unobserve(target: Element): void {
+        this.targets.delete(target)
+      }
+      disconnect(): void {
+        this.targets.clear()
+      }
+      observes(target: Element): boolean {
+        return this.targets.has(target)
+      }
+      trigger(target: Element): void {
+        this.callback([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver)
+      }
+    }
+    const originalGlobal = globalThis.ResizeObserver
+    const originalWindow = window.ResizeObserver
+    globalThis.ResizeObserver = TestResizeObserver as unknown as typeof ResizeObserver
+    window.ResizeObserver = TestResizeObserver as unknown as typeof ResizeObserver
+    try {
+      const peerPrompt = [
+        'Peer mail received. Type: handoff. From bot: arch. To bot: dev. Thread: t-1. Subject: Review release.',
+        '',
+        'Line one',
+        'Line two',
+        'Line three',
+        'Line four'
+      ].join('\n')
+      const peerItems = buildTimeline(
+        [
+          {
+            id: 'peer-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: peerPrompt }],
+            streaming: false,
+            timestamp: 6_000,
+            seq: 2
+          }
+        ],
+        []
+      )
+      const items = [userItem, ...peerItems, finalAgentItem]
+      const { rerender } = render(
+        <ChatMessageList items={items} sessionId="session-1" showRunningIndicator={false} />
+      )
+
+      const peerRow = document.querySelector('[data-timeline-row="peer-1"]') as HTMLElement
+      const agentRow = document.querySelector('[data-timeline-row="agent-final"]') as HTMLElement
+      expect(peerRow).not.toBeNull()
+      expect(peerRow.style.position).toBe('absolute')
+      expect(peerRow.style.top).toBe('100px')
+      expect(agentRow.style.top).toBe('200px')
+      expect(peerRow).toHaveAttribute('data-index', '1')
+
+      // Expanding the peer mail bubble changes its height without the list re-rendering.
+      fireEvent.click(screen.getByRole('button', { name: /来自 arch 的协作消息/ }))
+      expect(screen.getByTestId('peer-mail-peer-1')).toHaveAttribute('data-state', 'preview')
+      measureElement.mockClear()
+      const peerObserver = observers.find((observer) => observer.observes(peerRow))
+      expect(peerObserver).toBeDefined()
+      act(() => {
+        peerObserver!.trigger(peerRow)
+      })
+      expect(measureElement).toHaveBeenCalledWith(peerRow)
+
+      // The virtualizer advances the row starts; the rendered wrappers follow,
+      // and a changed row content is re-measured before paint.
+      starts[1] = 140
+      starts[2] = 260
+      measureElement.mockClear()
+      const updatedAgent = {
+        ...finalAgentItem,
+        message: {
+          ...(
+            finalAgentItem as {
+              message: {
+                id: string
+                role: 'agent'
+                blocks: { type: 'text'; text: string }[]
+                streaming: boolean
+                timestamp: number
+                seq: number
+              }
+            }
+          ).message,
+          blocks: [{ type: 'text' as const, text: 'Updated response' }]
+        }
+      } as TimelineItem
+      rerender(
+        <ChatMessageList
+          items={[userItem, ...peerItems, updatedAgent]}
+          sessionId="session-1"
+          showRunningIndicator={false}
+        />
+      )
+      expect(document.querySelector('[data-timeline-row="peer-1"]')).toBe(peerRow)
+      expect(peerRow.style.top).toBe('140px')
+      expect(agentRow.style.top).toBe('260px')
+      expect(measureElement).toHaveBeenCalledWith(agentRow)
+    } finally {
+      globalThis.ResizeObserver = originalGlobal
+      window.ResizeObserver = originalWindow
+    }
+  })
+})
+
+describe('ChatMessageList peer mail', () => {
+  it('links the compact peer card, clean bubble, full body and collapse back in place', () => {
+    const peerPrompt = [
+      'Peer mail received. Type: handoff. From bot: arch. To bot: dev. Thread: t-1. Subject: Review release.',
+      '',
+      'Please review the release branch.',
+      'Line two.',
+      'Line three.',
+      'Line four.',
+      '',
+      'Related item id: item-9',
+      '',
+      'Reply to the sender with the `bot_reply` tool using mail_id `mail-3` when done.'
+    ].join('\n')
+    const peerMessage = {
+      id: 'peer-1',
+      role: 'user' as const,
+      blocks: [{ type: 'text' as const, text: peerPrompt }],
+      streaming: false,
+      timestamp: 6_000,
+      seq: 6
+    }
+    const items = [userItem, finalAgentItem, ...buildTimeline([peerMessage], [])]
+    render(<ChatMessageList items={items} sessionId="session-1" showRunningIndicator={false} />)
+
+    const peer = screen.getByTestId('peer-mail-peer-1')
+    expect(peer).toHaveAttribute('data-state', 'collapsed')
+    expect(peer).toHaveTextContent('来自 arch')
+    expect(peer).toHaveTextContent('Review release')
+    expect(peer).not.toHaveTextContent('Please review the release branch.')
+    expect(screen.queryByText(/Peer mail received|bot_reply|Related item id/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /来自 arch 的协作消息：Review release/ }))
+    expect(peer).toHaveAttribute('data-state', 'preview')
+    expect(peer).toHaveTextContent('来自 arch')
+    expect(peer).toHaveTextContent('Please review the release branch.')
+    expect(peer).not.toHaveTextContent('Line four.')
+
+    fireEvent.click(screen.getByRole('button', { name: '展开全文' }))
+    expect(peer).toHaveAttribute('data-state', 'expanded')
+    expect(peer).toHaveTextContent('Line four.')
+
+    fireEvent.click(screen.getByRole('button', { name: '折叠为卡片' }))
+    expect(peer).toHaveAttribute('data-state', 'collapsed')
+    expect(peer).not.toHaveTextContent('Please review the release branch.')
+    fireEvent.click(screen.getByRole('button', { name: /来自 arch 的协作消息：Review release/ }))
+    expect(peer).toHaveAttribute('data-state', 'preview')
+    fireEvent.click(screen.getByRole('button', { name: '收起' }))
+    expect(peer).toHaveAttribute('data-state', 'collapsed')
+
+    // The owner's ordinary message renders through the normal user bubble.
+    expect(screen.getByTestId('message-user-1')).toHaveTextContent('Please investigate')
+  })
+})

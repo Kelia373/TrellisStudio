@@ -598,6 +598,20 @@ async function installTransportRecovery(
     const splicedToolCalls = (current.toolCalls[recovery.sessionId] ?? []).filter((t) =>
       t.toolCallId.startsWith(SWITCH_SPLICE_ID_PREFIX)
     )
+    // A snapshot install must not drop live messages newer than its watermark
+    // (arrived while the snapshot was in flight): keep any live bubble whose
+    // host seq is beyond the snapshot frontier and that the snapshot does not
+    // already carry, in arrival order after the snapshot.
+    const installedIds = new Set(installedMessages.map((message) => message.id))
+    const liveNewerMessages =
+      replacing && typeof recovery.watermark === 'number'
+        ? (current.messages[recovery.sessionId] ?? []).filter((message) => {
+            if (message.id.startsWith(SWITCH_SPLICE_ID_PREFIX)) return false
+            if (installedIds.has(message.id)) return false
+            const hostSeq = message.hostSeq
+            return typeof hostSeq === 'number' && hostSeq > recovery.watermark
+          })
+        : []
     // A model switch made while this client was away: the live event is under
     // the watermark and dropped, so the snapshot's copy is applied here, with
     // the live `_onModelsUpdate` projection.
@@ -620,7 +634,11 @@ async function installTransportRecovery(
             [recovery.sessionId]: [
               ...splicedMessages,
               ...installedMessages,
-              ...(preservedPendingBubble ? [preservedPendingBubble] : [])
+              ...liveNewerMessages,
+              ...(preservedPendingBubble &&
+              !liveNewerMessages.some((message) => message.id === preservedPendingBubble.id)
+                ? [preservedPendingBubble]
+                : [])
             ]
           }
         : clearActive

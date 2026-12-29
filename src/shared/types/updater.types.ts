@@ -8,6 +8,10 @@ export interface UpdateInfo {
   // just-published). Stable/AUR producers always set it from real metadata.
   releaseDate?: string
   releaseNotes?: string
+  // Optional localized release notes from the manifest's `notes_i18n` field
+  // (`{ "zh-CN": "...", "en": "..." }`). `null` for older manifests so the UI
+  // falls back to `releaseNotes`.
+  releaseNotesI18n?: Record<string, string> | null
   isSecurityUpdate: boolean
   downloadUrl?: string
   // How the update is applied: 'in-app' downloads and installs the signed
@@ -29,6 +33,7 @@ export interface UpdateState {
   error: string | null
   lastChecked: string | null // ISO timestamp
   isManualUpdateMode?: boolean
+  isPortableInstall?: boolean
 }
 
 // Data stored when user skips a version

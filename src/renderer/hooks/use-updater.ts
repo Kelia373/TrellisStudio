@@ -57,7 +57,7 @@ export function useUpdateCheck(autoCheck = true) {
   }, [stopPeriodicChecks])
 
   const check = useCallback(() => {
-    void checkForUpdates()
+    void checkForUpdates({ manual: true })
   }, [checkForUpdates])
 
   return {

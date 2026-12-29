@@ -342,6 +342,31 @@ describe('acp-store: a turn-scoped agent_error keeps the chat on its live agent 
     expect(session.activeTurn).toBe(false)
     expect(session.lastError).toBeNull()
   })
+
+  it('retry of a fresh chat with no persisted history resends from memory instead of deadlocking', async () => {
+    const transport = fakeWebTransport([], {})
+    _setAcpTransportForTests(transport)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        [SESSION]: { ...s.sessions[SESSION], status: 'error', lastError: 'session not found' }
+      }
+    }))
+
+    await expect(useAcpStore.getState().retryCrashedSession(SESSION)).resolves.toBeUndefined()
+
+    const session = useAcpStore.getState().sessions[SESSION]
+    expect(session.status).toBe('active')
+    expect(session.lastError).toBeNull()
+    expect(transport.sendPrompt).toHaveBeenCalledWith(
+      OWNER,
+      SESSION,
+      'do the thing',
+      expect.any(String),
+      expect.anything()
+    )
+    expect(transport.spawnAgent).not.toHaveBeenCalled()
+  })
 })
 
 describe('acp-store: a turn error that leaves the agent unusable retires it from reuse', () => {

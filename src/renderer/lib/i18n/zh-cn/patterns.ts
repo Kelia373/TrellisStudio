@@ -103,7 +103,8 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
   // Chat launcher & workspace greeting
   {
     regex: /^What should we do in (.+)\?$/,
-    replace: (_, project) => `在 ${project} 中要做些什么？`
+    replace: (_, project) =>
+      project === 'this folder' ? '在此文件夹中要做些什么？' : `在 ${project} 中要做些什么？`
   },
   // Composer foot, mode menu & work status lines
   {
@@ -201,6 +202,22 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
   {
     regex: /^Copied ([0-9a-f]{6,40})$/i,
     replace: (_, hash) => `已复制 ${hash}`
+  },
+  {
+    regex: /^Version (.+) is available\.$/,
+    replace: (_, v) => `版本 ${v} 可用。`
+  },
+  {
+    regex: /^Version (.+) is downloaded\.$/,
+    replace: (_, v) => `版本 ${v} 已下载。`
+  },
+  {
+    regex: /^Version (.+) · (\d+)% complete$/,
+    replace: (_, v, percent) => `版本 ${v} · 已完成 ${percent}%`
+  },
+  {
+    regex: /^last checked (.+)$/,
+    replace: (_, time) => `上次检查于 ${time}`
   },
   {
     regex: /^Version (.+)$/,

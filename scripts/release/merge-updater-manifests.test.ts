@@ -2,8 +2,9 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
+// biome-ignore format: keep @ts-expect-error attached to the import line
 // @ts-expect-error The production helper is intentionally plain ESM for direct workflow use.
-import { mergeUpdaterManifests, requiredPlatformKeys } from './merge-updater-manifests.mjs'
+import { buildR2Manifest, mergeUpdaterManifests, requiredPlatformKeys, validateLocalizedNotes } from './merge-updater-manifests.mjs'
 
 const version = '1.2.3'
 const assetName = (suffix: string) => `Termul-${version}-${suffix}.bin`
@@ -483,6 +484,241 @@ describe('mergeUpdaterManifests', () => {
           platforms: ['linux-x64']
         })
       ).rejects.toThrow('Unsupported platform selector: linux-x64')
+    })
+  })
+
+  describe('localized release notes (notes_i18n)', () => {
+    const windowsKeys = ['windows-x86_64', 'windows-x86_64-msi', 'windows-x86_64-nsis']
+
+    async function windowsFixture() {
+      const dir = await fixtureDir()
+      const platforms = Object.fromEntries(windowsKeys.map((key) => [key, record(key)]))
+      const assets = windowsKeys.flatMap((key) => [assetName(key), `${assetName(key)}.sig`])
+      const input = join(dir, 'manifest.json')
+      await writeManifest(input, platforms, version, assets)
+      return { dir, input }
+    }
+
+    test('writes validated notes_i18n into both the GitHub and R2 manifests', async () => {
+      const { dir, input } = await windowsFixture()
+      const outputPath = join(dir, 'latest-stable.json')
+      const r2OutputPath = join(dir, 'latest-stable.r2.json')
+      const localizedNotes = {
+        'zh-CN': '- 中文要点',
+        en: '- English point'
+      }
+
+      const merged = await mergeUpdaterManifests({
+        inputPaths: [input],
+        outputPath,
+        version,
+        notes: 'standard notes',
+        localizedNotes,
+        pubDate: '2026-01-01T00:00:00.000Z',
+        platforms: ['windows-x64'],
+        r2BaseUrl: `https://dl.marginworks.org/trellis/releases/${version}/`,
+        r2OutputPath
+      })
+
+      expect(merged.notes).toBe('standard notes')
+      expect(merged.notes_i18n).toEqual(localizedNotes)
+      expect(JSON.parse(await readFile(outputPath, 'utf8')).notes_i18n).toEqual(localizedNotes)
+      expect(JSON.parse(await readFile(r2OutputPath, 'utf8')).notes_i18n).toEqual(localizedNotes)
+    })
+
+    test('omits notes_i18n when no localized notes are provided', async () => {
+      const { dir, input } = await windowsFixture()
+      const outputPath = join(dir, 'latest.json')
+      const r2OutputPath = join(dir, 'latest.r2.json')
+
+      const merged = await mergeUpdaterManifests({
+        inputPaths: [input],
+        outputPath,
+        version,
+        notes: 'notes',
+        pubDate: '2026-01-01T00:00:00.000Z',
+        platforms: ['windows-x64'],
+        r2BaseUrl: `https://dl.marginworks.org/trellis/releases/${version}/`,
+        r2OutputPath
+      })
+
+      expect(merged).not.toHaveProperty('notes_i18n')
+      expect(JSON.parse(await readFile(r2OutputPath, 'utf8'))).not.toHaveProperty('notes_i18n')
+    })
+
+    test.each([
+      ['missing zh-CN', { en: 'English' }, 'zh-CN must be a nonempty string'],
+      ['empty zh-CN', { 'zh-CN': '  ', en: 'English' }, 'zh-CN must be a nonempty string'],
+      ['missing en', { 'zh-CN': '中文' }, 'en must be a nonempty string'],
+      ['empty en', { 'zh-CN': '中文', en: '' }, 'en must be a nonempty string'],
+      ['non-string en', { 'zh-CN': '中文', en: 42 }, 'en must be a nonempty string']
+    ])('rejects localized notes with %s', async (_name, localizedNotes, error) => {
+      expect(() => validateLocalizedNotes(localizedNotes)).toThrow(error)
+      const { dir, input } = await windowsFixture()
+      await expect(
+        mergeUpdaterManifests({
+          inputPaths: [input],
+          outputPath: join(dir, 'latest.json'),
+          version,
+          notes: 'notes',
+          localizedNotes,
+          pubDate: '2026-01-01T00:00:00.000Z',
+          platforms: ['windows-x64']
+        })
+      ).rejects.toThrow(error)
+    })
+
+    test('keeps docs/release-notes/v1.0.1.json valid for the first release', async () => {
+      const raw = JSON.parse(
+        await readFile(join(import.meta.dirname, '../../docs/release-notes/v1.0.1.json'), 'utf8')
+      )
+      const validated = validateLocalizedNotes(raw)
+      expect(validated['zh-CN'].split('\n').length).toBeGreaterThanOrEqual(4)
+      expect(validated.en.split('\n').length).toBeGreaterThanOrEqual(4)
+    })
+  })
+
+  describe('Cloudflare R2 mirror manifests', () => {
+    const windowsKeys = ['windows-x86_64', 'windows-x86_64-msi', 'windows-x86_64-nsis']
+    const r2BaseUrl = `https://dl.marginworks.org/trellis/releases/${version}/`
+
+    async function windowsFixture() {
+      const dir = await fixtureDir()
+      const platforms = Object.fromEntries(windowsKeys.map((key) => [key, record(key)]))
+      const assets = windowsKeys.flatMap((key) => [assetName(key), `${assetName(key)}.sig`])
+      const input = join(dir, 'manifest.json')
+      await writeManifest(input, platforms, version, assets)
+      return { dir, input, assets }
+    }
+
+    test('rewrites every platform URL to the R2 release path without polluting the GitHub manifest', async () => {
+      const { dir, input } = await windowsFixture()
+      const outputPath = join(dir, 'latest-stable.json')
+      const r2OutputPath = join(dir, 'latest-stable.r2.json')
+
+      const merged = await mergeUpdaterManifests({
+        inputPaths: [input],
+        outputPath,
+        version,
+        notes: 'release notes',
+        pubDate: '2026-01-01T00:00:00.000Z',
+        platforms: ['windows-x64'],
+        r2BaseUrl,
+        r2OutputPath
+      })
+
+      expect(merged.platforms['windows-x86_64'].url).toBe(record('windows-x86_64').url)
+      expect(JSON.parse(await readFile(outputPath, 'utf8'))).toEqual(merged)
+
+      const r2Manifest = JSON.parse(await readFile(r2OutputPath, 'utf8'))
+      expect(r2Manifest.version).toBe(version)
+      expect(r2Manifest.notes).toBe('release notes')
+      expect(r2Manifest.pub_date).toBe('2026-01-01T00:00:00.000Z')
+      expect(Object.keys(r2Manifest.platforms).sort()).toEqual([...windowsKeys].sort())
+      for (const key of windowsKeys) {
+        expect(r2Manifest.platforms[key]).toEqual({
+          url: `${r2BaseUrl}${encodeURIComponent(assetName(key))}`,
+          signature: `signature-${key}`
+        })
+      }
+    })
+
+    test('requires both r2BaseUrl and r2OutputPath', async () => {
+      const { dir, input } = await windowsFixture()
+      await expect(
+        mergeUpdaterManifests({
+          inputPaths: [input],
+          outputPath: join(dir, 'latest.json'),
+          version,
+          notes: 'notes',
+          pubDate: '2026-01-01T00:00:00.000Z',
+          platforms: ['windows-x64'],
+          r2BaseUrl
+        })
+      ).rejects.toThrow('r2BaseUrl and r2OutputPath must be provided together')
+    })
+
+    test('refuses to overwrite the GitHub manifest with the R2 manifest', async () => {
+      const { dir, input } = await windowsFixture()
+      const outputPath = join(dir, 'latest.json')
+      await expect(
+        mergeUpdaterManifests({
+          inputPaths: [input],
+          outputPath,
+          version,
+          notes: 'notes',
+          pubDate: '2026-01-01T00:00:00.000Z',
+          platforms: ['windows-x64'],
+          r2BaseUrl,
+          r2OutputPath: outputPath
+        })
+      ).rejects.toThrow('r2OutputPath must differ from outputPath')
+    })
+
+    test.each([
+      ['plain http', `http://dl.marginworks.org/trellis/releases/${version}/`],
+      ['a foreign host', `https://example.com/trellis/releases/${version}/`],
+      ['a lookalike host', `https://dl.marginworks.org.evil.example/trellis/releases/${version}/`],
+      ['another release version', 'https://dl.marginworks.org/trellis/releases/9.9.9/'],
+      ['a different path', `https://dl.marginworks.org/other/releases/${version}/`],
+      ['query parameters', `${r2BaseUrl}?x=1`],
+      ['a fragment', `${r2BaseUrl}#frag`]
+    ])('rejects an invalid R2 base URL: %s', async (_name, baseUrl) => {
+      const { dir, input } = await windowsFixture()
+      await expect(
+        mergeUpdaterManifests({
+          inputPaths: [input],
+          outputPath: join(dir, 'latest.json'),
+          version,
+          notes: 'notes',
+          pubDate: '2026-01-01T00:00:00.000Z',
+          platforms: ['windows-x64'],
+          r2BaseUrl: baseUrl,
+          r2OutputPath: join(dir, 'latest.r2.json')
+        })
+      ).rejects.toThrow(
+        `R2 base URL must be https://dl.marginworks.org/trellis/releases/${version}/`
+      )
+    })
+
+    test('rejects an R2 manifest that references an uncollected asset or missing signature', () => {
+      const manifest = {
+        version,
+        notes: 'notes',
+        pub_date: '2026-01-01T00:00:00.000Z',
+        platforms: {
+          'windows-x86_64': record('windows-x86_64'),
+          'windows-x86_64-msi': record('missing')
+        }
+      }
+      const collected = [
+        assetName('windows-x86_64'),
+        `${assetName('windows-x86_64')}.sig`,
+        assetName('windows-x86_64-msi'),
+        `${assetName('windows-x86_64-msi')}.sig`
+      ]
+      expect(() =>
+        buildR2Manifest({
+          manifest: {
+            ...manifest,
+            platforms: { 'windows-x86_64-msi': record('uncollected') }
+          },
+          version,
+          baseUrl: r2BaseUrl,
+          assetNames: collected,
+          releaseTag: `v${version}`
+        })
+      ).toThrow('uncollected release asset')
+
+      expect(() =>
+        buildR2Manifest({
+          manifest,
+          version,
+          baseUrl: r2BaseUrl,
+          assetNames: collected.filter((name) => name !== `${assetName('windows-x86_64')}.sig`),
+          releaseTag: `v${version}`
+        })
+      ).toThrow('missing collected signature asset')
     })
   })
 })

@@ -2707,6 +2707,8 @@ pub fn run() {
             acp_binary_install::acp_install_registry_binary,
             updater_api::updater_fetch_channel_manifest,
             updater_api::updater_check_channel,
+            updater_api::updater_is_portable_install,
+            updater_api::updater_resolve_portable_download_url,
             // Agent Skills (Zed-compatible SKILL.md packages)
             skills::commands::list_agent_skills_cmd,
             skills::commands::read_agent_skill_cmd,

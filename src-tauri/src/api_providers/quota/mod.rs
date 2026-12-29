@@ -185,6 +185,13 @@ pub async fn fetch_quota_with_timeout(
         log::debug!("[quota] unsupported base URL shape (missing host)");
         return unsupported_quota(now_ms);
     };
+    if is_known_unsupported_quota_host(host) {
+        // Alibaba Cloud Bailian / DashScope Token Plan has no public quota
+        // endpoint wired here; answer unsupported with clear copy instead of
+        // probing generic endpoints and surfacing a misleading failure.
+        log::debug!("[quota] host={host} has no supported quota API");
+        return unsupported_quota_with_message(now_ms, "该服务暂不支持自动查额度");
+    }
     let mut origin = format!("{}://{}", parsed.scheme(), host);
     if let Some(port) = parsed.port() {
         origin.push_str(&format!(":{port}"));
@@ -273,6 +280,19 @@ pub async fn fetch_quota_with_timeout(
     }
 }
 
+fn is_known_unsupported_quota_host(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    host == "dashscope.aliyuncs.com"
+        || host == "dashscope-intl.aliyuncs.com"
+        || host == "bailian.aliyuncs.com"
+        || host == "maas.aliyuncs.com"
+        || host.starts_with("dashscope.")
+        || host.starts_with("bailian.")
+        || host.ends_with(".maas.aliyuncs.com")
+        || host.ends_with(".dashscope.aliyuncs.com")
+        || host.ends_with(".bailian.aliyuncs.com")
+}
+
 fn unsupported_quota(checked_at: i64) -> ApiProviderQuota {
     ApiProviderQuota {
         status: QuotaStatus::Unsupported,
@@ -282,6 +302,18 @@ fn unsupported_quota(checked_at: i64) -> ApiProviderQuota {
         balance: None,
         checked_at,
         message: None,
+    }
+}
+
+fn unsupported_quota_with_message(checked_at: i64, message: &str) -> ApiProviderQuota {
+    ApiProviderQuota {
+        status: QuotaStatus::Unsupported,
+        provider_label: None,
+        kind: None,
+        windows: None,
+        balance: None,
+        checked_at,
+        message: Some(message.to_string()),
     }
 }
 

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
@@ -9,10 +9,13 @@ const state = vi.hoisted(() => ({
     oauthActiveAgentIds: new Set<string>(['claude-acp', 'codex-acp', 'antigravity-acp']),
     apiActiveAgentIds: new Set<string>(['opencode'])
   },
+  providers: [] as Array<Record<string, unknown>>,
   captured: null as null | {
     entries: string[]
     currentConfigId: string | null
     agentName: string | null
+    modelValues: string[]
+    modelNames: string[]
   }
 }))
 
@@ -94,15 +97,23 @@ vi.mock('@/stores/acp-store', () => {
 })
 
 vi.mock('@/lib/api-providers', () => ({
-  listApiProviders: async () => ({ ok: true, data: [] })
+  listApiProviders: async () => ({ ok: true, data: state.providers })
 }))
 
 vi.mock('@/components/chat/agent-model-selector/AgentModelSelector', () => ({
-  AgentModelSelector: ({ draft }: { draft: { source: any; agentName: string | null } }) => {
+  AgentModelSelector: ({
+    draft,
+    modelOption
+  }: {
+    draft: { source: any; agentName: string | null }
+    modelOption?: { options?: Array<{ value: string; name: string }> } | null
+  }) => {
     state.captured = {
       entries: draft.source.entries.map((item: SupportedAcpAgentEntry) => item.id),
       currentConfigId: draft.source.currentConfigId,
-      agentName: draft.agentName
+      agentName: draft.agentName,
+      modelValues: (modelOption?.options ?? []).map((option) => option.value),
+      modelNames: (modelOption?.options ?? []).map((option) => option.name)
     }
     return <div data-testid="selector-stub">{draft.agentName}</div>
   }
@@ -116,6 +127,7 @@ beforeEach(() => {
     oauthActiveAgentIds: new Set(['claude-acp', 'codex-acp', 'antigravity-acp']),
     apiActiveAgentIds: new Set(['opencode'])
   }
+  state.providers = []
   state.captured = null
 })
 
@@ -148,5 +160,35 @@ describe('BotModelPicker activation filter', () => {
     )
     expect(state.captured?.entries).toContain('gemini')
     expect(state.captured?.currentConfigId).toBe('acp-registry:gemini')
+  })
+
+  it('lists every saved openai-compatible provider model (Alibaba Bailian) immediately', async () => {
+    state.providers = [
+      {
+        id: 'bailian',
+        name: '阿里云百炼',
+        kind: 'openai-compatible',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        models: ['qwen-max', 'qwen-plus'],
+        defaultModel: 'qwen-max',
+        enabled: true,
+        agentId: null,
+        effectiveAgentId: 'opencode',
+        hasApiKey: true
+      }
+    ]
+    render(
+      <BotModelPicker
+        value={{ kind: 'opencode-api', agentId: null, providerId: 'bailian', model: 'qwen-max' }}
+        keepInactiveSelection={false}
+        onChange={() => {}}
+      />
+    )
+    await waitFor(() => {
+      expect(state.captured?.modelValues).toEqual(
+        expect.arrayContaining(['bailian/qwen-max', 'bailian/qwen-plus'])
+      )
+    })
+    expect(state.captured?.modelNames).toEqual(expect.arrayContaining(['qwen-max', 'qwen-plus']))
   })
 })

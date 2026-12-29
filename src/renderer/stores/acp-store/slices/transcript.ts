@@ -32,6 +32,7 @@ import {
 import { isBotWakeTurnId, isOrcaItemWakeText } from '@/lib/bot-item-wake'
 import { splitReadOnlyGuard } from '@/lib/github-handoff/read-only-guard'
 import { logFrontendError } from '@/lib/log-api'
+import { isPeerMailText } from '@/lib/peer-mail'
 import { markPlanTool, planEventHasList, plansAfterToolCall } from '@/lib/plan-session'
 import { wireBlocksToDisplay } from '@/lib/skills-wire-reverse'
 import { parseSubagentUpdate } from '@/lib/subagent-update'
@@ -1249,7 +1250,8 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     const promptText = (e.content ?? [])
       .map((block) => (block.type === 'text' ? (block.text ?? '') : ''))
       .join('')
-    const wakePrompt = isBotWakeTurnId(e.turnId) || isOrcaItemWakeText(promptText)
+    const wakePrompt =
+      isBotWakeTurnId(e.turnId) || isOrcaItemWakeText(promptText) || isPeerMailText(promptText)
     if (owner && owner.agentId !== e.agentId && !wakePrompt) return
     // AD-6: an echo citing a turn id is the host's proof it ACCEPTED that
     // command (the driver sequences it on acceptance). Both steps run before

@@ -823,6 +823,8 @@ export interface AcpState {
    */
   applyAgentUpdate: (configId: string, agent: RegistryAgent) => Promise<'applied' | 'unchanged'>
   deleteAgentConfig: (id: string) => Promise<void>
+  /** Drop cached model catalogs and detach live/prepared agents for these configs (API provider model refresh). */
+  invalidateModelCatalogs: (configIds: readonly string[]) => Promise<void>
   testConnection: (config: AgentConfig) => Promise<AgentCapabilities | null>
   /**
    * Best-effort background spawn so a later `startChat` reuses a warm agent for

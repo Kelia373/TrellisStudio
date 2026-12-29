@@ -74,6 +74,7 @@ struct FakeState {
     opened: Vec<String>,
     opened_turns: Vec<(String, String, BotSessionKind)>,
     opened_sessions: Vec<(String, String, Option<String>, bool)>,
+    opened_origins: Vec<(String, String, Option<String>)>,
     opened_workspaces: Vec<(String, String, String, Option<String>)>,
     persisted_sessions: HashMap<String, String>,
     persisted_workspaces: HashMap<String, (String, Option<String>)>,
@@ -171,6 +172,11 @@ impl BotDriver for FakeDriver {
                 Some(target.to_string()),
                 false,
             ));
+            state.opened_origins.push((
+                bot_slug.to_string(),
+                target.to_string(),
+                turn.origin_session_id.clone(),
+            ));
             state.opened_workspaces.push((
                 bot_slug.to_string(),
                 target.to_string(),
@@ -186,41 +192,8 @@ impl BotDriver for FakeDriver {
                 ref_id: turn.ref_id.clone(),
             });
         }
-        if let Some(origin) = turn
-            .origin_session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            if state.session_owners.get(origin).map(String::as_str) == Some(bot_slug) {
-                state.opened.push(format!("{bot_slug}:{}", turn.ref_id));
-                state.opened_turns.push((
-                    bot_slug.to_string(),
-                    turn.ref_id.clone(),
-                    turn.kind,
-                ));
-                state.opened_sessions.push((
-                    bot_slug.to_string(),
-                    origin.to_string(),
-                    Some(origin.to_string()),
-                    false,
-                ));
-                state.opened_workspaces.push((
-                    bot_slug.to_string(),
-                    origin.to_string(),
-                    turn.cwd.clone(),
-                    turn.project_id.clone(),
-                ));
-                return Ok(TaskSession {
-                    bot_slug: bot_slug.to_string(),
-                    agent_id: AgentId::new(),
-                    session_id: SessionId::new(origin.to_string()),
-                    cwd: turn.cwd.clone(),
-                    project_id: turn.project_id.clone(),
-                    ref_id: turn.ref_id.clone(),
-                });
-            }
-        }
+        // `origin_session_id` is only the permission source; the fake mirrors
+        // the real driver by never reopening it implicitly.
         let key = fake_session_key(
             bot_slug,
             &turn.ref_id,
@@ -294,6 +267,11 @@ impl BotDriver for FakeDriver {
             session_id.0.clone(),
             turn.session_ref.clone(),
             turn.fresh_session,
+        ));
+        state.opened_origins.push((
+            bot_slug.to_string(),
+            session_id.0.clone(),
+            turn.origin_session_id.clone(),
         ));
         state.opened_workspaces.push((
             bot_slug.to_string(),
@@ -1180,12 +1158,12 @@ async fn reply_delivers_to_origin_session_recorded_from_bot_send_source() {
     dispatch.drain().await;
 
     let reply = dispatch
-        .submit_reply("writer", &sent.mail.id, "Looks good", 2_000)
+        .submit_reply("writer", &sent.mail.id, "Looks good", None, 2_000)
         .unwrap();
     assert_eq!(
         reply.mail.origin_session_id.as_deref(),
-        Some("home-arch"),
-        "reply inherits the thread's origin session"
+        Some("sess-1"),
+        "reply records the replying bot's own session as its origin"
     );
     dispatch.drain().await;
 
@@ -1229,7 +1207,7 @@ async fn bot_send_falls_back_to_sender_home_chat_when_no_calling_session() {
     dispatch.drain().await;
 
     let reply = dispatch
-        .submit_reply("writer", &sent.mail.id, "Done", 2_000)
+        .submit_reply("writer", &sent.mail.id, "Done", None, 2_000)
         .unwrap();
     dispatch.drain().await;
 
@@ -1266,7 +1244,7 @@ async fn reply_falls_back_to_new_task_session_when_origin_is_missing_or_foreign(
     dispatch.drain().await;
 
     let reply = dispatch
-        .submit_reply("writer", &sent.mail.id, "Done", 2_000)
+        .submit_reply("writer", &sent.mail.id, "Done", None, 2_000)
         .unwrap();
     dispatch.drain().await;
 
@@ -1290,6 +1268,210 @@ async fn reply_falls_back_to_new_task_session_when_origin_is_missing_or_foreign(
         .unwrap()
         .unwrap();
     assert_eq!(stored.session_id.as_deref(), Some(arch_session.1.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_replies_route_to_each_authors_session_without_new_chats() {
+    let (_dir, _root, state, dispatch) = setup(DispatchConfig::default(), true);
+    {
+        let mut state = state.lock().unwrap();
+        state.home_sessions.insert("arch".into(), "arch-home".into());
+        state.session_owners.insert("arch-home".into(), "arch".into());
+        state.home_sessions.insert("writer".into(), "writer-home".into());
+        state.session_owners.insert("writer-home".into(), "writer".into());
+    }
+    let sent = dispatch
+        .submit_mail_from_session(
+            "arch",
+            request("writer", "Task", Some("item-1"), None),
+            Some(("arch-agent", "arch-home")),
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+    let reply = dispatch
+        .submit_reply("writer", &sent.mail.id, "done", Some("writer-home"), 2_000)
+        .unwrap();
+    dispatch.drain().await;
+    let nested = dispatch
+        .submit_reply("arch", &reply.mail.id, "thanks", Some("arch-home"), 3_000)
+        .unwrap();
+    dispatch.drain().await;
+
+    assert_eq!(reply.mail.origin_session_id.as_deref(), Some("writer-home"));
+    assert_eq!(nested.mail.origin_session_id.as_deref(), Some("arch-home"));
+    let state = state.lock().unwrap();
+    let arch_sessions: Vec<&str> = state
+        .opened_sessions
+        .iter()
+        .filter(|(bot, _, _, _)| bot == "arch")
+        .map(|(_, session_id, _, _)| session_id.as_str())
+        .collect();
+    assert!(
+        arch_sessions.iter().all(|id| *id == "arch-home"),
+        "every receipt for arch must stay in its origin chat: {arch_sessions:?}"
+    );
+    let writer_sessions: Vec<&str> = state
+        .opened_sessions
+        .iter()
+        .filter(|(bot, _, _, _)| bot == "writer")
+        .map(|(_, session_id, _, _)| session_id.as_str())
+        .collect();
+    assert!(
+        writer_sessions.iter().all(|id| *id == "writer-home"),
+        "every nested receipt for writer must stay in its session: {writer_sessions:?}"
+    );
+    assert!(
+        state.session_titles.is_empty(),
+        "no receipt may create a titled standalone chat: {:?}",
+        state.session_titles
+    );
+    let thread = dispatch
+        .mail_store()
+        .thread_messages(&sent.mail.thread_id)
+        .unwrap();
+    assert_eq!(thread.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_nack_is_terminal_and_never_creates_a_nested_nack() {
+    let (_dir, _root, state, dispatch) = setup(DispatchConfig::default(), true);
+    {
+        let mut state = state.lock().unwrap();
+        state.home_sessions.insert("arch".into(), "arch-home".into());
+        state.session_owners.insert("arch-home".into(), "arch".into());
+        state.home_sessions.insert("writer".into(), "writer-home".into());
+        state.session_owners.insert("writer-home".into(), "writer".into());
+        state.fail_bots.insert("writer".into());
+        state.fail_bots.insert("arch".into());
+    }
+    let sent = dispatch
+        .submit_mail_from_session(
+            "arch",
+            request("writer", "Task", Some("item-1"), None),
+            Some(("arch-agent", "arch-home")),
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+
+    let thread = dispatch
+        .mail_store()
+        .thread_messages(&sent.mail.thread_id)
+        .unwrap();
+    let nacks: Vec<_> = thread
+        .iter()
+        .filter(|mail| mail.msg_type == MailMessageType::Nack)
+        .collect();
+    assert_eq!(nacks.len(), 1, "one terminal Auto-NACK: {thread:?}");
+    let nack = nacks[0];
+    assert_eq!(
+        nack.hop_count, sent.mail.hop_count,
+        "a system NACK must not consume the thread's collaboration hop budget"
+    );
+    assert!(!nack.subject.contains("Re: NACK"));
+    let err = dispatch
+        .submit_reply("arch", &nack.id, "Re: NACK", Some("arch-home"), 2_500)
+        .unwrap_err();
+    assert!(
+        matches!(err, MailError::InvalidInput(_)),
+        "a NACK cannot be replied to: {err}"
+    );
+    let state = state.lock().unwrap();
+    let arch_sessions: Vec<&str> = state
+        .opened_sessions
+        .iter()
+        .filter(|(bot, _, _, _)| bot == "arch")
+        .map(|(_, session_id, _, _)| session_id.as_str())
+        .collect();
+    assert!(
+        arch_sessions.iter().all(|id| *id == "arch-home"),
+        "the NACK receipt wakes arch's origin chat only: {arch_sessions:?}"
+    );
+    assert!(state.session_titles.is_empty());
+    let thread_after = dispatch
+        .mail_store()
+        .thread_messages(&sent.mail.thread_id)
+        .unwrap();
+    assert_eq!(thread_after.len(), 2, "no nested NACK: {thread_after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hop_limit_summary_wakes_the_items_origin_session_not_a_new_chat() {
+    let config = DispatchConfig {
+        max_hops: 1,
+        ..DispatchConfig::default()
+    };
+    let (_dir, root, state, dispatch) = setup(config, true);
+    {
+        let mut state = state.lock().unwrap();
+        state.home_sessions.insert("arch".into(), "arch-home".into());
+        state.session_owners.insert("arch-home".into(), "arch".into());
+        state.home_sessions.insert("writer".into(), "writer-home".into());
+        state.session_owners.insert("writer-home".into(), "writer".into());
+    }
+    let items = crate::bots::items::BotItems::open(&root).unwrap();
+    let item = items
+        .create(
+            "arch",
+            crate::bots::items::CreateItemRequest {
+                parent_item_id: None,
+                title: "Tracked work".into(),
+                done_means: String::new(),
+                description: String::new(),
+                status: None,
+                waiting_note: None,
+                pending_ask: None,
+                links: Vec::new(),
+                group_id: None,
+                worktree_path: None,
+                worktree_branch: None,
+                session_id: Some("arch-home".into()),
+                session_title: None,
+                snoozed_until: None,
+            },
+            crate::bots::items::ItemAuthorKind::Owner,
+            500,
+        )
+        .unwrap();
+    let first = dispatch
+        .submit_mail_from_session(
+            "arch",
+            request("writer", "One", Some(&item.id), None),
+            Some(("arch-agent", "arch-home")),
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+    let second = dispatch
+        .submit_mail_from_session(
+            "writer",
+            request("arch", "Two", Some(&item.id), Some(&first.mail.thread_id)),
+            Some(("writer-agent", "writer-home")),
+            2_000,
+        )
+        .unwrap();
+    assert!(!second.queued, "the over-hop mail is fused into the item");
+    assert_eq!(second.mail.status, MailStatus::Nacked);
+    dispatch.drain().await;
+
+    let state = state.lock().unwrap();
+    let arch_sessions: Vec<&str> = state
+        .opened_sessions
+        .iter()
+        .filter(|(bot, _, _, _)| bot == "arch")
+        .map(|(_, session_id, _, _)| session_id.as_str())
+        .collect();
+    assert!(
+        arch_sessions.contains(&"arch-home") && arch_sessions.iter().all(|id| *id == "arch-home"),
+        "hop-limit summary must land in the Item's origin session: {arch_sessions:?}"
+    );
+    assert!(
+        state.prompts.iter().any(|prompt| prompt.contains("超跳数汇总")),
+        "the origin chat receives the hop-limit summary: {:?}",
+        state.prompts
+    );
+    assert!(state.session_titles.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2068,8 +2250,20 @@ async fn hop_breaker_escalates_the_linked_item_to_needs_you() {
     assert_eq!(ask.options.len(), 2);
     let stored = dispatch.mail_store().get(&third.mail.id).unwrap().unwrap();
     assert_eq!(stored.status, MailStatus::Nacked);
+    // The hop-limit summary wakes the item owner's home chat (main chat),
+    // then the queue is drained.
+    dispatch.drain().await;
     assert_eq!(dispatch.queue_store().pending_count().unwrap(), 0);
-    let _ = (second, _state);
+    assert!(
+        _state
+            .lock()
+            .unwrap()
+            .session_titles
+            .values()
+            .all(|title| !title.contains("超跳数汇总")),
+        "the hop summary must not open a dedicated receipt chat"
+    );
+    let _ = second;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -7723,7 +7917,11 @@ fn bot_send_fused_request_replay_never_creates_a_second_item() {
         1,
         "same-request fuse replay must reuse the original item"
     );
-    assert_eq!(dispatch.queue_store().pending_count().unwrap(), 1);
+    assert_eq!(
+        dispatch.queue_store().pending_count().unwrap(),
+        2,
+        "the first delivery plus the hop-limit summary notice stay queued"
+    );
 
     drop(dispatch);
     let restarted = BotDispatch::new(
@@ -8282,4 +8480,289 @@ async fn active_peer_dispatch_returns_error_when_mail_read_fails_for_active_slot
     }
     gate.notify_one();
     dispatch.drain().await;
+}
+
+#[test]
+fn fresh_session_retry_skips_the_stale_target_but_keeps_the_permission_origin() {
+    let (_dir, _root, state, dispatch) = setup(DispatchConfig::default(), true);
+    state
+        .lock()
+        .unwrap()
+        .home_sessions
+        .insert("arch".to_string(), "home-arch".to_string());
+    let mut mail = BotMail {
+        id: "mail-1".into(),
+        from_bot_slug: "writer".into(),
+        to_bot_slug: "arch".into(),
+        msg_type: MailMessageType::Reply,
+        subject: "Re".into(),
+        body: "done".into(),
+        item_id: None,
+        thread_id: "thread-1".into(),
+        reply_to_id: None,
+        origin_session_id: Some("chat-full-access".into()),
+        target_chat_mode: None,
+        target_session_id: None,
+        session_id: Some("stale-target".into()),
+        request_id: None,
+        status: MailStatus::Delivered,
+        created_at: 0,
+        updated_at: 0,
+        worktree_path: None,
+        diff_only: false,
+        hop_count: 0,
+        cancel_reason: None,
+    };
+    let turn = TurnRequest {
+        job_id: mail.id.clone(),
+        bot_slug: "arch".into(),
+        ref_id: "thread:thread-1".into(),
+        kind: BotSessionKind::Task,
+        worktree_path: None,
+        cwd: "/work".into(),
+        project_id: None,
+        prompt: "reply".into(),
+        session_ref: None,
+        fresh_session: false,
+        origin_session_id: Some("chat-full-access".into()),
+        target_session_id: Some("stale-target".into()),
+        title: Some("Re".into()),
+        create_home: false,
+        allow_archived_target: false,
+    };
+
+    let retried = fresh_session_retry_turn(dispatch.driver.as_ref(), &turn, &mail);
+    assert_eq!(retried.target_session_id.as_deref(), Some("home-arch"));
+    assert_eq!(retried.ref_id, "bot_home");
+    assert!(
+        !retried.fresh_session,
+        "an existing home chat is reused rather than opening a task chat"
+    );
+    assert_eq!(
+        retried.origin_session_id.as_deref(),
+        Some("chat-full-access"),
+        "the permission source survives the retry"
+    );
+
+    // A non-receipt task keeps the origin as its permission source while its
+    // stale target is dropped.
+    mail.msg_type = MailMessageType::Handoff;
+    let task_retry = fresh_session_retry_turn(dispatch.driver.as_ref(), &turn, &mail);
+    assert_eq!(task_retry.target_session_id, None);
+    assert!(task_retry.fresh_session);
+    assert_eq!(
+        task_retry.origin_session_id.as_deref(),
+        Some("chat-full-access")
+    );
+
+    // When the receiving bot has no home chat yet, a receipt creates its home
+    // chat instead of opening an independent task chat.
+    state.lock().unwrap().home_sessions.remove("arch");
+    mail.msg_type = MailMessageType::Nack;
+    let home_retry = fresh_session_retry_turn(dispatch.driver.as_ref(), &turn, &mail);
+    assert_eq!(home_retry.target_session_id, None);
+    assert_eq!(home_retry.ref_id, "bot_home");
+    assert!(home_retry.create_home);
+    assert!(home_retry.fresh_session);
+    assert_eq!(
+        home_retry.origin_session_id.as_deref(),
+        Some("chat-full-access")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reply_to_dispatcher_is_not_treated_as_child_task_and_allows_needs_you() {
+    let (_dir, root, state, dispatch) = setup(DispatchConfig::default(), true);
+    let items = BotItems::open(&root).unwrap();
+    let parent = items
+        .create(
+            "arch",
+            CreateItemRequest {
+                title: "Tracked handoff".to_string(),
+                done_means: String::new(),
+                description: String::new(),
+                status: None,
+                snoozed_until: None,
+                waiting_note: None,
+                pending_ask: None,
+                links: Vec::new(),
+                session_id: None,
+                session_title: None,
+                group_id: None,
+                parent_item_id: None,
+                worktree_path: None,
+                worktree_branch: None,
+            },
+            ItemAuthorKind::Owner,
+            100,
+        )
+        .unwrap();
+    let sent = dispatch
+        .submit_mail(
+            "arch",
+            request("writer", "Delegated child", Some(&parent.id), None),
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+
+    let gate = Arc::new(Notify::new());
+    {
+        let mut state = state.lock().unwrap();
+        state.block_bots.insert("arch".to_string());
+        state.gates.insert("arch".to_string(), gate.clone());
+    }
+    let reply = dispatch
+        .submit_reply("writer", &sent.mail.id, "架构Bot已签收", Some("sess-1"), 2_000)
+        .unwrap();
+    wait_until(|| state.lock().unwrap().started.contains(&reply.mail.id)).await;
+    let arch_session = {
+        let state = state.lock().unwrap();
+        state
+            .opened_sessions
+            .iter()
+            .rev()
+            .find(|(bot, _, _, _)| bot == "arch")
+            .map(|(_, session_id, _, _)| session_id.clone())
+            .expect("arch woken for reply")
+    };
+    assert!(
+        dispatch
+            .active_peer_dispatch("arch", &arch_session)
+            .unwrap()
+            .is_none(),
+        "a reply from a peer belongs to the original dispatcher, not a child task"
+    );
+    let prompt = state.lock().unwrap().prompts.last().cloned().unwrap();
+    assert!(prompt.contains("原派单方"), "{prompt}");
+    assert!(!prompt.contains("协作约束"), "{prompt}");
+    let set = crate::acp::host_mcp::bot_tools::item_reply_with_session(
+        &items,
+        "arch",
+        "bot_item_set",
+        json!({
+            "id": parent.id,
+            "status": "needs_you",
+            "pendingAsk": { "question": "Ship it?" }
+        }),
+        3_000,
+        dispatch.active_peer_dispatch("arch", &arch_session).unwrap().as_ref(),
+        Some(&arch_session),
+    )
+    .unwrap();
+    assert_eq!(set["item"]["status"], json!("needs_you"));
+    let detail = items.get("arch", &parent.id).unwrap().unwrap();
+    assert!(detail
+        .events
+        .iter()
+        .any(|event| event.kind == crate::bots::items::ItemEventKind::Comment
+            && event.body.contains("writer 已回复：架构Bot已签收")));
+    {
+        let mut state = state.lock().unwrap();
+        state.block_bots.remove("arch");
+        state.gates.remove("arch");
+    }
+    gate.notify_one();
+    dispatch.drain().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_not_found_rebuild_keeps_the_origin_permission_source_on_both_attempts() {
+    let (_dir, _root, state, dispatch) = setup(DispatchConfig::default(), true);
+    {
+        let mut guard = state.lock().unwrap();
+        guard
+            .home_sessions
+            .insert("arch".to_string(), "arch-home".to_string());
+        guard.session_owners.insert("arch-home".into(), "arch".into());
+        guard.fail_once.insert(
+            "writer".to_string(),
+            "Invalid params: session not found".to_string(),
+        );
+    }
+    dispatch
+        .submit_mail(
+            "arch",
+            request("writer", "Delegated child", None, None),
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+    let state = state.lock().unwrap();
+    let origins: Vec<_> = state
+        .opened_origins
+        .iter()
+        .filter(|(bot, _, _)| bot == "writer")
+        .map(|(_, _, origin)| origin.clone())
+        .collect();
+    assert_eq!(origins.len(), 2, "stale session rebuilt once");
+    assert!(
+        origins
+            .iter()
+            .all(|origin| origin.as_deref() == Some("arch-home")),
+        "the permission source must survive the stale-session retry: {origins:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_not_found_delivery_rebuilds_session_and_retries_without_nack() {
+    let (_dir, _root, state, dispatch) = setup(DispatchConfig::default(), true);
+    {
+        let mut state = state.lock().unwrap();
+        state.fail_once.insert(
+            "writer".to_string(),
+            "Invalid params: session not found".to_string(),
+        );
+    }
+    let sent = dispatch
+        .submit_mail(
+            "arch",
+            request("writer", "Delegated child", None, None),
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+    let state = state.lock().unwrap();
+    let opened: Vec<_> = state
+        .opened_sessions
+        .iter()
+        .filter(|(bot, _, _, _)| bot == "writer")
+        .map(|(_, session_id, _, _)| session_id.clone())
+        .collect();
+    assert_eq!(opened.len(), 2, "stale session rebuilt: {opened:?}");
+    assert_ne!(opened[0], opened[1], "retry must create a new session id");
+    assert_eq!(
+        state
+            .started
+            .iter()
+            .filter(|id| **id == sent.mail.id)
+            .count(),
+        2,
+        "delivery retried once"
+    );
+    assert!(
+        state
+            .released
+            .iter()
+            .any(|released| released == &format!("writer:{}", opened[0])),
+        "stale session released: {:?}",
+        state.released
+    );
+    let stored = dispatch
+        .mail_store()
+        .get(&sent.mail.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, MailStatus::Delivered);
+    assert_eq!(stored.session_id.as_deref(), Some(opened[1].as_str()));
+    let thread = dispatch
+        .mail_store()
+        .thread_messages(&sent.mail.thread_id)
+        .unwrap();
+    assert!(
+        !thread
+            .iter()
+            .any(|mail| mail.msg_type == MailMessageType::Nack),
+        "recovered delivery must not emit an Auto-NACK: {thread:?}"
+    );
 }

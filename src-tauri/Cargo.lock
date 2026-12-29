@@ -8899,7 +8899,7 @@ dependencies = [
 
 [[package]]
 name = "termul-manager"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes-gcm",
  "agent-client-protocol",

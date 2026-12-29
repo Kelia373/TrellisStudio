@@ -1592,6 +1592,7 @@ impl BotItems {
             .map(|text| validate_optional_text("handoff_summary", text, 2000))
             .transpose()?;
         let (author_name, author_slug) = self.author_identity(author, &slug);
+        let to_display_name = self.bot_display_name(to_bot_slug);
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = live_item(&tx, &slug, id)?
@@ -1601,8 +1602,8 @@ impl BotItems {
             params![to_bot_slug, now_ms, id],
         )?;
         let handoff_line = match summary.as_deref() {
-            Some(summary) => format!("已转交 @{to_bot_slug}：{summary}"),
-            None => format!("已转交 @{to_bot_slug}"),
+            Some(summary) => format!("已转交 @{to_display_name}：{summary}"),
+            None => format!("已转交 @{to_display_name}"),
         };
         insert_event(
             &tx,
@@ -1652,6 +1653,78 @@ impl BotItems {
         );
         self.get(&slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
+    }
+
+    /// Resolve a bot slug to its readable display name, falling back to slug.
+    fn bot_display_name(&self, slug: &str) -> String {
+        let app_data = self.bots_root.parent().unwrap_or(&self.bots_root);
+        crate::bots::Bots::new(app_data)
+            .get(slug)
+            .ok()
+            .map(|view| view.meta.name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| slug.to_string())
+    }
+
+    /// Record a concise receipt comment when a peer bot replies on a mail
+    /// linked to an item. The timeline carries the replying bot's display name
+    /// and a one-line summary instead of its raw slug.
+    pub fn record_bot_reply(
+        &self,
+        item_id: &str,
+        from_slug: &str,
+        reply_body: &str,
+        now_ms: i64,
+    ) -> Result<Option<BotItemDetail>, ItemError> {
+        let Some(item) = self.find_item(item_id)? else {
+            return Ok(None);
+        };
+        if item.status.is_closed() {
+            return Ok(None);
+        }
+        let from_slug = from_slug.trim();
+        if from_slug.is_empty() {
+            return Ok(None);
+        }
+        let display_name = self.bot_display_name(from_slug);
+        let summary = reply_body.split_whitespace().collect::<Vec<_>>().join(" ");
+        let summary = if summary.chars().count() > 240 {
+            let mut text: String = summary.chars().take(240).collect();
+            text.push('…');
+            text
+        } else {
+            summary
+        };
+        let body = if summary.is_empty() {
+            format!("{display_name} 已回复")
+        } else {
+            format!("{display_name} 已回复：{summary}")
+        };
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let (author_name, author_slug) = self.author_identity(ItemAuthorKind::Bot, from_slug);
+        insert_event(
+            &tx,
+            &item.id,
+            ItemAuthorKind::Bot,
+            author_name.as_deref(),
+            author_slug.as_deref(),
+            ItemEventKind::Comment,
+            &body,
+            now_ms,
+        )?;
+        tx.execute(
+            "UPDATE bot_item SET updated_at = ?1 WHERE id = ?2",
+            params![now_ms, item.id],
+        )?;
+        tx.commit()?;
+        drop(conn);
+        log::info!(
+            "[bots::items] peer reply receipt item={} bot={} from={from_slug}",
+            item.id,
+            item.bot_slug
+        );
+        self.get(&item.bot_slug, &item.id)
     }
 
     /// Close an item as cancelled.

@@ -490,6 +490,76 @@ describe('bot-workspace-store', () => {
     expect(tabs.type === 'leaf' ? tabs.tabs.map((tab) => tab.id) : []).toEqual(['term-1'])
   })
 
+  it('restartMainChat switches the active canvas to the bot home draft and removes the old main chat tab from any tree', () => {
+    // Another bot workspace is on screen; the target bot's old main chat sits
+    // in its parked tree and is still marked home in both index and live map.
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:ui',
+      root: { type: 'leaf', id: 'pane-ui', tabs: [], activeTabId: null },
+      activePaneId: 'pane-ui',
+      parkedTrees: {
+        'bot:arch': {
+          root: {
+            type: 'leaf',
+            id: 'pane-arch',
+            tabs: [
+              { id: 'chat-s-old-home', type: 'agent-chat', sessionId: 's-old-home' },
+              { id: 'chat-s-side', type: 'agent-chat', sessionId: 's-side' }
+            ],
+            activeTabId: 'chat-s-old-home'
+          },
+          activePaneId: 'pane-arch',
+          fullscreenPaneId: null,
+          agentLauncherPaneId: null
+        }
+      },
+      agentLauncherPaneId: null
+    } as never)
+    useAcpStore.setState({
+      sessionIndex: [
+        {
+          id: 's-old-home',
+          title: 'Old home',
+          botSlug: 'arch',
+          botHome: true,
+          lastActivityAt: 50,
+          createdAt: 10
+        } as never,
+        {
+          id: 's-side',
+          title: 'Side chat',
+          botSlug: 'arch',
+          lastActivityAt: 20,
+          createdAt: 5
+        } as never
+      ],
+      sessions: {
+        's-old-home': {
+          id: 's-old-home',
+          agentId: 'agent-1',
+          cwd: BOT_A.folderPath,
+          projectId: '',
+          botSlug: 'arch',
+          botHome: true,
+          status: 'active'
+        } as never
+      },
+      activeSessionId: 's-old-home'
+    })
+
+    useBotWorkspaceStore.getState().restartMainChat(BOT_A)
+
+    expect(useWorkspaceStore.getState().activeProjectId).toBe('bot:arch')
+    expect(activeBotSlugNow()).toBe('arch')
+    const tree = useWorkspaceStore.getState().root
+    expect(tree.type === 'leaf' ? tree.tabs.map((tab) => tab.id) : []).toEqual(['chat-s-side'])
+    expect(useBotWorkspaceStore.getState().draftHomeByBot.arch).toBe(true)
+    expect(useAcpStore.getState().sessions['s-old-home']?.botHome).toBeUndefined()
+    const { home, chats } = chatsOfBot(useAcpStore.getState().sessionIndex, 'arch')
+    expect(home).toBeNull()
+    expect(chats.map((entry) => entry.id)).toContain('s-old-home')
+  })
+
   it('startBotChat with newHome creates a fresh home chat and demotes the old home into history', async () => {
     useAcpStore.setState({
       sessionIndex: [

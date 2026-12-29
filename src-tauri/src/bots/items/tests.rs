@@ -1688,7 +1688,51 @@ fn handed_off_child_records_upstream_and_stays_out_of_owner_needs_you_list() {
     assert!(parent_detail.events.iter().any(|event| {
         event.kind == ItemEventKind::Comment
             && event.body.contains("子事项")
-            && event.body.contains("已转交 @arch")
+            && event.body.contains("已转交 @Arch")
             && event.body.contains("Delivered summary")
+    }));
+}
+
+#[test]
+fn peer_reply_receipt_records_readable_bot_name_on_item_timeline() {
+    let (_dir, root) = bot_fixture();
+    let bots = Bots::new(&root);
+    let dev = SaveBotRequest {
+        slug: None,
+        name: "开发Bot".to_string(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
+        enabled: true,
+    };
+    bots.save(dev).unwrap();
+    let dev_slug = Bots::new(&root)
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|bot| bot.meta.name == "开发Bot")
+        .unwrap()
+        .meta
+        .slug;
+    let store = BotItems::open(&root).unwrap();
+    let parent = store
+        .create("arch", request("Parent task"), ItemAuthorKind::Owner, 1_000)
+        .unwrap();
+    let detail = store
+        .record_bot_reply(&parent.id, &dev_slug, "架构已签收", 1_200)
+        .unwrap()
+        .expect("reply receipt saved");
+    assert!(detail.events.iter().any(|event| {
+        event.kind == ItemEventKind::Comment
+            && event.body.contains("开发Bot 已回复：架构已签收")
+            && event.author_slug.as_deref() == Some(dev_slug.as_str())
     }));
 }

@@ -2052,6 +2052,45 @@ describe('replay render dedup on reconnect (story 11 / CAP-3 client half)', () =
     expect(JSON.stringify(after[after.length - 1].blocks)).toContain('live answer')
   })
 
+  it('keeps live messages newer than the recovery snapshot watermark', async () => {
+    seedSession('s-newer', 'agent-1', false)
+    useAcpStore.setState({
+      messages: {
+        's-newer': [
+          {
+            id: 'turn:live-newer',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'arrived while snapshot was in flight' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 99,
+            hostSeq: 21
+          }
+        ]
+      }
+    })
+    await _installTransportRecoveryForTesting({
+      sessionId: 's-newer',
+      watermark: 20,
+      events: [
+        {
+          sid: 's-newer',
+          seq: 10,
+          type: 'user_prompt',
+          payload: { turnId: 't1', content: [{ type: 'text', text: 'earlier' }] }
+        },
+        {
+          sid: 's-newer',
+          seq: 11,
+          type: 'message_chunk',
+          payload: { role: 'agent', content: { type: 'text', text: 'earlier reply' } }
+        }
+      ]
+    })
+    const messages = useAcpStore.getState().messages['s-newer']
+    expect(messages.map((m) => m.id)).toEqual(['turn:t1', 'snapshot:agent:11', 'turn:live-newer'])
+  })
+
   it('installs a recovery snapshot when the captured generation still matches', async () => {
     // Positive control: generation 0 with no reopen/close since the capture.
     seedSession('s-current', 'agent-1', false)

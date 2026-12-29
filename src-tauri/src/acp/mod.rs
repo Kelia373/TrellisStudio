@@ -47,6 +47,7 @@ pub mod host_mcp;
 pub mod host_ticket;
 pub mod https_only;
 pub mod install;
+pub mod instruction_overlay;
 pub mod legacy_models;
 pub mod limit_runtime;
 pub(crate) mod login_claims;

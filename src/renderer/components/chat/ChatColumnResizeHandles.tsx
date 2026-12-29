@@ -9,6 +9,12 @@ import {
 
 /** Hit width of one edge handle (the visible line is 1px). */
 const HANDLE_W = 12
+/**
+ * Gap between the handle's inner edge and the reading column's text edge.
+ * The handle lives entirely in the outer gutter so selecting the first
+ * character of a line never lands on the resize hot zone.
+ */
+export const CHAT_HANDLE_OUTER_GAP = 8
 /** Keyboard step for the width preference. */
 const STEP = 16
 
@@ -178,8 +184,15 @@ export function ChatColumnResizeHandles({
             'pointer-events-auto bg-transparent',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-0'
           )}
+          data-resize-edge={side}
           style={{
-            left: side === 'left' ? edges.left : edges.right,
+            // The button is centred on `left` via -translate-x-1/2. Offset
+            // its centre outward by half its width plus the safe gutter so
+            // the entire hit strip stays outside the content column.
+            left:
+              side === 'left'
+                ? edges.left - CHAT_HANDLE_OUTER_GAP - HANDLE_W / 2
+                : edges.right + CHAT_HANDLE_OUTER_GAP + HANDLE_W / 2,
             top: edges.top,
             height: edges.height,
             width: HANDLE_W

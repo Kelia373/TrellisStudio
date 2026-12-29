@@ -282,7 +282,14 @@ vi.mock('@/stores/acp-store', () => {
     // useAcpMessages mock serves one flat list for ANY session, so the map
     // is a Proxy answering every key with messagesRef.
     messages: new Proxy({}, { get: () => messagesRef.current }),
-    sessions: sessionsMapRef.current,
+    // `useAcpSession` falls back to the single seeded `sessionRef`; mirror that
+    // fallback for store selectors (e.g. useSessionTurnBusy) too.
+    sessions: new Proxy(sessionsMapRef.current, {
+      get: (target, key) =>
+        typeof key === 'string'
+          ? (target[key] ?? (sessionRef.current?.id === key ? sessionRef.current : undefined))
+          : undefined
+    }),
     configToLiveAgent: {},
     preparedSessions: preparedSessionsRef.current,
     agentOptionsCache: optionsCacheRef.current,
@@ -616,6 +623,22 @@ describe('AgentChatPanel restored-tab rehydration', () => {
     const status = screen.getByRole('status', { name: 'Restoring chat' })
     expect(status.querySelector('img')).toBe(mark)
     expect(status.querySelectorAll('svg')).toHaveLength(0)
+  })
+
+  it('never covers an existing transcript with the restore preload', () => {
+    seedLiveSession('s1')
+    messagesRef.current = [
+      {
+        id: 'm1',
+        role: 'user',
+        blocks: [{ type: 'text', text: 'already visible' }],
+        streaming: false,
+        timestamp: 1
+      }
+    ]
+    restoringRef.current = { s1: true }
+    render(<AgentChatPanel sessionId="s1" isVisible />)
+    expect(screen.queryByRole('status', { name: 'Restoring chat' })).not.toBeInTheDocument()
   })
 
   it('marks the live chat pane root as a pane-scoped @container (Story 5.1)', () => {
@@ -3353,6 +3376,43 @@ describe('AgentChatPanel launch and cold-wake phases', () => {
     })
     rerender(<AgentChatPanel sessionId="s1" isVisible />)
     expect(screen.getByTestId('chat-phase-status')).toHaveTextContent('Thinking…')
+  })
+
+  it('floats the engine-start hint without inserting a flow banner above the transcript', () => {
+    sessionRef.current = mockAcpSession({
+      id: 's-launch',
+      agentId: '',
+      cwd: '/w',
+      status: 'initializing',
+      activeTurn: true
+    })
+    launchingRef.current = { 's-launch': true }
+    messagesRef.current = [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hello' }] }]
+    const { container } = render(<AgentChatPanel sessionId="s-launch" isVisible />)
+    const status = screen.getByTestId('chat-phase-status')
+    expect(status).toHaveTextContent('Starting engine…')
+    const overlay = status.closest('[data-chat-phase-overlay]') as HTMLElement | null
+    const stage = container.querySelector('[data-chat-timeline-stage]') as HTMLElement | null
+    expect(overlay).not.toBeNull()
+    expect(overlay).toHaveClass('absolute')
+    expect(overlay?.parentElement).toBe(stage)
+    // A flow-level strip with the phase text must not exist anywhere.
+    const flowStrips = Array.from(container.querySelectorAll('.border-b')).filter((el) =>
+      el.textContent?.includes('Starting engine')
+    )
+    expect(flowStrips).toHaveLength(0)
+  })
+
+  it('floats the resuming hint as a zero-height overlay instead of pushing the transcript', () => {
+    seedLiveSession('s1')
+    openingRef.current = { s1: true }
+    const { container } = render(<AgentChatPanel sessionId="s1" isVisible />)
+    const banner = screen.getByText('Resuming chat…')
+    const overlay = banner.closest('[data-chat-phase-overlay]') as HTMLElement | null
+    expect(overlay).not.toBeNull()
+    expect(overlay).toHaveClass('absolute')
+    expect(overlay?.parentElement).toBe(container.querySelector('[data-chat-timeline-stage]'))
+    expect(container.querySelector('[data-chat-timeline-stage]')?.contains(banner)).toBe(true)
   })
 
   it('omits the persistent deferredWake gray bar and keeps model/mode controls interactive', async () => {

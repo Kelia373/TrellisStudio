@@ -387,6 +387,12 @@ let sessionIndexAppliedGeneration = 0
  * Dedupes concurrent Retry clicks so only one reopen+send runs per session. */
 const inFlightCrashedRetries = new Set<SessionId>()
 
+/** True for the "session was just created and has no persisted payload yet" error. */
+function isNoPersistedHistoryError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return message.includes('no persisted history for')
+}
+
 /** In-flight `deleteHistorySession` calls per session. `retryFailedLaunch`
  * refuses a session with any: a retry started before the durable delete
  * settles would see no cancellation tombstone and re-send the deleted chat's
@@ -1010,6 +1016,15 @@ async function openHistorySessionInner(
           source: 'planRehydrate',
           message: `Malformed termul-plan fence in history session ${id}; leaving plans empty`
         })
+      } else if (Array.isArray(payload.plan)) {
+        // Host-folded latest plan from durable plan_update / plan tool records.
+        // Empty means the plan was explicitly cleared on the host.
+        if (payload.plan.length > 0) {
+          const restored = turnLive
+            ? payload.plan
+            : (settleRunningPlan(payload.plan) ?? payload.plan)
+          set((s) => ({ plans: { ...s.plans, [id]: restored } }))
+        }
       } else {
         const fromTools = replayDurablePlan(get().toolCalls[id])
         if (fromTools && fromTools.length > 0) {
@@ -2057,7 +2072,26 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       }
     }
 
-    const restoreToken = beginRestorePreload(set, id)
+    // Already loaded on screen (typical for the active main chat after the
+    // local-history install): a sidebar click is a no-op. Never clear the
+    // visible transcript or flash the restore preload for a loaded chat.
+    const loadedMessages = get().messages[id]
+    if (
+      options?.deferAgent &&
+      !options?.forceNewAgent &&
+      cached &&
+      cached.status === 'closed' &&
+      Array.isArray(loadedMessages) &&
+      (cached.deferredWake === true || loadedMessages.length > 0 || get().activeSessionId === id)
+    ) {
+      return
+    }
+
+    const hasLoadedTranscript = Array.isArray(loadedMessages) && loadedMessages.length > 0
+    const restoreToken = hasLoadedTranscript ? null : beginRestorePreload(set, id)
+    const finishPreload = (): void => {
+      if (restoreToken !== null) scheduleRestorePreloadEnd(set, id, restoreToken)
+    }
     const reopenGeneration = beginSessionReopen(id)
     let transcriptInstalled = false
     let task!: Promise<void>
@@ -2069,13 +2103,13 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           id,
           () => {
             transcriptInstalled = true
-            scheduleRestorePreloadEnd(set, id, restoreToken)
+            finishPreload()
           },
           reopenGeneration,
           options
         )
       } finally {
-        if (!transcriptInstalled) scheduleRestorePreloadEnd(set, id, restoreToken)
+        if (!transcriptInstalled) finishPreload()
         const current = inFlightHistoryOpens.get(id)
         if (current?.generation === reopenGeneration && current.promise === task) {
           inFlightHistoryOpens.delete(id)
@@ -2095,7 +2129,11 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       promise: task,
       deferAgent: Boolean(options?.deferAgent)
     })
-    set((s) => ({ openingHistoryIds: { ...s.openingHistoryIds, [id]: true } }))
+    // Only show the restore preload when there is no transcript to keep on
+    // screen; a loaded chat stays visible while the open/reconnect runs.
+    if (!hasLoadedTranscript) {
+      set((s) => ({ openingHistoryIds: { ...s.openingHistoryIds, [id]: true } }))
+    }
     return task
   },
 
@@ -2167,17 +2205,52 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           suppressQueueFlush: { ...s.suppressQueueFlush, [sessionId]: true }
         }
       })
+      let reusedInMemory = false
       try {
-        // An agent without session/close rejects the release above, and a web
-        // reopen would then adopt it again.
-        await get().openHistorySession(sessionId, { forceNewAgent: true })
+        try {
+          // An agent without session/close rejects the release above, and a web
+          // reopen would then adopt it again.
+          await get().openHistorySession(sessionId, { forceNewAgent: true })
+        } catch (err) {
+          if (!isNoPersistedHistoryError(err)) throw err
+          // A just-created chat whose first send failed may have no durable
+          // transcript yet. Never deadlock Retry on `no persisted history`:
+          // restore the in-memory record and resend from its local messages.
+          reusedInMemory = true
+          const agentLive = get().agentStatus[session.agentId] === 'connected'
+          set((s) => {
+            if (!s.sessions[sessionId]) return {}
+            return {
+              sessions: {
+                ...s.sessions,
+                [sessionId]: {
+                  ...session,
+                  status: agentLive
+                    ? 'active'
+                    : session.status === 'closed'
+                      ? 'active'
+                      : session.status,
+                  activeTurn: false,
+                  openTurnId: null,
+                  ...plainLastError(null)
+                }
+              }
+            }
+          })
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp.retryCrashedSession.inMemory',
+            message: `Retry for chat ${sessionId} had no persisted history; resending from the in-memory transcript`
+          })
+        }
       } finally {
         if (releasing) reloadInFlight.delete(sessionId)
       }
       // Reopen failed (still closed / no live agent): leave the recovered
       // transcript + let the resume error show — do not blank.
       const reopened = get().sessions[sessionId]
-      if (!reopened || reopened.status === 'closed') return
+      if (!reopened || (reopened.status === 'closed' && !reusedInMemory)) return
+      if (reusedInMemory && !get().messages[sessionId]?.length) return
       if (options?.resend === false) return
       // Re-send the last user prompt to produce a fresh assistant turn (retry).
       const lastUserBlocks = lastOwnUserPromptBlocks(get().messages[sessionId] ?? [])

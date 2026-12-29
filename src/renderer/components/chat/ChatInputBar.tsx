@@ -43,6 +43,7 @@ import { ContextUsageIndicator } from './ContextUsageIndicator'
 import { appOwnedTempPaths } from './chat-attachments'
 import {
   filterDuplicateModeConfigOptions,
+  MODEL_CATEGORY,
   partitionConfigOptions,
   resolveModelOption,
   sessionModelSnapshot,
@@ -385,6 +386,11 @@ export function ChatInputBar({
     scheduleRestoreCaret
   })
 
+  // Bot chats lock the agent/model: keep the model option out of the slash
+  // menu too so the only in-session choice is the current model's effort.
+  const composerConfigOptions = session.botSlug
+    ? configOptions.filter((option) => option.category !== MODEL_CATEGORY)
+    : configOptions
   const {
     slashOpen: composerSlashOpen,
     slashSections,
@@ -402,7 +408,7 @@ export function ChatInputBar({
     commands,
     // Slash-menu config / mode rows set options on the live agent — hidden
     // while the agent-backed controls are off.
-    configOptions: controlsDisabled ? NO_CONFIG_OPTIONS : configOptions,
+    configOptions: controlsDisabled ? NO_CONFIG_OPTIONS : composerConfigOptions,
     modes: controlsDisabled ? null : modes,
     skills: availableSkills,
     disabled,
@@ -643,6 +649,7 @@ export function ChatInputBar({
   const modelSelector = selectorMounted ? (
     <AgentModelSelector
       sessionId={session.id}
+      lockSelection={Boolean(session.botSlug)}
       busy={busy}
       disabled={controlsDisabled}
       modelOption={modelOption}

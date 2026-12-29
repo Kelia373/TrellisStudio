@@ -193,7 +193,12 @@ export function normalizeApiProviderQuota(raw: unknown, now = Date.now()): ApiPr
     rawStatus === 'unavailable' ||
     rawStatus === 'none'
   ) {
-    return { status: 'unsupported', checkedAt: null }
+    const message = readString(payload, 'message', 'error')
+    return {
+      status: 'unsupported',
+      checkedAt: null,
+      ...(message ? { message } : {})
+    }
   }
   if (rawStatus === 'error' || rawStatus === 'failed') {
     return {

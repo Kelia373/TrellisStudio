@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { logApi } from '@/lib/api'
+import { useT } from '@/lib/i18n'
 import { isMac, isWindows } from '@/lib/platform'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { isAurUpdateMode, type UpdateChannel } from '@/lib/tauri-updater-api'
@@ -27,9 +28,21 @@ import { useReportBugStore } from '@/stores/report-bug-store'
 import { useUpdaterActions, useUpdaterState } from '@/stores/updater-store'
 import { ServerSection } from './server-section'
 
-const CHANNELS: Array<{ value: UpdateChannel; label: string; description: string }> = [
+const CHANNELS: Array<{
+  value: UpdateChannel
+  label: string
+  description: string
+  disabled?: boolean
+}> = [
   { value: 'stable', label: 'Stable', description: 'Production releases. Most reliable.' },
-  { value: 'nightly', label: 'Nightly', description: 'Automated main-branch builds.' }
+  {
+    value: 'nightly',
+    label: 'Nightly',
+    description: 'Automated main-branch builds.',
+    // Early Access is not open yet: show the option so the track is visible,
+    // but do not let users switch to a channel with no published builds.
+    disabled: true
+  }
 ]
 
 const FOLDER_LABEL = isMac
@@ -102,9 +115,17 @@ export function AboutSection({ onResetAll }: { onResetAll: () => void }): React.
 }
 
 function UpdatesGroup({ isAurUpdater }: { isAurUpdater: boolean }): React.JSX.Element {
-  const { isChecking, autoUpdateEnabled, isManualUpdateMode, updateChannel } = useUpdaterState()
+  const { isChecking, isDownloading, isPreparingDownload, autoUpdateEnabled, updateChannel } =
+    useUpdaterState()
   const { setAutoUpdateEnabled, setUpdateChannel } = useUpdaterActions()
-  const channel = CHANNELS.find((option) => option.value === updateChannel) ?? CHANNELS[0]
+  const t = useT()
+  const channels = CHANNELS.map((option) => ({
+    ...option,
+    label: t(option.label),
+    description: t(option.description)
+  }))
+  const channel = channels.find((option) => option.value === updateChannel) ?? channels[0]
+  const channelSwitchDisabled = isChecking || isDownloading || isPreparingDownload
   return (
     <SettingsGroup title="Updates" description="Release channel and automatic update checks.">
       <SettingsCard>
@@ -119,9 +140,9 @@ function UpdatesGroup({ isAurUpdater }: { isAurUpdater: boolean }): React.JSX.El
               id="release-channel"
               label="Release channel"
               describedBy={settingsDescriptionId('release-channel')}
-              options={CHANNELS}
+              options={channels}
               value={updateChannel}
-              disabled={isChecking}
+              disabled={channelSwitchDisabled}
               onValueChange={(value) => void setUpdateChannel(value)}
             />
           </SettingsRow>
@@ -141,13 +162,9 @@ function UpdatesGroup({ isAurUpdater }: { isAurUpdater: boolean }): React.JSX.El
           />
         </SettingsRow>
       </SettingsCard>
-      {!isAurUpdater && updateChannel === 'nightly' && (
-        <SettingsNotice tone="warning">
-          {`Nightly builds are automated from the latest commit and may be unstable. ${
-            isManualUpdateMode
-              ? 'Updates are offered as a manual download from the nightly release page.'
-              : 'Updates are signed and install in the app.'
-          }`}
+      {!isAurUpdater && (
+        <SettingsNotice tone="info">
+          {t('Early Access builds are coming soon. Please stay on Stable for now.')}
         </SettingsNotice>
       )}
     </SettingsGroup>

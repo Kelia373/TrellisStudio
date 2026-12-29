@@ -65,7 +65,7 @@ describe('useUpdateCheck', () => {
       result.current.check()
     })
 
-    expect(mockCheckForUpdates).toHaveBeenCalledTimes(1)
+    expect(mockCheckForUpdates).toHaveBeenCalledWith({ manual: true })
   })
 
   it('should return empty version string when version is null', () => {

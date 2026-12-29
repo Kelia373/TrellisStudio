@@ -165,6 +165,11 @@ EOF
   # manifest never treats the zip as a Tauri asset.
   grep -Fq 'name: release-portable-windows-x64' "$release_workflow"
   grep -Fq 'Trellis_${VERSION}_x64-portable.zip' "$release_workflow"
+  # Portable archives carry the marker that identifies them as portable and
+  # both entry validators require it.
+  grep -Fq "Join-Path \$stageDir '.trellis-portable'" "$release_workflow"
+  grep -Fq "Trellis/.trellis-portable" "$release_workflow"
+  grep -Fq "Trellis/.trellis-portable\\nTrellis/rg.exe\\nTrellis/trellis-studio.exe" "$release_workflow"
   ! grep -Fq 'APPLE_' "$release_workflow"
   ! grep -Fq 'HOMEBREW_TAP_TOKEN' "$release_workflow"
   ! grep -Eq 'linux-x64|macos-aarch64|macos-x64|standalone-server|publish_homebrew|container_image|refresh_docs' "$release_workflow"
@@ -353,4 +358,91 @@ end' ]
   [ "$status" -eq 1 ]
   [ "$output" = "The tap already ships the troupe cask; publishing termul 0.4.61 would undo the rename." ]
   [ "$(ls "$tap/Casks")" = "troupe.rb" ]
+}
+
+@test "release workflow publishes the Cloudflare R2 mirror with safe ordering and no hardcoded credentials" {
+  local release_workflow="$TERMUL_TEST_REPO_ROOT/.github/workflows/release.yml"
+  local upload_script="$TERMUL_TEST_REPO_ROOT/scripts/release/upload-r2-release.mjs"
+  local wrapper="$TERMUL_TEST_REPO_ROOT/scripts/release/publish-r2.ps1"
+
+  # Manifest URLs are rewritten to the dl.marginworks.org release path for R2
+  # without replacing the GitHub Releases manifests.
+  grep -Fq 'https://dl.marginworks.org/trellis/releases/${VERSION}/' "$release_workflow"
+  grep -Fq -- '--r2-output latest-stable.r2.json' "$release_workflow"
+  grep -Fq 'cp latest-stable.r2.json latest.r2.json' "$release_workflow"
+  grep -Fq 'https://dl.marginworks.org/trellis/' "$release_workflow"
+
+  # Credentials come exclusively from GitHub Secrets / environment variables.
+  grep -Fq 'R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}' "$release_workflow"
+  grep -Fq 'R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}' "$release_workflow"
+  grep -Fq 'R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}' "$release_workflow"
+  grep -Fq 'R2_BUCKET: marginworks-dl' "$release_workflow"
+  grep -Fq 'R2_PREFIX: trellis' "$release_workflow"
+  grep -Fq 'scripts/release/upload-r2-release.mjs' "$release_workflow"
+  # A missing R2 secret must fail the release (never skip) and the public
+  # manifest must be read back to report the version just uploaded.
+  ! grep -Fq 'skipping dl.marginworks.org mirror upload' "$release_workflow"
+  grep -Fq 'https://dl.marginworks.org/trellis/latest.json' "$release_workflow"
+  grep -Fq 'public latest.json reports' "$release_workflow"
+  ! grep -Eq 'R2_(ACCOUNT_ID|ACCESS_KEY_ID|SECRET_ACCESS_KEY)[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9/+=]{20,}' "$release_workflow"
+  ! grep -Eq 'R2_(ACCOUNT_ID|ACCESS_KEY_ID|SECRET_ACCESS_KEY)[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9/+=]{20,}' "$upload_script"
+  ! grep -Eq 'AKIA[0-9A-Z]{16}' "$release_workflow"
+  ! grep -Eq 'AKIA[0-9A-Z]{16}' "$upload_script"
+  ! grep -Eq 'R2_(ACCOUNT_ID|ACCESS_KEY_ID|SECRET_ACCESS_KEY)=[^$[:space:]]' "$upload_script"
+  ! grep -Eq 'R2_(ACCOUNT_ID|ACCESS_KEY_ID|SECRET_ACCESS_KEY)=[^$[:space:]]' "$wrapper"
+
+  # The R2 upload step runs after manifests are merged and before publishing.
+  local manifest_line upload_line publish_line
+  manifest_line="$(grep -n -- '--base-url "https://dl.marginworks.org/trellis/releases/${VERSION}/"' "$release_workflow" | cut -d: -f1 | head -n1)"
+  upload_line="$(grep -n 'name: Upload validated release to Cloudflare R2 mirror' "$release_workflow" | cut -d: -f1 | head -n1)"
+  publish_line="$(grep -n 'name: Publish draft release' "$release_workflow" | cut -d: -f1 | head -n1)"
+  [ -n "$manifest_line" ] && [ -n "$upload_line" ] && [ -n "$publish_line" ]
+  [ "$manifest_line" -lt "$upload_line" ]
+  [ "$upload_line" -lt "$publish_line" ]
+
+  # Cache-Control rules and the asset-before-manifest upload order are encoded
+  # in the uploader, and the PowerShell wrapper exposes -DryRun / --dry-run.
+  grep -Fq "RELEASE_CACHE_CONTROL = 'public, max-age=31536000, immutable'" "$upload_script"
+  grep -Fq "MANIFEST_CACHE_CONTROL = 'no-cache, max-age=0, must-revalidate'" "$upload_script"
+  grep -Fq 'MANIFEST_CONTENT_TYPE = '"'"'application/json; charset=utf-8'"'"'' "$upload_script"
+  grep -Fq 'R2_ACCOUNT_ID' "$upload_script"
+  grep -Fq 'R2_ACCESS_KEY_ID' "$upload_script"
+  grep -Fq 'R2_SECRET_ACCESS_KEY' "$upload_script"
+  grep -Fq -- '-DryRun' "$wrapper"
+  grep -Fq -- '--dry-run' "$wrapper"
+  ! grep -Fq 'R2_SECRET_ACCESS_KEY=' "$wrapper"
+
+  # Dry-run rehearsal: no credentials needed, assets get immutable caching,
+  # and the last two uploads are the no-cache manifests.
+  local r2="$TERMUL_TEST_TMP_DIR/r2"
+  mkdir -p "$r2/assets"
+  printf 'exe' >"$r2/assets/Trellis_1.2.3_x64-setup.exe"
+  printf 'sig' >"$r2/assets/Trellis_1.2.3_x64-setup.exe.sig"
+  printf 'zip' >"$r2/assets/Trellis_1.2.3_x64-portable.zip"
+  cat >"$r2/latest-stable.r2.json" <<'JSON'
+{"version":"1.2.3","notes":"n","pub_date":"2026-01-01T00:00:00.000Z","platforms":{"windows-x86_64":{"url":"https://dl.marginworks.org/trellis/releases/1.2.3/Trellis_1.2.3_x64-setup.exe","signature":"sig"}}}
+JSON
+  cp "$r2/latest-stable.r2.json" "$r2/latest.r2.json"
+
+  run env R2_ACCOUNT_ID= R2_ACCESS_KEY_ID= R2_SECRET_ACCESS_KEY= \
+    node "$upload_script" --dry-run \
+    --assets-dir "$r2/assets" --version 1.2.3 \
+    --latest-stable "$r2/latest-stable.r2.json" --latest "$r2/latest.r2.json"
+  [ "$status" -eq 0 ]
+
+  local put_lines=()
+  while IFS= read -r line; do
+    [[ "$line" =~ ^\[upload-r2\]\ [0-9]+\.\ PUT\  ]] && put_lines+=("$line")
+  done < <(printf '%s\n' "$output")
+  [ "${#put_lines[@]}" -eq 5 ]
+  for i in 0 1 2; do
+    [[ "${put_lines[$i]}" == *"key=trellis/releases/1.2.3/"* ]]
+    [[ "${put_lines[$i]}" == *"cache-control=public, max-age=31536000, immutable"* ]]
+  done
+  [[ "${put_lines[3]}" == *"key=trellis/latest-stable.json"* ]]
+  [[ "${put_lines[3]}" == *"cache-control=no-cache, max-age=0, must-revalidate"* ]]
+  [[ "${put_lines[3]}" == *"content-type=application/json; charset=utf-8"* ]]
+  [[ "${put_lines[4]}" == *"key=trellis/latest.json"* ]]
+  [[ "${put_lines[4]}" == *"cache-control=no-cache, max-age=0, must-revalidate"* ]]
+  [[ "${put_lines[4]}" == *"content-type=application/json; charset=utf-8"* ]]
 }

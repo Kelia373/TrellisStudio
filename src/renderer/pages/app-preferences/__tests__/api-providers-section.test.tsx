@@ -109,9 +109,12 @@ vi.mock('@/components/ui/select', async () => {
 import { normalizeApiProviderQuota } from '@/components/settings/provider/api-provider-quota'
 import {
   OpenCodeProviderSettings as ApiProvidersSection,
+  baseUrlOrigin,
   draftErrors,
   draftOf,
-  formatHealthVerdict
+  formatHealthVerdict,
+  reconcileDefaultModel,
+  sameBaseUrlOrigin
 } from '@/components/settings/provider/OpenCodeProviderSettings'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
@@ -484,9 +487,9 @@ describe('ApiProvidersSection', () => {
     fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
     await waitFor(() =>
       expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
-        kind: 'openai-compatible',
         baseUrl: 'https://api.example.com/v1',
-        apiKey: 'sk-test-123'
+        apiKey: 'sk-test-123',
+        autoDetect: true
       })
     )
     expect(await screen.findByTestId('api-health-verdict')).toHaveTextContent(
@@ -645,6 +648,274 @@ describe('ApiProvidersSection', () => {
     ).toBeTruthy()
     expect(api.saveApiProvider).not.toHaveBeenCalled()
   })
+
+  it('auto-detects Anthropic from an Anthropic URL, switches protocol/agent and adopts models', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [] })
+    api.saveApiProvider.mockResolvedValue({
+      ok: true,
+      data: { ...RELAY, name: 'Token Plan', kind: 'anthropic', models: ['claude-sonnet'] }
+    })
+    api.checkApiProviderHealth.mockResolvedValue({
+      ok: true,
+      data: {
+        ok: true,
+        latencyMs: 110,
+        statusCode: 200,
+        modelCount: 1,
+        models: ['claude-sonnet'],
+        detectedKind: 'anthropic',
+        message: 'OK'
+      }
+    })
+    renderSection()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add API account/ }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Token Plan' } })
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic' }
+    })
+    fireEvent.change(screen.getByLabelText(/API key/i), {
+      target: { value: 'sk-token-plan' }
+    })
+    expect((screen.getByLabelText('API') as HTMLSelectElement).value).toBe('openai-compatible')
+
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    await waitFor(() =>
+      expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
+        baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
+        apiKey: 'sk-token-plan',
+        autoDetect: true
+      })
+    )
+    expect((screen.getByLabelText('API') as HTMLSelectElement).value).toBe('anthropic')
+    // OpenCode is compatible with both dialects and stays the selected agent.
+    expect(agentValue()).toBe('opencode')
+    expect(await screen.findByTestId('api-auto-detected-notice')).toHaveTextContent(
+      'Automatically detected Anthropic'
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.saveApiProvider).toHaveBeenCalledTimes(1))
+    expect(api.saveApiProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'anthropic',
+        agentId: 'opencode',
+        models: ['claude-sonnet'],
+        defaultModel: 'claude-sonnet'
+      })
+    )
+  })
+
+  it('auto-detects the protocol during Save without a prior Test click', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [] })
+    api.saveApiProvider.mockResolvedValue({ ok: true, data: RELAY })
+    api.checkApiProviderHealth.mockResolvedValue({
+      ok: true,
+      data: {
+        ok: true,
+        latencyMs: 70,
+        statusCode: 200,
+        modelCount: 1,
+        models: ['claude-sonnet'],
+        detectedKind: 'anthropic',
+        message: 'OK'
+      }
+    })
+    renderSection()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add API account/ }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Relay' } })
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'https://api.example.com/v1' }
+    })
+    fireEvent.change(screen.getByLabelText(/API key/i), { target: { value: 'sk-save-probe' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(api.saveApiProvider).toHaveBeenCalledTimes(1))
+    expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-save-probe',
+      autoDetect: true
+    })
+    expect(api.saveApiProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'anthropic',
+        agentId: 'opencode',
+        models: ['claude-sonnet']
+      })
+    )
+  })
+
+  it('respects a manually chosen protocol when it succeeds, and falls back when it fails', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [] })
+    renderSection()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add API account/ }))
+    fireEvent.change(screen.getByLabelText('API'), { target: { value: 'anthropic' } })
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'https://api.example.com/v1' }
+    })
+    fireEvent.change(screen.getByLabelText(/API key/i), { target: { value: 'sk-manual' } })
+
+    api.checkApiProviderHealth.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        ok: true,
+        latencyMs: 55,
+        statusCode: 200,
+        modelCount: 1,
+        models: ['claude-sonnet'],
+        detectedKind: 'anthropic',
+        message: 'OK'
+      }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    await waitFor(() => expect(api.checkApiProviderHealth).toHaveBeenCalledTimes(1))
+    expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
+      kind: 'anthropic',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-manual'
+    })
+    expect((screen.getByLabelText('API') as HTMLSelectElement).value).toBe('anthropic')
+
+    // Now the manually chosen protocol rejects the key; auto-detect finds OpenAI.
+    api.checkApiProviderHealth.mockClear()
+    api.checkApiProviderHealth
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { ok: false, latencyMs: 40, statusCode: 401, message: 'HTTP 401' }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          ok: true,
+          latencyMs: 60,
+          statusCode: 200,
+          modelCount: 1,
+          models: ['gpt-4o'],
+          detectedKind: 'openai-compatible',
+          message: 'OK'
+        }
+      })
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    await waitFor(() => expect(api.checkApiProviderHealth).toHaveBeenCalledTimes(2))
+    expect(api.checkApiProviderHealth).toHaveBeenNthCalledWith(2, {
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-manual',
+      autoDetect: true
+    })
+    expect((screen.getByLabelText('API') as HTMLSelectElement).value).toBe('openai-compatible')
+    expect(await screen.findByTestId('api-auto-detected-notice')).toHaveTextContent(
+      'Automatically detected OpenAI-compatible'
+    )
+  })
+
+  it('requires a fresh key when the edited base URL changes origin and never probes with the old providerId', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
+    api.saveApiProvider.mockResolvedValue({ ok: true, data: RELAY })
+    renderSection()
+
+    await screen.findByTestId('api-provider-apip-1')
+    await clickEditRow('Relay')
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'https://other-origin.example.com/v1' }
+    })
+
+    expect(await screen.findByTestId('api-origin-key-required')).toHaveTextContent(
+      'different origin'
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    expect(await screen.findByTestId('api-health-verdict')).toHaveTextContent(
+      'saved key is never sent cross-origin'
+    )
+    expect(api.checkApiProviderHealth).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.getAllByText(/saved key is never sent cross-origin/).length).toBeGreaterThan(0)
+    expect(api.saveApiProvider).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText(/API key/i), {
+      target: { value: 'sk-new-origin' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    await waitFor(() =>
+      expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
+        providerId: 'apip-1',
+        baseUrl: 'https://other-origin.example.com/v1',
+        apiKey: 'sk-new-origin',
+        autoDetect: true
+      })
+    )
+  })
+
+  it('reselects the first model when a protocol switch drops the old default model', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
+    api.saveApiProvider.mockResolvedValue({
+      ok: true,
+      data: {
+        ...RELAY,
+        kind: 'anthropic',
+        models: ['claude-sonnet'],
+        defaultModel: 'claude-sonnet'
+      }
+    })
+    api.checkApiProviderHealth.mockResolvedValue({
+      ok: true,
+      data: {
+        ok: true,
+        latencyMs: 60,
+        statusCode: 200,
+        modelCount: 1,
+        models: ['claude-sonnet'],
+        detectedKind: 'anthropic',
+        message: 'OK'
+      }
+    })
+    renderSection()
+
+    await screen.findByTestId('api-provider-apip-1')
+    await clickEditRow('Relay')
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic' }
+    })
+    fireEvent.change(screen.getByLabelText(/API key/i), {
+      target: { value: 'sk-new-origin' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    await waitFor(() =>
+      expect((screen.getByLabelText('API') as HTMLSelectElement).value).toBe('anthropic')
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.saveApiProvider).toHaveBeenCalledTimes(1))
+    expect(api.saveApiProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'anthropic',
+        models: ['claude-sonnet'],
+        defaultModel: 'claude-sonnet'
+      })
+    )
+  })
+
+  it('formats the reachable-but-no-model-list verdict in zh-CN', () => {
+    expect(
+      formatHealthVerdict(
+        {
+          ok: true,
+          data: {
+            ok: true,
+            latencyMs: 88,
+            statusCode: 400,
+            message:
+              'Endpoint reachable (HTTP 400 Bad Request), but this service does not expose a model list; enter the model ID manually.'
+          }
+        },
+        'zh-CN'
+      )
+    ).toEqual({
+      ok: true,
+      message: '端点连通（延迟 88 ms；该服务未开放模型列表自动探测，请手动填写模型 ID）。'
+    })
+  })
 })
 
 describe('formatHealthVerdict', () => {
@@ -675,6 +946,25 @@ describe('formatHealthVerdict', () => {
         'zh-CN'
       )
     ).toEqual({ ok: false, message: '无法连接到该地址，请检查 Base URL、网络或代理设置。' })
+  })
+})
+
+describe('base URL origin and default model helpers', () => {
+  it('compares origins by scheme host and port, not path', () => {
+    expect(baseUrlOrigin('https://api.example.com/v1')).toBe('https://api.example.com')
+    expect(sameBaseUrlOrigin('https://api.example.com/v1', 'https://api.example.com/v2')).toBe(true)
+    expect(sameBaseUrlOrigin('https://api.example.com/v1', 'http://api.example.com/v1')).toBe(false)
+    expect(sameBaseUrlOrigin('https://api.example.com:8443/v1', 'https://api.example.com/v1')).toBe(
+      false
+    )
+    expect(sameBaseUrlOrigin('not a url', 'https://api.example.com')).toBe(false)
+  })
+
+  it('keeps a default model present in the new list and reselects the first otherwise', () => {
+    expect(reconcileDefaultModel(['gpt-5', 'gpt-5-mini'], 'gpt-5')).toBe('gpt-5')
+    expect(reconcileDefaultModel(['claude-sonnet', 'claude-opus'], 'gpt-5')).toBe('claude-sonnet')
+    expect(reconcileDefaultModel([], 'gpt-5')).toBe(null)
+    expect(reconcileDefaultModel(undefined, 'gpt-5')).toBe('gpt-5')
   })
 })
 

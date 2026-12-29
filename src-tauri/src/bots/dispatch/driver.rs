@@ -11,16 +11,12 @@ use async_trait::async_trait;
 use super::workspace::ResolvedWorkspace;
 use super::{
     BotDriver, TaskSession, TurnOutcome, TurnRequest, BOT_PAUSED_CODE, MAX_TURNS_CODE,
-    PERMISSION_REQUIRED_CODE, TIMEOUT_CODE,
+    TIMEOUT_CODE,
 };
 use crate::acp::config::{AgentConfig, SessionId};
 use crate::acp::manager::{AcpManager, PromptAcceptHook, SessionCreationContext};
 use crate::acp::session_persistence::BotSessionKind;
 use crate::bots::{EngineKind, PermissionBias, SessionPackage};
-
-/// How long an unattended background task may wait on a non-host permission
-/// request before the host cancels it and escalates to the owner.
-const DEFAULT_PERMISSION_GRACE: Duration = Duration::from_secs(30);
 
 /// Record one accepted prompt on the relay (seq + durable write + live
 /// subscribers) and emit the same payload to every non-relay sink so the
@@ -50,16 +46,17 @@ fn broadcast_user_prompt(
     }
 }
 
+/// Wait for a background prompt without any permission-grace or wall-clock
+/// deadline. A long-running task (or one parked on a human approval) must be
+/// allowed to finish instead of being force-interrupted after 30 seconds.
+async fn await_prompt_without_deadline<F: std::future::Future>(future: F) -> F::Output {
+    future.await
+}
+
 pub struct AcpBotDriver {
     manager: Arc<AcpManager>,
     data_dir: PathBuf,
     turn_timeout: Duration,
-    permission_grace: Duration,
-}
-
-enum DeliveryWait {
-    Reply(Result<StopReason, String>),
-    PermissionStall,
 }
 
 impl AcpBotDriver {
@@ -68,15 +65,46 @@ impl AcpBotDriver {
             manager,
             data_dir,
             turn_timeout: Duration::from_secs(10 * 60),
-            permission_grace: DEFAULT_PERMISSION_GRACE,
         }
     }
 
     /// The bot's permission bias maps to the host-level full-access switch:
-    /// `full-access` auto-approves every permission request; the controlled
-    /// biases keep approval cards and rely on the unattended permission guard.
+    /// `full-access` auto-approves every permission request. `same-as-chat`
+    /// inherits the permission tier of the chat that dispatched this turn;
+    /// the controlled biases keep approval cards for a human to answer.
     fn bias_requests_full_access(bias: PermissionBias) -> bool {
         matches!(bias, PermissionBias::FullAccess)
+    }
+
+    /// Resolve whether this dispatched session runs with host full access.
+    /// `same-as-chat` inherits from the dispatching chat (or item source
+    /// session) when that session is in full access; an explicit `ask` never
+    /// inherits.
+    fn effective_full_access(
+        manager: &AcpManager,
+        bias: PermissionBias,
+        source_session_id: Option<&str>,
+    ) -> bool {
+        Self::effective_full_access_with(bias, source_session_id, |id| {
+            manager.session_has_full_access(id)
+        })
+    }
+
+    fn effective_full_access_with(
+        bias: PermissionBias,
+        source_session_id: Option<&str>,
+        has_full_access: impl Fn(&str) -> bool,
+    ) -> bool {
+        if Self::bias_requests_full_access(bias) {
+            return true;
+        }
+        if bias != PermissionBias::SameAsChat {
+            return false;
+        }
+        source_session_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .is_some_and(&has_full_access)
     }
 
     /// Background dispatch always opens the bot's dedicated background
@@ -92,13 +120,15 @@ impl AcpBotDriver {
         agent_id: &crate::acp::AgentId,
         session_id: &SessionId,
         bot: &SessionPackage,
+        source_session_id: Option<&str>,
     ) -> Result<(), String> {
+        let enabled = Self::effective_full_access(
+            self.manager.as_ref(),
+            bot.permission_bias,
+            source_session_id.or(Some(session_id.0.as_str())),
+        );
         self.manager
-            .set_session_full_access(
-                agent_id,
-                session_id.clone(),
-                Self::bias_requests_full_access(bot.permission_bias),
-            )
+            .set_session_full_access(agent_id, session_id.clone(), enabled)
             .await
     }
 
@@ -193,6 +223,7 @@ impl AcpBotDriver {
     /// Reopen an existing persisted session for `bot` on the freshly spawned
     /// `agent_id`. Returns `Ok(None)` when the session does not exist, is
     /// archived, or belongs to another bot.
+    #[allow(clippy::too_many_arguments)]
     async fn reopen_existing(
         &self,
         agent_id: &crate::acp::AgentId,
@@ -201,6 +232,7 @@ impl AcpBotDriver {
         bot: &SessionPackage,
         fallback_cwd: &str,
         allow_archived: bool,
+        source_session_id: Option<&str>,
     ) -> Result<Option<(String, String, Option<String>)>, String> {
         let Some(entry) = self.manager.persistence().and_then(|persistence| {
             persistence.list_sessions().into_iter().find(|entry| {
@@ -237,7 +269,10 @@ impl AcpBotDriver {
         };
         match reopened {
             Ok(_) => {
-                if let Err(error) = self.apply_permission_bias(agent_id, &target, bot).await {
+                if let Err(error) = self
+                    .apply_permission_bias(agent_id, &target, bot, source_session_id)
+                    .await
+                {
                     let _ = self.manager.kill(agent_id).await;
                     return Err(error);
                 }
@@ -299,6 +334,16 @@ impl AcpBotDriver {
             })
             .ok_or_else(|| "interrupted bot session has no working directory".to_string())?;
         let agent_id = match Self::launch_config(&bot)? {
+            Some(config) if crate::acp::manager::is_opencode_agent_config(&config) => {
+                self.manager
+                    .ensure_acp_opencode_bot_agent(
+                        &bot,
+                        config,
+                        Self::uses_background_bot_channel(),
+                    )
+                    .await?
+                    .agent_id
+            }
             Some(config) => self.manager.spawn(config).await?.agent_id,
             None => {
                 self.manager
@@ -330,7 +375,10 @@ impl AcpBotDriver {
             let _ = self.manager.kill(&agent_id).await;
             return Err(error);
         }
-        if let Err(error) = self.apply_permission_bias(&agent_id, &session_id, &bot).await {
+        if let Err(error) = self
+            .apply_permission_bias(&agent_id, &session_id, &bot, None)
+            .await
+        {
             let _ = self.manager.kill(&agent_id).await;
             return Err(error);
         }
@@ -396,6 +444,18 @@ impl BotDriver for AcpBotDriver {
             worktree_path: turn.worktree_path.clone(),
         };
         let agent_id = match Self::launch_config(bot)? {
+            Some(config) if crate::acp::manager::is_opencode_agent_config(&config) => {
+                // Ordinary ACP OpenCode bots run on the same isolated overlay
+                // channel (AGENTS.md + skills, no first-prompt package).
+                self.manager
+                    .ensure_acp_opencode_bot_agent(
+                        bot,
+                        config,
+                        Self::uses_background_bot_channel(),
+                    )
+                    .await?
+                    .agent_id
+            }
             Some(config) => self.manager.spawn(config).await?.agent_id,
             // OpenCode API bots run on the host-managed process keyed by
             // (bot, provider, mcp posture); a background task uses its own
@@ -422,6 +482,7 @@ impl BotDriver for AcpBotDriver {
                     bot,
                     &turn.cwd,
                     turn.allow_archived_target,
+                    turn.origin_session_id.as_deref(),
                 )
                 .await?;
             let Some((session_id, cwd, project_id)) = reopened else {
@@ -440,73 +501,9 @@ impl BotDriver for AcpBotDriver {
                 ref_id: turn.ref_id.clone(),
             });
         }
-        if let Some(origin_id) = turn
-            .origin_session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            let origin_entry = self.manager.persistence().and_then(|persistence| {
-                persistence.list_sessions().into_iter().find(|entry| {
-                    entry.session_id == origin_id
-                        && entry.bot_slug.as_deref() == Some(bot_slug)
-                        && entry.archived_at.is_none()
-                })
-            });
-            if let Some(entry) = origin_entry {
-                let cwd = if entry.cwd.trim().is_empty() {
-                    turn.cwd.clone()
-                } else {
-                    entry.cwd.clone()
-                };
-                let session_id = SessionId::new(entry.session_id.clone());
-                let caps = match self.manager.capabilities(&agent_id) {
-                    Ok(caps) => caps,
-                    Err(error) => {
-                        let _ = self.manager.kill(&agent_id).await;
-                        return Err(error);
-                    }
-                };
-                let reopened = if caps.session_capabilities.resume.is_some() {
-                    self.manager
-                        .resume_task_session(&agent_id, session_id.clone(), cwd.clone(), bot)
-                        .await
-                } else if caps.load_session {
-                    self.manager
-                        .load_task_session(&agent_id, session_id.clone(), cwd.clone(), bot)
-                        .await
-                } else {
-                    Err("agent cannot reopen the origin chat session".to_string())
-                };
-                match reopened {
-                    Ok(_) => {
-                        if let Err(error) = self
-                            .apply_permission_bias(&agent_id, &session_id, bot)
-                            .await
-                        {
-                            let _ = self.manager.kill(&agent_id).await;
-                            return Err(error);
-                        }
-                        return Ok(TaskSession {
-                            bot_slug: bot_slug.to_string(),
-                            agent_id,
-                            session_id,
-                            cwd,
-                            project_id: entry.project_id.clone(),
-                            ref_id: turn.ref_id.clone(),
-                        });
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "[bot-dispatch] reopening origin session {} for {} failed ({error}); \
-                             falling back to a task session",
-                            crate::logging::redact_session_id(origin_id),
-                            bot_slug
-                        );
-                    }
-                }
-            }
-        }
+        // `turn.origin_session_id` is only the permission source (see
+        // `apply_permission_bias` below); explicit routes carry their own
+        // `target_session_id`, so the origin is never reopened implicitly.
         let recorded = if turn.fresh_session {
             None
         } else {
@@ -586,7 +583,12 @@ impl BotDriver for AcpBotDriver {
                 );
             } else {
                 if let Err(error) = self
-                    .apply_permission_bias(&agent_id, &session_id, bot)
+                    .apply_permission_bias(
+                        &agent_id,
+                        &session_id,
+                        bot,
+                        turn.origin_session_id.as_deref(),
+                    )
                     .await
                 {
                     let _ = self.manager.kill(&agent_id).await;
@@ -612,6 +614,7 @@ impl BotDriver for AcpBotDriver {
                     project_id: turn.project_id.clone(),
                     ephemeral: false,
                     bot: Some(bot.clone()),
+                    bot_background: Self::uses_background_bot_channel(),
                     bot_home: turn.create_home,
                     bot_session_kind: Some(turn.kind),
                     ref_id: Some(turn.ref_id.clone()),
@@ -622,6 +625,13 @@ impl BotDriver for AcpBotDriver {
             .await;
         match created {
             Ok(outcome) => {
+                // The manager may route a bot session to its dedicated process;
+                // every follow-up (title, permissions, prompt, release) must use
+                // the agent that actually carries the session.
+                let carrying_agent = outcome.agent_id.clone().unwrap_or_else(|| agent_id.clone());
+                if carrying_agent != agent_id {
+                    let _ = self.manager.kill(&agent_id).await;
+                }
                 if let Some(title) = turn
                     .title
                     .as_deref()
@@ -632,7 +642,7 @@ impl BotDriver for AcpBotDriver {
                         if let Err(error) = crate::acp::manager::record_local_title(
                             &persistence,
                             self.manager.sinks(),
-                            agent_id.clone(),
+                            carrying_agent.clone(),
                             outcome.session_id.0.clone(),
                             title.to_string(),
                         )
@@ -646,15 +656,20 @@ impl BotDriver for AcpBotDriver {
                     }
                 }
                 if let Err(error) = self
-                    .apply_permission_bias(&agent_id, &outcome.session_id, bot)
+                    .apply_permission_bias(
+                        &carrying_agent,
+                        &outcome.session_id,
+                        bot,
+                        turn.origin_session_id.as_deref(),
+                    )
                     .await
                 {
-                    let _ = self.manager.kill(&agent_id).await;
+                    let _ = self.manager.kill(&carrying_agent).await;
                     return Err(error);
                 }
                 Ok(TaskSession {
                     bot_slug: bot_slug.to_string(),
-                    agent_id,
+                    agent_id: carrying_agent,
                     session_id: outcome.session_id,
                     cwd,
                     project_id: turn.project_id.clone(),
@@ -752,47 +767,17 @@ impl BotDriver for AcpBotDriver {
                 }),
             },
         );
-        let manager = Arc::clone(&self.manager);
-        let permission_grace = self.permission_grace;
-        let outcome = tokio::time::timeout(self.turn_timeout, async move {
-            let prompt = manager.wait_prompt(started);
-            tokio::pin!(prompt);
-            // Unattended background task: while a non-host permission request
-            // is parked, nobody is watching the card reliably. Give the owner
-            // a bounded grace window, then fail the turn clearly so the slot
-            // is released and the linked item can be escalated to `needs_you`.
-            let poll = (permission_grace / 4)
-                .clamp(Duration::from_millis(5), Duration::from_millis(500));
-            let mut tick = tokio::time::interval(poll);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut permission_since: Option<tokio::time::Instant> = None;
-            loop {
-                tokio::select! {
-                    reply = &mut prompt => return DeliveryWait::Reply(reply),
-                    _ = tick.tick() => {
-                        let waiting = manager
-                            .agent_activity(&session.agent_id)
-                            .await
-                            .map(|activity| activity.pending_permissions > 0)
-                            .unwrap_or(false);
-                        if waiting {
-                            let since = *permission_since.get_or_insert_with(tokio::time::Instant::now);
-                            if since.elapsed() >= permission_grace {
-                                return DeliveryWait::PermissionStall;
-                            }
-                        } else {
-                            permission_since = None;
-                        }
-                    }
-                }
-            }
-        })
-        .await;
-        // Terminal outcome (stop reason, error, permission stall or timeout):
-        // the turn is no longer in flight, so clear the recovery marker.
+        // Background long-running tasks are never force-interrupted on a
+        // wall-clock or permission-wait timer. A non-host permission request
+        // stays parked until a human answers it (or the task/chat is
+        // explicitly cancelled), so a legitimate long task cannot be killed
+        // and turned into an Auto-NACK loop.
+        let outcome = await_prompt_without_deadline(self.manager.wait_prompt(started)).await;
+        // Terminal outcome (stop reason or error): the turn is no longer in
+        // flight, so clear the recovery marker.
         crate::acp::session_recovery::clear_turn_global(&session.session_id.0);
         match outcome {
-            Ok(DeliveryWait::Reply(Ok(stop))) => {
+            Ok(stop) => {
                 let outcome = stop_outcome(stop);
                 if let TurnOutcome::Completed { stop_reason, .. } = outcome {
                     let reply = self.last_reply(&session.session_id.0).await;
@@ -804,27 +789,7 @@ impl BotDriver for AcpBotDriver {
                     outcome
                 }
             }
-            Ok(DeliveryWait::Reply(Err(error))) => classify_error(error),
-            Ok(DeliveryWait::PermissionStall) => {
-                let _ = self
-                    .manager
-                    .cancel_prompt(&session.agent_id, session.session_id.clone())
-                    .await;
-                TurnOutcome::TimedOut(format!(
-                    "{PERMISSION_REQUIRED_CODE}: background task waited {}s on a non-host permission request",
-                    self.permission_grace.as_secs()
-                ))
-            }
-            Err(_) => {
-                let _ = self
-                    .manager
-                    .cancel_prompt(&session.agent_id, session.session_id.clone())
-                    .await;
-                TurnOutcome::TimedOut(format!(
-                    "{TIMEOUT_CODE}: target turn exceeded {:?}",
-                    self.turn_timeout
-                ))
-            }
+            Err(error) => classify_error(error),
         }
     }
 
@@ -1096,6 +1061,53 @@ mod tests {
         assert!(AcpBotDriver::bias_requests_full_access(PermissionBias::FullAccess));
         assert!(!AcpBotDriver::bias_requests_full_access(PermissionBias::Ask));
         assert!(!AcpBotDriver::bias_requests_full_access(PermissionBias::SameAsChat));
+    }
+
+    #[test]
+    fn same_as_chat_dispatch_inherits_the_dispatching_chats_full_access() {
+        let full = |id: &str| id == "origin-full";
+        assert!(AcpBotDriver::effective_full_access_with(
+            PermissionBias::SameAsChat,
+            Some("origin-full"),
+            full
+        ));
+        assert!(!AcpBotDriver::effective_full_access_with(
+            PermissionBias::SameAsChat,
+            Some("origin-ask"),
+            full
+        ));
+        assert!(!AcpBotDriver::effective_full_access_with(
+            PermissionBias::SameAsChat,
+            None,
+            full
+        ));
+        // An explicit Ask bot never inherits its caller's full access.
+        assert!(!AcpBotDriver::effective_full_access_with(
+            PermissionBias::Ask,
+            Some("origin-full"),
+            full
+        ));
+        // An explicit FullAccess bot always gets the host bypass.
+        assert!(AcpBotDriver::effective_full_access_with(
+            PermissionBias::FullAccess,
+            None,
+            full
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_long_task_has_no_wall_clock_or_permission_grace_kill() {
+        let started = tokio::time::Instant::now();
+        let result = await_prompt_without_deadline(async {
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            Ok::<_, String>(StopReason::EndTurn)
+        })
+        .await;
+        assert_eq!(result.unwrap(), StopReason::EndTurn);
+        assert!(
+            started.elapsed() >= Duration::from_secs(45),
+            "the wait survives past the old 30s permission grace"
+        );
     }
 
     #[test]

@@ -547,15 +547,23 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
   },
 
   restartMainChat: (bot) => {
-    // End the current main chat without deleting it: drop its home pin so it
-    // stays in the bot's history as an ordinary chat, close its tab, and open
-    // a fresh 0ms blank home draft. The new home session (botHome: true) is
-    // created on the first send of that draft.
-    const oldHome = chatsOfBot(useAcpStore.getState().sessionIndex, bot.slug).home
-    if (oldHome) {
-      useWorkspaceStore.getState().removeTab(agentChatTabId(oldHome.id))
-      demoteOtherBotHomes(bot.slug, '')
+    // End the current main chat without deleting it: switch to this bot's
+    // workspace first, drop the old home pin so it stays in the bot's history
+    // as an ordinary chat, close its tab so it no longer occupies the active
+    // canvas, and open a fresh 0ms blank home draft. The new home session
+    // (botHome: true) is created on the first send of that draft.
+    get().enterBotWorkspace(bot)
+    const acp = useAcpStore.getState()
+    const oldHomeIds = new Set<string>()
+    const indexedHome = chatsOfBot(acp.sessionIndex, bot.slug).home
+    if (indexedHome) oldHomeIds.add(indexedHome.id)
+    for (const [id, session] of Object.entries(acp.sessions)) {
+      if (session.botSlug === bot.slug && session.botHome === true) oldHomeIds.add(id)
     }
+    for (const id of oldHomeIds) {
+      useWorkspaceStore.getState().removeTab(agentChatTabId(id))
+    }
+    if (oldHomeIds.size > 0) demoteOtherBotHomes(bot.slug, '')
     get().openBotDraft(bot, undefined, { home: true })
     return null
   }

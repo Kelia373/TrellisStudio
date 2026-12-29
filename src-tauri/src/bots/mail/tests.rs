@@ -69,6 +69,7 @@ fn mail_round_trips_through_the_thread_and_reply() {
                 msg_type: MailMessageType::Reply,
                 body: "All clear.",
                 status: MailStatus::Queued,
+                origin_session_id: None,
             },
             2_000,
         )

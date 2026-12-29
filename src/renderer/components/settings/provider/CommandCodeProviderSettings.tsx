@@ -123,9 +123,16 @@ export function CommandCodeProviderSettings(): React.JSX.Element {
     const account = removing
     setBusy(true)
     try {
-      await remove(account.id)
+      // The host refuses a hard delete for the built-in placeholder, but its
+      // stored login can be cleared through the real logout command.
+      if (account.builtin) {
+        await logout(account.id)
+        toast.success(`${account.name} was signed out`)
+      } else {
+        await remove(account.id)
+        toast.success(`${account.name} was removed`)
+      }
       setRemoving(null)
-      toast.success(`${account.name} was removed`)
     } catch (err) {
       toast.error(`Could not remove ${account.name}: ${errorText(err)}`)
     } finally {
@@ -268,7 +275,7 @@ export function CommandCodeProviderSettings(): React.JSX.Element {
                     onMakeDefault={() => void makeDefault(account)}
                     extraItems={extraItems}
                     onRename={() => setRenaming(account)}
-                    onSignOut={() => setSigningOut(account)}
+                    onSignOut={account.builtin ? undefined : () => setSigningOut(account)}
                     onRemove={() => setRemoving(account)}
                   />
                 }
@@ -308,9 +315,19 @@ export function CommandCodeProviderSettings(): React.JSX.Element {
           />
           <ConfirmDialog
             isOpen={removing !== null}
-            title={removing ? `Remove ${removing.name}?` : 'Remove account?'}
-            message="Command Code signs out of this account on this computer. Its chat history stays."
-            confirmLabel="Remove"
+            title={
+              removing
+                ? removing.builtin
+                  ? `Remove and sign out of ${removing.name}?`
+                  : `Remove ${removing.name}?`
+                : 'Remove account?'
+            }
+            message={
+              removing?.builtin
+                ? 'This clears the built-in Command Code login stored on this computer. Its chat history stays.'
+                : 'Command Code signs out of this account on this computer. Its chat history stays.'
+            }
+            confirmLabel={removing?.builtin ? 'Sign out' : 'Remove'}
             variant="danger"
             isLoading={busy}
             onConfirm={() => void confirmRemove()}

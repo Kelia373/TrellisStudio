@@ -29,6 +29,7 @@ use crate::acp::events::SessionModelState;
 use crate::acp::session_persistence::SessionRegistration;
 
 mod activity;
+mod standing;
 mod background_commands;
 mod commands;
 mod quota_hits;
@@ -258,6 +259,9 @@ pub(crate) struct DriverState {
     /// A bot's standing instructions for a session whose engine takes no
     /// system prompt: sent once, ahead of the first user turn, then dropped.
     bot_preambles: HashMap<String, String>,
+    /// Per-session standing-instruction version tracking (SOUL + host work
+    /// rules) for hot updates on later turns.
+    standing: HashMap<String, standing::SessionStanding>,
     /// Authoritative set of non-durable sessions created by the manager.
     ephemeral_sessions: HashSet<String>,
     /// Sessions whose host-injected bot tools (`bot_*`) may be auto-approved
@@ -697,6 +701,85 @@ impl DriverState {
         self.bot_preambles.remove(session_id)
     }
 
+    /// Start standing-instruction version tracking for a new bot session.
+    pub(crate) fn set_session_standing(
+        &mut self,
+        session_id: &str,
+        bot: &crate::bots::SessionPackage,
+    ) {
+        self.standing.insert(
+            session_id.to_string(),
+            standing::SessionStanding::new_for_session(bot),
+        );
+    }
+
+    /// Ensure a bot session's standing state exists (resumed sessions may
+    /// outlive the driver state that created them).
+    pub(crate) fn ensure_session_standing(
+        &mut self,
+        session_id: &str,
+        persistence: Option<&crate::acp::session_persistence::SessionPersistence>,
+    ) {
+        if self.standing.contains_key(session_id) {
+            return;
+        }
+        let Some((slug, bot_dir)) = standing_bot_source(persistence, session_id) else {
+            return;
+        };
+        self.standing.insert(
+            session_id.to_string(),
+            standing::SessionStanding::new_unverified(slug, bot_dir),
+        );
+    }
+
+    /// Recheck after session resume / process rebuild: deliver the latest
+    /// standing instructions again on the next turn.
+    pub(crate) fn recheck_session_standing(
+        &mut self,
+        session_id: &str,
+        persistence: Option<&crate::acp::session_persistence::SessionPersistence>,
+    ) {
+        if !self.standing.contains_key(session_id) {
+            if let Some((slug, bot_dir)) = standing_bot_source(persistence, session_id) {
+                self.standing.insert(
+                    session_id.to_string(),
+                    standing::SessionStanding::new_unverified(slug, bot_dir),
+                );
+                return;
+            }
+        }
+        if let Some(entry) = self.standing.get_mut(session_id) {
+            entry.mark_recheck_full();
+        }
+    }
+
+    /// Context compaction/replay invalidated the model context: force the next
+    /// turn to re-deliver the latest standing instructions.
+    pub(crate) fn mark_standing_recheck(&mut self, session_id: &str) {
+        if let Some(entry) = self.standing.get_mut(session_id) {
+            entry.mark_recheck_full();
+        }
+    }
+
+    /// Compute the standing-instruction prefix for this turn, if changed.
+    pub(crate) fn prepare_standing_update(
+        &mut self,
+        session_id: &str,
+    ) -> Option<standing::StandingUpdate> {
+        self.standing.get_mut(session_id)?.prepare_update()
+    }
+
+    /// Commit the delivered hashes after a turn succeeded.
+    pub(crate) fn commit_standing_update(
+        &mut self,
+        session_id: &str,
+        update: &standing::StandingUpdate,
+    ) {
+        if let Some(entry) = self.standing.get_mut(session_id) {
+            entry.commit(update);
+        }
+    }
+
     pub(crate) fn mark_ephemeral(&mut self, session_id: String) {
         self.ephemeral_sessions.insert(session_id);
     }
@@ -992,6 +1075,7 @@ impl DriverState {
         let pending = self.finish_turn(session_id);
         let cleared_commands = self.background_commands.forget(session_id);
         self.bot_preambles.remove(session_id);
+        self.standing.remove(session_id);
         self.remove_session_root(session_id);
         (pending, cleared_commands)
     }
@@ -1393,6 +1477,41 @@ impl DriverState {
             last_active_at: self.last_active.last(),
         }
     }
+}
+
+/// Resolve a persisted bot session's slug and bot directory from the host's
+/// global store, when available. Used when a resumed/rebuilt session has no
+/// in-memory standing state yet.
+/// Recompile the bot package of a persisted bot session so `session/load` and
+/// `session/resume` can re-attach the native system prompt on engines that
+/// take it through `session/new` meta. `None` for unbound chats or when the
+/// bot is gone.
+pub(crate) fn bot_package_for_session(
+    persistence: Option<&crate::acp::session_persistence::SessionPersistence>,
+    session_id: &str,
+    project_root: &str,
+) -> Option<crate::bots::SessionPackage> {
+    let metadata = persistence?.metadata(session_id).ok()?;
+    let slug = metadata.bot_slug.filter(|slug| !slug.trim().is_empty())?;
+    let store = crate::web::store::global()?;
+    let app_data = store.path().parent()?;
+    crate::bots::Bots::new(app_data)
+        .session_package_with_project(&slug, Some(project_root))
+        .ok()
+}
+
+fn standing_bot_source(
+    persistence: Option<&crate::acp::session_persistence::SessionPersistence>,
+    session_id: &str,
+) -> Option<(String, PathBuf)> {
+    let metadata = persistence?.metadata(session_id).ok()?;
+    let slug = metadata.bot_slug.filter(|slug| !slug.trim().is_empty())?;
+    let store = crate::web::store::global()?;
+    let app_data = store.path().parent()?;
+    Some((
+        slug.clone(),
+        app_data.join(crate::bots::BOTS_DIR).join(slug),
+    ))
 }
 
 #[cfg(test)]

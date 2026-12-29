@@ -64,6 +64,7 @@ pub use connectors::composio::{
 };
 pub use files::{BotFile, FileTarget, MemoryTopic, SkillEntry, SkillFile};
 pub use instructions::{InjectionPreview, PreviewSource, SkillRef};
+pub(crate) use instructions::DEFAULT_WORK_RULES;
 pub use memory_changelog::{
     BotMemoryChangelogEntry, MemoryActor as MemoryChangelogActor,
     MemoryOp as MemoryChangelogOp,

@@ -7,8 +7,8 @@
 //! Flow (opt-in, default off — `server_main.rs` only wires it when
 //! `TERMUL_SERVER_UPDATE_ENABLED=true` + `TERMUL_SERVER_UPDATE_CHANNEL` are set):
 //!
-//! 1. Fetch the per-channel manifest (see [`UpdateChannel::manifest_url`])
-//!    from GitHub Releases.
+//! 1. Fetch the per-channel manifest (see [`UpdateChannel::manifest_urls`]) from
+//!    the primary `dl.marginworks.org` mirror, falling back to GitHub Releases.
 //! 2. Compare the manifest `version` against `CARGO_PKG_VERSION` with full
 //!    SemVer 2.0 precedence. Stable is `X.Y.0` and Nightly is `X.Y.N`.
 //! 3. Download the binary for this build's arch (`linux-x86_64-server` or
@@ -61,20 +61,32 @@ impl UpdateChannel {
         }
     }
 
-    /// Per-channel manifest URL. Matches the desktop facade's
-    /// `CHANNEL_MANIFEST_URLS` exactly so both targets consult the same asset.
-    pub fn manifest_url(self) -> &'static str {
+    /// Ordered per-channel manifest URLs. Matches the desktop facade's
+    /// `CHANNEL_MANIFEST_URLS` / fallback pair so both targets consult the same
+    /// assets in the same order.
+    ///
+    /// Stable prefers the Cloudflare R2 mirror (`dl.marginworks.org`) for fast
+    /// downloads in mainland China and falls back to GitHub Releases on network
+    /// failure or non-2xx responses.
+    pub fn manifest_urls(self) -> &'static [&'static str] {
         match self {
-            Self::Stable => {
-                "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json"
-            }
+            Self::Stable => &[
+                "https://dl.marginworks.org/trellis/latest-stable.json",
+                "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json",
+            ],
             // latest-nightly.json is kept for builds released before the
             // X.Y.N nightly scheme; it advertises the same build under a
             // `-nightly.<date>.<run>.<sha>` version those builds accept.
-            Self::Nightly => {
-                "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json"
-            }
+            Self::Nightly => &[
+                "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json",
+            ],
         }
+    }
+
+    /// Primary manifest URL for this channel (the first entry of
+    /// [`Self::manifest_urls`]).
+    pub fn manifest_url(self) -> &'static str {
+        self.manifest_urls()[0]
     }
 }
 
@@ -91,18 +103,21 @@ pub const SERVER_PLATFORM_KEY: &str = "linux-aarch64-server";
 pub const SERVER_PLATFORM_KEY: &str = "linux-x86_64-server";
 
 /// Per-channel updater manifest (Tauri updater format).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
     pub version: String,
     #[serde(default)]
     pub notes: Option<String>,
+    /// Optional per-language release notes; absent in older manifests.
+    #[serde(rename = "notes_i18n", default)]
+    pub notes_i18n: Option<std::collections::HashMap<String, String>>,
     #[serde(rename = "pub_date", default)]
     pub pub_date: Option<String>,
     #[serde(default)]
     pub platforms: std::collections::HashMap<String, PlatformRecord>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct PlatformRecord {
     pub url: String,
     pub signature: String,
@@ -181,9 +196,112 @@ fn http_client() -> &'static reqwest::Client {
     })
 }
 
-/// Fetch + parse the per-channel manifest.
+/// Fetch + parse the per-channel manifest, trying each configured source in
+/// order (primary mirror, then GitHub Releases fallback) until one succeeds.
 pub async fn fetch_manifest(channel: UpdateChannel) -> Result<Manifest> {
-    let url = channel.manifest_url();
+    let urls = channel.manifest_urls();
+    let mut last_error = None;
+    for (index, url) in urls.iter().enumerate() {
+        match fetch_manifest_from(url).await {
+            Ok(manifest) => {
+                if index > 0 {
+                    log::info!(
+                        "[server-update] channel={:?} manifest fetched from fallback url={}",
+                        channel,
+                        url
+                    );
+                }
+                return Ok(manifest);
+            }
+            Err(error) => {
+                if index + 1 < urls.len() {
+                    log::warn!(
+                        "[server-update] channel={:?} manifest source failed url={}: {:#}; trying fallback",
+                        channel,
+                        url,
+                        error
+                    );
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("no manifest source configured for channel {channel:?}")))
+}
+
+/// Shared source-ordered update loop. For each manifest source in order: fetch
+/// and parse it (a non-JSON/unreadable primary falls through to the next
+/// source), check the platform record and version, then download its binary.
+/// A download failure from one source also falls through to the next source
+/// (GitHub Releases), whose own manifest record supplies the URL and signature.
+/// Signature verification is always performed via `apply` before returning.
+async fn update_from_manifest_sources<Fetch, FetchFut, Download, DownloadFut, Apply>(
+    urls: &[&'static str],
+    channel: UpdateChannel,
+    current_version: &str,
+    platform_key: &str,
+    mut fetch: Fetch,
+    mut download: Download,
+    mut apply: Apply,
+) -> Result<UpdateOutcome>
+where
+    Fetch: FnMut(&'static str) -> FetchFut,
+    FetchFut: std::future::Future<Output = Result<Manifest>>,
+    Download: FnMut(String) -> DownloadFut,
+    DownloadFut: std::future::Future<Output = Result<Vec<u8>>>,
+    Apply: FnMut(&[u8], &str) -> Result<PathBuf>,
+{
+    let mut last_error = None;
+    for (index, url) in urls.iter().enumerate() {
+        let manifest = match fetch(url).await {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                if index + 1 < urls.len() {
+                    log::warn!(
+                        "[server-update] channel={:?} manifest source failed url={}: {:#}; trying fallback",
+                        channel,
+                        url,
+                        error
+                    );
+                }
+                last_error = Some(error);
+                continue;
+            }
+        };
+        let Some(record) = select_platform_record(&manifest, platform_key) else {
+            // Manifest has no server entry for this platform key — nothing to do.
+            return Ok(UpdateOutcome::NoUpdate);
+        };
+        if !is_newer(&manifest.version, current_version) {
+            return Ok(UpdateOutcome::NoUpdate);
+        }
+        let new_bytes = match download(record.url.clone()).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if index + 1 < urls.len() {
+                    log::warn!(
+                        "[server-update] binary download from manifest source url={} failed: {:#}; trying fallback manifest",
+                        url,
+                        error
+                    );
+                }
+                last_error = Some(error);
+                continue;
+            }
+        };
+        // verify-before-swap guarantees a bad signature never bricks the server.
+        // A bad signature is a hard failure, never a reason to try another source.
+        let old_path = apply(&new_bytes, &record.signature)?;
+        return Ok(UpdateOutcome::Updated {
+            new_version: manifest.version,
+            old_path,
+        });
+    }
+    Err(last_error
+        .unwrap_or_else(|| anyhow!("no manifest source configured for channel {channel:?}")))
+}
+
+async fn fetch_manifest_from(url: &str) -> Result<Manifest> {
     let response = http_client()
         .get(url)
         .send()
@@ -200,7 +318,7 @@ pub async fn fetch_manifest(channel: UpdateChannel) -> Result<Manifest> {
 }
 
 /// Download the signed server binary bytes for a platform record. Rejects URLs
-/// outside the project's GitHub origin, and caps the body at [`MAX_BINARY_BYTES`]
+/// outside the project's allowed origins, and caps the body at [`MAX_BINARY_BYTES`]
 /// (checked against Content-Length up front AND enforced mid-stream so a server
 /// that lies about the length can't exhaust memory).
 pub async fn download_binary(url: &str) -> Result<Vec<u8>> {
@@ -284,30 +402,23 @@ pub struct UpdateOptions {
 /// Does **not** restart — the caller logs + reexecs on `Updated` so the
 /// orchestrator stays unit-testable (no process replacement in the hot path).
 pub async fn check_and_apply_update(opts: &UpdateOptions) -> Result<UpdateOutcome> {
-    let manifest = fetch_manifest(opts.channel).await?;
-
-    let Some(record) = select_platform_record(&manifest, opts.platform_key) else {
-        // Manifest has no server entry for this platform key — nothing to do.
-        return Ok(UpdateOutcome::NoUpdate);
-    };
-
-    if !is_newer(&manifest.version, &opts.current_version) {
-        return Ok(UpdateOutcome::NoUpdate);
-    }
-
-    let new_bytes = download_binary(&record.url).await?;
-    // verify-before-swap guarantees a bad signature never bricks the server.
-    let old_path = apply_verified_update(
-        &opts.binary_path,
-        &new_bytes,
-        &record.signature,
-        opts.public_key,
-    )?;
-
-    Ok(UpdateOutcome::Updated {
-        new_version: manifest.version,
-        old_path,
-    })
+    update_from_manifest_sources(
+        opts.channel.manifest_urls(),
+        opts.channel,
+        &opts.current_version,
+        opts.platform_key,
+        fetch_manifest_from,
+        |url| async move { download_binary(&url).await },
+        |bytes, signature| {
+            apply_verified_update(
+                &opts.binary_path,
+                bytes,
+                signature,
+                opts.public_key,
+            )
+        },
+    )
+    .await
 }
 
 /// Restart into the (just-swapped) new binary via self-reexec. `exec` replaces

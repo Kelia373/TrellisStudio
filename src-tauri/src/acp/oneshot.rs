@@ -162,6 +162,7 @@ impl OneShotSession {
             agent.agent_id,
             mcp_servers.len()
         );
+        let bot_background = bot.is_some();
         let created = manager
             .new_session_with_context(
                 &agent.agent_id,
@@ -172,6 +173,7 @@ impl OneShotSession {
                     ephemeral: true,
                     tool_allowlist: Some(tools),
                     bot,
+                    bot_background,
                     bot_session_kind,
                     ref_id,
                     ..SessionCreationContext::default()

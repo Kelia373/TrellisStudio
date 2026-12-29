@@ -19,7 +19,12 @@ vi.mock('@/lib/tauri-updater-api', async () => {
     getAutoUpdateEnabled: vi.fn(),
     registerUpdateEventHandlers: vi.fn(() => () => {}),
     clearPendingUpdate: vi.fn(),
-    isUpdateDownloaded: vi.fn(() => false)
+    isUpdateDownloaded: vi.fn(() => false),
+    isInManualUpdateMode: vi.fn(() => false),
+    isPortableInstall: vi.fn(async () => false),
+    reconcilePendingUpdateInstall: vi.fn(async () => null),
+    setPortableInstallMode: vi.fn(),
+    setPortableInstallStatus: vi.fn()
   }
 })
 
@@ -112,6 +117,11 @@ beforeEach(() => {
     success: true,
     data: true
   })
+  vi.mocked(tauriUpdaterApi.isPortableInstall).mockResolvedValue(false)
+  vi.mocked(tauriUpdaterApi.isInManualUpdateMode).mockReturnValue(false)
+  vi.mocked(tauriUpdaterApi.reconcilePendingUpdateInstall).mockResolvedValue(null)
+  vi.mocked(tauriUpdaterApi.setPortableInstallMode).mockReturnValue(undefined)
+  vi.mocked(tauriUpdaterApi.setPortableInstallStatus).mockReturnValue(undefined)
 
   vi.mocked(tauriVersionSkip.getSkippedVersion).mockResolvedValue(null)
   vi.mocked(tauriVersionSkip.skipVersion).mockResolvedValue()
@@ -136,8 +146,13 @@ beforeEach(() => {
     lastChecked: null,
     autoUpdateEnabled: true,
     releaseNotes: null,
+    releaseNotesI18n: null,
     hasActiveTerminals: false,
     isManualUpdateMode: false,
+    isPortableInstall: false,
+    isPortableInstallUnknown: false,
+    failedUpdateVersion: null,
+    manualUpdatePromptId: 0,
     // Reset the channel so tests that mutate it (channel-preference suite)
     // stay isolated — the store's create() default is 'stable'.
     updateChannel: 'stable'
@@ -170,6 +185,7 @@ describe('updater-store', () => {
         version: '2.0.0',
         releaseDate: '2026-01-01T00:00:00.000Z',
         releaseNotes: 'Important fixes',
+        releaseNotesI18n: { 'zh-CN': '重要修复', en: 'Important fixes' },
         isSecurityUpdate: false
       })
 
@@ -179,7 +195,45 @@ describe('updater-store', () => {
       expect(state.updateAvailable).toBe(true)
       expect(state.version).toBe('2.0.0')
       expect(state.releaseNotes).toBe('Important fixes')
+      expect(state.releaseNotesI18n).toEqual({ 'zh-CN': '重要修复', en: 'Important fixes' })
       expect(state.lastChecked).toBeInstanceOf(Date)
+      expect(state.manualUpdatePromptId).toBe(0)
+    })
+
+    it('bumps manualUpdatePromptId only for a manual check that finds an update', async () => {
+      vi.mocked(tauriUpdaterApi.checkForUpdates).mockResolvedValue({
+        version: '2.0.0',
+        isSecurityUpdate: false,
+        installMode: 'in-app'
+      })
+
+      await useUpdaterStore.getState().checkForUpdates()
+      expect(useUpdaterStore.getState().manualUpdatePromptId).toBe(0)
+
+      await useUpdaterStore.getState().checkForUpdates({ manual: true })
+      expect(useUpdaterStore.getState().manualUpdatePromptId).toBe(1)
+    })
+
+    it('forces manual mode and never marks downloads ready for a portable install', async () => {
+      useUpdaterStore.setState({ isPortableInstall: true })
+      vi.mocked(tauriUpdaterApi.checkForUpdates).mockResolvedValue({
+        version: '1.0.1',
+        releaseNotes: 'notes',
+        isSecurityUpdate: false,
+        installMode: 'in-app'
+      })
+
+      await useUpdaterStore.getState().checkForUpdates()
+
+      expect(tauriUpdaterApi.setPortableInstallMode).toHaveBeenCalledWith(true)
+      const state = useUpdaterStore.getState()
+      expect(state.updateAvailable).toBe(true)
+      expect(state.isManualUpdateMode).toBe(true)
+      expect(state.downloaded).toBe(false)
+
+      await useUpdaterStore.getState().downloadUpdate()
+      expect(tauriUpdaterApi.downloadUpdate).toHaveBeenCalledTimes(1)
+      expect(useUpdaterStore.getState().downloaded).toBe(false)
     })
 
     it('should clear pending update state when no update is available', async () => {
@@ -396,7 +450,7 @@ describe('updater-store', () => {
       expect(state.errorSource).toBe('download')
     })
 
-    it('should surface tauri install failure', async () => {
+    it('should surface tauri install failure and drop the staged download', async () => {
       useUpdaterStore.setState({ downloaded: true, error: null })
       vi.mocked(tauriUpdaterApi.installAndRestart).mockResolvedValue({
         success: false,
@@ -408,6 +462,8 @@ describe('updater-store', () => {
 
       expect(useUpdaterStore.getState().error).toBe('tauri install failed')
       expect(useUpdaterStore.getState().errorSource).toBe('install')
+      expect(useUpdaterStore.getState().downloaded).toBe(false)
+      expect(useUpdaterStore.getState().downloadProgress).toBe(0)
     })
 
     it('does not mark a manual update as downloaded after opening the download page', async () => {
@@ -493,6 +549,27 @@ describe('updater-store', () => {
       expect(state.lastChecked).toBeInstanceOf(Date)
     })
 
+    it('hydrates the portable install flag and forces manual mode for a pending update', async () => {
+      vi.mocked(tauriUpdaterApi.isPortableInstall).mockResolvedValue(true)
+      vi.mocked(tauriUpdaterApi.getUpdaterState).mockResolvedValue({
+        success: true,
+        data: {
+          ...INITIAL_UPDATER_STATE,
+          updateAvailable: true,
+          version: '1.0.1',
+          isManualUpdateMode: false
+        }
+      })
+
+      await useUpdaterStore.getState().initializeUpdater({ autoCheck: false })
+
+      expect(tauriUpdaterApi.setPortableInstallMode).toHaveBeenCalledWith(true)
+      const state = useUpdaterStore.getState()
+      expect(state.isPortableInstall).toBe(true)
+      expect(state.isManualUpdateMode).toBe(true)
+      expect(state.downloaded).toBe(false)
+    })
+
     it('should run startup auto-check after non-auto initialization if requested later', async () => {
       vi.mocked(tauriUpdaterApi.checkForUpdates).mockResolvedValue({
         version: '2.1.0',
@@ -575,15 +652,22 @@ describe('updater-store', () => {
       expect(tauriUpdaterApi.checkForUpdates).toHaveBeenCalledWith('nightly')
     })
 
-    it('hydrates the persisted channel into state during initialization', async () => {
+    it('migrates an old persisted nightly channel to stable during initialization', async () => {
       vi.mocked(tauriUpdateChannel.getUpdateChannel).mockResolvedValue('nightly')
 
       await useUpdaterStore.getState().initializeUpdater({ autoCheck: false })
 
-      // The initial state default is also 'stable', so removing the load line
-      // would pass every other test — this assertion pins the hydration.
-      expect(useUpdaterStore.getState().updateChannel).toBe('nightly')
       expect(tauriUpdateChannel.getUpdateChannel).toHaveBeenCalledTimes(1)
+      expect(useUpdaterStore.getState().updateChannel).toBe('stable')
+      expect(tauriUpdateChannel.setUpdateChannel).toHaveBeenCalledWith('stable')
+    })
+
+    it('hydrates a persisted stable channel during initialization', async () => {
+      vi.mocked(tauriUpdateChannel.getUpdateChannel).mockResolvedValue('stable')
+
+      await useUpdaterStore.getState().initializeUpdater({ autoCheck: false })
+
+      expect(useUpdaterStore.getState().updateChannel).toBe('stable')
     })
 
     it('setUpdateChannel persists, clears update + stale pending state, and re-checks when auto-update is enabled', async () => {
@@ -595,27 +679,44 @@ describe('updater-store', () => {
         downloadProgress: 42,
         releaseNotes: 'old stable notes',
         autoUpdateEnabled: true,
-        updateChannel: 'stable'
+        updateChannel: 'nightly'
       })
 
-      await useUpdaterStore.getState().setUpdateChannel('nightly')
+      await useUpdaterStore.getState().setUpdateChannel('stable')
 
       // (b) persisted via the channel facade
-      expect(tauriUpdateChannel.setUpdateChannel).toHaveBeenCalledWith('nightly')
+      expect(tauriUpdateChannel.setUpdateChannel).toHaveBeenCalledWith('stable')
       // stale module-level pending state in tauri-updater-api.ts cleared before
       // the re-check, so a stable Update / downloaded bytes can't survive into
-      // the nightly channel.
+      // the new channel.
       expect(tauriUpdaterApi.clearPendingUpdate).toHaveBeenCalled()
       // (a) update state cleared
       const state = useUpdaterStore.getState()
-      expect(state.updateChannel).toBe('nightly')
+      expect(state.updateChannel).toBe('stable')
       expect(state.updateAvailable).toBe(false)
       expect(state.downloaded).toBe(false)
       expect(state.version).toBeNull()
       expect(state.downloadProgress).toBe(0)
       expect(state.releaseNotes).toBeNull()
       // (c) re-check fired against the new channel (auto-update enabled)
-      expect(tauriUpdaterApi.checkForUpdates).toHaveBeenCalledWith('nightly')
+      expect(tauriUpdaterApi.checkForUpdates).toHaveBeenCalledWith('stable')
+    })
+
+    it('refuses selecting the not-yet-open nightly channel', async () => {
+      useUpdaterStore.setState({
+        autoUpdateEnabled: true,
+        updateAvailable: true,
+        version: '2.0.0',
+        updateChannel: 'stable'
+      })
+
+      await useUpdaterStore.getState().setUpdateChannel('nightly')
+
+      const state = useUpdaterStore.getState()
+      expect(state.updateChannel).toBe('stable')
+      expect(state.updateAvailable).toBe(true)
+      expect(tauriUpdateChannel.setUpdateChannel).toHaveBeenCalledWith('stable')
+      expect(tauriUpdaterApi.checkForUpdates).not.toHaveBeenCalled()
     })
 
     it('setUpdateChannel persists + clears state but does NOT re-check when auto-update is disabled', async () => {
@@ -645,16 +746,16 @@ describe('updater-store', () => {
     it('clears the manual flag when switching channel with auto-update off', async () => {
       useUpdaterStore.setState({
         autoUpdateEnabled: false,
-        updateChannel: 'stable',
+        updateChannel: 'nightly',
         updateAvailable: true,
         version: '0.6.0',
         isManualUpdateMode: true
       })
 
-      await useUpdaterStore.getState().setUpdateChannel('nightly')
+      await useUpdaterStore.getState().setUpdateChannel('stable')
 
       const state = useUpdaterStore.getState()
-      expect(state.updateChannel).toBe('nightly')
+      expect(state.updateChannel).toBe('stable')
       expect(state.isManualUpdateMode).toBe(false)
       expect(tauriUpdaterApi.checkForUpdates).not.toHaveBeenCalled()
     })
@@ -747,6 +848,92 @@ describe('updater-store', () => {
       } finally {
         delete w.__TAURI_INTERNALS__
       }
+    })
+  })
+
+  describe('v1.0.1 updater hardening', () => {
+    it('treats an unknown portable probe as a safe manual update', async () => {
+      vi.mocked(tauriUpdaterApi.isPortableInstall).mockResolvedValue(null)
+      await useUpdaterStore.getState().initializeUpdater({ autoCheck: false })
+
+      expect(tauriUpdaterApi.setPortableInstallStatus).toHaveBeenCalledWith('unknown')
+      expect(useUpdaterStore.getState().isPortableInstall).toBe(false)
+      expect(useUpdaterStore.getState().isPortableInstallUnknown).toBe(true)
+
+      vi.mocked(tauriUpdaterApi.checkForUpdates).mockResolvedValue({
+        version: '1.0.1',
+        isSecurityUpdate: false,
+        installMode: 'in-app'
+      })
+      await useUpdaterStore.getState().checkForUpdates()
+      expect(useUpdaterStore.getState().isManualUpdateMode).toBe(true)
+    })
+
+    it('migrates a failed pending install marker into a recovery state', async () => {
+      vi.mocked(tauriUpdaterApi.reconcilePendingUpdateInstall).mockResolvedValue('1.0.1')
+      await useUpdaterStore.getState().initializeUpdater({ autoCheck: false })
+      expect(useUpdaterStore.getState().failedUpdateVersion).toBe('1.0.1')
+    })
+
+    it('discards a stale check result after a channel reset', async () => {
+      useUpdaterStore.setState({ autoUpdateEnabled: false })
+      let resolveCheck: (value: unknown) => void = () => {}
+      vi.mocked(tauriUpdaterApi.checkForUpdates).mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveCheck = resolve
+        }) as never
+      )
+      const pending = useUpdaterStore.getState().checkForUpdates()
+      await vi.waitFor(() => expect(tauriUpdaterApi.checkForUpdates).toHaveBeenCalled())
+      await useUpdaterStore.getState().setUpdateChannel('stable')
+      resolveCheck({
+        version: '9.9.9',
+        isSecurityUpdate: false,
+        installMode: 'in-app'
+      })
+      await pending
+      expect(useUpdaterStore.getState().updateAvailable).toBe(false)
+      expect(useUpdaterStore.getState().version).toBeNull()
+      expect(useUpdaterStore.getState().isChecking).toBe(false)
+    })
+
+    it('refuses a channel switch while a download is in flight', async () => {
+      useUpdaterStore.setState({
+        updateAvailable: true,
+        isDownloading: true,
+        updateChannel: 'nightly'
+      })
+      await useUpdaterStore.getState().setUpdateChannel('stable')
+      expect(tauriUpdateChannel.setUpdateChannel).not.toHaveBeenCalled()
+      expect(useUpdaterStore.getState().updateChannel).toBe('nightly')
+    })
+
+    it('keeps the manual popup intent when a manual check is requested during a background check', async () => {
+      let resolveCheck: (value: unknown) => void = () => {}
+      vi.mocked(tauriUpdaterApi.checkForUpdates).mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveCheck = resolve
+        }) as never
+      )
+      const background = useUpdaterStore.getState().checkForUpdates()
+      await vi.waitFor(() => expect(tauriUpdaterApi.checkForUpdates).toHaveBeenCalled())
+      await useUpdaterStore.getState().checkForUpdates({ manual: true })
+      resolveCheck({
+        version: '2.0.0',
+        isSecurityUpdate: false,
+        installMode: 'in-app'
+      })
+      await background
+      expect(useUpdaterStore.getState().manualUpdatePromptId).toBe(1)
+      expect(useUpdaterStore.getState().updateAvailable).toBe(true)
+    })
+
+    it('mirrors the facade switching to manual mode when a download falls back', async () => {
+      useUpdaterStore.setState({ updateAvailable: true, isManualUpdateMode: false })
+      vi.mocked(tauriUpdaterApi.isInManualUpdateMode).mockReturnValue(true)
+      await useUpdaterStore.getState().downloadUpdate()
+      expect(useUpdaterStore.getState().isManualUpdateMode).toBe(true)
+      expect(useUpdaterStore.getState().downloaded).toBe(false)
     })
   })
 })

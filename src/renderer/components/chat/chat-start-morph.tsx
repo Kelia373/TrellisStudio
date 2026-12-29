@@ -145,12 +145,19 @@ export function ChatTimelineStage({
   isMobileShell,
   reduced,
   hero,
+  statusOverlay,
   children
 }: {
   isEmptyChat: boolean
   isMobileShell: boolean
   reduced: boolean
   hero: ReactNode
+  /**
+   * Zero-layout-height status hint floating over the transcript (engine launch
+   * or cold wake). Never a flow sibling above the list: appearing/disappearing
+   * must not move the transcript or resize the stage.
+   */
+  statusOverlay?: ReactNode
   children: ReactNode
 }): React.JSX.Element {
   const startLayout = isEmptyChat && !isMobileShell
@@ -183,6 +190,14 @@ export function ChatTimelineStage({
           </motion.div>
         )}
       </AnimatePresence>
+      {statusOverlay ? (
+        <div
+          data-chat-phase-overlay=""
+          className="pointer-events-none absolute inset-x-0 bottom-2 z-20 flex justify-center px-3"
+        >
+          {statusOverlay}
+        </div>
+      ) : null}
     </div>
   )
 }

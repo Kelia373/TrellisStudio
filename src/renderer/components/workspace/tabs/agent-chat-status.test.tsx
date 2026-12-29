@@ -1,6 +1,8 @@
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { useSessionTurnBusy } from '@/hooks/use-session-turn-busy'
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
+import { workingBotSlugs } from '@/lib/bot-working'
 import { resetChatActivity, seedChatActivity } from '@/lib/test-utils/chat-activity'
 import {
   _addEphemeralSessionIdForTesting,
@@ -8,7 +10,8 @@ import {
   useAcpStore
 } from '@/stores/acp-store'
 import { RESUME_FAILED_PREFIX } from '@/stores/acp-store/helpers'
-import { FRESH, seedOptionsSession } from '@/stores/acp-store/testkit'
+import { FRESH, flushTurnEnd, seedOptionsSession } from '@/stores/acp-store/testkit'
+import { useChatActivityStore } from '@/stores/chat-activity-store'
 import { useAgentChatStatusSignals } from './agent-chat-status'
 
 describe('useAgentChatStatusSignals', () => {
@@ -50,6 +53,56 @@ describe('useAgentChatStatusSignals', () => {
       unread: true
     })
     expect(result.current.remoteBusy).toMatchObject({ turnBusy: true })
+  })
+
+  it('lights and clears the Bot Rail spinner, composer Stop and chat status together on a background wake', async () => {
+    seedOptionsSession('s1', 'agent-home', {
+      title: 'Arch home',
+      botSlug: 'arch',
+      activeTurn: false,
+      openTurnId: null
+    })
+    const { result } = renderHook(() => ({
+      composerBusy: useSessionTurnBusy('s1'),
+      signals: useAgentChatStatusSignals('s1')
+    }))
+    const railWorking = () =>
+      workingBotSlugs({
+        bots: [{ slug: 'arch' }],
+        sessionIndex: [{ id: 's1', botSlug: 'arch' }],
+        sessions: useAcpStore.getState().sessions,
+        activity: useChatActivityStore.getState().sessions
+      }).has('arch')
+    expect(result.current.composerBusy).toBe(false)
+    expect(result.current.signals.turnBusy).toBe(false)
+    expect(railWorking()).toBe(false)
+
+    act(() => {
+      seedChatActivity({ s1: { busy: true } })
+      useAcpStore.getState()._onUserPrompt({
+        agentId: 'agent-bg',
+        sessionId: 's1',
+        turnId: 'bot-wake-sync',
+        content: [{ type: 'text', text: '[Orca:ITEMS] Owner action on item\nitem: #2' }]
+      })
+    })
+    expect(result.current.composerBusy).toBe(true)
+    expect(result.current.signals.turnBusy).toBe(true)
+    expect(railWorking()).toBe(true)
+
+    await act(async () => {
+      useAcpStore.getState()._onPromptComplete({
+        agentId: 'agent-bg',
+        sessionId: 's1',
+        stopReason: 'end_turn',
+        turnId: 'bot-wake-sync'
+      })
+      await flushTurnEnd()
+      seedChatActivity({ s1: { busy: false } })
+    })
+    expect(result.current.composerBusy).toBe(false)
+    expect(result.current.signals.turnBusy).toBe(false)
+    expect(railWorking()).toBe(false)
   })
 
   it('shows Working from the moment this renderer submits, before the host echoes the turn', () => {

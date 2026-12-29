@@ -95,4 +95,25 @@ describe('ChatEmptyState', () => {
       'What should we do in this folder?'
     )
   })
+
+  it('shows the Bot hero for an empty Bot chat instead of the generic folder page', async () => {
+    const { useBotWorkspaceStore } = await import('@/stores/bot-workspace-store')
+    useBotWorkspaceStore.setState({
+      bots: [
+        {
+          slug: 'dev',
+          name: '开发Bot',
+          avatar: 'thumbs:orca:abc',
+          engineBinding: {},
+          folderPath: 'C:/data/bots/dev'
+        } as never
+      ]
+    })
+    useAcpStore.setState((s) => ({
+      sessions: { ...s.sessions, 's-bot': { id: 's-bot', botSlug: 'dev' } as never }
+    }))
+    render(<ChatEmptyState sessionId="s-bot" />)
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('开发Bot')
+    expect(screen.queryByText('What should we do in this folder?')).toBeNull()
+  })
 })

@@ -230,7 +230,17 @@ fn only_project_origins_are_accepted() {
         "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/a.tar.gz"
     )
     .is_ok());
+    assert!(crate::validate_binary_url(
+        "https://dl.marginworks.org/trellis/releases/1.0.1/a.tar.gz"
+    )
+    .is_ok());
+    assert!(crate::validate_binary_url(
+        "https://release-assets.githubusercontent.com/github-production-release-asset/1/a.tar.gz"
+    )
+    .is_ok());
     assert!(crate::validate_binary_url("https://example.com/a.tar.gz").is_err());
+    assert!(crate::validate_binary_url("http://dl.marginworks.org/trellis/a.tar.gz").is_err());
+    assert!(crate::validate_binary_url("https://dl.marginworks.org/other/a.tar.gz").is_err());
     assert!(
         crate::validate_binary_url("https://github.com/Kelia373/TrellisStudio/../evil/a.tar.gz").is_err()
     );

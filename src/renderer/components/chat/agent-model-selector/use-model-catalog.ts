@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/shallow'
 import type { PrepareChatError } from '@/lib/agents/acp-spawn-errors'
+import { useApiProvidersRevision } from '@/lib/api-provider-events'
 import { logFrontendError } from '@/lib/log-api'
 import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
@@ -28,6 +29,17 @@ export function loadPersistedCatalog(configId: string): void {
       usePersistedCatalogs.setState((s) => ({ byConfig: { ...s.byConfig, [configId]: catalog } }))
     })
     .finally(() => reading.delete(configId))
+}
+
+/** Forget one config's in-memory saved catalog so the next load re-reads it. */
+export function resetPersistedCatalog(configId: string): void {
+  reading.delete(configId)
+  usePersistedCatalogs.setState((s) => {
+    if (!(configId in s.byConfig)) return s
+    const byConfig = { ...s.byConfig }
+    delete byConfig[configId]
+    return { byConfig }
+  })
 }
 
 /** Test seam: forget the saved lists read so far. */
@@ -115,6 +127,7 @@ export function useOtherAgentCatalog(
   error: PrepareChatError | null
   retry: () => void
 } {
+  const providersRevision = useApiProvidersRevision()
   const ids = useMemo(() => (configId ? [configId] : []), [configId])
   const { projectId, quick } = workspace
   const cwd = quick ? QUICK_CHAT_AGENT_CWD : workspace.cwd
@@ -139,8 +152,17 @@ export function useOtherAgentCatalog(
   }, [configId, cwd, projectId, quick])
 
   useEffect(() => {
+    // Re-read the saved catalog when an API account changes its models.
+    void providersRevision
     if (configId) loadPersistedCatalog(configId)
-  }, [configId])
+  }, [configId, providersRevision])
+
+  // An API-account probe/save changed the model list: allow this tab to load a
+  // fresh catalog (and start a fresh prepared agent) without a restart.
+  useEffect(() => {
+    void providersRevision
+    if (configId) requested.current.delete(configId)
+  }, [configId, providersRevision])
 
   // Start the agent only once its tab stays open: arrowing across the tabs
   // shows each one but must not spawn every agent passed over.

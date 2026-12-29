@@ -1,11 +1,13 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   type MutableRefObject,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef
+  useRef,
+  useState
 } from 'react'
 import {
   BOTTOM_THRESHOLD_PX,
@@ -41,6 +43,7 @@ import {
 } from './chat-timeline'
 import { ItemWakeCapsule } from './ItemWakeCapsule'
 import { opencodeStatusLine } from './opencode-status'
+import { PeerMailBubble } from './PeerMailBubble'
 import { RowReveal } from './RowReveal'
 import { SelectionContextLayer } from './SelectionContextLayer'
 import { SubagentGroup } from './SubagentGroup'
@@ -82,7 +85,7 @@ export const FIRST_PAINT_TAIL_ROWS = 20
 function estimateRowSize(item: TurnTimelineItem | undefined): number {
   switch (item?.kind) {
     case 'message':
-      return item.message.role === 'user' ? (item.itemWake ? 36 : 72) : 160
+      return item.message.role === 'user' ? (item.itemWake || item.peerMail ? 36 : 72) : 160
     case 'activity':
     case 'tool':
     case 'thought-group':
@@ -126,7 +129,7 @@ interface ChatMessageListProps {
 function lastMessageIndex(items: TurnTimelineItem[]): number {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item?.kind === 'message' && !item.itemWake) return i
+    if (item?.kind === 'message' && !item.itemWake && !item.peerMail) return i
   }
   return -1
 }
@@ -156,6 +159,80 @@ interface TimelineRenderProps {
   notes: readonly ThreadNote[]
   noteSources: ReadonlyMap<string, NoteSourceState>
   railBridge: MutableRefObject<NoteRailBridge | null>
+}
+
+interface MeasuredTimelineRowProps {
+  measureElement: (node: Element | null) => void
+  start: number
+  index: number
+  itemKey: string
+  scrollAnchor: boolean
+  /**
+   * The grouped item this row renders. Its identity changes when streaming
+   * prose/tools update the row's content, forcing a synchronous re-measure
+   * before the browser paints the new height.
+   */
+  itemContent: TurnTimelineItem
+  children: ReactNode
+}
+
+/**
+ * One absolutely positioned virtual row that keeps its own height honest.
+ *
+ * The virtualizer already observes rows it mounts, but relying on a single
+ * observer leaves two gaps that made expanded bubbles overlap the next
+ * message: a row can grow from local state (PeerMail preview/expanded, a card
+ * unfold, a loaded image) without the list re-rendering, and a content commit
+ * can change height between layout and the observer callback. Measuring in a
+ * layout effect and from a row-local ResizeObserver closes both gaps, and
+ * writing `top` in the React style keeps re-renders and direct DOM updates
+ * agreeing on the row's position.
+ */
+function MeasuredTimelineRow({
+  measureElement,
+  start,
+  index,
+  itemKey,
+  scrollAnchor,
+  itemContent,
+  children
+}: MeasuredTimelineRowProps): React.JSX.Element {
+  const nodeRef = useRef<HTMLDivElement | null>(null)
+  const setNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      nodeRef.current = node
+      measureElement(node)
+    },
+    [measureElement]
+  )
+  useLayoutEffect(() => {
+    const node = nodeRef.current
+    // `itemContent` is the dependency trigger: its identity changes with the
+    // row's rendered payload, so re-measure whenever the content commits.
+    void itemContent
+    if (node) measureElement(node)
+  }, [measureElement, itemContent])
+  useEffect(() => {
+    const node = nodeRef.current
+    if (!node || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (node.isConnected) measureElement(node)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [measureElement])
+  return (
+    <MessageScrollerItem
+      ref={setNode}
+      messageId={itemKey}
+      scrollAnchor={scrollAnchor}
+      data-index={index}
+      data-timeline-row={itemKey}
+      style={{ position: 'absolute', left: 0, width: '100%', top: start }}
+    >
+      {children}
+    </MessageScrollerItem>
+  )
 }
 
 /**
@@ -301,20 +378,79 @@ function VirtualizedTimeline({
   // range notifications. `anchorTo: 'end'` keeps the reader's position across
   // the prepend.
   const loadingOlderRef = useRef(false)
+  const olderRetryRef = useRef<{ sessionId: SessionId; count: number; timer: number | null }>({
+    sessionId,
+    count: 0,
+    timer: null
+  })
+  const [olderRetryNonce, setOlderRetryNonce] = useState(0)
+  useEffect(() => {
+    if (olderRetryRef.current.sessionId === sessionId) return
+    if (olderRetryRef.current.timer !== null) {
+      window.clearTimeout(olderRetryRef.current.timer)
+    }
+    olderRetryRef.current = { sessionId, count: 0, timer: null }
+    loadingOlderRef.current = false
+  }, [sessionId])
+  useEffect(
+    () => () => {
+      if (olderRetryRef.current.timer !== null) {
+        window.clearTimeout(olderRetryRef.current.timer)
+        olderRetryRef.current.timer = null
+      }
+    },
+    []
+  )
   const startIndex = virtualizer.range?.startIndex
   useEffect(() => {
+    // `olderRetryNonce` is an intentional retrigger token for failed/deduped
+    // scroll-back loads.
+    void olderRetryNonce
     if (startIndex === undefined || startIndex > 0) return
     if (groupedItems.length === 0 || loadingOlderRef.current) return
     if (viewportEl === null || pinned) return
     if (viewportEl.scrollHeight <= viewportEl.clientHeight) return
     loadingOlderRef.current = true
+    const lengthBefore = useAcpStore.getState().messages[sessionId]?.length ?? 0
+    const depsBefore = groupedItems.length
     void useAcpStore
       .getState()
       .loadOlderMessages(sessionId, 50)
+      .then((result) => {
+        const retry = olderRetryRef.current
+        if (result === 'failed') {
+          // A failed read (e.g. a stale payload race) leaves the list
+          // unchanged, so no dependency change would retrigger this effect.
+          // Retry a bounded number of times while parked at the top.
+          if (retry.count < 2) {
+            retry.count += 1
+            retry.timer = window.setTimeout(() => {
+              retry.timer = null
+              setOlderRetryNonce((nonce) => nonce + 1)
+            }, 160)
+          }
+          return
+        }
+        const lengthAfter = useAcpStore.getState().messages[sessionId]?.length ?? 0
+        const progressed = lengthAfter > lengthBefore
+        if (progressed) retry.count = 0
+        if (result === 'loaded' && !progressed && depsBefore === groupedItems.length) {
+          // If the prepend was completely deduped (window unchanged), retrigger
+          // a bounded number of times so paging continues toward the head
+          // instead of stalling (and never loops forever).
+          if (retry.count < 2) {
+            retry.count += 1
+            retry.timer = window.setTimeout(() => {
+              retry.timer = null
+              setOlderRetryNonce((nonce) => nonce + 1)
+            }, 0)
+          }
+        }
+      })
       .finally(() => {
         loadingOlderRef.current = false
       })
-  }, [startIndex, groupedItems.length, sessionId, viewportEl, pinned])
+  }, [startIndex, groupedItems.length, sessionId, viewportEl, pinned, olderRetryNonce])
 
   // When the reader returns to the live edge, drop the per-session backfill
   // allowance so the next coalesced flush trims the window back to the live
@@ -403,6 +539,17 @@ function VirtualizedTimeline({
         </RowReveal>
       )
     }
+    if (item.kind === 'message' && item.peerMail) {
+      return (
+        <RowReveal animate={enter.animate(item.key)} staggerIndex={enter.staggerIndex(item.key)}>
+          <PeerMailBubble
+            peerMail={item.peerMail}
+            messageId={item.message.id}
+            timestamp={item.message.timestamp}
+          />
+        </RowReveal>
+      )
+    }
     // CAP-2 (spec-in-chat-agent-switch): borderless agent-switch separator.
     if (item.kind === 'switch') {
       return <AgentSwitchSeparator switch={item.switch} />
@@ -448,7 +595,12 @@ function VirtualizedTimeline({
           <MessageScrollerItem
             key={item.key}
             messageId={item.key}
-            scrollAnchor={item.kind === 'message' && item.message.role === 'user' && !item.itemWake}
+            scrollAnchor={
+              item.kind === 'message' &&
+              item.message.role === 'user' &&
+              !item.itemWake &&
+              !item.peerMail
+            }
           >
             {renderItemContent(item, firstIndex + offset)}
           </MessageScrollerItem>
@@ -470,16 +622,22 @@ function VirtualizedTimeline({
         const item = groupedItems[virtualItem.index]
         if (!item) return null
         return (
-          <MessageScrollerItem
+          <MeasuredTimelineRow
             key={virtualItem.key}
-            ref={virtualizer.measureElement}
-            messageId={item.key}
-            scrollAnchor={item.kind === 'message' && item.message.role === 'user' && !item.itemWake}
-            data-index={virtualItem.index}
-            style={{ position: 'absolute', left: 0, width: '100%' }}
+            measureElement={virtualizer.measureElement}
+            start={virtualItem.start}
+            index={virtualItem.index}
+            itemKey={item.key}
+            scrollAnchor={
+              item.kind === 'message' &&
+              item.message.role === 'user' &&
+              !item.itemWake &&
+              !item.peerMail
+            }
+            itemContent={item}
           >
             {renderItemContent(item, virtualItem.index)}
-          </MessageScrollerItem>
+          </MeasuredTimelineRow>
         )
       })}
       <NotePulseOverlay pulse={notePulse} />

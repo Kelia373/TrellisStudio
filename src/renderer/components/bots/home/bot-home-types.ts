@@ -146,14 +146,66 @@ export function buildBotNameLookup(
   return lookup
 }
 
-/** Human-readable bot name, falling back to a neutral label when an internal slug is unknown. */
+/** Merge several slug -> display-name lookups; later lookups win. */
+export function mergeBotNameLookups(
+  ...lookups: ReadonlyArray<BotNameLookup | null | undefined>
+): BotNameLookup {
+  const merged = new Map<string, string>()
+  for (const lookup of lookups) {
+    if (!lookup) continue
+    for (const [slug, name] of lookup) {
+      const cleanSlug = slug.trim()
+      const cleanName = name.trim()
+      if (cleanSlug && cleanName) merged.set(cleanSlug, cleanName)
+    }
+  }
+  return merged
+}
+
+/** Human-readable bot name; an unknown (deleted) bot falls back to its slug. */
 export function resolveBotName(lookup: BotNameLookup, slug: string | null | undefined): string {
   const key = slug?.trim() ?? ''
   if (!key) return ''
-  const resolved = lookup.get(key)
-  if (resolved) return resolved
-  if (/^bot-\d+$/i.test(key)) return '协作 Bot'
-  return key
+  return lookup.get(key) ?? key
+}
+
+/**
+ * Replace standalone `@<slug>` mentions of known bots with `@<Display Name>`.
+ * Unknown (deleted) bots keep their slug so nothing disappears silently.
+ * Emails, inline/fenced code and URLs are left untouched.
+ */
+export function resolveBotMentions(text: string, lookup: BotNameLookup): string {
+  if (!text.includes('@') || lookup.size === 0) return text
+  const protectedRanges: Array<{ start: number; end: number }> = []
+  const protect = (pattern: RegExp): void => {
+    const globalPattern = new RegExp(
+      pattern.source,
+      pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`
+    )
+    for (const match of text.matchAll(globalPattern)) {
+      if (match.index === undefined) continue
+      protectedRanges.push({ start: match.index, end: match.index + match[0].length })
+    }
+  }
+  // Fenced code blocks, inline code, markdown link destinations, bare URLs and
+  // email addresses must never have their `@` treated as a bot mention.
+  protect(/```[\s\S]*?```|~~~[\s\S]*?~~~/)
+  protect(/`[^`\n]*`/)
+  protect(/\]\([^)\n]*\)/)
+  protect(/https?:\/\/[^\s<>()]+/)
+  protect(/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/)
+  const isProtected = (index: number): boolean =>
+    protectedRanges.some((range) => index >= range.start && index < range.end)
+
+  return text.replace(
+    /(^|[^A-Za-z0-9._%+/@-])@([A-Za-z0-9][A-Za-z0-9_-]*)/g,
+    (match, prefix: string, slug: string, offset: number) => {
+      const atIndex = offset + prefix.length
+      if (isProtected(atIndex)) return match
+      const name = lookup.get(slug)
+      return name ? `${prefix}@${name}` : match
+    }
+  )
 }
 
 /** Human-readable Chinese label for an item handed back to an upstream bot. */
@@ -344,7 +396,12 @@ export function resolveEventAuthor(
     return { name: '你', botSlug: null, isOwner: true, isSystem: false }
   }
   if (explicitName) {
-    return { name: explicitName, botSlug: slug, isOwner, isSystem }
+    const mapped =
+      botNames.get(explicitName) ??
+      (slug && (explicitName === slug || /^bot-\d+$/i.test(explicitName))
+        ? botNames.get(slug)
+        : undefined)
+    return { name: mapped ?? explicitName, botSlug: slug, isOwner, isSystem }
   }
   if (slug) {
     return {

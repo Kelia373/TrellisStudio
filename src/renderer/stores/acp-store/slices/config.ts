@@ -26,10 +26,11 @@ import {
   legacyCommandCodeConfigs,
   migrateRetiredCodexConfig
 } from '@/lib/agents/supported-acp-agents'
+import { persistenceApi } from '@/lib/api'
 import { commandCodeAccountListEpoch } from '@/lib/commandcode-account-list'
 import { logFrontendError } from '@/lib/log-api'
 import { syncSharedKey } from '@/lib/shared-key-sync'
-import { configIdFromReuseKey, parseReuseKey } from '../../acp-reuse-keys'
+import { configIdFromReuseKey, isDetachedReuseKey, parseReuseKey } from '../../acp-reuse-keys'
 import {
   type AgentUpdateStoreDeps,
   applyAgentUpdateFlow,
@@ -386,6 +387,7 @@ type ConfigSliceState = Pick<
   | 'saveAgentConfig'
   | 'applyAgentUpdate'
   | 'deleteAgentConfig'
+  | 'invalidateModelCatalogs'
   | 'prewarmAgent'
   | 'detachAgentForNewCredentials'
   | 'testConnection'
@@ -571,6 +573,35 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
     // recreated config that reuses the same id.
     forgetAuthMethodForConfig(id)
     invalidateAgentOptionsCache(set, id)
+  },
+
+  invalidateModelCatalogs: async (configIds) => {
+    const ids = new Set(configIds.map((id) => id.trim()).filter(Boolean))
+    if (ids.size === 0) return
+    for (const configId of ids) {
+      const state = get()
+      const prepareKeys = new Set<string>([
+        ...Object.keys(state.preparedSessions ?? {}),
+        ...Object.keys(state.preparingChatKeys ?? {}),
+        ...Object.keys(state.prepareChatErrors ?? {}),
+        ...inFlightPrepared.keys()
+      ])
+      for (const key of prepareKeys) {
+        if (configIdFromReuseKey(key) === configId) get().cancelPreparedChat(key)
+      }
+      // Detach every live OpenCode process for this config so the next
+      // session spawns a fresh overlay carrying the newly discovered models.
+      const cwds = new Set<string>()
+      for (const key of Object.keys(get().configToLiveAgent)) {
+        if (isDetachedReuseKey(key) || configIdFromReuseKey(key) !== configId) continue
+        cwds.add(parseReuseKey(key).cwd)
+      }
+      for (const cwd of cwds) {
+        get().detachAgentForNewCredentials(configId, cwd)
+      }
+      invalidateAgentOptionsCache(set, configId)
+      await persistenceApi.delete(PersistenceKeys.agentModelCatalog(configId)).catch(() => {})
+    }
   },
 
   prewarmAgent: async (configId, cwd) => {

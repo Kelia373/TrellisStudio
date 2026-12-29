@@ -98,6 +98,12 @@ FunctionEnd
 !macro NSIS_HOOK_PREUNINSTALL
   ; Same condition as the template's app data deletion: an unticked box, an
   ; update, or a silent run leave app data and its links alone.
+  ; Update safety (#215): Tauri runs the old uninstaller with $UpdateMode = 1
+  ; during an in-app upgrade. This hook does nothing in update mode, and the
+  ; template skips app-data deletion too, so upgrades overwrite only the
+  ; install folder and never touch user data or ~/.claude/~/.codex/~/.gemini
+  ; junctions. Portable builds never run this installer at all (the renderer
+  ; switches them to the zip download flow).
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     ; The template checks for a running Troupe only after this hook. Check

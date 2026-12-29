@@ -29,6 +29,231 @@ fn bot(slug: &str, provider: &str) -> SessionPackage {
     }
 }
 
+#[tokio::test]
+async fn background_bot_session_runs_new_permission_prompt_and_close_on_the_same_process() {
+    use std::sync::{Arc, Mutex};
+
+    use agent_client_protocol::schema::v1::{ContentBlock, StopReason, TextContent};
+    use tokio::sync::mpsc;
+
+    use super::super::{
+        AcpCommand, AgentEntry, NewSessionOutcome, SessionCreationContext, SpawnStamp,
+    };
+    use crate::acp::config::{AgentConfig, SessionId};
+    use crate::acp::instruction_overlay::InstructionOverlay;
+
+    fn install_probe(
+        manager: &crate::acp::manager::AcpManager,
+        id: crate::acp::AgentId,
+        events: Arc<Mutex<Vec<String>>>,
+    ) {
+        let name = id.0.clone();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(command) = rx.recv().await {
+                match command {
+                    AcpCommand::NewSession { reply, .. } => {
+                        events.lock().unwrap().push(format!("{name}:new"));
+                        let _ = reply.send(Ok(NewSessionOutcome {
+                            session_id: SessionId(format!("{name}-session")),
+                            modes: None,
+                            models: None,
+                            config_options: None,
+                            cwd: None,
+                            antigravity_tier: None,
+                            agent_id: None,
+                        }));
+                    }
+                    AcpCommand::SetSessionFullAccess {
+                        session_id,
+                        enabled,
+                        reply,
+                    } => {
+                        events
+                            .lock()
+                            .unwrap()
+                            .push(format!("{name}:access:{}:{enabled}", session_id.0));
+                        let _ = reply.send(Ok(()));
+                    }
+                    AcpCommand::SendPrompt {
+                        session_id,
+                        accepted,
+                        reply,
+                        ..
+                    } => {
+                        events
+                            .lock()
+                            .unwrap()
+                            .push(format!("{name}:prompt:{}", session_id.0));
+                        let _ = accepted.send(Ok(()));
+                        let _ = reply.send(Ok(StopReason::EndTurn));
+                    }
+                    AcpCommand::CloseSession { session_id, reply } => {
+                        events
+                            .lock()
+                            .unwrap()
+                            .push(format!("{name}:close:{}", session_id.0));
+                        let _ = reply.send(Ok(()));
+                    }
+                    AcpCommand::CancelPrompt { reply, .. } => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    AcpCommand::OwnsSession { reply, .. } => {
+                        let _ = reply.send(Ok(false));
+                    }
+                    AcpCommand::SessionIds { reply } => {
+                        let _ = reply.send(Ok(vec![format!("{name}-session")]));
+                    }
+                    AcpCommand::IsTurnActive { reply, .. } => {
+                        let _ = reply.send(Ok(false));
+                    }
+                    AcpCommand::SessionRoots { reply } => {
+                        let _ = reply.send(Ok(Vec::new()));
+                    }
+                    AcpCommand::IsEphemeralSession { reply, .. } => {
+                        let _ = reply.send(Ok(false));
+                    }
+                    AcpCommand::Shutdown => break,
+                    _ => {}
+                }
+            }
+        });
+        let mut capabilities = agent_client_protocol::schema::v1::AgentCapabilities::default();
+        capabilities.session_capabilities.close = Some(Default::default());
+        manager.agents.lock().insert(
+            id,
+            AgentEntry {
+                command_tx: tx,
+                capabilities,
+                stable_namespace: None,
+                name: "probe".into(),
+                config_id: None,
+                join_handle: None,
+                exit: Default::default(),
+                stamp: SpawnStamp::default(),
+            },
+        );
+    }
+
+    let manager = Arc::new(crate::acp::manager::AcpManager::new(Vec::new()));
+    let foreground = crate::acp::AgentId("foreground-chat".into());
+    let background = crate::acp::AgentId("background-task".into());
+    let foreground_events = Arc::new(Mutex::new(Vec::new()));
+    let background_events = Arc::new(Mutex::new(Vec::new()));
+    install_probe(&manager, foreground.clone(), Arc::clone(&foreground_events));
+    install_probe(&manager, background.clone(), Arc::clone(&background_events));
+
+    let launch = crate::acp::manager::AgentLaunch {
+        config: AgentConfig {
+            config_id: Some("acp-registry:opencode".into()),
+            name: "OpenCode".into(),
+            command: "opencode".into(),
+            args: vec!["acp".into()],
+            env: Default::default(),
+            allow_terminal: false,
+        },
+        project_id: None,
+        claude: crate::acp::claude_agent::ClaudeLaunchAuth::Unmanaged,
+        codex: crate::acp::codex_agent::CodexLaunchAuth::Unmanaged,
+        antigravity: crate::acp::antigravity_agent::AntigravityLaunchAuth::Unmanaged,
+    };
+    manager.record_launch_for_test(&foreground, "foreground-chat", launch.clone());
+    manager.record_launch_for_test(&background, "background-chat", launch);
+
+    let mut bot = bot("dev", "apip-1");
+    bot.engine_binding.kind = EngineKind::Acp;
+    bot.engine_binding.agent_id = Some("opencode".into());
+    let temp = tempfile::tempdir().unwrap();
+    let make_overlay = || {
+        InstructionOverlay::create_with_home(
+            temp.path(),
+            crate::acp::instruction_overlay::InstructionEngine::CommandCode,
+            &bot,
+            None,
+        )
+        .unwrap()
+    };
+    let key_prefix = format!(
+        "bot:acp-opencode:{}:{}:acp-registry:opencode",
+        bot.fingerprint, bot.slug
+    );
+    manager.bot_overlays.lock().insert(
+        foreground.clone(),
+        super::BotEntry {
+            slug: bot.slug.clone(),
+            key: format!("{key_prefix}:mcp-on"),
+            _overlay: super::BotOverlayGuard::Instruction(make_overlay()),
+        },
+    );
+    manager.bot_overlays.lock().insert(
+        background.clone(),
+        super::BotEntry {
+            slug: bot.slug.clone(),
+            key: format!("{key_prefix}:mcp-off"),
+            _overlay: super::BotOverlayGuard::Instruction(make_overlay()),
+        },
+    );
+
+    let outcome = manager
+        .new_session_with_context(
+            &foreground,
+            "/work".into(),
+            Vec::new(),
+            SessionCreationContext {
+                ephemeral: false,
+                bot: Some(bot),
+                bot_background: true,
+                ..SessionCreationContext::default()
+            },
+        )
+        .await
+        .unwrap();
+    let carrying = outcome
+        .agent_id
+        .clone()
+        .expect("new session returns the carrying agent id");
+    assert_eq!(carrying, background);
+    assert_eq!(outcome.session_id.0, "background-task-session");
+
+    // Every follow-up uses the returned agent id, so the foreground chat
+    // process is never touched.
+    manager
+        .set_session_full_access(&carrying, outcome.session_id.clone(), true)
+        .await
+        .unwrap();
+    let started = manager
+        .start_prompt(
+            &carrying,
+            outcome.session_id.clone(),
+            vec![ContentBlock::Text(TextContent::new("hello".to_string()))],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    manager.wait_prompt(started).await.unwrap();
+    manager
+        .close_session(&carrying, outcome.session_id.clone())
+        .await
+        .unwrap();
+    manager.kill(&carrying).await.unwrap();
+
+    let bg = background_events.lock().unwrap().clone();
+    assert_eq!(
+        bg,
+        vec![
+            "background-task:new".to_string(),
+            "background-task:access:background-task-session:true".to_string(),
+            "background-task:prompt:background-task-session".to_string(),
+            "background-task:close:background-task-session".to_string(),
+        ]
+    );
+    assert!(
+        foreground_events.lock().unwrap().is_empty(),
+        "the foreground chat process must stay untouched"
+    );
+}
+
 #[test]
 fn edited_instructions_or_skills_change_the_process_reuse_key() {
     let mut edited = bot("dev", "apip-1");
@@ -114,6 +339,7 @@ fn forgetting_a_provider_bound_agent_drops_its_process_entry() {
         super::ProviderAgentEntry {
             slug: "dev".into(),
             key: "provider:apip-1:codex-acp:dev:mcp-on".into(),
+            _overlay: None,
         },
     );
     manager.forget_provider_agent(&agent);
@@ -197,7 +423,7 @@ fn forgetting_an_agent_drops_its_overlay_entry() {
         super::BotEntry {
             slug: "dev".into(),
             key: "bot:apip-1:dev:mcp-on".into(),
-            _overlay: overlay,
+            _overlay: super::BotOverlayGuard::OpenCode(overlay),
         },
     );
 
@@ -237,7 +463,7 @@ async fn stopping_a_bot_runtime_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "dev".into(),
             key: "bot:apip-1:dev:mcp-on".into(),
-            _overlay: overlay(dir.path()),
+            _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
     manager.bot_overlays.lock().insert(
@@ -245,7 +471,7 @@ async fn stopping_a_bot_runtime_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "writer".into(),
             key: "bot:apip-1:writer:mcp-on".into(),
-            _overlay: overlay(dir.path()),
+            _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
 
@@ -404,7 +630,7 @@ async fn stopping_all_bot_agents_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "dev".into(),
             key: "bot:apip-1:dev:mcp-on".into(),
-            _overlay: overlay(dir.path()),
+            _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
     manager.bot_overlays.lock().insert(
@@ -412,7 +638,7 @@ async fn stopping_all_bot_agents_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "writer".into(),
             key: "bot:apip-1:writer:mcp-on".into(),
-            _overlay: overlay(dir.path()),
+            _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
 

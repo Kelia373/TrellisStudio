@@ -38,7 +38,7 @@ for line in sys.stdin:
         continue
     msg = json.loads(line)
     method, rid = msg.get("method"), msg.get("id")
-    if method is None and rid == 902:
+    if method is None and rid in (901, 902, 903):
         # A tool permission request: report the chosen option and finish the
         # prompt that raised it.
         outcome = msg.get("result", {}).get("outcome", {})
@@ -86,6 +86,13 @@ for line in sys.stdin:
         text = msg["params"]["prompt"][-1].get("text", "")
         if text == "ok":
             chunk("hello")
+            send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        elif text == "soul-probe":
+            joined = "\n".join(b.get("text", "") for b in msg["params"]["prompt"]
+                               if b.get("type") == "text")
+            seen = [t for t in ("SOUL-V1", "SOUL-V2", "SOUL-V3") if t in joined]
+            chunk("SAW=" + (",".join(seen) if seen else "NONE") +
+                  " SUPERSEDES=" + ("yes" if "supersedes" in joined else "no"))
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
         elif text == "autonomous":
             # Ends the turn, then keeps working with no prompt open.
@@ -211,6 +218,21 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
         elif text == "hang":
             hung = rid  # answered only by session/cancel
+        elif text == "ask-edit":
+            hung = rid  # answered by the client's permission response (rid 903)
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "mock-1", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "ed-1", "status": "pending",
+                    "title": "Edit README", "kind": "edit",
+                    "rawInput": {"path": "README.md"}}}})
+            send({"jsonrpc": "2.0", "id": 903, "method": "session/request_permission",
+                  "params": {"sessionId": "mock-1",
+                             "toolCall": {"toolCallId": "ed-1", "title": "Edit README",
+                                          "kind": "edit"},
+                             "options": [{"optionId": "allow", "name": "Allow",
+                                          "kind": "allow_once"},
+                                         {"optionId": "deny", "name": "Deny",
+                                          "kind": "reject_once"}]}})
         elif text.endswith("ask-tool"):
             hung = rid  # answered by the client's permission response (rid 902)
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -1606,6 +1628,91 @@ async fn host_full_access_auto_approves_and_disabling_restores_the_approval_card
         .await
         .expect("cancel");
     let _ = tokio::time::timeout(RUN_TIMEOUT, waiter).await;
+    h.finish().await;
+}
+
+/// A bot configured `full-access` gets the host bypass from session creation:
+/// shell and edit permission requests in a background-capable bot session are
+/// answered allow-once by the host with zero approval cards, even for an
+/// OpenCode-style engine that advertises no native permission modes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_access_bot_session_auto_approves_shell_and_edit_without_cards() {
+    let mut bot = bot_package();
+    bot.permission_bias = crate::bots::PermissionBias::FullAccess;
+    let Some(mut h) = Harness::start_bot(bot).await else {
+        return;
+    };
+    assert_eq!(h.run("ask-shell", "t1").await.unwrap(), StopReason::EndTurn);
+    assert_eq!(h.run("ask-edit", "t2").await.unwrap(), StopReason::EndTurn);
+    let events = h.events_through_terminator().await;
+    assert!(
+        !kinds(&events).contains(&"permission_request"),
+        "full-access bot must never fan out a permission card: {events:?}"
+    );
+    h.finish().await;
+}
+
+/// Same-session SOUL hot update: unchanged turns inject nothing, a saved SOUL
+/// is delivered once with an explicit superseding block, and a failed turn
+/// keeps the pending update for the next retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_soul_hot_update_delivers_once_and_retries_after_failed_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let bot_dir = temp.path().join("dev");
+    std::fs::create_dir_all(&bot_dir).unwrap();
+    std::fs::write(bot_dir.join("SOUL.md"), "SOUL-V1").unwrap();
+    let mut bot = bot_package();
+    bot.bot_dir = bot_dir.clone();
+    let Some(h) = Harness::start_bot(bot).await else {
+        return;
+    };
+    let chunk_text = |from: usize| -> String {
+        let log = h.logs[0].0.lock();
+        log.iter()
+            .skip(from)
+            .filter(|(kind, _)| kind == "acp:message_chunk" || kind == "message_chunk")
+            .map(|(_, payload)| payload.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mark = |h: &Harness| -> usize { h.logs[0].0.lock().len() };
+
+    let m1 = mark(&h);
+    assert_eq!(h.run("soul-probe", "t1").await.unwrap(), StopReason::EndTurn);
+    let first = chunk_text(m1);
+    assert!(first.contains("SAW=NONE"), "no update before SOUL changed: {first}");
+
+    std::fs::write(bot_dir.join("SOUL.md"), "SOUL-V2").unwrap();
+    let m2 = mark(&h);
+    assert_eq!(h.run("soul-probe", "t2").await.unwrap(), StopReason::EndTurn);
+    let second = chunk_text(m2);
+    assert!(
+        second.contains("SOUL-V2") && second.contains("SUPERSEDES=yes"),
+        "changed SOUL reaches the same session with a superseding prefix: {second} mark={m2} log={:?}",
+        h.logs[0]
+            .0
+            .lock()
+            .iter()
+            .map(|(kind, payload)| (kind.clone(), payload.to_string()))
+            .collect::<Vec<_>>()
+    );
+
+    let m3 = mark(&h);
+    assert_eq!(h.run("soul-probe", "t3").await.unwrap(), StopReason::EndTurn);
+    let third = chunk_text(m3);
+    assert!(
+        !third.contains("SOUL-V2"),
+        "unchanged version is not injected again: {third}"
+    );
+
+    // A turn that fails before delivery must keep the pending update.
+    std::fs::write(bot_dir.join("SOUL.md"), "SOUL-V3").unwrap();
+    let failed = h.run("rpcfail", "t4").await;
+    assert!(failed.is_err(), "mock rpcfail turn fails: {failed:?}");
+    let m5 = mark(&h);
+    assert_eq!(h.run("soul-probe", "t5").await.unwrap(), StopReason::EndTurn);
+    let fifth = chunk_text(m5);
+    assert!(fifth.contains("SOUL-V3"), "failed delivery retried next turn: {fifth}");
     h.finish().await;
 }
 

@@ -249,7 +249,7 @@ describe('ProviderSettings', () => {
     render(<ProviderSettings />)
     await screen.findByTestId('claude-account-ab12')
     openMenu('Work')
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove account' }))
     expect(
       await screen.findByText(/1 project moves to the default account \(Personal\)/)
     ).toBeInTheDocument()
@@ -269,7 +269,7 @@ describe('ProviderSettings', () => {
     render(<ProviderSettings />)
     await screen.findByTestId('claude-account-ab12')
     openMenu('Work')
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove account' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     await waitFor(() =>
       expect(applyRemovedClaudeAccount.mock.calls).toEqual([
@@ -295,7 +295,7 @@ describe('ProviderSettings', () => {
     render(<ProviderSettings />)
     await screen.findByTestId('claude-account-ab12')
     openMenu('Work')
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove account' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(applyRemovedClaudeAccount).toHaveBeenCalledOnce())
     expect(applyRemovedClaudeAccount.mock.calls[0]).toEqual([
@@ -399,7 +399,7 @@ describe('ProviderSettings', () => {
       expect(items.map((item) => item.textContent)).toEqual([
         'Make defaultSign in to it first',
         'Rename',
-        'Remove'
+        'Remove account'
       ])
     })
 
@@ -425,7 +425,7 @@ describe('ProviderSettings', () => {
       await screen.findByTestId('claude-account-default')
       openMenu('Personal')
       expect(await screen.findByRole('menuitem', { name: 'Rename' })).toBeInTheDocument()
-      expect(screen.queryByRole('menuitem', { name: 'Remove' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('menuitem', { name: 'Remove account' })).not.toBeInTheDocument()
     })
 
     it('renames an account and shows the name the host stored', async () => {
@@ -450,7 +450,7 @@ describe('ProviderSettings', () => {
       render(<ProviderSettings />)
       await screen.findByTestId('claude-account-ab12')
       openMenu('Work')
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove account' }))
       expect(await screen.findByText(/1 project moves to the default account/)).toBeInTheDocument()
       api.list.mockResolvedValue({
         ...SNAPSHOT,

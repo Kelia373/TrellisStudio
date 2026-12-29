@@ -1597,6 +1597,30 @@ fn login_console_command(cli: &Path, home: &Path) -> std::process::Command {
     command
 }
 
+/// Removes a temporary login home if the login console could not be started,
+/// including on an early error return or unwind.
+#[cfg(windows)]
+struct LoginHomeGuard {
+    home: PathBuf,
+    armed: bool,
+}
+
+#[cfg(windows)]
+impl LoginHomeGuard {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+#[cfg(windows)]
+impl Drop for LoginHomeGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            remove_dir(&self.home);
+        }
+    }
+}
+
 #[cfg(windows)]
 fn start_login_console(account_id: &str) -> Result<(), String> {
     let cli = crate::acp::commandcode_agent::installed_command()
@@ -1623,8 +1647,13 @@ fn start_login_console(account_id: &str) -> Result<(), String> {
         );
         return Err("Could not prepare the login folder".to_string());
     }
+    // Hold cleanup from the moment the directory exists; disarm only after the
+    // login console is running and legitimately owns this temporary home.
+    let home_guard = LoginHomeGuard {
+        home: home.clone(),
+        armed: true,
+    };
     if let Err(error) = write_login_owner_marker(&home, account_id) {
-        remove_dir(&home);
         release_login_lock(lock, &lock_path);
         log::warn!(
             "[commandcode-accounts] could not mark the login folder: {:?}",
@@ -1635,12 +1664,12 @@ fn start_login_console(account_id: &str) -> Result<(), String> {
     let mut child = match login_console_command(&cli, &home).spawn() {
         Ok(child) => child,
         Err(error) => {
-            remove_dir(&home);
             release_login_lock(lock, &lock_path);
             log::warn!("[commandcode-accounts] could not open the login console: {error}");
             return Err("Could not open the Command Code login window".to_string());
         }
     };
+    home_guard.disarm();
     // Keep the activity lock for the lifetime of the login console so a later
     // startup cleanup never deletes an active login folder. If the Account was
     // logged out/removed while the console ran, discard the revoked home once

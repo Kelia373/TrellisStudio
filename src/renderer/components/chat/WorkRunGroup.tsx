@@ -22,6 +22,8 @@ export type WorkRunItem = Extract<TimelineItem, { kind: 'tool' } | { kind: 'thou
 interface DiffStatProps {
   added: number
   removed: number
+  /** Quiet secondary-row ink: never compete with failure or status text. */
+  subtle?: boolean
 }
 
 /**
@@ -29,12 +31,27 @@ interface DiffStatProps {
  * side is non-zero; `−N` only when lines came out — the same shape
  * `describeToolCall` gives a single edit's detail.
  */
-export function DiffStat({ added, removed }: DiffStatProps): React.JSX.Element | null {
+export function DiffStat({
+  added,
+  removed,
+  subtle = false
+}: DiffStatProps): React.JSX.Element | null {
   if (added <= 0 && removed <= 0) return null
   return (
-    <span className="shrink-0 text-2xs tabular-nums">
-      <span className="text-success">+{added}</span>
-      {removed > 0 && <span className="text-destructive"> &minus;{removed}</span>}
+    <span
+      data-testid="turn-diff-stat"
+      className={cn(
+        'ml-auto shrink-0 pl-2 text-2xs tabular-nums',
+        subtle && 'text-muted-foreground/70'
+      )}
+    >
+      <span className={subtle ? 'text-success/75' : 'text-success'}>+{added}</span>
+      {removed > 0 && (
+        <span className={subtle ? 'text-destructive/65' : 'text-destructive'}>
+          {' '}
+          &minus;{removed}
+        </span>
+      )}
     </span>
   )
 }
@@ -46,8 +63,10 @@ interface WorkRunGroupProps {
   summary: ToolActivitySummary
   /** True while this run owns the turn's last timeline item: the label shimmers and its trailing thought streams. */
   isLiveTail: boolean
-  /** A call failed: the trigger reads red. */
+  /** A call failed: the trigger reads red unless the turn still succeeded. */
   failed: boolean
+  /** Intermediate failure in a turn that settled successfully: quiet ink. */
+  softFailure?: boolean
   enter: EnterTracker
   filePathContext?: FilePathResolutionContext
 }
@@ -64,6 +83,7 @@ function WorkRunGroupComponent({
   summary,
   isLiveTail,
   failed,
+  softFailure = false,
   enter,
   filePathContext
 }: WorkRunGroupProps): React.JSX.Element {
@@ -86,7 +106,7 @@ function WorkRunGroupComponent({
         className={cn(
           'flex w-full cursor-pointer items-center gap-1.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
           CHAT_ROW_MIN_H,
-          failed && 'text-destructive'
+          failed && !softFailure && 'text-destructive'
         )}
       >
         <motion.span
@@ -103,7 +123,7 @@ function WorkRunGroupComponent({
             {summary.label}
           </span>
         </span>
-        <DiffStat added={summary.added} removed={summary.removed} />
+        <DiffStat added={summary.added} removed={summary.removed} subtle />
       </CollapsibleTrigger>
       <CollapsibleContent forceMount>
         <CollapseExpandMotion open={open} motion="chat">
@@ -130,7 +150,11 @@ function WorkRunGroupComponent({
                   animate={enter.animate(id)}
                   staggerIndex={enter.staggerIndex(id)}
                 >
-                  <ToolCallCard toolCall={item.tool} filePathContext={filePathContext} />
+                  <ToolCallCard
+                    toolCall={item.tool}
+                    filePathContext={filePathContext}
+                    softFailure={softFailure}
+                  />
                 </RowReveal>
               )
             })}

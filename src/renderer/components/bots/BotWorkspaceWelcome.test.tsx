@@ -173,4 +173,28 @@ describe('BotWorkspaceWelcome', () => {
     cleanup()
     expect(useBotWorkspaceStore.getState().draftHomeByBot.arch).toBeUndefined()
   })
+
+  it('restarting the main chat inherits the latest saved Bot model and reasoning effort', async () => {
+    // Saving Bot settings updates the store's bot; a fresh home draft must
+    // read the newest binding (model + thought level), not a stale snapshot.
+    const updated: BotView = {
+      ...BOT,
+      engineBinding: {
+        kind: 'acp',
+        agentId: 'agent-1',
+        providerId: null,
+        model: 'claude-opus-4',
+        thoughtLevel: 'max'
+      }
+    }
+    useBotWorkspaceStore.setState((state) => ({
+      bots: state.bots.map((bot) => (bot.slug === 'arch' ? updated : bot)),
+      draftHomeByBot: { arch: true }
+    }))
+    render(<BotWorkspaceWelcome botSlug="arch" paneId="pane-1" />)
+    expect(await screen.findByTestId('agent-launcher')).toBeInTheDocument()
+    const props = h.launcher as { target: Record<string, unknown> }
+    expect(props.target.home).toBe(true)
+    expect(props.target.binding).toEqual(updated.engineBinding)
+  })
 })

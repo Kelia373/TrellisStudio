@@ -27,6 +27,9 @@ let storeError: string | null = null
 let storeDownloaded = true
 let storeChannel: UpdateChannel = 'stable'
 let storeManual = false
+let storeReleaseNotes: string | null = null
+let storeReleaseNotesI18n: Record<string, string> | null = null
+let storePortable = false
 
 vi.mock('@/stores/updater-store', () => ({
   updaterStore: {
@@ -43,7 +46,10 @@ vi.mock('@/stores/updater-store', () => ({
       // an update is downloaded, so default to true.
       downloaded: storeDownloaded,
       updateChannel: storeChannel,
-      isManualUpdateMode: storeManual
+      isManualUpdateMode: storeManual,
+      releaseNotes: storeReleaseNotes,
+      releaseNotesI18n: storeReleaseNotesI18n,
+      isPortableInstall: storePortable
     })
   },
   // Hooks are unused by the functions under test but imported by the module.
@@ -72,6 +78,7 @@ vi.mock('@/lib/tauri-safe-update', () => ({
 
 import { toast } from 'sonner'
 import { isAurUpdateMode } from '@/lib/tauri-updater-api'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { showUpdateDownloadedToast, showUpdateToast } from './UpdateAvailableToast'
 
 type ToastAction = { onClick: () => void | Promise<void> }
@@ -88,6 +95,11 @@ describe('UpdateAvailableToast error surfacing', () => {
     storeError = null
     storeDownloaded = true
     storeChannel = 'stable'
+    storeManual = false
+    storeReleaseNotes = null
+    storeReleaseNotesI18n = null
+    storePortable = false
+    useAppSettingsStore.getState().updateSetting('language', 'en')
     downloadUpdate.mockResolvedValue(undefined)
     installAndRestart.mockResolvedValue(undefined)
     confirmMock.mockResolvedValue(true)
@@ -190,6 +202,10 @@ describe('UpdateAvailableToast channel-aware labeling', () => {
     storeChannel = 'stable'
     storeManual = false
     storeError = null
+    storeReleaseNotes = null
+    storeReleaseNotesI18n = null
+    storePortable = false
+    useAppSettingsStore.getState().updateSetting('language', 'en')
   })
 
   it('uses the stable title, description, and Download action label by default', () => {
@@ -266,5 +282,56 @@ describe('UpdateAvailableToast channel-aware labeling', () => {
     expect(vi.mocked(toast.info)).toHaveBeenCalledWith('Run in terminal', {
       description: 'yay -S termul-manager'
     })
+  })
+
+  it('uses the localized notes summary for the active UI language', () => {
+    storeReleaseNotesI18n = {
+      'zh-CN': '- 多智能体协作更稳\n- 国内更新更顺畅',
+      en: '- Steadier collaboration\n- Faster updates'
+    }
+    storeReleaseNotes = 'fallback notes'
+    showUpdateToast('1.0.1')
+    let calls = vi.mocked(toast.success).mock.calls
+    let [, opts] = calls[calls.length - 1] as [string, { description: string }]
+    expect(opts.description).toBe("Version 1.0.1. What's new: Steadier collaboration")
+
+    useAppSettingsStore.getState().updateSetting('language', 'zh-CN')
+    showUpdateToast('1.0.1')
+    calls = vi.mocked(toast.success).mock.calls
+    ;[, opts] = calls[calls.length - 1] as [string, { description: string }]
+    expect(opts.description).toBe('版本 1.0.1。更新内容：多智能体协作更稳')
+  })
+
+  it('falls back to the standard notes when notes_i18n lacks the active language', () => {
+    storeReleaseNotesI18n = { 'zh-CN': '- 中文要点' }
+    storeReleaseNotes = 'Legacy summary'
+    useAppSettingsStore.getState().updateSetting('language', 'en')
+    showUpdateToast('1.0.1')
+    const calls = vi.mocked(toast.success).mock.calls
+    const [, opts] = calls[calls.length - 1] as [string, { description: string }]
+    expect(opts.description).toBe("Version 1.0.1. What's new: Legacy summary")
+  })
+
+  it('shows the portable notice and portable download action', () => {
+    storePortable = true
+    showUpdateToast('1.0.1')
+    const calls = vi.mocked(toast.success).mock.calls
+    const [title, opts] = calls[calls.length - 1] as [
+      string,
+      { description: string; action: { label: ReactElement } }
+    ]
+    expect(title).toBe('Update available')
+    expect(opts.description).toContain('portable version')
+    expect(renderToStaticMarkup(opts.action.label)).toContain('Download portable zip')
+
+    useAppSettingsStore.getState().updateSetting('language', 'zh-CN')
+    showUpdateToast('1.0.1')
+    const zhCalls = vi.mocked(toast.success).mock.calls
+    const [, zhOpts] = zhCalls[zhCalls.length - 1] as [
+      string,
+      { description: string; action: { label: ReactElement } }
+    ]
+    expect(zhOpts.description).toContain('当前为便携绿色版，请下载新版压缩包覆盖运行')
+    expect(renderToStaticMarkup(zhOpts.action.label)).toContain('下载便携版压缩包')
   })
 })

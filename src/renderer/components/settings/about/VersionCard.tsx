@@ -1,6 +1,7 @@
+import { useState } from 'react'
 import { toast } from 'sonner'
 import trellisIcon from '@/assets/trellis-app-icon.png'
-import { ExternalLink, RefreshCw } from '@/components/icons'
+import { ChevronDown, ExternalLink, RefreshCw } from '@/components/icons'
 import { rowId } from '@/components/settings/row-id'
 import { SETTINGS_CARD_CLASS } from '@/components/settings/SettingsGroup'
 import type { StatusTone } from '@/components/settings/StatusWord'
@@ -8,9 +9,12 @@ import { Button } from '@/components/ui/button'
 import { ProgressBar } from '@/components/ui/progress-bar'
 import { Spinner } from '@/components/ui/spinner'
 import { confirmInstallAndRestart } from '@/lib/confirm-install-update'
+import { translateText } from '@/lib/i18n'
+import { parseReleaseNoteLines, resolveLocalizedReleaseNotes } from '@/lib/localized-release-notes'
 import { logFrontendError } from '@/lib/log-api'
-import { AUR_UPDATE_COMMAND } from '@/lib/tauri-updater-api'
+import { AUR_UPDATE_COMMAND, openManualDownloadPage } from '@/lib/tauri-updater-api'
 import { cn } from '@/lib/utils'
+import { useAppLanguage } from '@/stores/app-settings-store'
 import { type UpdaterErrorSource, useUpdaterActions, useUpdaterState } from '@/stores/updater-store'
 
 export const APP_VERSION = `v${import.meta.env.PACKAGE_VERSION || '0.1.0'}`
@@ -27,8 +31,8 @@ const ERROR_STATUS: Record<UpdaterErrorSource, string> = {
   install: 'Install failed'
 }
 
-/** Release notes shown under an available update (the toast shows the same length). */
-const NOTES_PREVIEW_CHARS = 100
+const PORTABLE_NOTICE =
+  "You're using the portable version. Download the new zip and extract it over the current folder to update."
 
 const formatChecked = (date: Date): string =>
   new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
@@ -62,9 +66,56 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
     errorSource,
     lastChecked,
     releaseNotes,
-    isManualUpdateMode
+    releaseNotesI18n,
+    isManualUpdateMode,
+    isPortableInstall,
+    failedUpdateVersion,
+    updateChannel
   } = useUpdaterState()
   const { checkForUpdates, downloadUpdate, installAndRestart, skipVersion } = useUpdaterActions()
+  const language = useAppLanguage()
+  const tr = (text: string): string => translateText(text, language)
+  const isZh = language === 'zh-CN'
+  const [notesExpanded, setNotesExpanded] = useState(false)
+
+  const resolvedNotes = resolveLocalizedReleaseNotes(language, releaseNotesI18n, releaseNotes)
+  const noteLines = parseReleaseNoteLines(resolvedNotes)
+  const toggleNotesLabel = notesExpanded
+    ? isZh
+      ? '收起更新内容'
+      : 'Hide details'
+    : isZh
+      ? '查看更新内容'
+      : "What's new"
+  const notesBlock =
+    noteLines.length > 0 ? (
+      <div className="flex flex-col gap-1.5" data-i18n-ignore="true">
+        <button
+          type="button"
+          aria-expanded={notesExpanded}
+          onClick={() => setNotesExpanded((expanded) => !expanded)}
+          className="flex w-fit items-center gap-1 text-xs font-medium text-secondary-foreground transition-colors hover:text-foreground"
+        >
+          <ChevronDown
+            size={12}
+            className={cn('transition-transform', !notesExpanded && '-rotate-90')}
+          />
+          {toggleNotesLabel}
+        </button>
+        {notesExpanded && (
+          <ul className="flex flex-col gap-1 text-xs leading-4 text-secondary-foreground">
+            {noteLines.map((line, index) => (
+              <li key={`${index}-${line}`} className="flex gap-1.5">
+                <span aria-hidden className="text-muted-foreground">
+                  •
+                </span>
+                <span>{line}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    ) : null
 
   const download = (): void => {
     void downloadUpdate().catch((err: unknown) => {
@@ -77,9 +128,30 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
     })
   }
   const install = (): void =>
-    isManualUpdateMode ? void installAndRestart() : void confirmInstallAndRestart(version)
+    isManualUpdateMode || isPortableInstall
+      ? void installAndRestart()
+      : void confirmInstallAndRestart(version)
+  const checkManually = (): void => {
+    void checkForUpdates({ manual: true })
+  }
+  const installRetryReady = downloaded || isManualUpdateMode || isPortableInstall
   const retry =
-    errorSource === 'download' ? download : errorSource === 'install' ? install : checkForUpdates
+    errorSource === 'download'
+      ? download
+      : errorSource === 'install'
+        ? installRetryReady
+          ? install
+          : download
+        : checkManually
+  const openManualDownload = (): void => {
+    void openManualDownloadPage(updateChannel).catch((err: unknown) => {
+      void logFrontendError({
+        level: 'warn',
+        source: 'VersionCard.manualDownload',
+        message: `Manual download page failed: ${err instanceof Error ? err.message : String(err)}`
+      })
+    })
+  }
 
   const checkButton = (
     <Button
@@ -87,10 +159,10 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
       size="xs"
       variant="secondary"
       className="min-w-36"
-      onClick={checkForUpdates}
+      onClick={checkManually}
     >
       <RefreshCw size={12} />
-      Check for updates
+      {tr('Check for updates')}
     </Button>
   )
   const busyButton = (label: string): React.JSX.Element => (
@@ -110,33 +182,45 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
   )
 
   const lastCheckedLine = lastChecked
-    ? `last checked ${formatChecked(lastChecked)}`
-    : 'Not checked yet'
-  const restLine = lastChecked ? `Up to date · ${lastCheckedLine}` : lastCheckedLine
+    ? tr(`last checked ${formatChecked(lastChecked)}`)
+    : tr('Not checked yet')
+  const restLine = lastChecked ? `${tr('Up to date')} · ${lastCheckedLine}` : lastCheckedLine
 
   const state: CardState = (() => {
     if (error && errorSource) {
       return {
         dot: 'danger',
-        line: ERROR_STATUS[errorSource],
+        line: tr(ERROR_STATUS[errorSource]),
         lineIsProblem: true,
         action: (
-          <Button
-            type="button"
-            size="xs"
-            variant="secondary"
-            className="min-w-36"
-            disabled={isChecking}
-            onClick={retry}
-          >
-            <RefreshCw size={12} />
-            Try again
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              className="min-w-36"
+              disabled={isChecking}
+              onClick={retry}
+            >
+              <RefreshCw size={12} />
+              {tr('Try again')}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              className="min-w-36"
+              onClick={openManualDownload}
+            >
+              <ExternalLink size={12} />
+              {tr('Go to manual download')}
+            </Button>
+          </div>
         ),
         bandTone: 'danger',
         band: (
           <>
-            <p className="text-xs leading-4 text-foreground">{ERROR_COPY[errorSource]}</p>
+            <p className="text-xs leading-4 text-foreground">{tr(ERROR_COPY[errorSource])}</p>
             <p className="break-words font-mono text-xs leading-4 text-muted-foreground">{error}</p>
           </>
         )
@@ -145,20 +229,57 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
     if (isChecking) {
       return {
         dot: null,
-        line: lastChecked ? restLine : 'Not checked yet',
-        action: busyButton('Checking…'),
+        line: lastChecked ? restLine : tr('Not checked yet'),
+        action: busyButton(tr('Checking…')),
         band: null
+      }
+    }
+    if (failedUpdateVersion && !updateAvailable) {
+      return {
+        dot: null,
+        line: tr(`The update to ${failedUpdateVersion} did not finish.`),
+        action: (
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              className="min-w-36"
+              onClick={checkManually}
+            >
+              <RefreshCw size={12} />
+              {tr('Try again')}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              className="min-w-36"
+              onClick={openManualDownload}
+            >
+              <ExternalLink size={12} />
+              {tr('Go to manual download')}
+            </Button>
+          </div>
+        ),
+        band: quietBand(
+          tr(
+            'The installer may have been cancelled or blocked. Trellis is still on the previous version.'
+          )
+        )
       }
     }
     if (updateAvailable && version) {
       if (isAurUpdater) {
         return {
           dot: 'primary',
-          line: `Version ${version} is available.`,
+          line: tr(`Version ${version} is available.`),
           action: null,
           band: (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-muted-foreground">Update through the AUR with:</span>
+              <span className="text-xs text-muted-foreground">
+                {tr('Update through the AUR with:')}
+              </span>
               <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs text-foreground">
                 {AUR_UPDATE_COMMAND}
               </code>
@@ -166,23 +287,43 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
           )
         }
       }
+      if (isPortableInstall) {
+        return {
+          dot: 'primary',
+          line: tr(`Version ${version} is available.`),
+          action: primaryButton(tr('Download portable zip'), download, <ExternalLink size={12} />),
+          band: (
+            <>
+              {quietBand(tr(PORTABLE_NOTICE))}
+              {notesBlock}
+            </>
+          )
+        }
+      }
       if (downloaded) {
         return {
           dot: 'success',
-          line: `Version ${version} is downloaded.`,
-          action: primaryButton('Install and restart', install),
-          band: quietBand('Trellis restarts to install it, and running terminal sessions close.')
+          line: tr(`Version ${version} is downloaded.`),
+          action: primaryButton(tr('Install and restart'), install),
+          band: (
+            <>
+              {quietBand(
+                tr('Trellis restarts to install it, and running terminal sessions close.')
+              )}
+              {notesBlock}
+            </>
+          )
         }
       }
       if (isPreparingDownload) {
         return {
           dot: null,
-          line: `Version ${version} is available.`,
-          action: busyButton('Preparing…'),
+          line: tr(`Version ${version} is available.`),
+          action: busyButton(tr('Preparing…')),
           band: (
             <>
-              {quietBand('Backing up your Trellis data before the download starts.')}
-              <ProgressBar label="Preparing the update" />
+              {quietBand(tr('Backing up your Trellis data before the download starts.'))}
+              <ProgressBar label={tr('Preparing the update')} />
             </>
           )
         }
@@ -191,11 +332,11 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
         const percent = Math.round(downloadProgress)
         return {
           dot: null,
-          line: `Version ${version} · ${percent}% complete`,
-          action: busyButton('Downloading…'),
+          line: tr(`Version ${version} · ${percent}% complete`),
+          action: busyButton(tr('Downloading…')),
           band: (
             <ProgressBar
-              label="Download progress"
+              label={tr('Download progress')}
               value={percent}
               valueText={`${percent}% complete`}
               minVisible={1.5}
@@ -206,36 +347,37 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
       if (isManualUpdateMode) {
         return {
           dot: 'primary',
-          line: `Version ${version} is available.`,
+          line: tr(`Version ${version} is available.`),
           action: primaryButton(
-            'Open download page',
+            tr('Open download page'),
             () => void installAndRestart(),
             <ExternalLink size={12} />
           ),
-          band: quietBand(
-            'Automatic update is not available. Download and install it from the release page.'
+          band: (
+            <>
+              {quietBand(
+                tr(
+                  'Automatic update is not available. Download and install it from the release page.'
+                )
+              )}
+              {notesBlock}
+            </>
           )
         }
       }
-      const notes = releaseNotes?.trim()
       return {
         dot: 'primary',
-        line: `Version ${version} is available.`,
-        action: primaryButton('Download', download),
+        line: tr(`Version ${version} is available.`),
+        action: primaryButton(tr('Download'), download),
         band: (
           <>
-            {notes && (
-              <p className="text-xs leading-4 text-secondary-foreground">
-                What's new: {notes.slice(0, NOTES_PREVIEW_CHARS)}
-                {notes.length > NOTES_PREVIEW_CHARS ? '…' : ''}
-              </p>
-            )}
+            {notesBlock}
             <button
               type="button"
               onClick={() => void skipVersion(version)}
               className="w-fit text-xs font-medium text-secondary-foreground underline underline-offset-[3px] hover:text-foreground"
             >
-              Skip this version
+              {tr('Skip this version')}
             </button>
           </>
         )
@@ -247,8 +389,8 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
       action: checkButton,
       band: skippedVersion ? (
         <p className="text-xs leading-4 text-muted-foreground">
-          You skipped version <span className="font-mono">{skippedVersion}</span>. Trellis offers
-          updates again when a newer version is out.
+          {tr('You skipped version')} <span className="font-mono">{skippedVersion}</span>.{' '}
+          {tr('Trellis offers updates again when a newer version is out.')}
         </p>
       ) : null
     }

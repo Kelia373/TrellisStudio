@@ -76,6 +76,20 @@ describe('ChatColumnResizeHandles', () => {
     expect(useShellLayoutStore.getState().chatColumnWidth).toBe(768)
   })
 
+  it('places both drag hit strips in the outer gutter, clear of the text column', async () => {
+    render(<Harness />)
+    const left = await screen.findByRole('separator', { name: 'Resize chat column (left)' })
+    const right = rightHandle()
+    const handleWidth = 12
+    const safeGap = 8
+    // Column spans [116, 884] in the mocked layout.
+    const leftCenter = Number.parseFloat(left.style.left)
+    const rightCenter = Number.parseFloat(right.style.left)
+    // The handle is centred on `left` via -translate-x-1/2.
+    expect(leftCenter + handleWidth / 2).toBeLessThanOrEqual(116 - safeGap)
+    expect(rightCenter - handleWidth / 2).toBeGreaterThanOrEqual(884 + safeGap)
+  })
+
   it('steps with the keyboard and resets on Enter or double click', async () => {
     render(<Harness />)
     const right = await screen.findByRole('separator', { name: 'Resize chat column (right)' })

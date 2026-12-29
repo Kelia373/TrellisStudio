@@ -127,6 +127,20 @@ impl OpenCodeOverlay {
         )
     }
 
+    /// [`Self::create`] for an ordinary OpenCode ACP bot (no API provider
+    /// binding): the isolated directory keeps the user's own `opencode.json`
+    /// (model/project/connector config), writes the bot's compiled standing
+    /// instructions as `AGENTS.md` and links its allowed skills.
+    pub fn create_for_bot_acp(
+        parent: &Path,
+        base: Option<&Path>,
+        options: ChannelOptions,
+        bot: &crate::bots::SessionPackage,
+        mcp: Option<&Value>,
+    ) -> Result<Self, OverlayError> {
+        Self::create_merged(parent, base, &[], options, Some(bot), mcp)
+    }
+
     /// [`Self::create`] for a plain OpenCode start with the user's enabled API
     /// providers merged in: their own `opencode.json` is read and kept, and the
     /// providers are added beside whatever it already names.

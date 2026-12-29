@@ -24,6 +24,7 @@ import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { useInterfaceOverlayOpen } from '@/hooks/use-native-webview-occlusion'
 import { useOskViewport } from '@/hooks/use-osk-viewport'
 import { useRegionFontZoom } from '@/hooks/use-region-font-zoom'
+import { useSessionTurnBusy } from '@/hooks/use-session-turn-busy'
 import type { AvailableCommand, ContentBlock, PlanEntry, SessionId } from '@/lib/acp-api'
 import { formatAcpAgentError } from '@/lib/agents/acp-spawn-errors'
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
@@ -45,7 +46,7 @@ import { useConnectionStatusStore } from '@/stores/connection-status-store'
 import { useGitSheetStore } from '@/stores/git-sheet-store'
 import { hydrateGithubChatLinks } from '@/stores/github-chat-links-store'
 import { useProjectStore } from '@/stores/project-store'
-import { isAgentDeadError, sessionTurnBusy } from '@/stores/prompt-queue-orchestration'
+import { isAgentDeadError } from '@/stores/prompt-queue-orchestration'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
 import { useChatColumnWidth } from '@/stores/shell-layout-store'
 import { agentChatTabId, useWorkspaceStore } from '@/stores/workspace-store'
@@ -355,6 +356,7 @@ export function AgentChatPanel({
   const hasHistoryEntry = useAcpStore((s) => s.sessionIndex.some((e) => e.id === sessionId))
   const isOpeningHistory = useAcpStore((s) => Boolean(s.openingHistoryIds[sessionId]))
   const isRestoringChat = useAcpStore((s) => Boolean(s.restoringChatIds[sessionId]))
+  const hasLoadedMessages = useAcpStore((s) => (s.messages[sessionId]?.length ?? 0) > 0)
   const isLaunchingSession = useAcpStore((s) => Boolean(s.launchingSessionIds[sessionId]))
   // This panel showed the launch placeholder that became `sessionId`.
   const adoptedLaunch = useAdoptedLaunchSession(sessionId)
@@ -382,7 +384,8 @@ export function AgentChatPanel({
   })
 
   const restoringPreload =
-    isRestoringChat && !(session != null && (autoResumeActive || adoptedLaunch))
+    isRestoringChat &&
+    !(session != null && (autoResumeActive || adoptedLaunch || hasLoadedMessages))
   const showComuConsentCard =
     pendingComuConsent != null &&
     session != null &&
@@ -661,6 +664,8 @@ export function AgentChatPanel({
   // snapshot, else the ones saved for that model).
   const handleSetModel = useCallback(
     async (modelId: string, values?: OptionValues) => {
+      // Bot sessions lock agent/model; change them in Bot settings instead.
+      if (session?.botSlug) return
       if (switchToConfigId) {
         // Mirror the launcher's dual-write: when the target's model resolves
         // via a config option (not the native models state), record it in
@@ -717,6 +722,7 @@ export function AgentChatPanel({
       composerSession,
       isDeferredWakeResumable,
       pickModel,
+      session?.botSlug,
       sessionId,
       startAutoResume,
       switchToConfigId
@@ -729,6 +735,7 @@ export function AgentChatPanel({
         (o) => o.category === MODEL_CATEGORY
       )
       if (typeof valueId === 'string' && configId === modelConfigOption?.id) {
+        if (session?.botSlug) return
         await handleSetModel(valueId)
         return
       }
@@ -774,6 +781,7 @@ export function AgentChatPanel({
       isDeferredWakeResumable,
       setConfigOption,
       setSwitchPendingOption,
+      session?.botSlug,
       sessionId,
       startAutoResume,
       switchToConfigId
@@ -962,11 +970,14 @@ export function AgentChatPanel({
           },
     [quickChat, session, projects]
   )
+  // One shared running-state answer for the composer Stop button, the bottom
+  // running cue and the chat/Bot status surfaces (background wake included).
+  const liveTurnBusy = useSessionTurnBusy(sessionId)
   // Keep the bottom cue visible for the complete turn, including while thought,
   // tool, and agent-message surfaces stream their own local progress.
   // Agent work outside a prompt turn (a turn Claude Code started itself after a
   // background task finished) shows the same cue, Stop and queue as a turn.
-  const showRunningIndicator = sessionTurnBusy(session ?? undefined)
+  const showRunningIndicator = liveTurnBusy
   // Lightweight first-response phases under the transcript during a launch or
   // a cold history wake, so waiting never reads as a stalled app.
   const hasAgentOutput = useChatHasAgentOutput(sessionId, isVisible)
@@ -1111,7 +1122,7 @@ export function AgentChatPanel({
     )
   }
 
-  if (isRestoringChat && !(session && (autoResumeActive || adoptedLaunch))) {
+  if (restoringPreload) {
     return <ChatRestorePreload />
   }
 
@@ -1151,12 +1162,12 @@ export function AgentChatPanel({
   // Failed launches keep the Retry affordance even without a user prompt in
   // the transcript (the retry relaunches without re-sending).
   const isFailedLaunch = session.status === 'error' && Boolean(session.launchConfigId)
-  const canOfferRetry = (canRetryLastUserTurn || isFailedLaunch) && !sessionTurnBusy(session)
+  const canOfferRetry = (canRetryLastUserTurn || isFailedLaunch) && !liveTurnBusy
   // The error notice's "Resume chat" for a stopped chat whose resume failed
   // reopens without re-sending, so it needs no user turn in the transcript.
   const isClosedResumeFailure =
     isClosed && !discoveredReopenContext && isResumeFailureError(session.lastError)
-  const canOfferNoticeRetry = (canOfferRetry || isClosedResumeFailure) && !sessionTurnBusy(session)
+  const canOfferNoticeRetry = (canOfferRetry || isClosedResumeFailure) && !liveTurnBusy
   const retryDiscoveredReopen = discoveredReopenContext
     ? () => {
         void openDiscoveredSession(
@@ -1225,6 +1236,26 @@ export function AgentChatPanel({
     errorNotice
   )
 
+  // Status hints float over the transcript instead of sitting in the flex flow
+  // above it. Inserting a flow strip on a cold wake / history switch resized
+  // the timeline and shifted the whole conversation by the strip's height.
+  const resumingHistory = isClosed && isOpeningHistory && !isLaunchingSession
+  const timelineStatusOverlay = chatPhase ? (
+    <ChatPhaseStatus
+      phase={chatPhase}
+      className="pointer-events-auto w-fit rounded-full border border-border/60 bg-background/85 px-2.5 py-1 shadow-sm backdrop-blur-sm"
+    />
+  ) : resumingHistory ? (
+    <div
+      role="status"
+      aria-live="polite"
+      className="pointer-events-auto flex w-fit items-center gap-2 rounded-full border border-border/60 bg-background/85 px-2.5 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
+    >
+      <Spinner size={12} decorative />
+      Resuming chat…
+    </div>
+  ) : null
+
   const chat = (
     // biome-ignore lint/a11y/noStaticElementInteractions: onFocus / onBlur only observe bubbled focus to track approval prompts; the root is not itself interactive
     <div
@@ -1258,16 +1289,6 @@ export function AgentChatPanel({
       />
       {canvasContextMenu}
       <PendingRestartBanner sessionId={sessionId} />
-      {isClosed && isOpeningHistory && !isLaunchingSession && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`flex items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground ${STATUS_RAIL_GUTTER_X}`}
-        >
-          <Spinner size={12} decorative />
-          Resuming chat…
-        </div>
-      )}
       {isClosed &&
         !isOpeningHistory &&
         !isLaunchingSession &&
@@ -1321,6 +1342,7 @@ export function AgentChatPanel({
         isMobileShell={isMobileShell}
         reduced={reducedMotion}
         hero={<ChatEmptyState sessionId={session.id} />}
+        statusOverlay={timelineStatusOverlay}
       >
         <SkillFilesProvider projectRoot={skillsProjectRoot} botSlug={session?.botSlug}>
           <ChatTimelineView
@@ -1335,13 +1357,6 @@ export function AgentChatPanel({
           />
         </SkillFilesProvider>
       </ChatTimelineStage>
-      {chatPhase && (
-        <div className={`${CHAT_GUTTER_X} pb-1 pt-1`}>
-          <div className="chat-column">
-            <ChatPhaseStatus phase={chatPhase} />
-          </div>
-        </div>
-      )}
       <ReloadChatConfirmDialog sessionId={sessionId} />
       <InterruptedSessionBanner sessionId={sessionId} />
       {showPromptReconcile &&
@@ -1446,7 +1461,7 @@ export function AgentChatPanel({
           <ChatInputBar
             session={composerSession ?? session}
             projectRoot={skillsProjectRoot}
-            busy={sessionTurnBusy(session)}
+            busy={liveTurnBusy}
             disabled={olderReadOnly || (isClosed && !isResumableStop)}
             notice={composerNotice}
             noticeShown={

@@ -679,6 +679,68 @@ describe('acp-store', () => {
     expect(useAcpStore.getState().restoringChatIds['s-live']).toBeUndefined()
   })
 
+  it('openHistorySession short-circuits a click on an already loaded deferred chat without loading flicker', async () => {
+    const loaded = [
+      {
+        id: 'm1',
+        role: 'user' as const,
+        blocks: [{ type: 'text' as const, text: 'hello' }],
+        streaming: false,
+        timestamp: 1
+      }
+    ]
+    useAcpStore.setState((s) => ({
+      activeSessionId: 's-loaded',
+      sessions: {
+        ...s.sessions,
+        's-loaded': {
+          id: 's-loaded',
+          agentId: 'agent-1',
+          cwd: '/w',
+          projectId: 'p1',
+          status: 'closed',
+          deferredWake: true,
+          title: 'Main chat',
+          activeTurn: false,
+          openTurnId: null,
+          modes: null,
+          models: null,
+          configOptions: [],
+          lastError: null,
+          createdAt: 1
+        }
+      },
+      messages: { ...s.messages, 's-loaded': loaded },
+      sessionIndex: [
+        {
+          id: 's-loaded',
+          agentId: 'agent-1',
+          agentConfigId: 'cfg-1',
+          title: 'Main chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          status: 'closed'
+        } as never
+      ]
+    }))
+    const { loadSessionPayload, loadSessionPayloadTail } = await import(
+      '@/lib/acp-history-persistence'
+    )
+    ;(loadSessionPayload as ReturnType<typeof vi.fn>).mockClear()
+    ;(loadSessionPayloadTail as ReturnType<typeof vi.fn>).mockClear()
+
+    await useAcpStore.getState().openHistorySession('s-loaded', { deferAgent: true })
+
+    expect(loadSessionPayload).not.toHaveBeenCalled()
+    expect(loadSessionPayloadTail).not.toHaveBeenCalled()
+    expect(useAcpStore.getState().messages['s-loaded']).toBe(loaded)
+    expect(useAcpStore.getState().restoringChatIds['s-loaded']).toBeUndefined()
+    expect(useAcpStore.getState().openingHistoryIds['s-loaded']).toBeUndefined()
+  })
+
   it('openHistorySession still reloads when session is cached but closed (P5)', async () => {
     useAcpStore.setState((s) => ({
       agents: { ...s.agents, 'agent-1': { id: 'agent-1', capabilities: { loadSession: true } } },

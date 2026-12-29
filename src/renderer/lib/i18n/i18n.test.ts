@@ -43,6 +43,9 @@ describe('i18n translateText', () => {
     expect(translateText('What should we do in Trellis?', 'zh-CN')).toBe(
       '在 Trellis 中要做些什么？'
     )
+    expect(translateText('What should we do in this folder?', 'zh-CN')).toBe(
+      '在此文件夹中要做些什么？'
+    )
     expect(translateText('3 files changed', 'zh-CN')).toBe('已更改 3 个文件')
     expect(translateText('2m ago', 'zh-CN')).toBe('2 分钟前')
     expect(translateText('Copied abc1234', 'zh-CN')).toBe('已复制 abc1234')
@@ -224,6 +227,27 @@ describe('i18n translateText', () => {
     expect(translateText('Turn 2 on', 'zh-CN')).toBe('Turn 2 on')
     expect(translateText('2 on 2', 'zh-CN')).toBe('2 on 2')
     expect(translateText('2 on top', 'zh-CN')).toBe('2 on top')
+  })
+
+  it('translates the Early Access update track, notice, and update strings into zh-CN', () => {
+    expect(translateText('Nightly', 'zh-CN')).toBe('抢先体验版')
+    expect(translateText('Early Access', 'zh-CN')).toBe('抢先体验版')
+    expect(translateText('Choose the Stable or Nightly update track.', 'zh-CN')).toBe(
+      '选择稳定版（Stable）或抢先体验版（Early Access）通道。'
+    )
+    expect(
+      translateText('Early Access builds are coming soon. Please stay on Stable for now.', 'zh-CN')
+    ).toBe('抢先体验版流水线即将上线，当前建议保持使用稳定版。')
+    expect(translateText('Nightly update available', 'zh-CN')).toBe('发现抢先体验版更新')
+    expect(translateText('Version 1.0.1 is available.', 'zh-CN')).toBe('版本 1.0.1 可用。')
+    expect(translateText('Go to manual download', 'zh-CN')).toBe('前往手动下载')
+    expect(
+      translateText(
+        "You're using the portable version. Download the new zip and extract it over the current folder to update.",
+        'zh-CN'
+      )
+    ).toBe('当前为便携绿色版，请下载新版压缩包覆盖运行')
+    expect(translateText('Nightly', 'en')).toBe('Nightly')
   })
 
   it('leaves arbitrary non-UI user or agent prose untouched', () => {

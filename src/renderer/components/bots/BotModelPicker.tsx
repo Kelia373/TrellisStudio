@@ -25,8 +25,15 @@ import {
 import { useResolvedSupportedAcpAgents } from '@/hooks/use-resolved-supported-acp-agents'
 import type { SessionConfigOption } from '@/lib/acp-api'
 import { canonicalAgentDisplayName } from '@/lib/agents/acp-registry'
+import { apiProviderEffectiveAgentId } from '@/lib/agents/provider-agent-sync'
+import { useApiProvidersRevision } from '@/lib/api-provider-events'
 import { type ApiProviderView, listApiProviders } from '@/lib/api-providers'
-import { engineBindingToSelection, selectionToEngineBinding } from '@/lib/bot-model-binding'
+import {
+  type BotAgentConfigRef,
+  engineBindingToSelection,
+  isOpenCodeConfig,
+  selectionToEngineBinding
+} from '@/lib/bot-model-binding'
 import type { EngineBinding } from '@/lib/bots-api'
 import { useAcpStore } from '@/stores/acp-store'
 
@@ -43,6 +50,66 @@ export interface BotModelPickerProps {
    */
   keepInactiveSelection?: boolean
   onChange: (next: EngineBinding) => void
+}
+
+/**
+ * Model options contributed directly by enabled API accounts compatible with
+ * the OpenCode body. Saving/probing an OpenAI-compatible account (for example
+ * Alibaba Cloud Bailian / DashScope) persists its model list on the provider
+ * record; surfacing those models from the provider list keeps the Bot picker
+ * complete even before an OpenCode overlay has warmed its own catalog cache.
+ */
+function providerModelsCatalog(
+  config: BotAgentConfigRef | null,
+  providers: readonly ApiProviderView[]
+): ModelCatalog | null {
+  if (!config || !isOpenCodeConfig(config)) return null
+  const options = providers
+    .filter(
+      (provider) =>
+        provider.enabled !== false &&
+        apiProviderEffectiveAgentId(provider) === 'opencode' &&
+        Array.isArray(provider.models) &&
+        provider.models.length > 0
+    )
+    .flatMap((provider) =>
+      provider.models.map((model) => {
+        const trimmed = model.trim()
+        return {
+          value: `${provider.id}/${trimmed}`,
+          name: trimmed,
+          description: provider.name.trim() || provider.id
+        }
+      })
+    )
+    .filter((item) => item.name.length > 0)
+  if (options.length === 0) return null
+  return { id: 'model', source: 'models', options, currentValue: null }
+}
+
+/** Merge cached agent models with provider-backed models, preferring fresh provider entries. */
+function mergeModelCatalogs(
+  cached: ModelCatalog | null,
+  provider: ModelCatalog | null,
+  providers: readonly ApiProviderView[]
+): ModelCatalog | null {
+  if (!provider) return cached
+  if (!cached) return provider
+  const providerIds = new Set(providers.map((item) => item.id))
+  const seen = new Set(provider.options.map((option) => option.value))
+  const cachedExtras = cached.options.filter((option) => {
+    if (seen.has(option.value)) return false
+    const slash = option.value.indexOf('/')
+    const prefix = slash > 0 ? option.value.slice(0, slash) : ''
+    // A stale cached model from a configured provider must not survive after
+    // the account's model list changed.
+    if (prefix && providerIds.has(prefix)) return false
+    return true
+  })
+  return {
+    ...provider,
+    options: [...provider.options, ...cachedExtras]
+  }
 }
 
 /** Build the `modelOption` prop expected by `AgentModelSelector` from cached options + selection. */
@@ -100,9 +167,12 @@ export function BotModelPicker({
   const agentOptionsCache = useAcpStore((state) => state.agentOptionsCache)
   const supportedAgents = useResolvedSupportedAcpAgents(agentConfigs)
   const activation = useActivatedAgents()
+  const providersRevision = useApiProvidersRevision()
   const [providers, setProviders] = useState<ApiProviderView[]>([])
 
   useEffect(() => {
+    // Re-read providers when an API account changes its models.
+    void providersRevision
     let alive = true
     void listApiProviders().then((outcome) => {
       if (alive && outcome.ok) setProviders(outcome.data ?? [])
@@ -110,7 +180,7 @@ export function BotModelPicker({
     return () => {
       alive = false
     }
-  }, [])
+  }, [providersRevision])
 
   const selection = useMemo(
     () => engineBindingToSelection(value, agentConfigs),
@@ -200,9 +270,35 @@ export function BotModelPicker({
     [cachedEntry]
   )
 
+  const providerCatalog = useMemo(
+    () => providerModelsCatalog(effectiveConfig, providers),
+    [effectiveConfig, providers]
+  )
+  const availableCatalog = useMemo(
+    () => mergeModelCatalogs(cachedCatalog, providerCatalog, providers),
+    [cachedCatalog, providerCatalog, providers]
+  )
+  // Persisted opencode-api bindings store the bare model id alongside the
+  // provider id; match it to the provider's `<providerId>/<model>` option so
+  // the picker shows one current row instead of a duplicate fallback.
+  const selectedModelId = useMemo(() => {
+    const raw = selection.modelId
+    if (!raw || !providerCatalog) return raw
+    if (providerCatalog.options.some((option) => option.value === raw)) return raw
+    if (value.kind === 'opencode-api' && value.providerId) {
+      const prefixed = `${value.providerId}/${raw}`
+      if (providerCatalog.options.some((option) => option.value === prefixed)) return prefixed
+    }
+    const matches = providerCatalog.options.filter(
+      (option) =>
+        option.value.slice(option.value.indexOf('/') + 1) === raw && option.value.includes('/')
+    )
+    return matches.length === 1 ? matches[0].value : raw
+  }, [providerCatalog, selection.modelId, value.kind, value.providerId])
+
   const { option: modelOption, source: modelSource } = useMemo(
-    () => buildModelOption(cachedCatalog, selection.modelId),
-    [cachedCatalog, selection.modelId]
+    () => buildModelOption(availableCatalog, selectedModelId),
+    [availableCatalog, selectedModelId]
   )
 
   // The reasoning-effort option the agent advertises (its `thought_level`
@@ -247,7 +343,7 @@ export function BotModelPicker({
       installingConfigId: null,
       install: noop,
       workspace: { cwd, projectId: '' },
-      liveCatalog: cachedCatalog,
+      liveCatalog: availableCatalog,
       pickCurrentModel: (_catalog, modelId) =>
         emitPick(effectiveConfigId, modelId, selection.thoughtLevel ?? null),
       pickOtherModel: (configId, pick) =>
@@ -267,7 +363,7 @@ export function BotModelPicker({
     candidateEntries,
     effectiveConfigId,
     cwd,
-    cachedCatalog,
+    availableCatalog,
     emitPick,
     selection.thoughtLevel
   ])

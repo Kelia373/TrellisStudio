@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionModeState } from '@/lib/acp-api'
+import { HOST_ASK_MODE_ID, HOST_FULL_ACCESS_MODE_ID } from '@/lib/agents/permission-tiers'
 import { applyBotPermissionMode, pickBotPermissionMode } from './bot-permission-mode'
 
 function modes(
@@ -81,10 +82,23 @@ describe('pickBotPermissionMode', () => {
     ).toEqual({ modeId: 'auto', policy: 'full-access' })
   })
 
-  it('is a quiet no-op when the agent advertises no matching mode', () => {
-    expect(pickBotPermissionMode('ask', modes('plan', 'plan'))).toBeNull()
-    expect(pickBotPermissionMode('full-access', modes('plan', 'plan'))).toBeNull()
-    expect(pickBotPermissionMode('ask', null)).toBeNull()
+  it('falls back to host-managed tiers when the engine advertises no matching mode', () => {
+    expect(pickBotPermissionMode('ask', modes('plan', 'plan'))).toEqual({
+      modeId: HOST_ASK_MODE_ID,
+      policy: 'ask'
+    })
+    expect(pickBotPermissionMode('full-access', modes('plan', 'plan'))).toEqual({
+      modeId: HOST_FULL_ACCESS_MODE_ID,
+      policy: 'full-access'
+    })
+    expect(pickBotPermissionMode('ask', null)).toEqual({
+      modeId: HOST_ASK_MODE_ID,
+      policy: 'ask'
+    })
+    expect(pickBotPermissionMode('full-access', null)).toEqual({
+      modeId: HOST_FULL_ACCESS_MODE_ID,
+      policy: 'full-access'
+    })
   })
 })
 
@@ -105,12 +119,21 @@ describe('applyBotPermissionMode', () => {
     expect(setMode).toHaveBeenCalledWith('sess-1', 'yolo')
   })
 
-  it('does not call setMode for same-as-chat or missing modes', async () => {
+  it('does not call setMode for same-as-chat and applies host tiers for engines without modes', async () => {
     const setMode = vi.fn(async () => undefined)
     await expect(
       applyBotPermissionMode(setMode, 'sess-1', 'same-as-chat', modes('default', 'default', 'yolo'))
     ).resolves.toBeNull()
-    await expect(applyBotPermissionMode(setMode, 'sess-1', 'ask', undefined)).resolves.toBeNull()
     expect(setMode).not.toHaveBeenCalled()
+    await expect(applyBotPermissionMode(setMode, 'sess-1', 'ask', undefined)).resolves.toEqual({
+      modeId: HOST_ASK_MODE_ID,
+      policy: 'ask'
+    })
+    expect(setMode).toHaveBeenCalledWith('sess-1', HOST_ASK_MODE_ID)
+    await expect(applyBotPermissionMode(setMode, 'sess-1', 'full-access', null)).resolves.toEqual({
+      modeId: HOST_FULL_ACCESS_MODE_ID,
+      policy: 'full-access'
+    })
+    expect(setMode).toHaveBeenCalledWith('sess-1', HOST_FULL_ACCESS_MODE_ID)
   })
 })

@@ -43,13 +43,16 @@ import type {
 } from '@/lib/bot-item-origin-links'
 import type { BotMail } from '@/lib/bot-mail-api'
 import { cn } from '@/lib/utils'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import {
   type BotHomeItem,
   type BotNameLookup,
+  buildBotNameLookup,
   formatSnoozedUntil,
   getSnoozePresets,
   handoffToBotLabel,
   itemStatusMeta,
+  mergeBotNameLookups,
   waitingElapsed,
   worktreeStatusLabel
 } from './bot-home-types'
@@ -242,6 +245,11 @@ export function HomeItemRow({
   onOpenMailSource,
   onOpenApprovalSource
 }: HomeItemRowProps): React.JSX.Element {
+  const storeBots = useBotWorkspaceStore((state) => state.bots)
+  const resolvedBotNames = useMemo(
+    () => mergeBotNameLookups(botNames, buildBotNameLookup(storeBots)),
+    [botNames, storeBots]
+  )
   const [draft, setDraft] = useState('')
   const cardRef = useRef<HTMLDivElement | null>(null)
   const bindCardRef = useCallback((node: HTMLDivElement | null) => {
@@ -257,7 +265,7 @@ export function HomeItemRow({
   }, [focused])
 
   const ask = item.pendingAsk ?? null
-  const handoffLabel = handoffToBotLabel(botNames, item.handoffToBotSlug)
+  const handoffLabel = handoffToBotLabel(resolvedBotNames, item.handoffToBotSlug)
   if (needsYou) {
     const needsYouCard = (
       <div
@@ -354,7 +362,7 @@ export function HomeItemRow({
 
         <HomeItemLinks
           item={item}
-          botNames={botNames}
+          botNames={resolvedBotNames}
           onOpenMailThread={onOpenMailThread}
           onOpenTaskSession={onOpenTaskSession}
           onOpenGroupSource={onOpenGroupSource}

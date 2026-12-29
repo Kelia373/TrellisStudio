@@ -23,6 +23,7 @@ use crate::acp::api_providers::{
     ApiProviders, DEFAULT_AGENT_ID, apply_provider_runtime_env,
 };
 use crate::acp::config::AgentConfig;
+use crate::acp::instruction_overlay::{InstructionEngine, InstructionOverlay};
 use crate::acp::opencode_overlay::{self, ChannelOptions, OpenCodeOverlay};
 use crate::bots::{EngineKind, SessionPackage};
 use crate::secrets::SecretService;
@@ -83,18 +84,195 @@ pub(super) fn provider_agent_key(
     )
 }
 
-/// One live provider-bound ACP agent: whose bot it serves and its reuse key.
-/// Held without the key itself.
+/// One live provider-bound ACP agent: whose bot it serves, its reuse key, and
+/// the isolated instruction directory (Pi) it owns for its process lifetime.
 pub(super) struct ProviderAgentEntry {
     pub(super) slug: String,
     pub(super) key: String,
+    pub(super) _overlay: Option<InstructionOverlay>,
 }
 
 /// One entry per live provider-bound non-OpenCode bot process, keyed by the
 /// agent id the spawn allocated.
 pub(super) type ProviderAgents = parking_lot::Mutex<HashMap<AgentId, ProviderAgentEntry>>;
 
+/// True when an agent launch config is an OpenCode ACP process (the ordinary
+/// `engineBinding.kind = acp, agent = opencode` bot path, not only the
+/// host-managed API provider channel).
+#[must_use]
+pub(crate) fn is_opencode_agent_config(config: &AgentConfig) -> bool {
+    let trimmed = config.command.trim().trim_matches('"');
+    let leaf = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let command = leaf.to_ascii_lowercase();
+    command.starts_with("opencode")
+        || config
+            .config_id
+            .as_deref()
+            .is_some_and(|id| id.to_ascii_lowercase().contains("opencode"))
+}
+
 impl AcpManager {
+    /// Start or reuse an isolated OpenCode process for an ordinary ACP OpenCode
+    /// bot: `OPENCODE_CONFIG_DIR` carries the bot's `AGENTS.md` (SOUL + host
+    /// standing rules) and allowed skills, merged over the user's own config so
+    /// model, MCP/connectors and project settings are preserved. The host
+    /// never pastes the package ahead of the first prompt for this channel.
+    pub(crate) async fn ensure_acp_opencode_bot_agent(
+        &self,
+        bot: &SessionPackage,
+        base: AgentConfig,
+        background: bool,
+    ) -> Result<BotAgentLaunch, String> {
+        let key = format!(
+            "bot:acp-opencode:{}:{}:{}:{}",
+            bot.fingerprint,
+            bot.slug,
+            base.config_id.as_deref().unwrap_or("opencode"),
+            if background { "mcp-off" } else { "mcp-on" }
+        );
+        let candidates: Vec<(AgentId, String)> = self
+            .bot_overlays
+            .lock()
+            .iter()
+            .map(|(agent, entry)| (agent.clone(), entry.key.clone()))
+            .collect();
+        if let Some(agent) = reusable_agent(
+            candidates
+                .iter()
+                .map(|(agent, key)| (agent, key.as_str())),
+            &key,
+            |agent| self.agents.lock().contains_key(agent),
+        ) {
+            return Ok(BotAgentLaunch {
+                agent_id: agent,
+                instructions_in_config: true,
+            });
+        }
+        let mcp = if background {
+            None
+        } else {
+            let private = crate::bots::private_mcp::load_for_session(&bot.bot_dir);
+            let store = crate::web::store::global();
+            let selected = store.as_deref().and_then(|store| {
+                selected_servers(store, bot.mcp_mode, &bot.mcp_server_ids)
+            });
+            let servers = match selected {
+                Some(global) => Some(crate::bots::private_mcp::merge_registry_values(
+                    global, &private,
+                )),
+                None if private.is_empty() => None,
+                None => Some(crate::bots::private_mcp::merge_registry_values(
+                    Vec::new(),
+                    &private,
+                )),
+            };
+            servers.map(|servers| {
+                opencode_overlay::mcp_config(&servers, &|owner, name| {
+                    crate::acp::mcp_probe::vars::lookup(&SecretService::global(), owner, name)
+                })
+            })
+        };
+        let options = ChannelOptions {
+            disable_mcp: background,
+        };
+        let overlay = OpenCodeOverlay::create_for_bot_acp(
+            &std::env::temp_dir(),
+            opencode_overlay::user_config_dir().as_deref(),
+            options,
+            bot,
+            mcp.as_ref(),
+        )
+        .map_err(|error| error.to_string())?;
+        let (variable, directory) = overlay.env();
+        let mut config = base;
+        config.env.insert(variable, directory);
+        config.config_id = Some(key.clone());
+        config.name = format!("{} (OpenCode)", bot.name);
+        config.args.extend(bot.extra_args.iter().cloned());
+        let outcome = self.spawn(config).await?;
+        log::info!(
+            "[bots] started isolated OpenCode ACP runtime for bot {}",
+            bot.slug
+        );
+        self.bot_overlays.lock().insert(
+            outcome.agent_id.clone(),
+            BotEntry {
+                slug: bot.slug.clone(),
+                key,
+                _overlay: BotOverlayGuard::OpenCode(overlay),
+            },
+        );
+        Ok(BotAgentLaunch {
+            agent_id: outcome.agent_id,
+            instructions_in_config: true,
+        })
+    }
+
+    /// Start or reuse a per-bot isolated process for a config-file engine
+    /// (Command Code / Pi / Gemini CLI) reached through an ordinary ACP bot:
+    /// the generated directory carries the bot's compiled instructions and the
+    /// process env points that engine at it. The guard lives in `bot_overlays`
+    /// exactly as long as the process, so editing the bot starts a fresh
+    /// process and stopping it removes the temporary directory.
+    pub(crate) async fn ensure_acp_instruction_overlay_bot_agent(
+        &self,
+        bot: &SessionPackage,
+        base: AgentConfig,
+        engine: InstructionEngine,
+        background: bool,
+    ) -> Result<BotAgentLaunch, String> {
+        let key = format!(
+            "bot:acp-{}:{}:{}:{}",
+            engine.tag(),
+            bot.fingerprint,
+            bot.slug,
+            if background { "mcp-off" } else { "mcp-on" }
+        );
+        let candidates: Vec<(AgentId, String)> = self
+            .bot_overlays
+            .lock()
+            .iter()
+            .map(|(agent, entry)| (agent.clone(), entry.key.clone()))
+            .collect();
+        if let Some(agent) = reusable_agent(
+            candidates
+                .iter()
+                .map(|(agent, key)| (agent, key.as_str())),
+            &key,
+            |agent| self.agents.lock().contains_key(agent),
+        ) {
+            return Ok(BotAgentLaunch {
+                agent_id: agent,
+                instructions_in_config: true,
+            });
+        }
+        let overlay = InstructionOverlay::create(&std::env::temp_dir(), engine, bot)
+            .map_err(|error| format!("BOT_INSTRUCTION_OVERLAY_FAILED: {error}"))?;
+        let mut config = base;
+        overlay.apply_to_env(&mut config.env);
+        config.config_id = Some(key.clone());
+        config.name = format!("{} ({})", bot.name, engine.tag());
+        config.args.extend(bot.extra_args.iter().cloned());
+        let outcome = self.spawn(config).await?;
+        log::info!(
+            "[bots] started isolated {} ACP runtime for bot {}",
+            engine.tag(),
+            bot.slug
+        );
+        self.bot_overlays.lock().insert(
+            outcome.agent_id.clone(),
+            BotEntry {
+                slug: bot.slug.clone(),
+                key,
+                _overlay: BotOverlayGuard::Instruction(overlay),
+            },
+        );
+        Ok(BotAgentLaunch {
+            agent_id: outcome.agent_id,
+            instructions_in_config: true,
+        })
+    }
+
     /// The live agent for this bot, spawning it when there is none.
     ///
     /// The provider's bound body decides the process: `opencode` keeps the
@@ -230,7 +408,7 @@ impl AcpManager {
             BotEntry {
                 slug: bot.slug.clone(),
                 key,
-                _overlay: overlay,
+                _overlay: BotOverlayGuard::OpenCode(overlay),
             },
         );
         Ok(BotAgentLaunch {
@@ -254,6 +432,7 @@ impl AcpManager {
         api_key: &str,
     ) -> Result<BotAgentLaunch, String> {
         let key = provider_agent_key(provider_id, effective_agent, bot, background);
+        let known_engine = InstructionEngine::from_agent_id(effective_agent);
         let candidates: Vec<(AgentId, String)> = self
             .provider_agents
             .lock()
@@ -269,7 +448,7 @@ impl AcpManager {
         ) {
             return Ok(BotAgentLaunch {
                 agent_id: agent,
-                instructions_in_config: false,
+                instructions_in_config: known_engine.is_some(),
             });
         }
 
@@ -288,6 +467,18 @@ impl AcpManager {
         apply_provider_runtime_env(config, api_key, &mut launch)
             .map_err(|error| format!("API_PROVIDER_RUNTIME_INVALID: {error}"))?;
         launch.args.extend(bot.extra_args.iter().cloned());
+        let overlay_engine = known_engine.or_else(|| {
+            super::AgentRuntimeProfile::resolve(&launch).instruction_engine()
+        });
+        let overlay = match overlay_engine {
+            Some(engine) => {
+                let overlay = InstructionOverlay::create(&std::env::temp_dir(), engine, bot)
+                    .map_err(|error| format!("BOT_INSTRUCTION_OVERLAY_FAILED: {error}"))?;
+                overlay.apply_to_env(&mut launch.env);
+                Some(overlay)
+            }
+            None => None,
+        };
         let outcome = self.spawn(launch).await?;
         log::info!(
             "[bots] started {effective_agent} for bot {} on provider {provider_id}",
@@ -298,11 +489,12 @@ impl AcpManager {
             ProviderAgentEntry {
                 slug: bot.slug.clone(),
                 key,
+                _overlay: overlay,
             },
         );
         Ok(BotAgentLaunch {
             agent_id: outcome.agent_id,
-            instructions_in_config: false,
+            instructions_in_config: overlay_engine.is_some(),
         })
     }
 
@@ -486,6 +678,15 @@ fn bot_runtime_matches_slug(config_id: &str, slug: &str) -> bool {
         && parts[parts.len() - 2] == slug
 }
 
+/// The overlay guard a live bot process owns; dropped with its map entry so
+/// the temporary directory is removed when the process ends. The inner
+/// handles are held only for their `Drop` cleanup.
+#[allow(dead_code)]
+pub(super) enum BotOverlayGuard {
+    OpenCode(OpenCodeOverlay),
+    Instruction(InstructionOverlay),
+}
+
 /// One live bot process: the slug it belongs to, the reuse key it was started
 /// for, and the overlay whose guard owns its temporary config directory.
 pub(super) struct BotEntry {
@@ -493,7 +694,7 @@ pub(super) struct BotEntry {
     pub(super) key: String,
     /// Held, never read: its Drop removes the generated directory when the
     /// process goes away.
-    pub(super) _overlay: OpenCodeOverlay,
+    pub(super) _overlay: BotOverlayGuard,
 }
 
 /// The host's stored MCP entries selected through the bot's posture. `inherit`

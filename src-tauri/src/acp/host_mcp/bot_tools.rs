@@ -785,6 +785,7 @@ pub fn peer_send(
 pub fn peer_reply(
     dispatch: &std::sync::Arc<crate::bots::dispatch::BotDispatch>,
     from_slug: &str,
+    source_session: Option<&str>,
     input: Value,
     now_ms: i64,
 ) -> Result<Value, String> {
@@ -800,7 +801,7 @@ pub fn peer_reply(
         .and_then(Value::as_str)
         .ok_or_else(|| "bot_reply needs a `body`".to_string())?;
     let submission = dispatch
-        .submit_reply(from_slug, mail_id, body, now_ms)
+        .submit_reply(from_slug, mail_id, body, source_session, now_ms)
         .map_err(|error| error.to_string())?;
     Ok(json!({
         "mail_id": submission.mail.id,
