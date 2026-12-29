@@ -28,9 +28,21 @@ import { useReportBugStore } from '@/stores/report-bug-store'
 import { useUpdaterActions, useUpdaterState } from '@/stores/updater-store'
 import { ServerSection } from './server-section'
 
-const CHANNELS: Array<{ value: UpdateChannel; label: string; description: string }> = [
+const CHANNELS: Array<{
+  value: UpdateChannel
+  label: string
+  description: string
+  disabled?: boolean
+}> = [
   { value: 'stable', label: 'Stable', description: 'Production releases. Most reliable.' },
-  { value: 'nightly', label: 'Nightly', description: 'Automated main-branch builds.' }
+  {
+    value: 'nightly',
+    label: 'Nightly',
+    description: 'Automated main-branch builds.',
+    // Early Access is not open yet: show the option so the track is visible,
+    // but do not let users switch to a channel with no published builds.
+    disabled: true
+  }
 ]
 
 const FOLDER_LABEL = isMac
@@ -103,7 +115,8 @@ export function AboutSection({ onResetAll }: { onResetAll: () => void }): React.
 }
 
 function UpdatesGroup({ isAurUpdater }: { isAurUpdater: boolean }): React.JSX.Element {
-  const { isChecking, autoUpdateEnabled, updateChannel } = useUpdaterState()
+  const { isChecking, isDownloading, isPreparingDownload, autoUpdateEnabled, updateChannel } =
+    useUpdaterState()
   const { setAutoUpdateEnabled, setUpdateChannel } = useUpdaterActions()
   const t = useT()
   const channels = CHANNELS.map((option) => ({
@@ -112,6 +125,7 @@ function UpdatesGroup({ isAurUpdater }: { isAurUpdater: boolean }): React.JSX.El
     description: t(option.description)
   }))
   const channel = channels.find((option) => option.value === updateChannel) ?? channels[0]
+  const channelSwitchDisabled = isChecking || isDownloading || isPreparingDownload
   return (
     <SettingsGroup title="Updates" description="Release channel and automatic update checks.">
       <SettingsCard>
@@ -128,7 +142,7 @@ function UpdatesGroup({ isAurUpdater }: { isAurUpdater: boolean }): React.JSX.El
               describedBy={settingsDescriptionId('release-channel')}
               options={channels}
               value={updateChannel}
-              disabled={isChecking}
+              disabled={channelSwitchDisabled}
               onValueChange={(value) => void setUpdateChannel(value)}
             />
           </SettingsRow>
@@ -148,7 +162,7 @@ function UpdatesGroup({ isAurUpdater }: { isAurUpdater: boolean }): React.JSX.El
           />
         </SettingsRow>
       </SettingsCard>
-      {!isAurUpdater && updateChannel === 'nightly' && (
+      {!isAurUpdater && (
         <SettingsNotice tone="info">
           {t('Early Access builds are coming soon. Please stay on Stable for now.')}
         </SettingsNotice>

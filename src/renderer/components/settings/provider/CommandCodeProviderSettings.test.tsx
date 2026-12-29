@@ -476,6 +476,16 @@ describe('CommandCodeProviderSettings', () => {
     expect(toastApi.success).toHaveBeenCalledWith('Work was removed')
   })
 
+  it('shows only one exit/clear action for a signed-in built-in account', async () => {
+    api.list.mockResolvedValue(snapshot(true))
+    render(<CommandCodeProviderSettings />)
+
+    await screen.findByTestId('commandcode-account-default')
+    openMenu('Command Code')
+    expect(await screen.findByRole('menuitem', { name: 'Remove account' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Sign out' })).not.toBeInTheDocument()
+  })
+
   it('clears the built-in account login through the real logout command', async () => {
     let signedIn = true
     api.list.mockImplementation(async () => snapshot(signedIn))

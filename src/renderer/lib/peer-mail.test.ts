@@ -120,4 +120,58 @@ describe('parsePeerMail', () => {
     expect(isPeerMailText('Hello')).toBe(false)
     expect(isPeerMailText(mailPrompt({ type: 'status', body: 'ok' }))).toBe(true)
   })
+
+  it('parses the real `Arch (@arch)` header into display name and slug', () => {
+    const prompt = [
+      'Peer mail received. Type: handoff. From bot: Arch (@arch). To bot: Dev (@dev). Thread: t-1. Subject: Ship it.',
+      '',
+      'Please review.',
+      '',
+      'Reply to the sender with the `bot_reply` tool using mail_id `mail-1` when done.'
+    ].join('\n')
+    const parsed = parsePeerMail(prompt)
+    expect(parsed).toMatchObject({
+      fromName: 'Arch',
+      fromSlug: 'arch',
+      toName: 'Dev',
+      toSlug: 'dev',
+      body: 'Please review.',
+      mailId: 'mail-1'
+    })
+  })
+
+  it('does not truncate the body when `Related item id:` appears inside the message', () => {
+    const prompt = [
+      'Peer mail received. Type: handoff. From bot: Arch (@arch). To bot: dev. Thread: t-1. Subject: Review.',
+      '',
+      'Context paragraph.',
+      '',
+      'Related item id: item-9',
+      '',
+      'Conclusion stays intact.',
+      '',
+      'Reply to the sender with the `bot_reply` tool using mail_id `mail-7` when done.'
+    ].join('\n')
+    const parsed = parsePeerMail(prompt)
+    expect(parsed?.body).toContain('Related item id: item-9')
+    expect(parsed?.body).toContain('Conclusion stays intact.')
+    expect(parsed?.body).not.toContain('bot_reply')
+    expect(parsed?.itemId).toBeUndefined()
+    expect(parsed?.mailId).toBe('mail-7')
+    expect(parsed?.rawText).toContain('Peer mail received')
+  })
+
+  it('still strips a real host protocol tail that includes Related item id', () => {
+    const parsed = parsePeerMail(
+      mailPrompt({
+        type: 'handoff',
+        from: 'Arch (@arch)',
+        subject: 'Tail',
+        body: 'Only the business body.',
+        itemId: 'item-3'
+      })
+    )
+    expect(parsed?.body).toBe('Only the business body.')
+    expect(parsed?.itemId).toBe('item-3')
+  })
 })

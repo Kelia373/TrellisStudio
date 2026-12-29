@@ -43,15 +43,17 @@ export function PeerMailBubble({
   timestamp
 }: PeerMailBubbleProps): React.JSX.Element {
   const [view, setView] = useState<ViewState>('collapsed')
+  const [showOriginal, setShowOriginal] = useState(false)
   const sender = useBotWorkspaceStore((state) =>
     state.bots.find((bot) => bot.slug === peerMail.fromSlug)
   )
-  const senderName = sender?.name?.trim() || peerMail.fromSlug || 'Bot'
+  const senderName = sender?.name?.trim() || peerMail.fromName?.trim() || peerMail.fromSlug || 'Bot'
   const time = formatTime(timestamp)
   const subject = peerMail.subject || peerMail.body.split('\n')[0]?.trim() || peerMail.msgType
   const stateTestId = `peer-mail-${messageId}`
   const preview = previewBody(peerMail.body)
   const hasMoreBody = preview !== peerMail.body
+  const hasOriginal = Boolean(peerMail.rawText && peerMail.rawText !== peerMail.body)
 
   const avatar = <BotAvatar avatar={sender?.avatar} seed={peerMail.fromSlug || 'bot'} size="sm" />
 
@@ -92,7 +94,8 @@ export function PeerMailBubble({
   }
 
   const expanded = view === 'expanded'
-  const shownBody = expanded ? peerMail.body : preview
+  const showingOriginal = showOriginal && hasOriginal
+  const shownBody = showingOriginal ? (peerMail.rawText ?? '') : expanded ? peerMail.body : preview
   return (
     <div
       data-testid={stateTestId}
@@ -136,7 +139,16 @@ export function PeerMailBubble({
           </div>
         </div>
         <div className="flex items-center justify-end gap-1 border-t border-border/50 px-2 py-1.5">
-          {expanded ? (
+          {hasOriginal ? (
+            <button
+              type="button"
+              onClick={() => setShowOriginal((shown) => !shown)}
+              className="mr-auto rounded-md px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              {showingOriginal ? '查看正文' : '查看原文'}
+            </button>
+          ) : null}
+          {showingOriginal ? null : expanded ? (
             <>
               <button
                 type="button"

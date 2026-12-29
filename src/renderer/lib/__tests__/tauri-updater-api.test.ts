@@ -88,14 +88,22 @@ import {
   getPortableDownloadUrl,
   getUpdaterState,
   installAndRestart,
+  isInManualUpdateMode,
+  isPortableInstall,
   isUpdateAvailable,
   isUpdateDownloaded,
   mapTauriUpdateToInfo,
   normalizeNotesI18n,
+  reconcilePendingUpdateInstall,
   registerUpdateEventHandlers,
   setAutoUpdateEnabled,
   setPortableInstallMode
 } from '../tauri-updater-api'
+import {
+  clearPendingUpdateInstall,
+  readPendingUpdateInstall,
+  recordPendingUpdateInstall
+} from '../updater-pending-install'
 
 function createMockUpdate(version: string, body?: string, date?: string) {
   return {
@@ -150,6 +158,10 @@ describe('tauri-updater-api', () => {
     mockFetch.mockReset()
     vi.stubGlobal('fetch', mockFetch)
     mockInvoke.mockReset()
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === 'updater_is_portable_install') return { success: true, data: false }
+      throw new Error(`unexpected invoke: ${command}`)
+    })
     constructedUpdates.length = 0
   })
 
@@ -166,8 +178,9 @@ describe('tauri-updater-api', () => {
     function routeInvoke(handlers: Record<string, () => unknown>): void {
       mockInvoke.mockImplementation(async (command: string) => {
         const handler = handlers[command]
-        if (!handler) throw new Error(`unexpected invoke: ${command}`)
-        return handler()
+        if (handler) return handler()
+        if (command === 'updater_is_portable_install') return { success: true, data: false }
+        throw new Error(`unexpected invoke: ${command}`)
       })
     }
 
@@ -741,6 +754,251 @@ describe('tauri-updater-api', () => {
     })
   })
 
+  describe('portable guard and R2 fallback (v1.0.1)', () => {
+    it('treats a failed/malformed portable probe as unknown, never as installed', async () => {
+      mockInvoke.mockRejectedValueOnce(new Error('ipc failed'))
+      await expect(isPortableInstall()).resolves.toBeNull()
+
+      mockInvoke.mockResolvedValueOnce({ success: false, error: 'nope' })
+      await expect(isPortableInstall()).resolves.toBeNull()
+
+      mockInvoke.mockResolvedValueOnce({ success: true, data: false })
+      await expect(isPortableInstall()).resolves.toBe(false)
+      mockInvoke.mockResolvedValueOnce({ success: true, data: true })
+      await expect(isPortableInstall()).resolves.toBe(true)
+    })
+
+    it('treats a timed-out portable probe as unknown', async () => {
+      vi.useFakeTimers()
+      mockInvoke.mockReturnValueOnce(new Promise(() => {}))
+      const probe = isPortableInstall()
+      await vi.advanceTimersByTimeAsync(5000)
+      await expect(probe).resolves.toBeNull()
+      vi.useRealTimers()
+    })
+
+    it('re-probes before installing and opens the portable zip instead of installing', async () => {
+      const update = createMockUpdate('2.0.0')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+      vi.mocked(update.download).mockImplementation(async () => {})
+      await downloadUpdate()
+
+      mockInvoke.mockImplementation(async (command: string) => {
+        if (command === 'updater_is_portable_install') return { success: true, data: true }
+        throw new Error(`unexpected invoke: ${command}`)
+      })
+      const install = await installAndRestart()
+
+      expect(install).toEqual({ success: true, data: undefined })
+      expect(update.install).not.toHaveBeenCalled()
+      expect(mockOpenUrl).toHaveBeenCalledWith(
+        'https://dl.marginworks.org/trellis/releases/2.0.0/Trellis_2.0.0_x64-portable.zip'
+      )
+    })
+
+    it('conservatively opens manual download when the pre-install probe is unknown', async () => {
+      const update = createMockUpdate('2.0.0')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+      vi.mocked(update.download).mockImplementation(async () => {})
+      await downloadUpdate()
+
+      mockInvoke.mockRejectedValueOnce(new Error('ipc down'))
+      const install = await installAndRestart()
+
+      expect(install.success).toBe(true)
+      expect(update.install).not.toHaveBeenCalled()
+      expect(mockOpenUrl).toHaveBeenCalledWith(
+        'https://github.com/Kelia373/TrellisStudio/releases/latest'
+      )
+    })
+
+    it('falls back to GitHub release metadata when the R2 manifest returns non-JSON (200)', async () => {
+      vi.mocked(check).mockRejectedValue(
+        new Error('error decoding response body: expected value at line 1 column 1')
+      )
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          tag_name: 'v0.3.5',
+          body: 'notes',
+          html_url: 'https://github.com/Kelia373/TrellisStudio/releases/tag/v0.3.5',
+          published_at: '2026-05-01T15:13:12Z'
+        })
+      })
+
+      const result = await checkForUpdates()
+
+      expect(result?.version).toBe('0.3.5')
+      expect(result?.installMode).toBe('manual')
+      expect(isInManualUpdateMode()).toBe(true)
+    })
+
+    it('falls back when the manifest lacks the current platform entry', async () => {
+      vi.mocked(check).mockRejectedValue(
+        new Error('the platform `windows-x86_64` was not found on the response')
+      )
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          tag_name: 'v0.3.6',
+          html_url: 'https://github.com/Kelia373/TrellisStudio/releases/tag/v0.3.6'
+        })
+      })
+
+      const result = await checkForUpdates()
+      expect(result?.version).toBe('0.3.6')
+      expect(result?.installMode).toBe('manual')
+    })
+
+    it('falls back to the GitHub release page for the same version when the package download fails', async () => {
+      const update = createMockUpdate('2.0.0')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+      vi.mocked(update.download).mockRejectedValue(new Error('R2 asset 404'))
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          tag_name: 'v2.0.0',
+          body: 'release notes',
+          html_url: 'https://github.com/Kelia373/TrellisStudio/releases/tag/v2.0.0'
+        })
+      })
+
+      const result = await downloadUpdate()
+
+      expect(result).toEqual({ success: true, data: undefined })
+      expect(isInManualUpdateMode()).toBe(true)
+      expect(mockOpenUrl).toHaveBeenCalledWith(
+        'https://github.com/Kelia373/TrellisStudio/releases/tag/v2.0.0'
+      )
+      expect(isUpdateDownloaded('2.0.0')).toBe(false)
+    })
+
+    it('does not switch to a different GitHub version when the download fails', async () => {
+      const update = createMockUpdate('2.0.0')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+      vi.mocked(update.download).mockRejectedValue(new Error('R2 asset 404'))
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          tag_name: 'v2.0.1',
+          html_url: 'https://github.com/Kelia373/TrellisStudio/releases/tag/v2.0.1'
+        })
+      })
+
+      const result = await downloadUpdate()
+
+      expect(result).toEqual({
+        success: false,
+        error: 'R2 asset 404',
+        code: 'DOWNLOAD_FAILED'
+      })
+      expect(isInManualUpdateMode()).toBe(false)
+    })
+
+    it('discards a stale signed check result after a reset and closes its handle', async () => {
+      let resolveCheck: (value: unknown) => void = () => {}
+      vi.mocked(check).mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveCheck = resolve
+        }) as never
+      )
+      const stale = createMockUpdate('2.0.0')
+      const pending = checkForUpdates()
+      await vi.waitFor(() => expect(vi.mocked(check)).toHaveBeenCalledTimes(1))
+      await clearPendingUpdate()
+      resolveCheck(stale)
+
+      await expect(pending).resolves.toBeNull()
+      await flushPromises()
+      expect(stale.close).toHaveBeenCalledTimes(1)
+      expect(isUpdateAvailable(null)).toBe(false)
+    })
+
+    it('closes a stale download handle when a reset lands mid-download', async () => {
+      const update = createMockUpdate('2.0.0')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+      let resolveDownload: () => void = () => {}
+      vi.mocked(update.download).mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          resolveDownload = resolve
+        })
+      )
+      const pending = downloadUpdate()
+      await vi.waitFor(() => expect(update.download).toHaveBeenCalled())
+      await clearPendingUpdate()
+      resolveDownload()
+      const result = await pending
+      await flushPromises()
+
+      expect(result.success).toBe(false)
+      expect(update.close).toHaveBeenCalled()
+      expect(isUpdateDownloaded('2.0.0')).toBe(false)
+    })
+
+    it('closes pending handles when clearPendingUpdate is called', async () => {
+      const update = createMockUpdate('2.0.0')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+      await clearPendingUpdate()
+      await flushPromises()
+      expect(update.close).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('pending install reconciliation', () => {
+    it('persists the target version before installing and clears on install failure', async () => {
+      const update = createMockUpdate('2.0.0')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+      vi.mocked(update.download).mockImplementation(async () => {})
+      await downloadUpdate()
+      vi.mocked(update.install).mockResolvedValue(undefined)
+
+      const result = await installAndRestart()
+      expect(result.success).toBe(true)
+      const marker = readPendingUpdateInstall()
+      expect(marker?.targetVersion).toBe('2.0.0')
+      expect(typeof marker?.startedAt).toBe('string')
+
+      clearPendingUpdateInstall()
+      const failing = createMockUpdate('2.0.1')
+      vi.mocked(check).mockResolvedValue(failing as never)
+      await checkForUpdates()
+      vi.mocked(failing.download).mockImplementation(async () => {})
+      await downloadUpdate()
+      vi.mocked(failing.install).mockRejectedValue(new Error('installer refused'))
+      const failed = await installAndRestart()
+      expect(failed.success).toBe(false)
+      expect(readPendingUpdateInstall()).toBeNull()
+    })
+
+    it('reconciles a marker below the running version and clears it', async () => {
+      vi.mocked(getVersion).mockResolvedValue('1.0.0')
+      recordPendingUpdateInstall('1.0.1', '2026-12-29T00:00:00.000Z')
+
+      await expect(reconcilePendingUpdateInstall()).resolves.toBe('1.0.1')
+      expect(readPendingUpdateInstall()).toBeNull()
+    })
+
+    it('silently clears a marker when the app reached or passed the target version', async () => {
+      vi.mocked(getVersion).mockResolvedValue('1.0.1')
+      recordPendingUpdateInstall('1.0.1')
+
+      await expect(reconcilePendingUpdateInstall()).resolves.toBeNull()
+      expect(readPendingUpdateInstall()).toBeNull()
+
+      vi.mocked(getVersion).mockResolvedValue('1.0.2')
+      recordPendingUpdateInstall('1.0.1')
+      await expect(reconcilePendingUpdateInstall()).resolves.toBeNull()
+      expect(readPendingUpdateInstall()).toBeNull()
+    })
+  })
+
   describe('state and helpers', () => {
     it('clearPendingUpdate resets pending and downloaded state', async () => {
       const update = createMockUpdate('2.2.0')
@@ -892,6 +1150,10 @@ describe('tauri-updater-api', () => {
       expect(isUpdateDownloaded('1.0.1')).toBe(false)
 
       vi.mocked(update.install).mockResolvedValue(undefined)
+      mockInvoke.mockImplementation(async (command: string) => {
+        if (command === 'updater_is_portable_install') return { success: true, data: true }
+        throw new Error(`unexpected invoke: ${command}`)
+      })
       const install = await installAndRestart()
       expect(install).toEqual({ success: true, data: undefined })
       expect(update.install).not.toHaveBeenCalled()

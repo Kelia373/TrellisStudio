@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { confirmInstallAndRestart } from '@/lib/confirm-install-update'
 import {
@@ -93,7 +93,16 @@ function setReminderForTomorrow(): void {
 /**
  * Show a toast notification for available update
  */
-export function showUpdateToast(version: string, releaseNotes?: string): void {
+export interface UpdateToastLifecycleCallbacks {
+  /** Called when the toast is dismissed, times out, or the user picks "Remind me tomorrow". */
+  onHidden?: () => void
+}
+
+export function showUpdateToast(
+  version: string,
+  releaseNotes?: string,
+  callbacks?: UpdateToastLifecycleCallbacks
+): void {
   const isAur = isAurUpdateMode()
   // Copy follows the update mode, not the channel: a signed nightly installs
   // in the app, while a fallback (any channel) opens the release page.
@@ -141,6 +150,8 @@ export function showUpdateToast(version: string, releaseNotes?: string): void {
     duration: 30000,
     classNames: UPDATE_TOAST_TWO_BUTTON_CLASS_NAMES,
     description,
+    onDismiss: () => callbacks?.onHidden?.(),
+    onAutoClose: () => callbacks?.onHidden?.(),
     action: {
       label: isAur
         ? 'Use yay'
@@ -179,6 +190,7 @@ export function showUpdateToast(version: string, releaseNotes?: string): void {
       label: 'Remind me tomorrow',
       onClick: () => {
         setReminderForTomorrow()
+        callbacks?.onHidden?.()
       }
     }
   })
@@ -240,12 +252,31 @@ export function useUpdateToast(): void {
   const downloading = useIsDownloading()
   const downloadProgress = useDownloadProgress()
 
-  // The version each toast was last shown for, so a toast shows once per
-  // version and comes down once its state is gone.
-  const shownAvailableFor = useRef<string | null>(null)
+  // Two separate facts: which version was ever announced (dedupe across
+  // background checks) and which "available" toast is actually on screen right
+  // now (language refresh only touches a still-visible toast).
+  const notifiedAvailableFor = useRef<string | null>(null)
+  const visibleAvailableFor = useRef<string | null>(null)
   const shownReadyFor = useRef<string | null>(null)
   const lastManualPrompt = useRef(manualUpdatePromptId)
   const previousLanguage = useRef(language)
+
+  const hideAvailable = useCallback((hiddenVersion: string): void => {
+    if (visibleAvailableFor.current === hiddenVersion) {
+      visibleAvailableFor.current = null
+    }
+  }, [])
+
+  const presentAvailableToast = useCallback(
+    (targetVersion: string): void => {
+      notifiedAvailableFor.current = targetVersion
+      visibleAvailableFor.current = targetVersion
+      showUpdateToast(targetVersion, undefined, {
+        onHidden: () => hideAvailable(targetVersion)
+      })
+    },
+    [hideAvailable]
+  )
 
   // Show toast when update becomes available. Background checks honor the
   // "remind me tomorrow" quiet period; a manual check from About/menu bumps
@@ -258,13 +289,11 @@ export function useUpdateToast(): void {
       return
     }
     if (manualRequest) {
-      showUpdateToast(version)
-      shownAvailableFor.current = version
+      presentAvailableToast(version)
       return
     }
-    if (shownAvailableFor.current !== version && shouldShowReminder()) {
-      showUpdateToast(version)
-      shownAvailableFor.current = version
+    if (notifiedAvailableFor.current !== version && shouldShowReminder()) {
+      presentAvailableToast(version)
     }
   }, [
     isDesktop,
@@ -273,31 +302,43 @@ export function useUpdateToast(): void {
     downloaded,
     downloading,
     skippedVersion,
-    manualUpdatePromptId
+    manualUpdatePromptId,
+    presentAvailableToast
   ])
 
   // Re-render the visible update toast's localized release notes when the UI
-  // language changes while the toast is still on screen.
+  // language changes while the toast is still on screen. A toast already
+  // closed/timeout/reminded is NOT resurrected by a language switch.
   useEffect(() => {
     if (previousLanguage.current === language) return
     previousLanguage.current = language
-    const shown = shownAvailableFor.current
-    if (shown && updateAvailable && version === shown && !downloaded) {
-      showUpdateToast(shown)
+    const visible = visibleAvailableFor.current
+    if (visible && updateAvailable && version === visible && !downloaded) {
+      presentAvailableToast(visible)
     }
-  }, [language, updateAvailable, version, downloaded])
+  }, [language, updateAvailable, version, downloaded, presentAvailableToast])
 
   // Take the "update available" toast down once it no longer matches the
   // state: a channel switch cleared the update, or a re-check replaced it.
   useEffect(() => {
-    const shown = shownAvailableFor.current
-    if (!shown) return
-    if (!updateAvailable || version !== shown) {
-      dismissUpdateToast(availableToastId(shown))
-      shownAvailableFor.current = null
+    const visible = visibleAvailableFor.current
+    if (!visible) {
+      if (
+        notifiedAvailableFor.current &&
+        (!updateAvailable || version !== notifiedAvailableFor.current)
+      ) {
+        notifiedAvailableFor.current = null
+      }
+      return
+    }
+    if (!updateAvailable || version !== visible) {
+      dismissUpdateToast(availableToastId(visible))
+      visibleAvailableFor.current = null
+      notifiedAvailableFor.current = null
     } else if (downloaded) {
       // The "ready to install" toast takes over for this version.
-      dismissUpdateToast(availableToastId(shown))
+      dismissUpdateToast(availableToastId(visible))
+      visibleAvailableFor.current = null
     }
   }, [updateAvailable, version, downloaded])
 

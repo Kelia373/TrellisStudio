@@ -88,4 +88,44 @@ describe('PeerMailBubble', () => {
     render(<PeerMailBubble peerMail={{ ...MAIL, fromSlug: 'ghost' }} messageId="m-ghost" />)
     expect(screen.getByTestId('peer-mail-m-ghost')).toHaveTextContent('ghost')
   })
+
+  it('prefers the parsed fromName when the bot workspace has no matching slug entry', () => {
+    useBotWorkspaceStore.setState({ bots: [], loaded: true })
+    render(
+      <PeerMailBubble
+        peerMail={{ ...MAIL, fromName: 'Arch', fromSlug: 'arch' }}
+        messageId="m-named"
+      />
+    )
+    expect(screen.getByTestId('peer-mail-m-named')).toHaveTextContent('Arch')
+  })
+
+  it('keeps the conclusion after a mid-body Related marker and offers the original prompt entry', () => {
+    useBotWorkspaceStore.setState({
+      bots: [{ slug: 'arch', name: '架构Bot', avatar: null } as never],
+      loaded: true
+    })
+    render(
+      <PeerMailBubble
+        peerMail={{
+          ...MAIL,
+          fromName: 'Arch',
+          fromSlug: 'arch',
+          body: 'Context.\n\nRelated item id: item-9\n\nConclusion stays.',
+          rawText:
+            'Peer mail received. Type: handoff. From bot: Arch (@arch).\n\nContext.\n\nRelated item id: item-9\n\nConclusion stays.'
+        }}
+        messageId="m-original"
+      />
+    )
+    const root = () => screen.getByTestId('peer-mail-m-original')
+    fireEvent.click(screen.getByRole('button', { name: /来自 架构Bot 的协作消息：Check release/ }))
+    expect(root()).toHaveTextContent('Context.')
+    fireEvent.click(screen.getByRole('button', { name: '展开全文' }))
+    expect(root()).toHaveTextContent('Conclusion stays.')
+    fireEvent.click(screen.getByRole('button', { name: '查看原文' }))
+    expect(root()).toHaveTextContent('Peer mail received')
+    fireEvent.click(screen.getByRole('button', { name: '查看正文' }))
+    expect(root()).toHaveTextContent('Conclusion stays.')
+  })
 })

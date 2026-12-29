@@ -13,6 +13,11 @@ import { check, type DownloadEvent, Update } from '@tauri-apps/plugin-updater'
 import { logFrontendError } from './log-api'
 import { BackupErrorCodes, createBackup, setAppVersion } from './tauri-backup-api'
 import { keepPreviousVersion, setCurrentVersion } from './tauri-rollback-api'
+import {
+  clearPendingUpdateInstall,
+  readPendingUpdateInstall,
+  recordPendingUpdateInstall
+} from './updater-pending-install'
 
 // Stable signed-manifest alias published alongside `latest-stable.json` so the
 // Tauri updater plugin's build-time `endpoints` config (which cannot be
@@ -82,6 +87,15 @@ export function normalizeUpdateChannel(value: string | null | undefined): Update
   return value === 'nightly' ? 'nightly' : DEFAULT_UPDATE_CHANNEL
 }
 
+/**
+ * The Early Access (nightly) pipeline is not open yet. The option stays in the
+ * UI as a disabled preview, and any old persisted `nightly` value is migrated
+ * back to stable instead of fetching a channel that has no published builds.
+ */
+export function isUpdateChannelAvailable(channel: UpdateChannel): boolean {
+  return channel === DEFAULT_UPDATE_CHANNEL
+}
+
 export type UpdateMode = 'tauri' | 'aur'
 
 const UPDATE_MODE: UpdateMode = import.meta.env.VITE_TERMUL_UPDATE_MODE === 'aur' ? 'aur' : 'tauri'
@@ -135,11 +149,22 @@ let pendingTauriUpdate: Update | null = null
 let downloadedUpdate: Update | null = null
 // The handle a download is running on, so a re-check can't close it mid-flight.
 let downloadingUpdate: Update | null = null
+// Bumped whenever the pending update is discarded (channel switch / explicit
+// clear). Async checks and downloads compare their captured generation and
+// discard results that arrive after the reset, closing any native handle.
+let updaterOperationGeneration = 0
 
 /**
  * Close a signed-update handle once nothing refers to it. Each signed check
  * registers a Rust resource that stays in the webview until it is closed.
  */
+function closeHandle(handle: Update | null): void {
+  if (!handle) return
+  Promise.resolve()
+    .then(() => handle.close())
+    .catch(() => {})
+}
+
 function closeIfUnused(handle: Update | null): void {
   if (
     !handle ||
@@ -149,9 +174,7 @@ function closeIfUnused(handle: Update | null): void {
   ) {
     return
   }
-  Promise.resolve()
-    .then(() => handle.close())
-    .catch(() => {})
+  closeHandle(handle)
 }
 
 /**
@@ -176,7 +199,10 @@ let preparedUpdateVersion: string | null = null
 let isManualUpdateMode = false
 // Set by the store after querying the Rust portable-build detector. Portable
 // zips have no NSIS install location: never download/install in-app over them.
-let portableInstallModeActive = false
+// `unknown` is the conservative state when the probe failed/timed out: treat
+// it like a manual update so a portable build can never receive the installer.
+export type PortableInstallStatus = 'installed' | 'portable' | 'unknown'
+let portableInstallStatus: PortableInstallStatus = 'installed'
 
 export interface TauriUpdaterEventHandlers {
   onUpdateAvailable?: (update: Update) => void
@@ -576,21 +602,88 @@ type SignedUpdateMetadata = ConstructorParameters<typeof Update>[0] & {
   notesI18n?: Record<string, string> | null
 }
 
-export async function isPortableInstall(): Promise<boolean> {
+const PORTABLE_PROBE_TIMEOUT_MS = 5000
+
+/**
+ * Probe the Rust portable-build detector. Any IPC error, malformed response or
+ * timeout resolves to `unknown` (never `installed`): failing closed keeps a
+ * portable zip from ever being offered the in-app NSIS installer.
+ */
+async function probePortableInstall(): Promise<PortableInstallStatus> {
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const result = await invoke<IpcResult<boolean>>('updater_is_portable_install')
-    return result.success === true && result.data === true
+    const result = await Promise.race([
+      invoke<IpcResult<boolean>>('updater_is_portable_install'),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('portable install probe timed out')),
+          PORTABLE_PROBE_TIMEOUT_MS
+        )
+      })
+    ])
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      result.success !== true ||
+      typeof result.data !== 'boolean'
+    ) {
+      return 'unknown'
+    }
+    return result.data ? 'portable' : 'installed'
   } catch {
-    return false
+    return 'unknown'
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 
+/**
+ * Resolve the portable-install status. `null` means the probe failed/timed out
+ * and callers must conservatively fall back to manual updates.
+ */
+export async function isPortableInstall(): Promise<boolean | null> {
+  const status = await probePortableInstall()
+  return status === 'unknown' ? null : status === 'portable'
+}
+
+export function setPortableInstallStatus(status: PortableInstallStatus): void {
+  portableInstallStatus = status
+}
+
 export function setPortableInstallMode(enabled: boolean): void {
-  portableInstallModeActive = enabled
+  portableInstallStatus = enabled ? 'portable' : 'installed'
 }
 
 export function isPortableInstallMode(): boolean {
-  return portableInstallModeActive
+  return portableInstallStatus === 'portable'
+}
+
+export function getPortableInstallStatus(): PortableInstallStatus {
+  return portableInstallStatus
+}
+
+/**
+ * Reconcile a pending-install marker from a previous launch. Returns the
+ * target version when the running app is still older (installer was denied,
+ * cancelled or failed), after clearing the marker; clears silently when the
+ * app reached/passed the target version or when no marker exists.
+ */
+export async function reconcilePendingUpdateInstall(): Promise<string | null> {
+  const pending = readPendingUpdateInstall()
+  if (!pending) return null
+  try {
+    const currentVersion = await getVersion()
+    if (compareVersions(currentVersion, pending.targetVersion) >= 0) {
+      clearPendingUpdateInstall()
+      return null
+    }
+  } catch {
+    // If the version cannot be read, keep the marker until a later launch
+    // rather than claiming the install failed.
+    return null
+  }
+  clearPendingUpdateInstall()
+  return pending.targetVersion
 }
 
 export async function resolvePortableDownloadUrl(version: string): Promise<string> {
@@ -635,13 +728,21 @@ export async function openManualDownloadPage(
  * the exact stable path. Any check failure (missing or invalid manifest, no
  * entry for this platform) falls back to the manual release-page flow.
  */
-async function checkSignedChannelUpdate(channel: UpdateChannel): Promise<UpdateInfo | null> {
+async function checkSignedChannelUpdate(
+  channel: UpdateChannel,
+  generation: number
+): Promise<UpdateInfo | null> {
   let metadata: SignedUpdateMetadata | null
   try {
     metadata = await invoke<SignedUpdateMetadata | null>('updater_check_channel', { channel })
   } catch {
+    if (generation !== updaterOperationGeneration) return null
     // Logged durably by the Rust command (`[updater] signed channel check failed`).
     return checkChannelUpdate(channel)
+  }
+  if (generation !== updaterOperationGeneration) {
+    if (metadata) closeHandle(new Update(metadata))
+    return null
   }
   if (metadata?.notesI18n && !metadata.rawJson?.notes_i18n) {
     metadata = {
@@ -652,14 +753,35 @@ async function checkSignedChannelUpdate(channel: UpdateChannel): Promise<UpdateI
   return adoptSignedUpdate(metadata ? new Update(metadata) : null)
 }
 
+function isManifestFallbackError(errorMessage: string): boolean {
+  const lower = errorMessage.toLowerCase()
+  return (
+    errorMessage.includes('valid release JSON') ||
+    errorMessage.includes('Could not fetch') ||
+    errorMessage.includes('404') ||
+    lower.includes('expected value') ||
+    lower.includes('eof while parsing') ||
+    lower.includes('trailing characters') ||
+    lower.includes('invalid type') ||
+    lower.includes('error decoding response body') ||
+    lower.includes('failed to deserialize') ||
+    lower.includes('not found on the response') ||
+    lower.includes('was not found') ||
+    lower.includes('targetsnotfound') ||
+    lower.includes('did not find a release')
+  )
+}
+
 export async function checkForUpdates(
   channel: UpdateChannel = DEFAULT_UPDATE_CHANNEL
 ): Promise<UpdateInfo | null> {
+  const generation = updaterOperationGeneration
   // AUR mode is orthogonal to the channel preference: AUR users update via yay,
   // so the channel selection does not redirect their check.
   if (isAurUpdateMode()) {
     try {
       const update = await checkAurUpdate()
+      if (generation !== updaterOperationGeneration) return null
       pendingAurUpdate = update
       lastCheckedAt = new Date().toISOString()
       return update
@@ -670,25 +792,31 @@ export async function checkForUpdates(
   }
 
   if (channel === 'nightly') {
-    return checkSignedChannelUpdate(channel)
+    return checkSignedChannelUpdate(channel, generation)
   }
 
   // Stable: reuse the signed `@tauri-apps/plugin-updater` `check()` flow so the
   // existing signed download/install path and its backward compatibility are
   // preserved (the plugin endpoint resolves to the stable manifest alias).
   try {
-    return adoptSignedUpdate(await check())
+    const update = await check()
+    if (generation !== updaterOperationGeneration) {
+      closeHandle(update)
+      return null
+    }
+    return adoptSignedUpdate(update)
   } catch (error) {
     lastCheckedAt = new Date().toISOString()
+    if (generation !== updaterOperationGeneration) return null
 
     const errorMsg = getErrorMessage(error, '')
-    const isManifestMissing =
-      errorMsg.includes('valid release JSON') ||
-      errorMsg.includes('Could not fetch') ||
-      errorMsg.includes('404')
-    if (isManifestMissing) {
+    // R2 primary can return 200 with HTML/an invalid body, or a manifest whose
+    // platform entry is missing. Fall back to the GitHub release metadata so
+    // the user can still get the update instead of hitting a dead end.
+    if (isManifestFallbackError(errorMsg)) {
       try {
         const fallback = await checkGitHubFallback()
+        if (generation !== updaterOperationGeneration) return null
         if (fallback) {
           const manualFallback: UpdateInfo = { ...fallback, installMode: 'manual' }
           isManualUpdateMode = true
@@ -738,6 +866,53 @@ async function checkGitHubFallback(): Promise<UpdateInfo | null> {
   return compareVersions(latestVersion, currentVersion) > 0 ? mapGitHubReleaseToInfo(release) : null
 }
 
+function staleUpdateResult(): IpcResult<void> {
+  return {
+    success: false,
+    error: 'Update was superseded by a newer update operation',
+    code: UpdaterErrorCodes.UPDATE_NOT_AVAILABLE
+  }
+}
+
+async function openManualFallbackDownload(
+  code: string = UpdaterErrorCodes.DOWNLOAD_FAILED
+): Promise<IpcResult<void>> {
+  const url = manualUpdateInfo?.downloadUrl ?? getChannelReleasePageUrl(DEFAULT_UPDATE_CHANNEL)
+  try {
+    await openUrl(url)
+    return { success: true, data: undefined }
+  } catch (error) {
+    return {
+      success: false,
+      error: getErrorMessage(error, 'Failed to open the manual download page'),
+      code
+    }
+  }
+}
+
+async function tryGitHubManualFallback(targetVersion: string): Promise<IpcResult<void> | null> {
+  try {
+    const fallback = await checkGitHubFallback()
+    if (!fallback || normalizeVersion(fallback.version) !== normalizeVersion(targetVersion)) {
+      return null
+    }
+    const manual: UpdateInfo = { ...fallback, installMode: 'manual' }
+    await openUrl(manual.downloadUrl ?? getChannelReleasePageUrl(DEFAULT_UPDATE_CHANNEL))
+    pendingTauriUpdate = null
+    downloadedVersion = null
+    preparedUpdateVersion = null
+    isManualUpdateMode = true
+    manualUpdateInfo = manual
+    return { success: true, data: undefined }
+  } catch (error) {
+    logUpdater(
+      'warn',
+      `GitHub manual fallback unavailable: ${getErrorMessage(error, 'Unknown error')}`
+    )
+    return null
+  }
+}
+
 /**
  * Download the pending signed update. A first download of a version runs the
  * pre-update backup before the package download; `onProgress` gets its first
@@ -764,7 +939,7 @@ export async function downloadUpdate(
 
   // Portable zip builds must never run the in-app NSIS installer: open the
   // portable zip download instead (R2 mirror first, GitHub Releases fallback).
-  if (portableInstallModeActive) {
+  if (portableInstallStatus === 'portable') {
     const portableVersion = pendingTauriUpdate?.version ?? manualUpdateInfo?.version ?? null
     if (portableVersion) {
       try {
@@ -778,6 +953,12 @@ export async function downloadUpdate(
         }
       }
     }
+  }
+
+  // Probe failed/timed out: conservatively treat as a manual update rather
+  // than letting an unknown install reach the in-app installer.
+  if (portableInstallStatus === 'unknown') {
+    return openManualFallbackDownload()
   }
 
   if (isManualUpdateMode && manualUpdateInfo) {
@@ -797,7 +978,9 @@ export async function downloadUpdate(
   // can reassign the module-scoped pendingTauriUpdate mid-download, which would
   // otherwise make the post-await assignments point at the wrong Update.
   const updateHandle = pendingTauriUpdate
+  const generation = updaterOperationGeneration
   downloadingUpdate = updateHandle
+  const isStale = (): boolean => generation !== updaterOperationGeneration
 
   try {
     const updateVersion = updateHandle.version
@@ -806,6 +989,9 @@ export async function downloadUpdate(
       logUpdater('info', `backing up app data before downloading ${updateVersion}`)
       const preparationStartedAt = Date.now()
       const preparationResult = await prepareUpdateRecovery()
+      if (isStale()) {
+        return staleUpdateResult()
+      }
       if (!preparationResult.success) {
         logUpdater('error', `update preparation failed: ${preparationResult.error}`)
         return preparationResult
@@ -832,6 +1018,7 @@ export async function downloadUpdate(
     const downloadStartedAt = Date.now()
     await updateHandle.download(
       (event) => {
+        if (isStale()) return
         const mapped = mapDownloadEventToProgress(event, downloadedSoFar, totalBytes)
         downloadedSoFar = mapped.downloadedSoFar
         totalBytes = mapped.totalBytes
@@ -843,6 +1030,9 @@ export async function downloadUpdate(
       'info',
       `downloaded ${updateVersion} (${downloadedSoFar} bytes) in ${Date.now() - downloadStartedAt} ms`
     )
+    if (isStale()) {
+      return staleUpdateResult()
+    }
 
     downloadedUpdate = updateHandle
     downloadedVersion = updateVersion
@@ -852,8 +1042,18 @@ export async function downloadUpdate(
     // Network interruption, bad signature, etc.: drop any downloaded handle so
     // installAndRestart can never consume an unverified/incomplete package.
     clearDownloadedHandle()
+    if (isStale()) {
+      return staleUpdateResult()
+    }
     const message = getErrorMessage(error, 'Failed to download update')
     logUpdater('error', `download failed: ${message}`)
+    // The R2 package asset failed even though its manifest was valid. Try the
+    // GitHub release for the SAME target version and fall back to the verified
+    // manual download flow instead of dead-ending the update.
+    const fallback = await tryGitHubManualFallback(updateHandle.version)
+    if (fallback) {
+      return fallback
+    }
     return {
       success: false,
       error: message,
@@ -875,7 +1075,14 @@ export async function installAndRestart(): Promise<IpcResult<void>> {
     }
   }
 
-  if (portableInstallModeActive) {
+  // Re-probe the portable state immediately before installing: a probe that
+  // failed at startup (or a zip unpacked over an install) must never let the
+  // in-app NSIS installer run over a portable build.
+  const probedPortableStatus = await probePortableInstall()
+  portableInstallStatus = probedPortableStatus
+  const portableStatus = probedPortableStatus
+
+  if (portableStatus === 'portable') {
     const portableVersion = pendingTauriUpdate?.version ?? manualUpdateInfo?.version ?? null
     if (portableVersion) {
       try {
@@ -889,6 +1096,10 @@ export async function installAndRestart(): Promise<IpcResult<void>> {
         }
       }
     }
+  }
+
+  if (portableStatus === 'unknown') {
+    return openManualFallbackDownload(UpdaterErrorCodes.INSTALL_FAILED)
   }
 
   if (isManualUpdateMode && manualUpdateInfo) {
@@ -908,13 +1119,19 @@ export async function installAndRestart(): Promise<IpcResult<void>> {
     }
   }
 
+  const targetVersion = downloadedUpdate.version
   try {
+    // Persist the target version right before the installer launches so the
+    // next startup can reconcile whether the install actually took effect.
+    recordPendingUpdateInstall(targetVersion)
     // Apply the already-downloaded package, then restart into the new version.
     // Split from download so the app is never force-restarted during download.
     await downloadedUpdate.install()
     await relaunch()
     return { success: true, data: undefined }
   } catch (error) {
+    // Install/relaunch failed in this process: the marker is not needed.
+    clearPendingUpdateInstall()
     // Install/relaunch failed: drop the staged package so a retry downloads
     // and verifies again instead of reusing a potentially broken package.
     clearDownloadedHandle()
@@ -934,7 +1151,7 @@ export async function installAndRestart(): Promise<IpcResult<void>> {
 export function isUpdateDownloaded(version: string): boolean {
   return (
     !isAurUpdateMode() &&
-    !portableInstallModeActive &&
+    portableInstallStatus === 'installed' &&
     !isManualUpdateMode &&
     pendingTauriUpdate !== null &&
     pendingTauriUpdate.version === version &&
@@ -952,7 +1169,7 @@ export async function getUpdaterState(): Promise<IpcResult<UpdateState>> {
     : (pendingTauriUpdate?.version ?? manualUpdateInfo?.version ?? null)
   const downloaded = isAurUpdateMode()
     ? false
-    : !portableInstallModeActive &&
+    : portableInstallStatus === 'installed' &&
       !isManualUpdateMode &&
       pendingTauriUpdate !== null &&
       downloadedVersion === pendingTauriUpdate.version
@@ -971,7 +1188,8 @@ export async function getUpdaterState(): Promise<IpcResult<UpdateState>> {
       isManualUpdateMode:
         !isAurUpdateMode() &&
         (isManualUpdateMode ||
-          (portableInstallModeActive && (pendingTauriUpdate !== null || manualUpdateInfo !== null)))
+          (portableInstallStatus !== 'installed' &&
+            (pendingTauriUpdate !== null || manualUpdateInfo !== null)))
     }
   }
 }
@@ -998,6 +1216,11 @@ export function registerUpdateEventHandlers(handlers: TauriUpdaterEventHandlers)
 }
 
 export async function clearPendingUpdate(): Promise<void> {
+  updaterOperationGeneration += 1
+  const handles = [pendingTauriUpdate, downloadedUpdate].filter(
+    (handle, index, all): handle is Update =>
+      handle !== null && handle !== downloadingUpdate && all.indexOf(handle) === index
+  )
   pendingTauriUpdate = null
   downloadedUpdate = null
   pendingAurUpdate = null
@@ -1005,9 +1228,13 @@ export async function clearPendingUpdate(): Promise<void> {
   downloadedVersion = null
   preparedUpdateVersion = null
   isManualUpdateMode = false
+  // Every signed check registers a Rust resource; close the ones that the
+  // reset just dropped instead of leaking them until the webview exits.
+  for (const handle of handles) closeHandle(handle)
 }
 
 export function _resetUpdaterStateForTesting(): void {
+  updaterOperationGeneration += 1
   downloadingUpdate = null
   pendingTauriUpdate = null
   downloadedUpdate = null
@@ -1018,7 +1245,8 @@ export function _resetUpdaterStateForTesting(): void {
   lastCheckedAt = null
   autoUpdateEnabled = true
   isManualUpdateMode = false
-  portableInstallModeActive = false
+  portableInstallStatus = 'installed'
+  clearPendingUpdateInstall()
 }
 
 export function isInManualUpdateMode(): boolean {

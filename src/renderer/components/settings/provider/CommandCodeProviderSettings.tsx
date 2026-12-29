@@ -275,7 +275,7 @@ export function CommandCodeProviderSettings(): React.JSX.Element {
                     onMakeDefault={() => void makeDefault(account)}
                     extraItems={extraItems}
                     onRename={() => setRenaming(account)}
-                    onSignOut={() => setSigningOut(account)}
+                    onSignOut={account.builtin ? undefined : () => setSigningOut(account)}
                     onRemove={() => setRemoving(account)}
                   />
                 }

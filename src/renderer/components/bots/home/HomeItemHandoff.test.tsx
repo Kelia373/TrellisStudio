@@ -2,7 +2,12 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { needsYouCount } from '@/lib/bot-items-api'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
-import type { BotHomeEvent, BotHomeItem, BotNameLookup } from './bot-home-types'
+import {
+  type BotHomeEvent,
+  type BotHomeItem,
+  type BotNameLookup,
+  resolveBotMentions
+} from './bot-home-types'
 import { HomeItemDetailView } from './HomeItemDetailView'
 import { HomeItemRow } from './HomeItemRow'
 
@@ -96,6 +101,26 @@ describe('handed-off child item labels', () => {
     expect(screen.getByTestId('bot-home-item-handoff-child-gone')).toHaveTextContent(
       '已转交 @bot-9'
     )
+  })
+
+  it('resolves only standalone @slug mentions and skips emails, code and URLs', () => {
+    const text = [
+      '请 @arch 复核，抄送 foo@bot-1.com。',
+      '行内 `@archive` 和 `@arch` 不变。',
+      '```ts',
+      'const at = "@arch"',
+      '```',
+      '链接 https://example.com/@arch 不变。',
+      '邮件 @writer。'
+    ].join('\n')
+    const resolved = resolveBotMentions(text, botNames)
+    expect(resolved).toContain('请 @架构Bot 复核')
+    expect(resolved).toContain('foo@bot-1.com')
+    expect(resolved).toContain('`@archive` 和 `@arch`')
+    expect(resolved).toContain('const at = "@arch"')
+    expect(resolved).toContain('https://example.com/@arch')
+    expect(resolved).toContain('@写作Bot')
+    expect(resolved).not.toContain('foo@写作Bot')
   })
 
   it('keeps handed-off child items out of owner needs_you counts', () => {
