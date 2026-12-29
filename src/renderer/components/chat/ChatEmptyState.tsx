@@ -1,6 +1,8 @@
+import { BotAvatar } from '@/components/bots/BotAvatar'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import type { SessionId } from '@/lib/acp-api'
 import { useAcpStore } from '@/stores/acp-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useProjectStore } from '@/stores/project-store'
 import { CHAT_START_PHONE_HERO_CLASS, ChatStartHero } from './chat-start'
 
@@ -21,6 +23,10 @@ export function ChatEmptyState({ sessionId }: ChatEmptyStateProps): React.JSX.El
     session?.projectId ? s.projects.find((p) => p.id === session.projectId)?.name : undefined
   )
   const quick = session?.kind === 'quick'
+  const botSlug = session?.botSlug
+  const bot = useBotWorkspaceStore((s) =>
+    botSlug ? s.bots.find((item) => item.slug === botSlug) : undefined
+  )
 
   return (
     <div
@@ -35,7 +41,17 @@ export function ChatEmptyState({ sessionId }: ChatEmptyStateProps): React.JSX.El
         headingLevel={2}
         isMobileShell={isMobileShell}
         quick={quick}
-      />
+      >
+        {bot ? (
+          <div className="flex flex-col items-center gap-3 text-center">
+            <BotAvatar avatar={bot.avatar} seed={bot.slug} size="xl" className="shadow-sm" />
+            <h2 className="text-hero font-semibold tracking-tight text-foreground">{bot.name}</h2>
+            <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+              A bot keeps its own instructions, memory and skills.
+            </p>
+          </div>
+        ) : undefined}
+      </ChatStartHero>
     </div>
   )
 }

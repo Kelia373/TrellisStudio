@@ -8503,3 +8503,162 @@ async fn active_peer_dispatch_returns_error_when_mail_read_fails_for_active_slot
     gate.notify_one();
     dispatch.drain().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reply_to_dispatcher_is_not_treated_as_child_task_and_allows_needs_you() {
+    let (_dir, root, state, dispatch) = setup(DispatchConfig::default(), true);
+    let items = BotItems::open(&root).unwrap();
+    let parent = items
+        .create(
+            "arch",
+            CreateItemRequest {
+                title: "Tracked handoff".to_string(),
+                done_means: String::new(),
+                description: String::new(),
+                status: None,
+                snoozed_until: None,
+                waiting_note: None,
+                pending_ask: None,
+                links: Vec::new(),
+                session_id: None,
+                session_title: None,
+                group_id: None,
+                parent_item_id: None,
+                worktree_path: None,
+                worktree_branch: None,
+            },
+            ItemAuthorKind::Owner,
+            100,
+        )
+        .unwrap();
+    let sent = dispatch
+        .submit_mail(
+            "arch",
+            request("writer", "Delegated child", Some(&parent.id), None),
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+
+    let gate = Arc::new(Notify::new());
+    {
+        let mut state = state.lock().unwrap();
+        state.block_bots.insert("arch".to_string());
+        state.gates.insert("arch".to_string(), gate.clone());
+    }
+    let reply = dispatch
+        .submit_reply("writer", &sent.mail.id, "架构Bot已签收", Some("sess-1"), 2_000)
+        .unwrap();
+    wait_until(|| state.lock().unwrap().started.contains(&reply.mail.id)).await;
+    let arch_session = {
+        let state = state.lock().unwrap();
+        state
+            .opened_sessions
+            .iter()
+            .rev()
+            .find(|(bot, _, _, _)| bot == "arch")
+            .map(|(_, session_id, _, _)| session_id.clone())
+            .expect("arch woken for reply")
+    };
+    assert!(
+        dispatch
+            .active_peer_dispatch("arch", &arch_session)
+            .unwrap()
+            .is_none(),
+        "a reply from a peer belongs to the original dispatcher, not a child task"
+    );
+    let prompt = state.lock().unwrap().prompts.last().cloned().unwrap();
+    assert!(prompt.contains("原派单方"), "{prompt}");
+    assert!(!prompt.contains("协作约束"), "{prompt}");
+    let set = crate::acp::host_mcp::bot_tools::item_reply_with_session(
+        &items,
+        "arch",
+        "bot_item_set",
+        json!({
+            "id": parent.id,
+            "status": "needs_you",
+            "pendingAsk": { "question": "Ship it?" }
+        }),
+        3_000,
+        dispatch.active_peer_dispatch("arch", &arch_session).unwrap().as_ref(),
+        Some(&arch_session),
+    )
+    .unwrap();
+    assert_eq!(set["item"]["status"], json!("needs_you"));
+    let detail = items.get("arch", &parent.id).unwrap().unwrap();
+    assert!(detail
+        .events
+        .iter()
+        .any(|event| event.kind == crate::bots::items::ItemEventKind::Comment
+            && event.body.contains("writer 已回复：架构Bot已签收")));
+    {
+        let mut state = state.lock().unwrap();
+        state.block_bots.remove("arch");
+        state.gates.remove("arch");
+    }
+    gate.notify_one();
+    dispatch.drain().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_not_found_delivery_rebuilds_session_and_retries_without_nack() {
+    let (_dir, _root, state, dispatch) = setup(DispatchConfig::default(), true);
+    {
+        let mut state = state.lock().unwrap();
+        state.fail_once.insert(
+            "writer".to_string(),
+            "Invalid params: session not found".to_string(),
+        );
+    }
+    let sent = dispatch
+        .submit_mail(
+            "arch",
+            request("writer", "Delegated child", None, None),
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+    let state = state.lock().unwrap();
+    let opened: Vec<_> = state
+        .opened_sessions
+        .iter()
+        .filter(|(bot, _, _, _)| bot == "writer")
+        .map(|(_, session_id, _, _)| session_id.clone())
+        .collect();
+    assert_eq!(opened.len(), 2, "stale session rebuilt: {opened:?}");
+    assert_ne!(opened[0], opened[1], "retry must create a new session id");
+    assert_eq!(
+        state
+            .started
+            .iter()
+            .filter(|id| **id == sent.mail.id)
+            .count(),
+        2,
+        "delivery retried once"
+    );
+    assert!(
+        state
+            .released
+            .iter()
+            .any(|released| released == &format!("writer:{}", opened[0])),
+        "stale session released: {:?}",
+        state.released
+    );
+    let stored = dispatch
+        .mail_store()
+        .get(&sent.mail.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, MailStatus::Delivered);
+    assert_eq!(stored.session_id.as_deref(), Some(opened[1].as_str()));
+    let thread = dispatch
+        .mail_store()
+        .thread_messages(&sent.mail.thread_id)
+        .unwrap();
+    assert!(
+        !thread
+            .iter()
+            .any(|mail| mail.msg_type == MailMessageType::Nack),
+        "recovered delivery must not emit an Auto-NACK: {thread:?}"
+    );
+}

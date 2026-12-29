@@ -362,6 +362,24 @@ fn failure_reason(outcome: &TurnOutcome) -> &str {
     }
 }
 
+/// Whether a dispatch failure means the target ACP session is gone from the
+/// peer's old process/session map (`Invalid params: session not found`).
+fn is_session_not_found_reason(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("session not found") || lower.contains("session_not_found")
+}
+
+/// A fresh-session variant of a mail turn used once to recover from a stale
+/// target/origin session that the peer process no longer knows.
+fn fresh_session_retry_turn(turn: &TurnRequest) -> TurnRequest {
+    let mut retry = turn.clone();
+    retry.target_session_id = None;
+    retry.origin_session_id = None;
+    retry.session_ref = None;
+    retry.fresh_session = true;
+    retry
+}
+
 impl BotDispatch {
     pub fn new(
         app_data: &std::path::Path,
@@ -520,6 +538,17 @@ impl BotDispatch {
         &self.groups
     }
 
+    /// Human-readable display name for a bot slug, falling back to the slug
+    /// when the bot manifest cannot be read.
+    fn bot_display_name(&self, slug: &str) -> String {
+        Bots::new(&self.app_data)
+            .get(slug)
+            .ok()
+            .map(|view| view.meta.name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| slug.to_string())
+    }
+
     /// Submit a new bot-authored mail. Returns as soon as the mail and queue
     /// rows are durable; delivery happens on the async dispatcher. The mail
     /// row and its queue wake commit in one transaction, and a caller-supplied
@@ -638,6 +667,21 @@ impl BotDispatch {
             },
             now,
         )?;
+        if let Some(item_id) = reply.item_id.as_deref() {
+            if let Ok(items) = BotItems::open(&self.app_data) {
+                match items.record_bot_reply(item_id, from_slug, body, now) {
+                    Ok(Some(detail)) => {
+                        self.publish_slugs(&[detail.item.bot_slug.as_str()]);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        log::warn!(
+                            "[bot-dispatch] could not record reply receipt on item {item_id}: {error}"
+                        );
+                    }
+                }
+            }
+        }
         let submission = self.route_mail(reply, now)?;
         self.publish_slugs(&[&submission.mail.from_bot_slug, &submission.mail.to_bot_slug]);
         Ok(submission)
@@ -1464,7 +1508,8 @@ impl BotDispatch {
                 return;
             }
         };
-        let turn = match self.build_turn(&payload, &entry, &target_bot, &workspace) {
+        let mail_job = matches!(&payload, JobPayload::Mail(_));
+        let mut turn = match self.build_turn(&payload, &entry, &target_bot, &workspace) {
             Ok(Some(turn)) => turn,
             Ok(None) => {
                 // Nothing new since this member's cursor: finish quietly.
@@ -1495,8 +1540,26 @@ impl BotDispatch {
                 self.driver.release(&old).await;
             }
         }
+        let mut session_not_found_retried = false;
         if session.is_none() {
-            match self.driver.open_task_session(&target_bot, &bot, &turn).await {
+            let opened = match self.driver.open_task_session(&target_bot, &bot, &turn).await {
+                Ok(opened) => Ok(opened),
+                Err(reason)
+                    if mail_job
+                        && !session_not_found_retried
+                        && is_session_not_found_reason(&reason) =>
+                {
+                    log::warn!(
+                        "[bot-dispatch] target session for {} is stale ({reason}); rebuilding a fresh session and retrying once",
+                        entry.id
+                    );
+                    session_not_found_retried = true;
+                    turn = fresh_session_retry_turn(&turn);
+                    self.driver.open_task_session(&target_bot, &bot, &turn).await
+                }
+                Err(reason) => Err(reason),
+            };
+            match opened {
                 Ok(opened) => session = Some(opened),
                 Err(reason) => {
                     self.handle_job_failure(&payload, &target_bot, &reason, now);
@@ -1506,8 +1569,8 @@ impl BotDispatch {
                 }
             }
         }
-        let active = session.clone().expect("session checked");
-        if matches!(&payload, JobPayload::Mail(_)) || group_job {
+        let mut active = session.clone().expect("session checked");
+        if mail_job || group_job {
             self.publish_session_started(&target_bot, &active.session_id.0);
         }
         if let JobPayload::Mail(mail) = &payload {
@@ -1551,12 +1614,8 @@ impl BotDispatch {
                 return;
             }
         }
-        let outcome = self.driver.deliver(&active, &bot, &turn).await;
-        // Close the delegation window even on failure; a reused session starts
-        // with a fresh target set for its next prompt.
-        let delegated_targets = group_delegation
-            .map(|delegation| delegation.close())
-            .unwrap_or_default();
+        let mut stale_session_released = false;
+        let mut outcome = self.driver.deliver(&active, &bot, &turn).await;
         let cancelled_externally = match &payload {
             JobPayload::Mail(mail) => matches!(
                 self.mail.get(&mail.id),
@@ -1564,6 +1623,53 @@ impl BotDispatch {
             ),
             JobPayload::Group { .. } => false,
         };
+        if !cancelled_externally
+            && mail_job
+            && !session_not_found_retried
+            && is_session_not_found_reason(failure_reason(&outcome))
+        {
+            let reason = failure_reason(&outcome).to_string();
+            log::warn!(
+                "[bot-dispatch] delivering {} failed because its session is stale ({reason}); rebuilding a fresh session and retrying once",
+                entry.id
+            );
+            self.driver.release(&active).await;
+            stale_session_released = true;
+            session = None;
+            turn = fresh_session_retry_turn(&turn);
+            match self.driver.open_task_session(&target_bot, &bot, &turn).await {
+                Ok(next) => {
+                    if let Ok(mut state) = self.state.lock() {
+                        if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == slot_id) {
+                            slot.session = Some(next.clone());
+                        }
+                    }
+                    if let JobPayload::Mail(mail) = &payload {
+                        if let Err(error) =
+                            self.mail
+                                .update_delivered_session(&mail.id, &next.session_id.0, now_ms())
+                        {
+                            log::warn!(
+                                "[bot-dispatch] could not point mail {} at replacement session: {error}",
+                                mail.id
+                            );
+                        }
+                    }
+                    active = next;
+                    stale_session_released = false;
+                    self.publish_session_started(&target_bot, &active.session_id.0);
+                    outcome = self.driver.deliver(&active, &bot, &turn).await;
+                }
+                Err(error) => {
+                    outcome = TurnOutcome::Failed(error);
+                }
+            }
+        }
+        // Close the delegation window even on failure; a reused session starts
+        // with a fresh target set for its next prompt.
+        let delegated_targets = group_delegation
+            .map(|delegation| delegation.close())
+            .unwrap_or_default();
         let completed = matches!(outcome, TurnOutcome::Completed { .. }) && !cancelled_externally;
         if !completed && !cancelled_externally {
             let reason = failure_reason(&outcome);
@@ -1624,7 +1730,9 @@ impl BotDispatch {
             }
         }
         if !completed && !cancelled_externally {
-            self.driver.release(&active).await;
+            if !stale_session_released {
+                self.driver.release(&active).await;
+            }
             session = None;
         }
         self.finalize_job(
@@ -1828,7 +1936,7 @@ impl BotDispatch {
                 } else if mail.msg_type == MailMessageType::Nack {
                     receipt_prompt(mail)
                 } else {
-                    mail_prompt(mail)
+                    mail_prompt(mail, &self.bot_display_name(&mail.from_bot_slug))
                 };
                 let origin_session_id = if receipt {
                     target_session_id.clone().or_else(|| {
@@ -2583,7 +2691,17 @@ impl BotDispatch {
             .get(&mail_id)
             .map_err(|error| format!("读取派单邮件 `{mail_id}` 失败：{error}"))?
             .ok_or_else(|| format!("派单邮件 `{mail_id}` 不存在或已被删除"))?;
-        if is_item_notice(&mail) || mail.from_bot_slug == bot_slug {
+        // Only a task this bot received from a peer makes the current turn a
+        // delegated child turn. A reply/status/NACK arriving in the original
+        // dispatcher's own session belongs to the dispatching bot, so the
+        // anti-escalation guard must never classify it as a subtask.
+        if is_item_notice(&mail)
+            || mail.from_bot_slug == bot_slug
+            || !matches!(
+                mail.msg_type,
+                MailMessageType::Handoff | MailMessageType::Question
+            )
+        {
             return Ok(None);
         }
         let parent_item_id = match mail.item_id.as_deref() {
@@ -3218,10 +3336,17 @@ fn receipt_prompt(mail: &BotMail) -> String {
     prompt
 }
 
-fn mail_prompt(mail: &BotMail) -> String {
+fn mail_prompt(mail: &BotMail, from_display_name: &str) -> String {
+    let from_name = from_display_name.trim();
+    let from_name = if from_name.is_empty() {
+        mail.from_bot_slug.as_str()
+    } else {
+        from_name
+    };
     let mut prompt = format!(
-        "Peer mail received. Type: {}. From bot: {}. To bot: {}. Thread: {}. Subject: {}.\n\n{}",
+        "Peer mail received. Type: {}. From bot: {} (@{}). To bot: {}. Thread: {}. Subject: {}.\n\n{}",
         mail.msg_type.as_str(),
+        from_name,
         mail.from_bot_slug,
         mail.to_bot_slug,
         mail.thread_id,
@@ -3245,10 +3370,20 @@ fn mail_prompt(mail: &BotMail) -> String {
         "\n\nReply to the sender with the `bot_reply` tool using mail_id `{}` when done. Use `bot_send` for new handoffs, questions or status updates.",
         mail.id
     ));
-    prompt.push_str(&format!(
-        "\n\n协作约束：本任务由 @{} 通过 bot_send 派发给你，你作为子任务执行方由派单方统一对接主人。不要使用 bot_item_add / bot_item_set 将事项设为 needs_you 或附带 pendingAsk 向主人提问；待确认问题、进度和最终结果请通过 bot_reply 回传给 @{}（mail_id `{}`），由其统一决策或汇总到父事项向主人确认。",
-        mail.from_bot_slug, mail.from_bot_slug, mail.id
-    ));
+    match mail.msg_type {
+        MailMessageType::Handoff | MailMessageType::Question => {
+            prompt.push_str(&format!(
+                "\n\n协作约束：本任务由 @{from_name} 通过 bot_send 派发给你，你作为子任务执行方由派单方统一对接主人。不要使用 bot_item_add / bot_item_set 将事项设为 needs_you 或附带 pendingAsk 向主人提问；待确认问题、进度和最终结果请通过 bot_reply 回传给 @{from_name}（mail_id `{}`），由其统一决策或汇总到父事项向主人确认。",
+                mail.id
+            ));
+        }
+        MailMessageType::Reply | MailMessageType::Status => {
+            prompt.push_str(
+                "\n\n这是对端 Bot 回传给你的回复或进度更新，你是原派单方：可以正常汇总结果、更新事项，必要时用 bot_item_set 将事项设为 needs_you 或附带 pendingAsk 向主人确认。",
+            );
+        }
+        MailMessageType::Nack => {}
+    }
     prompt
 }
 

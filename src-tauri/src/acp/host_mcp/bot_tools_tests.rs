@@ -445,7 +445,7 @@ fn peer_dispatched_bot_cannot_escalate_needs_you_and_hands_off_to_parent() {
     assert!(parent_detail.events.iter().any(|event| {
         event.kind == crate::bots::items::ItemEventKind::Comment
             && event.body.contains("子事项")
-            && event.body.contains("已转交 @arch")
+            && event.body.contains("已转交 @Arch")
             && event.body.contains("Submitted patch")
     }));
 

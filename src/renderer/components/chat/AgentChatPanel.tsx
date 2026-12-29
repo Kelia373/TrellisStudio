@@ -356,6 +356,7 @@ export function AgentChatPanel({
   const hasHistoryEntry = useAcpStore((s) => s.sessionIndex.some((e) => e.id === sessionId))
   const isOpeningHistory = useAcpStore((s) => Boolean(s.openingHistoryIds[sessionId]))
   const isRestoringChat = useAcpStore((s) => Boolean(s.restoringChatIds[sessionId]))
+  const hasLoadedMessages = useAcpStore((s) => (s.messages[sessionId]?.length ?? 0) > 0)
   const isLaunchingSession = useAcpStore((s) => Boolean(s.launchingSessionIds[sessionId]))
   // This panel showed the launch placeholder that became `sessionId`.
   const adoptedLaunch = useAdoptedLaunchSession(sessionId)
@@ -383,7 +384,8 @@ export function AgentChatPanel({
   })
 
   const restoringPreload =
-    isRestoringChat && !(session != null && (autoResumeActive || adoptedLaunch))
+    isRestoringChat &&
+    !(session != null && (autoResumeActive || adoptedLaunch || hasLoadedMessages))
   const showComuConsentCard =
     pendingComuConsent != null &&
     session != null &&
@@ -1120,7 +1122,7 @@ export function AgentChatPanel({
     )
   }
 
-  if (isRestoringChat && !(session && (autoResumeActive || adoptedLaunch))) {
+  if (restoringPreload) {
     return <ChatRestorePreload />
   }
 

@@ -463,6 +463,22 @@ impl MailStore {
         Ok(changed == 1)
     }
 
+    /// Point a delivered mail at the replacement session created after its
+    /// original session went stale (`session not found` recovery).
+    pub fn update_delivered_session(
+        &self,
+        id: &str,
+        session_id: &str,
+        now_ms: i64,
+    ) -> Result<(), MailError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE bot_mail SET session_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![session_id, now_ms, id],
+        )?;
+        Ok(())
+    }
+
     /// List mails involving `slug` (sent or received), newest first.
     pub fn list_for_bot(
         &self,

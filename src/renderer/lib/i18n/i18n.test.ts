@@ -43,6 +43,9 @@ describe('i18n translateText', () => {
     expect(translateText('What should we do in Trellis?', 'zh-CN')).toBe(
       '在 Trellis 中要做些什么？'
     )
+    expect(translateText('What should we do in this folder?', 'zh-CN')).toBe(
+      '在此文件夹中要做些什么？'
+    )
     expect(translateText('3 files changed', 'zh-CN')).toBe('已更改 3 个文件')
     expect(translateText('2m ago', 'zh-CN')).toBe('2 分钟前')
     expect(translateText('Copied abc1234', 'zh-CN')).toBe('已复制 abc1234')

@@ -69,6 +69,27 @@ fn balance_adapters_parse_their_provider_shapes() {
 }
 
 #[tokio::test]
+async fn bailian_token_plan_is_unsupported_with_clear_message_without_a_probe() {
+    for base_url in [
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        "https://bailian.aliyuncs.com/v1",
+    ] {
+        let quota =
+            fetch_quota_with_timeout(base_url, "sk-secret", Duration::from_millis(10)).await;
+        assert_eq!(quota.status, QuotaStatus::Unsupported, "{base_url}: {quota:?}");
+        assert_eq!(quota.kind, None);
+        assert!(quota.windows.is_none());
+        assert!(quota.balance.is_none());
+        assert_eq!(
+            quota.message.as_deref(),
+            Some("该服务暂不支持自动查额度"),
+            "{base_url}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn unknown_domains_are_unsupported_without_a_request() {
     let quota = fetch_quota_with_timeout("https://example.com/v1", "sk-secret", Duration::from_millis(10)).await;
     assert_eq!(quota.status, QuotaStatus::Unsupported);

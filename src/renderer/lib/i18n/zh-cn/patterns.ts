@@ -103,7 +103,8 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
   // Chat launcher & workspace greeting
   {
     regex: /^What should we do in (.+)\?$/,
-    replace: (_, project) => `在 ${project} 中要做些什么？`
+    replace: (_, project) =>
+      project === 'this folder' ? '在此文件夹中要做些什么？' : `在 ${project} 中要做些什么？`
   },
   // Composer foot, mode menu & work status lines
   {

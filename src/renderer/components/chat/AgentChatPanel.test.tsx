@@ -625,6 +625,22 @@ describe('AgentChatPanel restored-tab rehydration', () => {
     expect(status.querySelectorAll('svg')).toHaveLength(0)
   })
 
+  it('never covers an existing transcript with the restore preload', () => {
+    seedLiveSession('s1')
+    messagesRef.current = [
+      {
+        id: 'm1',
+        role: 'user',
+        blocks: [{ type: 'text', text: 'already visible' }],
+        streaming: false,
+        timestamp: 1
+      }
+    ]
+    restoringRef.current = { s1: true }
+    render(<AgentChatPanel sessionId="s1" isVisible />)
+    expect(screen.queryByRole('status', { name: 'Restoring chat' })).not.toBeInTheDocument()
+  })
+
   it('marks the live chat pane root as a pane-scoped @container (Story 5.1)', () => {
     seedLiveSession('s1')
     const { container } = render(<AgentChatPanel sessionId="s1" isVisible />)

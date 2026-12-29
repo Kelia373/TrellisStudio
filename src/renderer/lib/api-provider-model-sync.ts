@@ -52,8 +52,11 @@ export async function refreshModelCatalogsForApiProviders(
       )
       .map((config) => config.id)
   )
-  // Even before a stored config exists, the default OpenCode config id may be
-  // cached; reset it as well.
+  // Clear any cached catalog keyed by an alias or a pre-existing default id,
+  // even when no stored config matches it yet.
+  for (const cachedId of Object.keys(state.agentOptionsCache ?? {})) {
+    if (configMatchesAgent(cachedId, undefined, agentIds)) configIds.add(cachedId)
+  }
   for (const agentId of agentIds) configIds.add(agentId)
 
   const ids = [...configIds]
