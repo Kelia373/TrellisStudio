@@ -154,6 +154,34 @@ export function draftErrors(
   return errors
 }
 
+/** Normalized origin (scheme + host + port) of an http(s) URL, or null. */
+export function baseUrlOrigin(raw: string): string | null {
+  try {
+    const url = new URL(raw.trim())
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    return url.origin
+  } catch {
+    return null
+  }
+}
+
+/** Whether two base URLs share an origin (the scope a saved key belongs to). */
+export function sameBaseUrlOrigin(left: string, right: string): boolean {
+  const a = baseUrlOrigin(left)
+  const b = baseUrlOrigin(right)
+  return a !== null && b !== null && a === b
+}
+
+/** Keep a default model only when the new model list still contains it. */
+export function reconcileDefaultModel(
+  models: readonly string[] | undefined,
+  current: string | null | undefined
+): string | null | undefined {
+  if (!models) return current
+  if (current && models.includes(current)) return current
+  return models[0] ?? null
+}
+
 /** Choose a valid installed agent id for `kind`, preferring `current`, then OpenCode, then first. */
 function pickInstalledAgentId(
   installed: readonly SupportedAcpAgentEntry[],
@@ -969,6 +997,18 @@ function ProviderDialog({
     })
   }, [checkingAgents, installedAgents, draft.agentId])
 
+  const originChanged =
+    Boolean(form.id) &&
+    Boolean(form.hasApiKey) &&
+    Boolean(baseUrlOrigin(form.baseUrl)) &&
+    Boolean(baseUrlOrigin(draft.baseUrl)) &&
+    !sameBaseUrlOrigin(form.baseUrl, draft.baseUrl)
+  const requiresFreshKey = originChanged && !form.clearKey && !form.apiKey.trim()
+  const freshKeyMessage =
+    language === 'zh-CN'
+      ? 'Base URL 已切换到另一个来源地址，已保存的密钥不会跨源发送。请为新的地址重新输入 API 密钥。'
+      : 'The Base URL now points to a different origin. The saved key is never sent cross-origin — enter the API key again for this address.'
+
   const update = (patch: Partial<ProviderDraft>, resetHealth = false): void => {
     setForm((current) => ({ ...current, ...patch }))
     setErrors({})
@@ -994,7 +1034,7 @@ function ProviderDialog({
 
   const canProbe = (): boolean => {
     const typedKey = form.apiKey.trim()
-    const canUseStoredKey = Boolean(form.id) && form.hasApiKey && !form.clearKey
+    const canUseStoredKey = Boolean(form.id) && form.hasApiKey && !form.clearKey && !originChanged
     return Boolean(typedKey) || canUseStoredKey
   }
 
@@ -1011,10 +1051,13 @@ function ProviderDialog({
   }> => {
     const baseUrl = form.baseUrl.trim()
     const typedKey = form.apiKey.trim()
+    // A changed origin never borrows the stored key: without a fresh key the
+    // dialog must not carry the old providerId to the new address at all.
+    const canAttachProviderId = Boolean(form.id) && !form.clearKey && !(originChanged && !typedKey)
     const shared = {
       baseUrl,
       ...(typedKey ? { apiKey: typedKey } : {}),
-      ...(form.id && !form.clearKey ? { providerId: form.id } : {})
+      ...(canAttachProviderId ? { providerId: form.id } : {})
     }
     let outcome: ApiProviderOutcome<ApiProviderHealth>
     if (kindManual) {
@@ -1043,7 +1086,9 @@ function ProviderDialog({
           ...(switching
             ? { kind: detected, agentId: pickInstalledAgentId(nextInstalled, current.agentId) }
             : {}),
-          ...(models ? { models, defaultModel: current.defaultModel ?? models[0] ?? null } : {})
+          ...(models
+            ? { models, defaultModel: reconcileDefaultModel(models, current.defaultModel) }
+            : {})
         }
       })
     }
@@ -1052,6 +1097,7 @@ function ProviderDialog({
 
   const submit = async (): Promise<void> => {
     const found = draftErrors(form)
+    if (requiresFreshKey) found.apiKey = freshKeyMessage
     setErrors(found)
     if (Object.keys(found).length > 0) return
     setSaving(true)
@@ -1067,7 +1113,7 @@ function ProviderDialog({
           ...(probed.models
             ? {
                 models: probed.models,
-                defaultModel: draftToSave.defaultModel ?? probed.models[0] ?? null
+                defaultModel: reconcileDefaultModel(probed.models, draftToSave.defaultModel)
               }
             : {})
         }
@@ -1075,7 +1121,13 @@ function ProviderDialog({
         draftToSave = {
           ...draftToSave,
           models: probed.models,
-          defaultModel: draftToSave.defaultModel ?? probed.models[0] ?? null
+          defaultModel: reconcileDefaultModel(probed.models, draftToSave.defaultModel)
+        }
+      } else if (probed.models) {
+        draftToSave = {
+          ...draftToSave,
+          models: probed.models,
+          defaultModel: reconcileDefaultModel(probed.models, draftToSave.defaultModel)
         }
       }
     }
@@ -1098,6 +1150,11 @@ function ProviderDialog({
             ? '请先填写以 http:// 或 https:// 开头的 Base URL。'
             : 'The base URL must start with http:// or https://.'
       })
+      return
+    }
+    if (requiresFreshKey) {
+      setErrors((current) => ({ ...current, apiKey: freshKeyMessage }))
+      setHealthVerdict({ ok: false, message: freshKeyMessage })
       return
     }
     if (!canProbe()) {
@@ -1258,7 +1315,11 @@ function ProviderDialog({
             <Label htmlFor={`${fieldId}-key`} className="text-xs">
               API key{' '}
               <span className="font-normal text-muted-foreground">
-                {form.hasApiKey ? '(saved; leave empty to keep it)' : '(optional here)'}
+                {form.hasApiKey
+                  ? originChanged
+                    ? '(required for the new origin)'
+                    : '(saved; leave empty to keep it)'
+                  : '(optional here)'}
               </span>
             </Label>
             <Input
@@ -1271,13 +1332,24 @@ function ProviderDialog({
               value={form.clearKey ? '' : form.apiKey}
               onChange={(event) => update({ apiKey: event.target.value, clearKey: false }, true)}
               disabled={form.clearKey}
-              placeholder={form.hasApiKey ? 'Unchanged' : 'sk-…'}
+              placeholder={form.hasApiKey && !originChanged ? 'Unchanged' : 'sk-…'}
               className="h-9 font-mono text-xs"
             />
             <p className="text-xs text-muted-foreground">
               Stored in this host&apos;s vault, never shown again. Leaving the field empty keeps a
               saved key.
             </p>
+            {requiresFreshKey && (
+              <p
+                role="alert"
+                data-testid="api-origin-key-required"
+                className="flex items-start gap-1.5 text-xs leading-relaxed text-warning"
+              >
+                <AlertCircle size={13} aria-hidden="true" className="mt-0.5 shrink-0" />
+                <span>{freshKeyMessage}</span>
+              </p>
+            )}
+            {errorText('apiKey')}
             {form.hasApiKey && (
               <Button
                 type="button"

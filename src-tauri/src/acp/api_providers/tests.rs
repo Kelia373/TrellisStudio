@@ -204,7 +204,7 @@ async fn a_health_handshake_persists_discovered_models_when_saved_list_is_empty(
             provider_id: Some(saved.config.id.clone()),
             kind: None,
             base_url: Some(format!("http://{addr}")),
-            api_key: None,
+            api_key: Some("sk-health".into()),
             auto_detect: false,
         })
         .await
@@ -254,6 +254,80 @@ fn a_health_target_for_an_existing_provider_reads_the_saved_key_when_none_is_res
     assert_eq!(fresh.base_url, "https://api.example.com/v1");
     assert_eq!(fresh.api_key.as_deref(), Some("sk-fresh"));
     assert!(!format!("{fresh:?}").contains("sk-fresh"));
+}
+
+#[tokio::test]
+async fn a_changed_base_url_origin_never_sends_the_saved_key_to_the_new_host() {
+    let (_dir, store, _vault, service) = fixture();
+    let providers = ApiProviders::new(&store, service);
+    let mut created = request(ApiProviderKind::OpenAiCompatible);
+    created.base_url = "http://127.0.0.1:1/v1".into();
+    created.api_key = Some("sk-original-origin".into());
+    let saved = providers.save(created).unwrap();
+
+    // A second local listener stands in for the new origin. It must never see
+    // a request when the key is only the saved one.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let new_base = format!("http://{addr}/v1");
+
+    let error = providers
+        .resolve_health_target(&CheckApiProviderHealthRequest {
+            provider_id: Some(saved.config.id.clone()),
+            kind: None,
+            base_url: Some(new_base.clone()),
+            api_key: None,
+            auto_detect: false,
+        })
+        .unwrap_err();
+    assert!(matches!(error, ApiProviderError::Invalid(_)), "{error}");
+    assert!(
+        error.to_string().contains("origin changed"),
+        "{error}"
+    );
+
+    let checked = providers
+        .check_health(CheckApiProviderHealthRequest {
+            provider_id: Some(saved.config.id.clone()),
+            kind: Some(ApiProviderKind::OpenAiCompatible),
+            base_url: Some(new_base.clone()),
+            api_key: None,
+            auto_detect: false,
+        })
+        .await;
+    assert!(matches!(checked, Err(ApiProviderError::Invalid(_))));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(150), listener.accept())
+            .await
+            .is_err(),
+        "the second origin must not receive the saved key"
+    );
+
+    // Saving a cross-origin URL while leaving the key field blank is refused
+    // too, and leaves the stored provider untouched.
+    let mut move_origin = request(ApiProviderKind::OpenAiCompatible);
+    move_origin.id = Some(saved.config.id.clone());
+    move_origin.base_url = new_base;
+    move_origin.api_key = None;
+    let error = providers.save(move_origin).unwrap_err();
+    assert!(matches!(error, ApiProviderError::Invalid(_)), "{error}");
+    let unchanged = providers.config_of(&saved.config.id).unwrap().unwrap();
+    assert_eq!(unchanged.base_url, "http://127.0.0.1:1/v1");
+    assert_eq!(
+        providers.api_key_of(&saved.config.id).unwrap().as_deref(),
+        Some("sk-original-origin")
+    );
+
+    // An explicit new key is accepted for the new origin.
+    let mut explicit = request(ApiProviderKind::OpenAiCompatible);
+    explicit.id = Some(saved.config.id.clone());
+    explicit.base_url = format!("http://{addr}/v1");
+    explicit.api_key = Some("sk-new-origin".into());
+    providers.save(explicit).unwrap();
+    assert_eq!(
+        providers.api_key_of(&saved.config.id).unwrap().as_deref(),
+        Some("sk-new-origin")
+    );
 }
 
 #[test]

@@ -516,6 +516,113 @@ fn manifest_parses_optional_notes_i18n_and_keeps_old_manifests_compatible() {
     assert_eq!(legacy.notes.as_deref(), Some("legacy notes"));
 }
 
+fn server_manifest(version: &str, url: &str, signature: &str) -> Manifest {
+    Manifest {
+        version: version.to_string(),
+        notes: None,
+        notes_i18n: None,
+        pub_date: None,
+        platforms: std::collections::HashMap::from([(
+            SERVER_PLATFORM_KEY.to_string(),
+            PlatformRecord {
+                url: url.to_string(),
+                signature: signature.to_string(),
+            },
+        )]),
+    }
+}
+
+#[tokio::test]
+async fn unreadable_primary_manifest_falls_back_and_verifies_the_github_signature() {
+    let dir = tempdir().expect("tempdir");
+    let bin = write_current_binary(dir.path(), b"OLD BINARY");
+    let pk = test_public_key();
+    let fallback = server_manifest("9.9.9", "https://github.com/asset", &manifest_signature());
+    let outcome = update_from_manifest_sources(
+        &["https://primary/manifest", "https://github.com/fallback"],
+        UpdateChannel::Stable,
+        "1.0.0",
+        SERVER_PLATFORM_KEY,
+        |url| {
+            let fallback = fallback.clone();
+            async move {
+                if url.starts_with("https://primary") {
+                    Err(anyhow!("failed to decode channel manifest: expected value"))
+                } else {
+                    Ok(fallback)
+                }
+            }
+        },
+        |url| async move {
+            assert_eq!(url, "https://github.com/asset");
+            Ok(MESSAGE.to_vec())
+        },
+        |bytes, signature| apply_verified_update(&bin, bytes, signature, &pk),
+    )
+    .await
+    .expect("fallback manifest update succeeds");
+    match outcome {
+        UpdateOutcome::Updated { new_version, .. } => assert_eq!(new_version, "9.9.9"),
+        other => panic!("expected Updated, got {other:?}"),
+    }
+    assert_eq!(fs::read(&bin).expect("read swapped binary"), MESSAGE);
+}
+
+#[tokio::test]
+async fn download_failure_on_primary_falls_back_to_github_and_still_rejects_a_bad_signature() {
+    let dir = tempdir().expect("tempdir");
+    let bin = write_current_binary(dir.path(), b"OLD BINARY");
+    let pk = test_public_key();
+    let primary = server_manifest("9.9.9", "https://dl.marginworks.org/asset", &manifest_signature());
+    let fallback = server_manifest("9.9.9", "https://github.com/asset", &manifest_signature());
+    let outcome = update_from_manifest_sources(
+        &["https://primary/manifest", "https://github.com/fallback"],
+        UpdateChannel::Stable,
+        "1.0.0",
+        SERVER_PLATFORM_KEY,
+        |url| {
+            let manifest = if url.starts_with("https://primary") {
+                primary.clone()
+            } else {
+                fallback.clone()
+            };
+            async move { Ok(manifest) }
+        },
+        |url| async move {
+            if url.contains("marginworks") {
+                Err(anyhow!("server binary returned HTTP 503"))
+            } else {
+                Ok(MESSAGE.to_vec())
+            }
+        },
+        |bytes, signature| apply_verified_update(&bin, bytes, signature, &pk),
+    )
+    .await
+    .expect("github fallback update succeeds");
+    assert!(matches!(outcome, UpdateOutcome::Updated { .. }));
+    assert_eq!(fs::read(&bin).expect("read swapped binary"), MESSAGE);
+
+    // A tampered payload from the fallback must fail verification and leave
+    // the running binary untouched.
+    let tampered = server_manifest("9.9.9", "https://github.com/asset", &manifest_signature());
+    let error = update_from_manifest_sources(
+        &["https://primary/manifest", "https://github.com/fallback"],
+        UpdateChannel::Stable,
+        "1.0.0",
+        SERVER_PLATFORM_KEY,
+        |_url| {
+            let tampered = tampered.clone();
+            async move { Ok(tampered) }
+        },
+        |_url| async move { Ok(b"TAMPERED".to_vec()) },
+        |bytes, signature| apply_verified_update(&bin, bytes, signature, &pk),
+    )
+    .await
+    .expect_err("tampered binary must not verify");
+    assert!(error.to_string().contains("signature verification failed"));
+    assert_eq!(fs::read(&bin).expect("read current binary"), MESSAGE);
+}
+
 #[test]
 fn embedded_public_key_disabled_when_secret_absent() {
     // Without the secret baked in, the resolver must surface a clear error

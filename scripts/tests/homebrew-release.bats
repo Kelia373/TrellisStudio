@@ -165,6 +165,11 @@ EOF
   # manifest never treats the zip as a Tauri asset.
   grep -Fq 'name: release-portable-windows-x64' "$release_workflow"
   grep -Fq 'Trellis_${VERSION}_x64-portable.zip' "$release_workflow"
+  # Portable archives carry the marker that identifies them as portable and
+  # both entry validators require it.
+  grep -Fq "Join-Path \$stageDir '.trellis-portable'" "$release_workflow"
+  grep -Fq "Trellis/.trellis-portable" "$release_workflow"
+  grep -Fq "Trellis/.trellis-portable\\nTrellis/rg.exe\\nTrellis/trellis-studio.exe" "$release_workflow"
   ! grep -Fq 'APPLE_' "$release_workflow"
   ! grep -Fq 'HOMEBREW_TAP_TOKEN' "$release_workflow"
   ! grep -Eq 'linux-x64|macos-aarch64|macos-x64|standalone-server|publish_homebrew|container_image|refresh_docs' "$release_workflow"
@@ -374,6 +379,11 @@ end' ]
   grep -Fq 'R2_BUCKET: marginworks-dl' "$release_workflow"
   grep -Fq 'R2_PREFIX: trellis' "$release_workflow"
   grep -Fq 'scripts/release/upload-r2-release.mjs' "$release_workflow"
+  # A missing R2 secret must fail the release (never skip) and the public
+  # manifest must be read back to report the version just uploaded.
+  ! grep -Fq 'skipping dl.marginworks.org mirror upload' "$release_workflow"
+  grep -Fq 'https://dl.marginworks.org/trellis/latest.json' "$release_workflow"
+  grep -Fq 'public latest.json reports' "$release_workflow"
   ! grep -Eq 'R2_(ACCOUNT_ID|ACCESS_KEY_ID|SECRET_ACCESS_KEY)[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9/+=]{20,}' "$release_workflow"
   ! grep -Eq 'R2_(ACCOUNT_ID|ACCESS_KEY_ID|SECRET_ACCESS_KEY)[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9/+=]{20,}' "$upload_script"
   ! grep -Eq 'AKIA[0-9A-Z]{16}' "$release_workflow"

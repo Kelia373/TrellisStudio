@@ -162,6 +162,52 @@ fn empty_bot_instructions_leave_the_users_global_instructions_in_place() {
 }
 
 #[test]
+fn auth_material_is_never_linked_into_any_engine_overlay() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("user-home");
+    let commandcode = home.join(".commandcode");
+    let pi = home.join(".pi/agent");
+    let gemini = home.join(".gemini");
+    for dir in [&commandcode, &pi, &gemini] {
+        fs::create_dir_all(dir.join("nested")).unwrap();
+        fs::write(dir.join("auth.json"), "{\"apiKey\":\"fake-commandcode\"}").unwrap();
+        fs::write(dir.join("settings.json"), "{\"keep\":true}").unwrap();
+        fs::write(dir.join("nested").join("oauth_creds.json"), "fake-oauth").unwrap();
+        fs::write(dir.join("nested").join("tokens.json"), "fake-token").unwrap();
+    }
+    let bot = package("## Role\n\nKeep the docs true.");
+
+    let cases = [
+        (InstructionEngine::CommandCode, ".commandcode"),
+        (InstructionEngine::Pi, ""),
+        (InstructionEngine::Gemini, ".gemini"),
+    ];
+    for (engine, base) in cases {
+        let overlay = InstructionOverlay::create_with_home(
+            temp.path(),
+            engine,
+            &bot,
+            Some(&home),
+        )
+        .unwrap();
+        let env = overlay.env();
+        let dir = Path::new(&env.1).join(base);
+        for forbidden in [
+            dir.join("auth.json"),
+            dir.join("nested").join("oauth_creds.json"),
+            dir.join("nested").join("tokens.json"),
+        ] {
+            assert!(
+                !forbidden.exists(),
+                "{engine:?} overlay must not carry auth material: {}",
+                forbidden.display()
+            );
+        }
+        assert!(dir.join("settings.json").is_file(), "{engine:?} keeps settings");
+    }
+}
+
+#[test]
 fn provider_body_agent_ids_map_to_their_overlay_engine() {
     assert_eq!(
         InstructionEngine::from_agent_id("pi-acp"),

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, test, vi } from 'vitest'
 // biome-ignore format: keep @ts-expect-error attached to the import line
 // @ts-expect-error The production helper is intentionally plain ESM for direct workflow use.
-import { buildUploadPlan, contentTypeFor, createR2Request, credentialsFromEnv, DEFAULT_BUCKET, DEFAULT_PREFIX, formatUploadPlan, MANIFEST_CACHE_CONTROL, MANIFEST_CONTENT_TYPE, parseArgs, RELEASE_CACHE_CONTROL, uploadPlan, validateMirrorManifest } from './upload-r2-release.mjs'
+import { buildUploadPlan, contentTypeFor, createR2Request, credentialsFromEnv, DEFAULT_BUCKET, DEFAULT_PREFIX, formatUploadPlan, MANIFEST_CACHE_CONTROL, MANIFEST_CONTENT_TYPE, parseArgs, publicMirrorReleaseBaseUrl, RELEASE_CACHE_CONTROL, uploadPlan, validateMirrorManifest } from './upload-r2-release.mjs'
 
 const version = '1.2.3'
 const mirrorBase = `https://dl.marginworks.org/trellis/releases/${version}/`
@@ -208,6 +208,54 @@ describe('buildUploadPlan', () => {
     await expect(
       buildUploadPlan({ assetsDir, version, latestStablePath, latestPath })
     ).rejects.toThrow('not present in release assets')
+  })
+
+  test('validates manifest URLs against the configured R2_PREFIX instead of hardcoded trellis', async () => {
+    const customBase = publicMirrorReleaseBaseUrl(version, 'apps/trellis')
+    expect(customBase).toBe(`https://dl.marginworks.org/apps/trellis/releases/${version}/`)
+    const collected = new Set(['Trellis_1.2.3_x64-setup.exe', 'Trellis_1.2.3_x64-setup.exe.sig'])
+    const manifest = {
+      version,
+      notes: '',
+      pub_date: '2026-01-01T00:00:00.000Z',
+      platforms: {
+        'windows-x86_64': {
+          url: `${customBase}Trellis_1.2.3_x64-setup.exe`,
+          signature: 'sig'
+        }
+      }
+    }
+    expect(() =>
+      validateMirrorManifest(manifest, {
+        label: 'latest',
+        version,
+        collectedAssets: collected,
+        prefix: 'apps/trellis'
+      })
+    ).not.toThrow()
+    expect(() =>
+      validateMirrorManifest(manifest, {
+        label: 'latest',
+        version,
+        collectedAssets: collected,
+        prefix: DEFAULT_PREFIX
+      })
+    ).toThrow('must target')
+
+    const { root, assetsDir } = await makeFixture()
+    const customStable = join(root, 'custom-latest-stable.r2.json')
+    const customLatest = join(root, 'custom-latest.r2.json')
+    await writeFile(customStable, JSON.stringify(manifest))
+    await writeFile(customLatest, JSON.stringify(manifest))
+    const plan = await buildUploadPlan({
+      assetsDir,
+      version,
+      latestStablePath: customStable,
+      latestPath: customLatest,
+      prefix: 'apps/trellis'
+    })
+    expect(plan[0].key.startsWith('apps/trellis/releases/1.2.3/')).toBe(true)
+    expect(plan.at(-1).key).toBe('apps/trellis/latest.json')
   })
 
   test('rejects an empty release assets directory', async () => {

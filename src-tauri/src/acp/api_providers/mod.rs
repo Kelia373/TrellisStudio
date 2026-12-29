@@ -375,9 +375,26 @@ impl<'a> ApiProviders<'a> {
             .map(str::to_string);
         // An update names a provider that must exist: a stale panel would
         // otherwise resurrect one that was deleted in the meantime.
-        if let Some(id) = &requested_id {
-            if self.config_of(id)?.is_none() {
-                return Err(ApiProviderError::NotFound(id.clone()));
+        let existing = match &requested_id {
+            Some(id) => Some(
+                self.config_of(id)?
+                    .ok_or_else(|| ApiProviderError::NotFound(id.clone()))?,
+            ),
+            None => None,
+        };
+        // A stored key is scoped to the origin it was saved for. An update that
+        // moves to another origin without sending a key (or explicitly clearing
+        // it) would otherwise silently carry the old credential cross-origin.
+        if let (Some(existing), Some(id)) = (existing.as_ref(), requested_id.as_deref()) {
+            let keeps_stored_key = request.api_key.is_none();
+            if keeps_stored_key
+                && !health::same_origin(&existing.base_url, base_url)
+                && self.vault.contains(SecretScope::Provider, id, API_KEY_NAME)?
+            {
+                return Err(ApiProviderError::Invalid(
+                    "the base URL origin changed; enter a new API key or explicitly remove the saved key"
+                        .into(),
+                ));
             }
         }
         let id = requested_id.unwrap_or_else(|| format!("apip-{}", uuid::Uuid::new_v4()));

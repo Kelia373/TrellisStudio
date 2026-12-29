@@ -138,6 +138,13 @@ impl InstructionOverlay {
             uuid::Uuid::new_v4()
         ));
         fs::create_dir_all(&root)?;
+        // Hold the cleanup guard from the moment the directory exists, so any
+        // error below (or an unwind) removes the temporary tree instead of
+        // leaking it until the next reboot.
+        let cleanup = TempRootGuard {
+            path: root.clone(),
+            armed: true,
+        };
         let overlay = match engine {
             InstructionEngine::CommandCode => {
                 let home = root.join("home");
@@ -198,6 +205,7 @@ impl InstructionOverlay {
                 }
             }
         };
+        cleanup.disarm();
         Ok(overlay)
     }
 
@@ -263,19 +271,105 @@ fn host_home_dir() -> Option<PathBuf> {
     }
 }
 
-/// Link/copy every entry of `source` into a fresh `target`. Missing sources
-/// are not an error: a host without that agent's global config still gets a
-/// working isolated directory.
+/// RAII cleanup for a freshly created temporary overlay root. It is disarmed
+/// once `InstructionOverlay` (which owns the same cleanup on `Drop`) exists.
+struct TempRootGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempRootGuard {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempRootGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Err(error) = fs::remove_dir_all(&self.path) {
+            if error.kind() != io::ErrorKind::NotFound {
+                log::warn!(
+                    "[instruction-overlay] could not remove {}: {}",
+                    self.path.display(),
+                    error.kind()
+                );
+            }
+        }
+    }
+}
+
+/// Names that may carry authentication material. None of these are ever
+/// copied or linked into an isolated overlay: credentials stay in the user's
+/// real profile and the bot receives only host-injected keys.
+fn is_auth_material_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const EXACT: &[&str] = &[
+        "auth",
+        "auth.json",
+        "accounts.json",
+        "google_accounts.json",
+        "oauth.json",
+        "oauth_creds.json",
+        "oauth-credentials.json",
+        "credentials",
+        "credentials.json",
+        "credential.json",
+        "tokens",
+        "tokens.json",
+        "token",
+        "token.json",
+        "secrets",
+        "secrets.json",
+        ".env",
+    ];
+    EXACT.contains(&lower.as_str())
+        || lower.starts_with("auth.")
+        || lower.starts_with("credentials.")
+        || lower.starts_with("oauth_creds")
+        || lower.contains("credential")
+        || lower.contains("oauth")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.ends_with(".key")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".p12")
+        || lower.ends_with(".pfx")
+        || lower.starts_with(".env.")
+}
+
+/// Link/copy user assets from `source` into a fresh `target`, recursively
+/// skipping every authentication/credential file or directory. Missing
+/// sources are not an error: a host without that agent's global config still
+/// gets a working isolated directory.
 fn link_entries(source: &Path, target: &Path) -> Result<(), io::Error> {
     if !source.is_dir() {
         return Ok(());
     }
     fs::create_dir_all(target)?;
+    link_filtered_entries(source, target, 0)
+}
+
+fn link_filtered_entries(source: &Path, target: &Path, depth: usize) -> Result<(), io::Error> {
+    if depth > 32 {
+        return Ok(());
+    }
     for entry in fs::read_dir(source)? {
         let entry = entry?;
-        let destination = target.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            link_dir(&entry.path(), &destination)?;
+        let name = entry.file_name();
+        if is_auth_material_name(&name.to_string_lossy()) {
+            continue;
+        }
+        let destination = target.join(&name);
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            fs::create_dir_all(&destination)?;
+            link_filtered_entries(&entry.path(), &destination, depth + 1)?;
         } else {
             link_file(&entry.path(), &destination)?;
         }
@@ -294,22 +388,9 @@ fn link_optional(source: &Path, target: &Path) -> Result<(), io::Error> {
     }
 }
 
+#[cfg(unix)]
 fn link_dir(source: &Path, target: &Path) -> Result<(), io::Error> {
-    #[cfg(windows)]
-    {
-        crate::junction::create_junction(source, target).map_err(|error| {
-            io::Error::other(format!("could not link {}: {error}", source.display()))
-        })
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(source, target)
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        let _ = (source, target);
-        Ok(())
-    }
+    std::os::unix::fs::symlink(source, target)
 }
 
 fn link_file(source: &Path, target: &Path) -> Result<(), io::Error> {

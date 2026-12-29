@@ -402,6 +402,7 @@ pub(super) async fn run_command_loop(
                                     antigravity_tier: response.meta.as_ref().and_then(
                                         crate::acp::antigravity_agent::antigravity_tier_name,
                                     ),
+                                    agent_id: None,
                                 }),
                             );
                         }

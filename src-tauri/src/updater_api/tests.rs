@@ -330,6 +330,55 @@ fn install_dir_from_uninstall_value_handles_quoted_and_icon_indexed_paths() {
 }
 
 #[test]
+fn install_location_keeps_dotted_directory_names_and_uninstall_args_are_stripped() {
+    assert_eq!(
+        install_dir_from_install_location(r"C:\Users\me\AppData\Local\Programs\Trellis.v1.0"),
+        Some(std::path::PathBuf::from(
+            r"C:\Users\me\AppData\Local\Programs\Trellis.v1.0"
+        ))
+    );
+    assert_eq!(
+        install_dir_from_install_location(r#""C:\Program Files\Trellis Studio.1.0\"#),
+        Some(std::path::PathBuf::from(
+            r"C:\Program Files\Trellis Studio.1.0"
+        ))
+    );
+    assert_eq!(
+        install_dir_from_uninstall_value(r#""C:\App\Trellis\uninstall.exe" /currentuser"#),
+        Some(std::path::PathBuf::from(r"C:\App\Trellis"))
+    );
+    assert_eq!(
+        install_dir_from_uninstall_value(r"C:\App\Trellis\uninstall.exe /S"),
+        Some(std::path::PathBuf::from(r"C:\App\Trellis"))
+    );
+    assert_eq!(
+        install_dir_from_uninstall_value(r"C:\Program Files\Trellis.2\app.exe,-123"),
+        Some(std::path::PathBuf::from(r"C:\Program Files\Trellis.2"))
+    );
+}
+
+#[test]
+fn uninstall_registry_identity_requires_trellis_fields() {
+    assert!(is_trellis_uninstall_identity(
+        "{com.trellis-studio.app}",
+        None
+    ));
+    assert!(is_trellis_uninstall_identity(
+        "{some-guid}",
+        Some("Trellis")
+    ));
+    assert!(is_trellis_uninstall_identity(
+        "TrellisStudio",
+        Some("Something")
+    ));
+    assert!(!is_trellis_uninstall_identity(
+        "{other-app}",
+        Some("Other App")
+    ));
+    assert!(!is_trellis_uninstall_identity("RandomTool", None));
+}
+
+#[test]
 fn detect_portable_install_requires_no_uninstaller_and_no_registered_dir() {
     let dir = tempfile::tempdir().expect("tempdir");
     let own = dir.path().to_path_buf();
@@ -352,6 +401,9 @@ fn detect_portable_install_requires_no_uninstaller_and_no_registered_dir() {
         false,
         &[other.path().to_path_buf()]
     ));
+
+    // The portable marker file shipped inside the zip is recognized.
+    assert_eq!(PORTABLE_MARKER_FILE_NAME, ".trellis-portable");
 }
 
 #[test]

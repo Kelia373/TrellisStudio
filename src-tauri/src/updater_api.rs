@@ -12,6 +12,7 @@
 //! the renderer error messages never drift.
 
 use std::collections::BTreeMap;
+#[cfg(any(windows, test))]
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -339,9 +340,36 @@ async fn check_signed_channel<R: tauri::Runtime>(
 // Windows portable (green) build detection.
 // ---------------------------------------------------------------------------
 
-/// Tries to normalize an uninstall registry value (`InstallLocation`,
-/// `DisplayIcon`, `UninstallString`) into a directory path. Quoted paths and
-/// trailing icon/argument suffixes such as `"C:\App\app.exe",0` are handled.
+/// Marker written inside the portable archive's `Trellis/` folder. Its
+/// presence next to the executable identifies a portable build directly.
+#[cfg(any(windows, test))]
+pub const PORTABLE_MARKER_FILE_NAME: &str = ".trellis-portable";
+
+/// Normalize an uninstall registry `InstallLocation` (already a directory).
+/// A dotted directory name is kept intact rather than being mistaken for an
+/// executable filename and truncated to its parent.
+#[cfg(any(windows, test))]
+pub fn install_dir_from_install_location(raw: &str) -> Option<PathBuf> {
+    let mut text = raw.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Some(rest) = text.strip_prefix('"') {
+        let end = rest.find('"').unwrap_or(rest.len());
+        text = &rest[..end];
+    }
+    let text = text.trim().trim_end_matches(['\\', '/']);
+    if text.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(text))
+}
+
+/// Normalize a `DisplayIcon` or `UninstallString` registry value into the
+/// directory that contains its executable. Quoted paths and trailing icon
+/// indices/command arguments such as `"C:\App\app.exe",0` or
+/// `"C:\App\uninstall.exe" /S` are handled.
+#[cfg(any(windows, test))]
 pub fn install_dir_from_uninstall_value(raw: &str) -> Option<PathBuf> {
     let mut text = raw.trim();
     if text.is_empty() {
@@ -350,11 +378,23 @@ pub fn install_dir_from_uninstall_value(raw: &str) -> Option<PathBuf> {
     if let Some(rest) = text.strip_prefix('"') {
         let end = rest.find('"').unwrap_or(rest.len());
         text = &rest[..end];
-    } else if let Some((head, tail)) = text.rsplit_once(',') {
-        let tail = tail.trim();
-        if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
-            text = head.trim();
+    } else {
+        if let Some((head, tail)) = text.rsplit_once(',') {
+            let tail = tail.trim();
+            let digits = tail
+                .strip_prefix('-')
+                .unwrap_or(tail)
+                .chars()
+                .all(|c| c.is_ascii_digit())
+                && !tail
+                    .strip_prefix('-')
+                    .unwrap_or(tail)
+                    .is_empty();
+            if !tail.is_empty() && digits {
+                text = head.trim();
+            }
         }
+        text = strip_unquoted_command_arguments(text);
     }
     let text = text.trim().trim_end_matches(['\\', '/']);
     if text.is_empty() {
@@ -374,6 +414,38 @@ pub fn install_dir_from_uninstall_value(raw: &str) -> Option<PathBuf> {
     Some(PathBuf::from(dir_text))
 }
 
+#[cfg(any(windows, test))]
+fn strip_unquoted_command_arguments(text: &str) -> &str {
+    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    for extension in [".exe", ".com"] {
+        if let Some(position) = lower.rfind(extension) {
+            let end = position + extension.len();
+            if end == text.len()
+                || bytes
+                    .get(end)
+                    .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'"' | b','))
+            {
+                return &text[..end];
+            }
+        }
+    }
+    text
+}
+
+/// Whether an uninstall registry entry belongs to Trellis. Any other
+/// application's uninstaller (even one named `uninstall.exe`) must never mark
+/// this executable as an installed build.
+#[cfg(any(windows, test))]
+pub fn is_trellis_uninstall_identity(uninstall_key: &str, display_name: Option<&str>) -> bool {
+    let matches = |value: &str| {
+        let lower = value.to_ascii_lowercase();
+        lower.contains("trellis") || lower.contains("com.trellis-studio.app")
+    };
+    matches(uninstall_key) || display_name.is_some_and(matches)
+}
+
+#[cfg(any(windows, test))]
 fn normalized_dir_key(path: &Path) -> String {
     let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let text = resolved.to_string_lossy().replace('/', "\\");
@@ -383,6 +455,7 @@ fn normalized_dir_key(path: &Path) -> String {
 /// Pure detection rule: a release build is portable when its executable
 /// directory has no co-located NSIS `uninstall.exe` and does not match any
 /// registered uninstall entry's install directory.
+#[cfg(any(windows, test))]
 pub fn detect_portable_install(
     exe_dir: &Path,
     uninstaller_present: bool,
@@ -413,7 +486,16 @@ fn registered_install_dirs() -> Vec<PathBuf> {
             let Ok(key) = root.open_subkey_with_flags(&name, KEY_READ) else {
                 continue;
             };
-            for value_name in ["InstallLocation", "DisplayIcon", "UninstallString"] {
+            let display_name = key.get_value::<String, _>("DisplayName").ok();
+            if !is_trellis_uninstall_identity(&name, display_name.as_deref()) {
+                continue;
+            }
+            if let Ok(raw) = key.get_value::<String, _>("InstallLocation") {
+                if let Some(dir) = install_dir_from_install_location(&raw) {
+                    dirs.push(dir);
+                }
+            }
+            for value_name in ["DisplayIcon", "UninstallString"] {
                 if let Ok(raw) = key.get_value::<String, _>(value_name) {
                     if let Some(dir) = install_dir_from_uninstall_value(&raw) {
                         dirs.push(dir);
@@ -427,7 +509,8 @@ fn registered_install_dirs() -> Vec<PathBuf> {
 
 /// Read-only detection of a Windows portable `.zip` build. Debug/test builds
 /// and non-Windows platforms always return `false`; release Windows builds
-/// check for a co-located uninstaller and the uninstall registry entries.
+/// first honor the portable marker, then check for a co-located uninstaller
+/// and Trellis's own uninstall registry entries.
 pub fn is_portable_install() -> bool {
     if crate::identity::is_dev_build() {
         return false;
@@ -441,6 +524,9 @@ pub fn is_portable_install() -> bool {
         let Some(dir) = exe.parent() else {
             return false;
         };
+        if dir.join(PORTABLE_MARKER_FILE_NAME).is_file() {
+            return true;
+        }
         let uninstaller_present = dir.join("uninstall.exe").is_file();
         let registered = registered_install_dirs();
         detect_portable_install(dir, uninstaller_present, &registered)

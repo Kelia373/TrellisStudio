@@ -74,6 +74,7 @@ struct FakeState {
     opened: Vec<String>,
     opened_turns: Vec<(String, String, BotSessionKind)>,
     opened_sessions: Vec<(String, String, Option<String>, bool)>,
+    opened_origins: Vec<(String, String, Option<String>)>,
     opened_workspaces: Vec<(String, String, String, Option<String>)>,
     persisted_sessions: HashMap<String, String>,
     persisted_workspaces: HashMap<String, (String, Option<String>)>,
@@ -171,6 +172,11 @@ impl BotDriver for FakeDriver {
                 Some(target.to_string()),
                 false,
             ));
+            state.opened_origins.push((
+                bot_slug.to_string(),
+                target.to_string(),
+                turn.origin_session_id.clone(),
+            ));
             state.opened_workspaces.push((
                 bot_slug.to_string(),
                 target.to_string(),
@@ -186,41 +192,8 @@ impl BotDriver for FakeDriver {
                 ref_id: turn.ref_id.clone(),
             });
         }
-        if let Some(origin) = turn
-            .origin_session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            if state.session_owners.get(origin).map(String::as_str) == Some(bot_slug) {
-                state.opened.push(format!("{bot_slug}:{}", turn.ref_id));
-                state.opened_turns.push((
-                    bot_slug.to_string(),
-                    turn.ref_id.clone(),
-                    turn.kind,
-                ));
-                state.opened_sessions.push((
-                    bot_slug.to_string(),
-                    origin.to_string(),
-                    Some(origin.to_string()),
-                    false,
-                ));
-                state.opened_workspaces.push((
-                    bot_slug.to_string(),
-                    origin.to_string(),
-                    turn.cwd.clone(),
-                    turn.project_id.clone(),
-                ));
-                return Ok(TaskSession {
-                    bot_slug: bot_slug.to_string(),
-                    agent_id: AgentId::new(),
-                    session_id: SessionId::new(origin.to_string()),
-                    cwd: turn.cwd.clone(),
-                    project_id: turn.project_id.clone(),
-                    ref_id: turn.ref_id.clone(),
-                });
-            }
-        }
+        // `origin_session_id` is only the permission source; the fake mirrors
+        // the real driver by never reopening it implicitly.
         let key = fake_session_key(
             bot_slug,
             &turn.ref_id,
@@ -294,6 +267,11 @@ impl BotDriver for FakeDriver {
             session_id.0.clone(),
             turn.session_ref.clone(),
             turn.fresh_session,
+        ));
+        state.opened_origins.push((
+            bot_slug.to_string(),
+            session_id.0.clone(),
+            turn.origin_session_id.clone(),
         ));
         state.opened_workspaces.push((
             bot_slug.to_string(),
@@ -8504,6 +8482,94 @@ async fn active_peer_dispatch_returns_error_when_mail_read_fails_for_active_slot
     dispatch.drain().await;
 }
 
+#[test]
+fn fresh_session_retry_skips_the_stale_target_but_keeps_the_permission_origin() {
+    let (_dir, _root, state, dispatch) = setup(DispatchConfig::default(), true);
+    state
+        .lock()
+        .unwrap()
+        .home_sessions
+        .insert("arch".to_string(), "home-arch".to_string());
+    let mut mail = BotMail {
+        id: "mail-1".into(),
+        from_bot_slug: "writer".into(),
+        to_bot_slug: "arch".into(),
+        msg_type: MailMessageType::Reply,
+        subject: "Re".into(),
+        body: "done".into(),
+        item_id: None,
+        thread_id: "thread-1".into(),
+        reply_to_id: None,
+        origin_session_id: Some("chat-full-access".into()),
+        target_chat_mode: None,
+        target_session_id: None,
+        session_id: Some("stale-target".into()),
+        request_id: None,
+        status: MailStatus::Delivered,
+        created_at: 0,
+        updated_at: 0,
+        worktree_path: None,
+        diff_only: false,
+        hop_count: 0,
+        cancel_reason: None,
+    };
+    let turn = TurnRequest {
+        job_id: mail.id.clone(),
+        bot_slug: "arch".into(),
+        ref_id: "thread:thread-1".into(),
+        kind: BotSessionKind::Task,
+        worktree_path: None,
+        cwd: "/work".into(),
+        project_id: None,
+        prompt: "reply".into(),
+        session_ref: None,
+        fresh_session: false,
+        origin_session_id: Some("chat-full-access".into()),
+        target_session_id: Some("stale-target".into()),
+        title: Some("Re".into()),
+        create_home: false,
+        allow_archived_target: false,
+    };
+
+    let retried = fresh_session_retry_turn(dispatch.driver.as_ref(), &turn, &mail);
+    assert_eq!(retried.target_session_id.as_deref(), Some("home-arch"));
+    assert_eq!(retried.ref_id, "bot_home");
+    assert!(
+        !retried.fresh_session,
+        "an existing home chat is reused rather than opening a task chat"
+    );
+    assert_eq!(
+        retried.origin_session_id.as_deref(),
+        Some("chat-full-access"),
+        "the permission source survives the retry"
+    );
+
+    // A non-receipt task keeps the origin as its permission source while its
+    // stale target is dropped.
+    mail.msg_type = MailMessageType::Handoff;
+    let task_retry = fresh_session_retry_turn(dispatch.driver.as_ref(), &turn, &mail);
+    assert_eq!(task_retry.target_session_id, None);
+    assert!(task_retry.fresh_session);
+    assert_eq!(
+        task_retry.origin_session_id.as_deref(),
+        Some("chat-full-access")
+    );
+
+    // When the receiving bot has no home chat yet, a receipt creates its home
+    // chat instead of opening an independent task chat.
+    state.lock().unwrap().home_sessions.remove("arch");
+    mail.msg_type = MailMessageType::Nack;
+    let home_retry = fresh_session_retry_turn(dispatch.driver.as_ref(), &turn, &mail);
+    assert_eq!(home_retry.target_session_id, None);
+    assert_eq!(home_retry.ref_id, "bot_home");
+    assert!(home_retry.create_home);
+    assert!(home_retry.fresh_session);
+    assert_eq!(
+        home_retry.origin_session_id.as_deref(),
+        Some("chat-full-access")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reply_to_dispatcher_is_not_treated_as_child_task_and_allows_needs_you() {
     let (_dir, root, state, dispatch) = setup(DispatchConfig::default(), true);
@@ -8598,6 +8664,44 @@ async fn reply_to_dispatcher_is_not_treated_as_child_task_and_allows_needs_you()
     }
     gate.notify_one();
     dispatch.drain().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_not_found_rebuild_keeps_the_origin_permission_source_on_both_attempts() {
+    let (_dir, _root, state, dispatch) = setup(DispatchConfig::default(), true);
+    {
+        let mut guard = state.lock().unwrap();
+        guard
+            .home_sessions
+            .insert("arch".to_string(), "arch-home".to_string());
+        guard.session_owners.insert("arch-home".into(), "arch".into());
+        guard.fail_once.insert(
+            "writer".to_string(),
+            "Invalid params: session not found".to_string(),
+        );
+    }
+    dispatch
+        .submit_mail(
+            "arch",
+            request("writer", "Delegated child", None, None),
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+    let state = state.lock().unwrap();
+    let origins: Vec<_> = state
+        .opened_origins
+        .iter()
+        .filter(|(bot, _, _)| bot == "writer")
+        .map(|(_, _, origin)| origin.clone())
+        .collect();
+    assert_eq!(origins.len(), 2, "stale session rebuilt once");
+    assert!(
+        origins
+            .iter()
+            .all(|origin| origin.as_deref() == Some("arch-home")),
+        "the permission source must survive the stale-session retry: {origins:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

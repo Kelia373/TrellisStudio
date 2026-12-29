@@ -286,7 +286,7 @@ jobs:
       # Package the unpack-and-run Windows build next to the installers. Kept out
       # of `collected/` so prepare-platform-artifacts.mjs and the updater manifest
       # never treat the zip as a Tauri updater asset. Layout: Trellis/trellis-studio.exe
-      # + Trellis/rg.exe.
+      # + Trellis/rg.exe + the portable marker Trellis/.trellis-portable.
       - name: Build Windows portable archive
         shell: pwsh
         env:
@@ -318,6 +318,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           Copy-Item -LiteralPath $files['trellis-studio.exe'] -Destination $stageDir
           Copy-Item -LiteralPath $files['rg.exe'] -Destination $stageDir
+          Set-Content -LiteralPath (Join-Path $stageDir '.trellis-portable') -Value 'trellis-portable-v1' -Encoding ascii -NoNewline
 
           $outDir = Join-Path 'collected-portable' 'release-portable-windows-x64'
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
@@ -331,7 +332,7 @@ jobs:
           $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
           try {
             $actual = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' } | Sort-Object)
-            $expected = @('Trellis/rg.exe', 'Trellis/trellis-studio.exe') | Sort-Object
+            $expected = @('Trellis/.trellis-portable', 'Trellis/rg.exe', 'Trellis/trellis-studio.exe') | Sort-Object
             if (Compare-Object -ReferenceObject $expected -DifferenceObject $actual) {
               throw "Unexpected portable archive entries: $($actual -join ', ')"
             }
@@ -456,7 +457,7 @@ jobs:
             exit 1
           fi
           portable_entries="$(unzip -Z1 "$portable_zip" | tr '\\' '/' | sed '/^$/d' | sort)"
-          expected_portable_entries=$'Trellis/rg.exe\nTrellis/trellis-studio.exe'
+          expected_portable_entries=$'Trellis/.trellis-portable\nTrellis/rg.exe\nTrellis/trellis-studio.exe'
           if [[ "$portable_entries" != "$expected_portable_entries" ]]; then
             echo "Unexpected portable Windows archive entries in $portable_zip:" >&2
             printf '%s\n' "$portable_entries" >&2
@@ -494,12 +495,8 @@ jobs:
           R2_BUCKET: marginworks-dl
           R2_PREFIX: trellis
         run: |
-          if [[ -z "$R2_ACCOUNT_ID" && -z "$R2_ACCESS_KEY_ID" && -z "$R2_SECRET_ACCESS_KEY" ]]; then
-            echo "::warning::Cloudflare R2 secrets are not configured; skipping dl.marginworks.org mirror upload."
-            exit 0
-          fi
           if [[ -z "$R2_ACCOUNT_ID" || -z "$R2_ACCESS_KEY_ID" || -z "$R2_SECRET_ACCESS_KEY" ]]; then
-            echo "Incomplete Cloudflare R2 configuration: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY must all be set." >&2
+            echo "Cloudflare R2 configuration is required for a real release: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY must all be set." >&2
             exit 1
           fi
           node scripts/release/upload-r2-release.mjs \
@@ -507,6 +504,29 @@ jobs:
             --version "$VERSION" \
             --latest-stable latest-stable.r2.json \
             --latest latest.r2.json
+
+      - name: Verify public R2 manifest reports this release
+        env:
+          VERSION: ${{ needs.changelog.outputs.normalized_version }}
+        run: |
+          version_ok=0
+          for attempt in 1 2 3 4 5 6; do
+            body="$(curl -fsSL --connect-timeout 10 --max-time 20 \
+              -H 'Cache-Control: no-cache' \
+              'https://dl.marginworks.org/trellis/latest.json' || true)"
+            remote="$(node -e 'try { const v = JSON.parse(process.argv[1]); if (typeof v.version === "string") process.stdout.write(v.version) } catch {}' "$body")"
+            if [[ "$remote" == "$VERSION" ]]; then
+              echo "Public mirror latest.json reports version $remote"
+              version_ok=1
+              break
+            fi
+            echo "Attempt $attempt: public latest.json reports '$remote', expected '$VERSION'; retrying..." >&2
+            sleep 5
+          done
+          if [[ "$version_ok" -ne 1 ]]; then
+            echo "Public mirror https://dl.marginworks.org/trellis/latest.json does not report ${VERSION}; refusing to publish." >&2
+            exit 1
+          fi
 
       - name: Publish draft release
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7

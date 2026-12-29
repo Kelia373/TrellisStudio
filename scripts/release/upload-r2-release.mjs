@@ -8,7 +8,8 @@ import { pathToFileURL } from 'node:url'
 
 export const DEFAULT_BUCKET = 'marginworks-dl'
 export const DEFAULT_PREFIX = 'trellis'
-export const PUBLIC_MIRROR_BASE_URL = 'https://dl.marginworks.org/trellis/releases/'
+export const PUBLIC_MIRROR_ORIGIN = 'https://dl.marginworks.org'
+export const PUBLIC_MIRROR_BASE_URL = `${PUBLIC_MIRROR_ORIGIN}/${DEFAULT_PREFIX}/releases/`
 export const RELEASE_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 export const MANIFEST_CACHE_CONTROL = 'no-cache, max-age=0, must-revalidate'
 export const MANIFEST_CONTENT_TYPE = 'application/json; charset=utf-8'
@@ -72,11 +73,23 @@ export function contentTypeFor(name) {
 }
 
 /**
- * Validate that every platform URL in a manifest points at an asset we
- * actually collected for this version under the public mirror path
- * `https://dl.marginworks.org/trellis/releases/<version>/<assetName>`.
+ * Public mirror release base for the configured R2 prefix, e.g.
+ * `https://dl.marginworks.org/<prefix>/releases/<version>/`.
  */
-export function validateMirrorManifest(manifest, { label, version, collectedAssets }) {
+export function publicMirrorReleaseBaseUrl(version, prefix = DEFAULT_PREFIX) {
+  const normalizedPrefix = normalizePrefix(prefix)
+  return `${PUBLIC_MIRROR_ORIGIN}/${normalizedPrefix}/releases/${encodeURIComponent(validateVersion(version))}/`
+}
+
+/**
+ * Validate that every platform URL in a manifest points at an asset we
+ * actually collected for this version under the configured public mirror
+ * prefix and release path.
+ */
+export function validateMirrorManifest(
+  manifest,
+  { label, version, collectedAssets, prefix = DEFAULT_PREFIX }
+) {
   assertPlainObject(manifest, `${label} must be a JSON object`)
   if (manifest.version !== version) {
     throw new Error(
@@ -88,7 +101,7 @@ export function validateMirrorManifest(manifest, { label, version, collectedAsse
   if (entries.length === 0) {
     throw new Error(`${label} has no platform entries`)
   }
-  const baseUrl = `${PUBLIC_MIRROR_BASE_URL}${encodeURIComponent(version)}/`
+  const baseUrl = publicMirrorReleaseBaseUrl(version, prefix)
   const base = new URL(baseUrl)
   for (const [key, record] of entries) {
     assertPlainObject(record, `${label} platform ${key}`)
@@ -182,12 +195,14 @@ export async function buildUploadPlan({
   validateMirrorManifest(latestStableManifest, {
     label: latestStablePath,
     version,
-    collectedAssets
+    collectedAssets,
+    prefix: normalizedPrefix
   })
   validateMirrorManifest(latestManifest, {
     label: latestPath,
     version,
-    collectedAssets
+    collectedAssets,
+    prefix: normalizedPrefix
   })
 
   const releaseKeyPrefix = `${normalizedPrefix}/releases/${version}/`

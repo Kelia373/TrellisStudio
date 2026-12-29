@@ -183,6 +183,12 @@ pub struct NewSessionOutcome {
     pub cwd: Option<String>,
     #[serde(skip)]
     pub antigravity_tier: Option<String>,
+    /// The live agent that actually carries the new session. A bot session
+    /// may be routed to a dedicated host-managed bot process rather than the
+    /// agent id the caller passed in; callers must use this id for follow-up
+    /// permissions, prompts and release.
+    #[serde(skip)]
+    pub agent_id: Option<AgentId>,
 }
 
 /// Trusted server-side context attached to durable session registration.
@@ -228,6 +234,10 @@ pub struct SessionCreationContext {
     /// The bot this session runs as: its compiled standing instructions and
     /// where its memory lives. `None` for an unbound chat.
     pub bot: Option<crate::bots::SessionPackage>,
+    /// Whether this bot session is a background task (mcp-off isolated
+    /// process) rather than the bot's foreground chat process. Independent of
+    /// [`Self::ephemeral`]: durability and process isolation are separate axes.
+    pub bot_background: bool,
     /// True when this session is that bot's home chat, the row its tree lists
     /// first. Meaningless without `bot`.
     pub bot_home: bool,
@@ -1816,7 +1826,9 @@ impl AcpManager {
         let instructions_in_config;
         let agent_id = match &context.bot {
             Some(bot) if bot.engine_binding.kind == crate::bots::EngineKind::OpenCodeApi => {
-                let launch = self.ensure_bot_agent(bot, context.ephemeral).await?;
+                let launch = self
+                    .ensure_bot_agent(bot, context.bot_background)
+                    .await?;
                 bot_agent = launch.agent_id;
                 instructions_in_config = launch.instructions_in_config;
                 &bot_agent
@@ -1829,7 +1841,7 @@ impl AcpManager {
                     .cloned();
                 if let Some(base) = opencode_launch {
                     let launch = self
-                        .ensure_acp_opencode_bot_agent(bot, base, context.ephemeral)
+                        .ensure_acp_opencode_bot_agent(bot, base, context.bot_background)
                         .await?;
                     bot_agent = launch.agent_id;
                     instructions_in_config = launch.instructions_in_config;
@@ -1843,7 +1855,7 @@ impl AcpManager {
                             bot,
                             base,
                             engine,
-                            context.ephemeral,
+                            context.bot_background,
                         )
                         .await?;
                     bot_agent = launch.agent_id;
@@ -1859,6 +1871,8 @@ impl AcpManager {
                 agent_id
             }
         };
+        let actual_agent_id = agent_id.clone();
+        let agent_id = &actual_agent_id;
         let (caps, stable_agent_namespace) = self
             .agents
             .lock()
@@ -1980,7 +1994,8 @@ impl AcpManager {
         .await;
 
         match outcome {
-            Ok(outcome) => {
+            Ok(mut outcome) => {
+                outcome.agent_id = Some(actual_agent_id.clone());
                 // Bind the real session_id to the plan token so the parent can
                 // emit plan_update for the right session when the agent calls
                 // plan.
@@ -3502,6 +3517,7 @@ impl AcpManager {
                             config_options: None,
                             cwd: None,
                             antigravity_tier: None,
+                            agent_id: None,
                         }));
                     }
                     AcpCommand::OwnsSession { session_id, reply } => {

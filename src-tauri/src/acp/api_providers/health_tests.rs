@@ -409,7 +409,11 @@ fn url_heuristic_prefers_anthropic_only_for_anthropic_urls() {
 async fn auto_detect_uses_the_url_heuristic_and_returns_detected_kind() {
     let (base_url, handle) = serve_sequence(vec![
         status_response(404, "Not Found", "{}"),
-        status_response(422, "Unprocessable Entity", "{}"),
+        status_response(
+            422,
+            "Unprocessable Entity",
+            r#"{"type":"error","error":{"type":"invalid_request_error"}}"#,
+        ),
     ])
     .await;
     let health = check_health_auto_detect_with_timeout(
@@ -480,4 +484,48 @@ async fn auto_detect_keeps_openai_compatible_when_it_answers_first() {
     assert_eq!(health.models, vec!["deepseek-chat"]);
     let request = handle.await.unwrap();
     assert!(request.starts_with("GET /models "), "{request}");
+}
+
+#[tokio::test]
+async fn a_200_html_page_is_reachable_but_does_not_confirm_the_protocol() {
+    let (base_url, handle) = serve_once(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 18\r\nConnection: close\r\n\r\n<html>hello</html>"
+            .to_string(),
+    )
+    .await;
+    let health = check_health_with_timeout(
+        ApiProviderKind::OpenAiCompatible,
+        &base_url,
+        "sk-html",
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(health.ok, "the host is reachable: {health:?}");
+    assert_eq!(health.status_code, Some(200));
+    assert_eq!(health.detected_kind, None);
+    assert_eq!(health.model_count, None);
+    assert!(health.message.contains("not confirmed"), "{}", health.message);
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn auto_detect_does_not_switch_on_an_unconfirmed_200_but_confirms_the_other_dialect() {
+    // The preferred dialect answers 200 with HTML; the other dialect's model
+    // endpoint returns a recognized Anthropic JSON payload.
+    let (base_url, handle) = serve_sequence(vec![
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 18\r\nConnection: close\r\n\r\n<html>hello</html>"
+            .to_string(),
+        ok_response(r#"{"data":[{"id":"claude-sonnet"}]}"#),
+    ])
+    .await;
+    let health =
+        check_health_auto_detect_with_timeout(&base_url, "sk-auto-html", Duration::from_secs(2))
+            .await;
+    assert!(health.ok, "{health:?}");
+    assert_eq!(health.detected_kind, Some(ApiProviderKind::Anthropic));
+    assert_eq!(health.models, vec!["claude-sonnet"]);
+    let requests = handle.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with("GET /models "), "{}", requests[0]);
+    assert!(requests[1].starts_with("GET /v1/models "), "{}", requests[1]);
 }

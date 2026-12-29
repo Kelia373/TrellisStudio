@@ -146,7 +146,17 @@ impl ApiProviders<'_> {
         let api_key = match sent_key {
             Some(key) => Some(key),
             None => match provider_id {
-                Some(id) => self.api_key_of(id)?,
+                Some(id) => {
+                    if let Some(stored) = stored.as_ref() {
+                        if !same_origin(&stored.base_url, &base_url) {
+                            return Err(ApiProviderError::Invalid(
+                                "the base URL origin changed; enter the API key again instead of reusing the saved key"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    self.api_key_of(id)?
+                }
                 None => None,
             },
         };
@@ -245,7 +255,11 @@ pub async fn check_health_auto_detect_with_timeout(
 ) -> ApiProviderHealth {
     let first = preferred_kind(base_url);
     let first_result = check_health_with_timeout(first, base_url, key, timeout).await;
-    if first_result.ok || first_result.status_code.is_none() {
+    // A transport failure proves the host is unreachable, so trying the other
+    // dialect cannot help. A reachable-but-unconfirmed answer (for example a
+    // 200 HTML page) is not confirmation of this protocol: try the other one.
+    let first_confirmed = first_result.detected_kind.is_some();
+    if first_confirmed || first_result.status_code.is_none() {
         return first_result;
     }
     let second = match first {
@@ -253,7 +267,7 @@ pub async fn check_health_auto_detect_with_timeout(
         ApiProviderKind::OpenAiCompatible => ApiProviderKind::Anthropic,
     };
     let second_result = check_health_with_timeout(second, base_url, key, timeout).await;
-    if second_result.ok {
+    if second_result.detected_kind.is_some() || (second_result.ok && !first_result.ok) {
         second_result
     } else {
         first_result
@@ -340,11 +354,30 @@ pub async fn check_health_with_timeout(
         );
     }
     let latency_ms = elapsed();
-    let models = response
-        .json::<Value>()
-        .await
-        .ok()
-        .and_then(|value| parse_models(&value).ok());
+    let body = response.text().await.ok();
+    let value = body
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let confirmed = value
+        .as_ref()
+        .is_some_and(|value| recognized_protocol_body(kind, value));
+    if !confirmed {
+        let message = format!(
+            "Endpoint reachable (HTTP {}), but the response was not a recognized {} JSON payload; protocol not confirmed.",
+            status.as_u16(),
+            kind.slug()
+        );
+        return ApiProviderHealth {
+            ok: true,
+            latency_ms,
+            status_code,
+            model_count: None,
+            models: Vec::new(),
+            detected_kind: None,
+            message: redact_key(&message, key),
+        };
+    }
+    let models = value.as_ref().and_then(|value| parse_models(value).ok());
     let model_count = models.as_ref().map(Vec::len);
     let models = models.unwrap_or_default();
     let message = match model_count {
@@ -363,6 +396,43 @@ pub async fn check_health_with_timeout(
         models,
         detected_kind: Some(kind),
         message: redact_key(&message, key),
+    }
+}
+
+/// Whether a JSON body looks like the declared dialect's wire protocol rather
+/// than an arbitrary 200 HTML/text response. Only a recognized body confirms
+/// the protocol and may trigger an automatic protocol switch.
+fn recognized_protocol_body(kind: ApiProviderKind, value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let has_error = object
+        .get("error")
+        .is_some_and(|error| error.is_object() || error.is_string());
+    let has_list = |key: &str| object.get(key).is_some_and(Value::is_array);
+    match kind {
+        ApiProviderKind::OpenAiCompatible => {
+            has_list("data")
+                || has_list("models")
+                || has_list("choices")
+                || has_error
+                || object
+                    .get("object")
+                    .and_then(Value::as_str)
+                    .is_some_and(|object| {
+                        object.starts_with("list") || object.starts_with("chat.completion")
+                    })
+        }
+        ApiProviderKind::Anthropic => {
+            object
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "error" | "message" | "model" | "list"))
+                || has_list("data")
+                || has_list("models")
+                || has_error
+                || (has_list("content") && object.get("role").is_some())
+        }
     }
 }
 
@@ -464,12 +534,36 @@ async fn probe_messages_fallback(
     let status = response.status();
     let code = status.as_u16();
     if status.is_success() || matches!(code, 400 | 422) {
+        let body = response.text().await.ok();
+        let value = body
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let confirmed = value
+            .as_ref()
+            .is_some_and(|value| recognized_protocol_body(kind, value));
         let reason = status.canonical_reason().unwrap_or("");
         let detail = if reason.is_empty() {
             format!("HTTP {code}")
         } else {
             format!("HTTP {code} {reason}")
         };
+        if !confirmed {
+            return ApiProviderHealth {
+                ok: true,
+                latency_ms: elapsed(),
+                status_code: Some(code),
+                model_count: None,
+                models: Vec::new(),
+                detected_kind: None,
+                message: redact_key(
+                    &format!(
+                        "Endpoint reachable ({detail}), but the response was not a recognized {} JSON payload; protocol not confirmed.",
+                        kind.slug()
+                    ),
+                    key,
+                ),
+            };
+        }
         return ApiProviderHealth {
             ok: true,
             latency_ms: elapsed(),
@@ -501,6 +595,25 @@ async fn probe_messages_fallback(
         _ => status_message(status),
     };
     failed_health(Some(code), elapsed(), redact_key(&message, key))
+}
+
+/// Whether two base URLs share the same origin (scheme + host + port). A
+/// stored key belongs to the origin it was saved for and must never be sent
+/// cross-origin just because the provider id stayed the same.
+pub(super) fn same_origin(a: &str, b: &str) -> bool {
+    let origin = |value: &str| {
+        url::Url::parse(value.trim()).ok().map(|url| {
+            (
+                url.scheme().to_ascii_lowercase(),
+                url.host_str().map(str::to_ascii_lowercase),
+                url.port_or_known_default(),
+            )
+        })
+    };
+    match (origin(a), origin(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// Never let the key reach a message even if an upstream error echoed it.

@@ -501,78 +501,9 @@ impl BotDriver for AcpBotDriver {
                 ref_id: turn.ref_id.clone(),
             });
         }
-        if let Some(origin_id) = turn
-            .origin_session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            let origin_entry = self.manager.persistence().and_then(|persistence| {
-                persistence.list_sessions().into_iter().find(|entry| {
-                    entry.session_id == origin_id
-                        && entry.bot_slug.as_deref() == Some(bot_slug)
-                        && entry.archived_at.is_none()
-                })
-            });
-            if let Some(entry) = origin_entry {
-                let cwd = if entry.cwd.trim().is_empty() {
-                    turn.cwd.clone()
-                } else {
-                    entry.cwd.clone()
-                };
-                let session_id = SessionId::new(entry.session_id.clone());
-                let caps = match self.manager.capabilities(&agent_id) {
-                    Ok(caps) => caps,
-                    Err(error) => {
-                        let _ = self.manager.kill(&agent_id).await;
-                        return Err(error);
-                    }
-                };
-                let reopened = if caps.session_capabilities.resume.is_some() {
-                    self.manager
-                        .resume_task_session(&agent_id, session_id.clone(), cwd.clone(), bot)
-                        .await
-                } else if caps.load_session {
-                    self.manager
-                        .load_task_session(&agent_id, session_id.clone(), cwd.clone(), bot)
-                        .await
-                } else {
-                    Err("agent cannot reopen the origin chat session".to_string())
-                };
-                match reopened {
-                    Ok(_) => {
-                        if let Err(error) = self
-                            .apply_permission_bias(
-                                &agent_id,
-                                &session_id,
-                                bot,
-                                turn.origin_session_id.as_deref(),
-                            )
-                            .await
-                        {
-                            let _ = self.manager.kill(&agent_id).await;
-                            return Err(error);
-                        }
-                        return Ok(TaskSession {
-                            bot_slug: bot_slug.to_string(),
-                            agent_id,
-                            session_id,
-                            cwd,
-                            project_id: entry.project_id.clone(),
-                            ref_id: turn.ref_id.clone(),
-                        });
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "[bot-dispatch] reopening origin session {} for {} failed ({error}); \
-                             falling back to a task session",
-                            crate::logging::redact_session_id(origin_id),
-                            bot_slug
-                        );
-                    }
-                }
-            }
-        }
+        // `turn.origin_session_id` is only the permission source (see
+        // `apply_permission_bias` below); explicit routes carry their own
+        // `target_session_id`, so the origin is never reopened implicitly.
         let recorded = if turn.fresh_session {
             None
         } else {
@@ -683,6 +614,7 @@ impl BotDriver for AcpBotDriver {
                     project_id: turn.project_id.clone(),
                     ephemeral: false,
                     bot: Some(bot.clone()),
+                    bot_background: Self::uses_background_bot_channel(),
                     bot_home: turn.create_home,
                     bot_session_kind: Some(turn.kind),
                     ref_id: Some(turn.ref_id.clone()),
@@ -693,6 +625,13 @@ impl BotDriver for AcpBotDriver {
             .await;
         match created {
             Ok(outcome) => {
+                // The manager may route a bot session to its dedicated process;
+                // every follow-up (title, permissions, prompt, release) must use
+                // the agent that actually carries the session.
+                let carrying_agent = outcome.agent_id.clone().unwrap_or_else(|| agent_id.clone());
+                if carrying_agent != agent_id {
+                    let _ = self.manager.kill(&agent_id).await;
+                }
                 if let Some(title) = turn
                     .title
                     .as_deref()
@@ -703,7 +642,7 @@ impl BotDriver for AcpBotDriver {
                         if let Err(error) = crate::acp::manager::record_local_title(
                             &persistence,
                             self.manager.sinks(),
-                            agent_id.clone(),
+                            carrying_agent.clone(),
                             outcome.session_id.0.clone(),
                             title.to_string(),
                         )
@@ -718,19 +657,19 @@ impl BotDriver for AcpBotDriver {
                 }
                 if let Err(error) = self
                     .apply_permission_bias(
-                        &agent_id,
+                        &carrying_agent,
                         &outcome.session_id,
                         bot,
                         turn.origin_session_id.as_deref(),
                     )
                     .await
                 {
-                    let _ = self.manager.kill(&agent_id).await;
+                    let _ = self.manager.kill(&carrying_agent).await;
                     return Err(error);
                 }
                 Ok(TaskSession {
                     bot_slug: bot_slug.to_string(),
-                    agent_id,
+                    agent_id: carrying_agent,
                     session_id: outcome.session_id,
                     cwd,
                     project_id: turn.project_id.clone(),

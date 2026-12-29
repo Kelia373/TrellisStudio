@@ -109,9 +109,12 @@ vi.mock('@/components/ui/select', async () => {
 import { normalizeApiProviderQuota } from '@/components/settings/provider/api-provider-quota'
 import {
   OpenCodeProviderSettings as ApiProvidersSection,
+  baseUrlOrigin,
   draftErrors,
   draftOf,
-  formatHealthVerdict
+  formatHealthVerdict,
+  reconcileDefaultModel,
+  sameBaseUrlOrigin
 } from '@/components/settings/provider/OpenCodeProviderSettings'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
@@ -807,6 +810,92 @@ describe('ApiProvidersSection', () => {
     )
   })
 
+  it('requires a fresh key when the edited base URL changes origin and never probes with the old providerId', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
+    api.saveApiProvider.mockResolvedValue({ ok: true, data: RELAY })
+    renderSection()
+
+    await screen.findByTestId('api-provider-apip-1')
+    await clickEditRow('Relay')
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'https://other-origin.example.com/v1' }
+    })
+
+    expect(await screen.findByTestId('api-origin-key-required')).toHaveTextContent(
+      'different origin'
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    expect(await screen.findByTestId('api-health-verdict')).toHaveTextContent(
+      'saved key is never sent cross-origin'
+    )
+    expect(api.checkApiProviderHealth).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.getAllByText(/saved key is never sent cross-origin/).length).toBeGreaterThan(0)
+    expect(api.saveApiProvider).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText(/API key/i), {
+      target: { value: 'sk-new-origin' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    await waitFor(() =>
+      expect(api.checkApiProviderHealth).toHaveBeenCalledWith({
+        providerId: 'apip-1',
+        baseUrl: 'https://other-origin.example.com/v1',
+        apiKey: 'sk-new-origin',
+        autoDetect: true
+      })
+    )
+  })
+
+  it('reselects the first model when a protocol switch drops the old default model', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
+    api.saveApiProvider.mockResolvedValue({
+      ok: true,
+      data: {
+        ...RELAY,
+        kind: 'anthropic',
+        models: ['claude-sonnet'],
+        defaultModel: 'claude-sonnet'
+      }
+    })
+    api.checkApiProviderHealth.mockResolvedValue({
+      ok: true,
+      data: {
+        ok: true,
+        latencyMs: 60,
+        statusCode: 200,
+        modelCount: 1,
+        models: ['claude-sonnet'],
+        detectedKind: 'anthropic',
+        message: 'OK'
+      }
+    })
+    renderSection()
+
+    await screen.findByTestId('api-provider-apip-1')
+    await clickEditRow('Relay')
+    fireEvent.change(screen.getByLabelText('Base URL'), {
+      target: { value: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic' }
+    })
+    fireEvent.change(screen.getByLabelText(/API key/i), {
+      target: { value: 'sk-new-origin' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    await waitFor(() =>
+      expect((screen.getByLabelText('API') as HTMLSelectElement).value).toBe('anthropic')
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.saveApiProvider).toHaveBeenCalledTimes(1))
+    expect(api.saveApiProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'anthropic',
+        models: ['claude-sonnet'],
+        defaultModel: 'claude-sonnet'
+      })
+    )
+  })
+
   it('formats the reachable-but-no-model-list verdict in zh-CN', () => {
     expect(
       formatHealthVerdict(
@@ -857,6 +946,25 @@ describe('formatHealthVerdict', () => {
         'zh-CN'
       )
     ).toEqual({ ok: false, message: '无法连接到该地址，请检查 Base URL、网络或代理设置。' })
+  })
+})
+
+describe('base URL origin and default model helpers', () => {
+  it('compares origins by scheme host and port, not path', () => {
+    expect(baseUrlOrigin('https://api.example.com/v1')).toBe('https://api.example.com')
+    expect(sameBaseUrlOrigin('https://api.example.com/v1', 'https://api.example.com/v2')).toBe(true)
+    expect(sameBaseUrlOrigin('https://api.example.com/v1', 'http://api.example.com/v1')).toBe(false)
+    expect(sameBaseUrlOrigin('https://api.example.com:8443/v1', 'https://api.example.com/v1')).toBe(
+      false
+    )
+    expect(sameBaseUrlOrigin('not a url', 'https://api.example.com')).toBe(false)
+  })
+
+  it('keeps a default model present in the new list and reselects the first otherwise', () => {
+    expect(reconcileDefaultModel(['gpt-5', 'gpt-5-mini'], 'gpt-5')).toBe('gpt-5')
+    expect(reconcileDefaultModel(['claude-sonnet', 'claude-opus'], 'gpt-5')).toBe('claude-sonnet')
+    expect(reconcileDefaultModel([], 'gpt-5')).toBe(null)
+    expect(reconcileDefaultModel(undefined, 'gpt-5')).toBe('gpt-5')
   })
 })
 

@@ -122,9 +122,9 @@ pub struct TurnRequest {
     /// The failed attempt never created a session: open a fresh one instead
     /// of hijacking an older group session.
     pub fresh_session: bool,
-    /// For reply/NACK turns: the original sender's session to deliver into when
-    /// it still exists and belongs to that bot. `None` falls back to the normal
-    /// task session.
+    /// The dispatching/origin chat used as the permission source for
+    /// `same-as-chat` bots. It is never reopened implicitly: an explicit route
+    /// names its target in [`Self::target_session_id`].
     pub origin_session_id: Option<String>,
     /// Exact session id the mail must be delivered into (explicit `chat`
     /// session route or a resolved item/thread/home chat). The driver validates
@@ -370,13 +370,33 @@ fn is_session_not_found_reason(reason: &str) -> bool {
 }
 
 /// A fresh-session variant of a mail turn used once to recover from a stale
-/// target/origin session that the peer process no longer knows.
-fn fresh_session_retry_turn(turn: &TurnRequest) -> TurnRequest {
+/// target session that the peer process no longer knows. The invalid target
+/// is skipped, but `origin_session_id` stays as the permission source so a
+/// `same-as-chat` bot keeps the dispatching chat's full-access state.
+fn fresh_session_retry_turn(
+    driver: &dyn BotDriver,
+    turn: &TurnRequest,
+    mail: &BotMail,
+) -> TurnRequest {
     let mut retry = turn.clone();
     retry.target_session_id = None;
-    retry.origin_session_id = None;
     retry.session_ref = None;
     retry.fresh_session = true;
+    if matches!(mail.msg_type, MailMessageType::Reply | MailMessageType::Nack) {
+        // A receipt is never allowed to start an independent task chat when
+        // its target went stale: fall back to the receiving bot's home chat.
+        retry.ref_id = "bot_home".to_string();
+        retry.title = None;
+        if let Some(home) = driver.home_chat_session_id(&mail.to_bot_slug) {
+            if Some(home.as_str()) != turn.target_session_id.as_deref() {
+                retry.target_session_id = Some(home);
+                retry.fresh_session = false;
+                retry.create_home = false;
+                return retry;
+            }
+        }
+        retry.create_home = true;
+    }
     retry
 }
 
@@ -1554,7 +1574,9 @@ impl BotDispatch {
                         entry.id
                     );
                     session_not_found_retried = true;
-                    turn = fresh_session_retry_turn(&turn);
+                    if let JobPayload::Mail(mail) = &payload {
+                        turn = fresh_session_retry_turn(self.driver.as_ref(), &turn, mail);
+                    }
                     self.driver.open_task_session(&target_bot, &bot, &turn).await
                 }
                 Err(reason) => Err(reason),
@@ -1636,7 +1658,9 @@ impl BotDispatch {
             self.driver.release(&active).await;
             stale_session_released = true;
             session = None;
-            turn = fresh_session_retry_turn(&turn);
+            if let JobPayload::Mail(mail) = &payload {
+                turn = fresh_session_retry_turn(self.driver.as_ref(), &turn, mail);
+            }
             match self.driver.open_task_session(&target_bot, &bot, &turn).await {
                 Ok(next) => {
                     if let Ok(mut state) = self.state.lock() {
