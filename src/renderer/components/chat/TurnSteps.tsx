@@ -1,5 +1,4 @@
-import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Spinner } from '@/components/ui/spinner'
+import { Fragment, type ReactNode, useCallback, useMemo, useRef, useState } from 'react'
 import type { ToolCall } from '@/lib/acp-api'
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
 import { cn } from '@/lib/utils'
@@ -12,26 +11,16 @@ import { SubagentGroup } from './SubagentGroup'
 import { ThoughtGroup } from './ThoughtGroup'
 import {
   isSubagentCall,
-  isToolCallRunning,
   type ParentTurn,
   summarizeToolActivity,
   type ToolActivitySummary
 } from './tool-call-summary'
-import { describeActiveTurn } from './turn-activity-live'
 import type { EnterTracker } from './use-enter-tracker'
 import { WorkRunGroup, type WorkRunItem } from './WorkRunGroup'
 
 /** Steps a turn shows at first, and how many each "Show earlier" adds. */
 const TURN_STEP_WINDOW = 40
 const TURN_STEP_PAGE = 50
-
-/**
- * How long the live "Calling …" line survives a gap between tool calls. Tool
- * switches arrive as two store flushes (old call settles, new call starts); a
- * short hold keeps the line mounted with a stable height instead of flashing
- * off and back on.
- */
-export const LIVE_DETAIL_HOLD_MS = 500
 
 /**
  * How far each turn was expanded, by its first item's key. A tab switch
@@ -141,63 +130,12 @@ export function useTurnStepWindow(turnKey: string): TurnStepWindow {
   return { stepLimit, showEarlier, reveal }
 }
 
-/**
- * Hold a live tool detail across short gaps between calls, while status lines
- * (compaction/retry/status) clear immediately. Returns null when inactive or
- * when the hold has elapsed without a new running call.
- */
-function useHeldToolDetail(runningDetail: string | null, active: boolean): string | null {
-  const [held, setHeld] = useState<string | null>(runningDetail)
-  const heldRef = useRef<string | null>(runningDetail)
-  const timerRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    if (!active) {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-      heldRef.current = null
-      setHeld(null)
-      return
-    }
-    if (runningDetail !== null) {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-      heldRef.current = runningDetail
-      setHeld(runningDetail)
-      return
-    }
-    if (heldRef.current !== null && timerRef.current === null) {
-      timerRef.current = window.setTimeout(() => {
-        timerRef.current = null
-        heldRef.current = null
-        setHeld(null)
-      }, LIVE_DETAIL_HOLD_MS)
-    }
-  }, [active, runningDetail])
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
-    },
-    []
-  )
-
-  if (!active) return null
-  return runningDetail ?? held
-}
-
 interface TurnStepsProps {
   items: TimelineItem[]
   layout: TurnStepLayout
   stepWindow: TurnStepWindow
   /** The steps are still growing: the newest narration and thought stream. */
   active: boolean
-  /** Live OpenCode compaction or retry line, rendered inside Level 2 while active. */
-  statusLine?: string | null
   /** Where this turn stands; the subagents inside show running from it. */
   parentTurn: ParentTurn
   enter: EnterTracker
@@ -220,7 +158,6 @@ export function TurnSteps({
   layout,
   stepWindow,
   active,
-  statusLine,
   parentTurn,
   enter,
   filePathContext,
@@ -263,18 +200,6 @@ export function TurnSteps({
     const hidden = Math.max(0, stepKeys.length - effectiveStepLimit)
     return { hiddenSteps: hidden, hiddenKeys: new Set(stepKeys.slice(0, hidden)) }
   }, [stepKeys, effectiveStepLimit])
-
-  const trimmedStatusLine = active ? statusLine?.trim() || null : null
-  const runningToolDetail = useMemo(() => {
-    if (!active) return null
-    const hasRunningTool = items.some(
-      (item) => item.kind === 'tool' && isToolCallRunning(item.tool)
-    )
-    if (!hasRunningTool) return null
-    return describeActiveTurn(items, null)
-  }, [active, items])
-  const heldToolDetail = useHeldToolDetail(runningToolDetail, active)
-  const liveDetail = active ? (trimmedStatusLine ?? heldToolDetail) : null
 
   return (
     <div data-testid="turn-steps-body" className="w-full min-w-0 max-w-full overflow-hidden">
@@ -364,24 +289,6 @@ export function TurnSteps({
           />
         )
       })}
-      {liveDetail ? (
-        <div
-          data-testid="turn-active-detail"
-          className={cn(
-            'flex w-full min-w-0 max-w-full items-center gap-1.5 overflow-hidden text-xs text-muted-foreground',
-            CHAT_ROW_MIN_H
-          )}
-        >
-          <Spinner size={12} decorative className="shrink-0 text-muted-foreground" />
-          <span
-            data-testid="turn-active-detail-text"
-            title={liveDetail}
-            className="block min-w-0 max-w-full flex-1 fade-end"
-          >
-            {liveDetail}
-          </span>
-        </div>
-      ) : null}
     </div>
   )
 }

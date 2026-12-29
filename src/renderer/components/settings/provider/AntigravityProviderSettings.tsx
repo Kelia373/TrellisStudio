@@ -261,7 +261,7 @@ export function AntigravityProviderSettings(): React.JSX.Element {
                     onMakeDefault={() => void makeDefault(account)}
                     onRename={() => setRenaming(account)}
                     onRemove={() => setRemoving(account)}
-                    removeLabel={isDefault ? 'Clear' : 'Remove'}
+                    removeLabel={isDefault ? 'Clear' : 'Remove account'}
                   />
                 }
               />

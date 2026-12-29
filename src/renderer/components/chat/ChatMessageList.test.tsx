@@ -1416,11 +1416,14 @@ describe('ChatMessageList virtual row measurement', () => {
 })
 
 describe('ChatMessageList peer mail', () => {
-  it('renders peer mail as a folded bubble while ordinary user messages stay untouched', () => {
+  it('links the compact peer card, clean bubble, full body and collapse back in place', () => {
     const peerPrompt = [
       'Peer mail received. Type: handoff. From bot: arch. To bot: dev. Thread: t-1. Subject: Review release.',
       '',
       'Please review the release branch.',
+      'Line two.',
+      'Line three.',
+      'Line four.',
       '',
       'Related item id: item-9',
       '',
@@ -1439,9 +1442,29 @@ describe('ChatMessageList peer mail', () => {
 
     const peer = screen.getByTestId('peer-mail-peer-1')
     expect(peer).toHaveAttribute('data-state', 'collapsed')
-    expect(peer).toHaveTextContent('arch')
+    expect(peer).toHaveTextContent('来自 arch')
     expect(peer).toHaveTextContent('Review release')
+    expect(peer).not.toHaveTextContent('Please review the release branch.')
     expect(screen.queryByText(/Peer mail received|bot_reply|Related item id/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /来自 arch 的协作消息：Review release/ }))
+    expect(peer).toHaveAttribute('data-state', 'preview')
+    expect(peer).toHaveTextContent('来自 arch')
+    expect(peer).toHaveTextContent('Please review the release branch.')
+    expect(peer).not.toHaveTextContent('Line four.')
+
+    fireEvent.click(screen.getByRole('button', { name: '展开全文' }))
+    expect(peer).toHaveAttribute('data-state', 'expanded')
+    expect(peer).toHaveTextContent('Line four.')
+
+    fireEvent.click(screen.getByRole('button', { name: '折叠为卡片' }))
+    expect(peer).toHaveAttribute('data-state', 'collapsed')
+    expect(peer).not.toHaveTextContent('Please review the release branch.')
+    fireEvent.click(screen.getByRole('button', { name: /来自 arch 的协作消息：Review release/ }))
+    expect(peer).toHaveAttribute('data-state', 'preview')
+    fireEvent.click(screen.getByRole('button', { name: '收起' }))
+    expect(peer).toHaveAttribute('data-state', 'collapsed')
+
     // The owner's ordinary message renders through the normal user bubble.
     expect(screen.getByTestId('message-user-1')).toHaveTextContent('Please investigate')
   })

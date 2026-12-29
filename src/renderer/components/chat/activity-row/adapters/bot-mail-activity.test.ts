@@ -154,7 +154,7 @@ describe('bot-mail-activity adapter', () => {
       mail({ id: 'mail-2', threadId: 'thread-2', status: 'queued', msgType: 'handoff' }),
       [WRITER]
     )
-    expect(queuedHandoff).toMatchObject({ status: 'queued', verb: '已排队' })
+    expect(queuedHandoff).toMatchObject({ status: 'queued', verb: '已交给' })
   })
 
   it('maps status sync mail to 已同步 with its task type badge and glyph', () => {
@@ -183,7 +183,7 @@ describe('bot-mail-activity adapter', () => {
       mail({ id: 'mail-h', threadId: 'thread-h', msgType: 'handoff', status: 'delivered' }),
       [WRITER]
     )
-    expect(handoff).toMatchObject({ verb: '已派发', glyph: 'handoff' })
+    expect(handoff).toMatchObject({ verb: '已交给', glyph: 'handoff' })
     expect(handoff.detail?.taskType).toEqual({ label: '移交任务', raw: 'handoff' })
 
     const question = botMailToActivityRow(
@@ -211,7 +211,7 @@ describe('bot-mail-activity adapter', () => {
         }),
         [WRITER]
       )
-      expect(handoff).toMatchObject({ status: 'running', verb: '已派发' })
+      expect(handoff).toMatchObject({ status: 'running', verb: '已交给' })
     }
   })
 

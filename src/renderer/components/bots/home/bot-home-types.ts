@@ -146,14 +146,39 @@ export function buildBotNameLookup(
   return lookup
 }
 
-/** Human-readable bot name, falling back to a neutral label when an internal slug is unknown. */
+/** Merge several slug -> display-name lookups; later lookups win. */
+export function mergeBotNameLookups(
+  ...lookups: ReadonlyArray<BotNameLookup | null | undefined>
+): BotNameLookup {
+  const merged = new Map<string, string>()
+  for (const lookup of lookups) {
+    if (!lookup) continue
+    for (const [slug, name] of lookup) {
+      const cleanSlug = slug.trim()
+      const cleanName = name.trim()
+      if (cleanSlug && cleanName) merged.set(cleanSlug, cleanName)
+    }
+  }
+  return merged
+}
+
+/** Human-readable bot name; an unknown (deleted) bot falls back to its slug. */
 export function resolveBotName(lookup: BotNameLookup, slug: string | null | undefined): string {
   const key = slug?.trim() ?? ''
   if (!key) return ''
-  const resolved = lookup.get(key)
-  if (resolved) return resolved
-  if (/^bot-\d+$/i.test(key)) return '协作 Bot'
-  return key
+  return lookup.get(key) ?? key
+}
+
+/**
+ * Replace `@<slug>` mentions of known bots with `@<Display Name>`. Unknown
+ * (deleted) bots keep their slug so nothing disappears silently.
+ */
+export function resolveBotMentions(text: string, lookup: BotNameLookup): string {
+  if (!text.includes('@') || lookup.size === 0) return text
+  return text.replace(/@([A-Za-z0-9][A-Za-z0-9_-]*)/g, (match, slug: string) => {
+    const name = lookup.get(slug)
+    return name ? `@${name}` : match
+  })
 }
 
 /** Human-readable Chinese label for an item handed back to an upstream bot. */
@@ -344,7 +369,12 @@ export function resolveEventAuthor(
     return { name: '你', botSlug: null, isOwner: true, isSystem: false }
   }
   if (explicitName) {
-    return { name: explicitName, botSlug: slug, isOwner, isSystem }
+    const mapped =
+      botNames.get(explicitName) ??
+      (slug && (explicitName === slug || /^bot-\d+$/i.test(explicitName))
+        ? botNames.get(slug)
+        : undefined)
+    return { name: mapped ?? explicitName, botSlug: slug, isOwner, isSystem }
   }
   if (slug) {
     return {

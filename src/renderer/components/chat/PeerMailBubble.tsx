@@ -32,9 +32,10 @@ export interface PeerMailBubbleProps {
 }
 
 /**
- * Peer mail received by a Bot: left-aligned, full-width weak card in three
- * states (single-line capsule -> preview card -> full clean body). Visually
- * distinct from the owner's right-aligned tinted user bubble.
+ * Peer mail received by a Bot. Defaults to the same compact status capsule
+ * used for dispatch/item activity rows (`[avatar] 来自 Bot · Subject`), then
+ * opens in place into a clean bubble card with a preview and full-body view.
+ * Visually distinct from the owner's right-aligned tinted user bubble.
  */
 export function PeerMailBubble({
   peerMail,
@@ -49,6 +50,8 @@ export function PeerMailBubble({
   const time = formatTime(timestamp)
   const subject = peerMail.subject || peerMail.body.split('\n')[0]?.trim() || peerMail.msgType
   const stateTestId = `peer-mail-${messageId}`
+  const preview = previewBody(peerMail.body)
+  const hasMoreBody = preview !== peerMail.body
 
   const avatar = <BotAvatar avatar={sender?.avatar} seed={peerMail.fromSlug || 'bot'} size="sm" />
 
@@ -70,23 +73,26 @@ export function PeerMailBubble({
           )}
         >
           {avatar}
-          <span className="shrink-0 font-medium text-foreground/90">{senderName}</span>
+          <span className="shrink-0 font-medium text-foreground/90">来自 {senderName}</span>
+          <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+            ·
+          </span>
           <span className="max-w-[min(36rem,55vw)] truncate">{subject}</span>
+          {time ? (
+            <span className="shrink-0 tabular-nums text-2xs text-muted-foreground">{time}</span>
+          ) : null}
           <ChevronRight
             size={13}
             aria-hidden="true"
             className="shrink-0 text-muted-foreground/60 transition-transform duration-150 ease-out group-hover:translate-x-0.5"
           />
-          {time ? (
-            <span className="shrink-0 tabular-nums text-2xs text-muted-foreground">{time}</span>
-          ) : null}
         </button>
       </div>
     )
   }
 
   const expanded = view === 'expanded'
-  const shownBody = expanded ? peerMail.body : previewBody(peerMail.body)
+  const shownBody = expanded ? peerMail.body : preview
   return (
     <div
       data-testid={stateTestId}
@@ -98,7 +104,12 @@ export function PeerMailBubble({
         aria-label={`来自 ${senderName} 的协作消息`}
         className="w-full max-w-2xl overflow-hidden rounded-xl border border-border/70 bg-card/60 text-left"
       >
-        <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
+        <button
+          type="button"
+          aria-label={`收起来自 ${senderName} 的协作消息`}
+          onClick={() => setView('collapsed')}
+          className="flex w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
           {avatar}
           <span className="min-w-0 truncate">
             <span className="text-muted-foreground">来自 </span>
@@ -108,7 +119,8 @@ export function PeerMailBubble({
           <span className="ml-auto shrink-0 rounded bg-muted/70 px-1.5 py-px text-3xs font-medium text-muted-foreground">
             {peerMail.msgType}
           </span>
-        </div>
+          <ChevronDown size={13} aria-hidden="true" className="shrink-0 text-muted-foreground/70" />
+        </button>
         <div className="border-t border-border/50 px-3 py-2">
           {peerMail.subject ? (
             <div className="mb-1 text-xs font-medium text-foreground">{peerMail.subject}</div>
@@ -132,14 +144,14 @@ export function PeerMailBubble({
                 className="rounded-md px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring"
               >
                 <ChevronDown size={12} aria-hidden="true" className="mr-1 inline" />
-                收起
+                收起全文
               </button>
               <button
                 type="button"
                 onClick={() => setView('collapsed')}
                 className="rounded-md px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring"
               >
-                折叠为单行
+                折叠为卡片
               </button>
             </>
           ) : (
@@ -149,15 +161,17 @@ export function PeerMailBubble({
                 onClick={() => setView('collapsed')}
                 className="rounded-md px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring"
               >
-                折叠
+                收起
               </button>
-              <button
-                type="button"
-                onClick={() => setView('expanded')}
-                className="rounded-md px-2 py-1 text-2xs font-medium text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring"
-              >
-                展开
-              </button>
+              {hasMoreBody ? (
+                <button
+                  type="button"
+                  onClick={() => setView('expanded')}
+                  className="rounded-md px-2 py-1 text-2xs font-medium text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring"
+                >
+                  展开全文
+                </button>
+              ) : null}
             </>
           )}
         </div>

@@ -195,6 +195,7 @@ export function ProviderSettings(): React.JSX.Element {
                   <ProviderAccountActionsMenu
                     accountName={account.name}
                     builtin={account.builtin}
+                    allowRemove={!account.builtin}
                     isDefault={account.id === snapshot.defaultAccountId}
                     signedOut={signedOut}
                     ready={accountReadiness(account, usage[account.id]) === 'ready'}

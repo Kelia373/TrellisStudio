@@ -15,9 +15,65 @@ import { SubagentGroup } from './SubagentGroup'
 import { useSubagentSurface } from './subagent-surface-context'
 import { ThinkingStatus } from './ThinkingStatus'
 import { layoutTurnSteps, TurnSteps, useTurnStepWindow } from './TurnSteps'
-import type { ParentTurn } from './tool-call-summary'
-import { earliestTurnTimestamp } from './turn-activity-live'
+import { isToolCallRunning, type ParentTurn } from './tool-call-summary'
+import { describeActiveTurn, earliestTurnTimestamp } from './turn-activity-live'
 import type { EnterTracker } from './use-enter-tracker'
+
+/**
+ * How long the live "Calling …" text survives a gap between tool calls. Tool
+ * switches arrive as two store flushes (old call settles, new call starts); a
+ * short hold keeps the inline text mounted instead of flashing off and on.
+ */
+export const LIVE_DETAIL_HOLD_MS = 500
+
+/**
+ * Hold a live tool detail across short gaps between calls, while status lines
+ * (compaction/retry/status) clear immediately. Returns null when inactive or
+ * when the hold has elapsed without a new running call.
+ */
+function useHeldToolDetail(runningDetail: string | null, active: boolean): string | null {
+  const [held, setHeld] = useState<string | null>(runningDetail)
+  const heldRef = useRef<string | null>(runningDetail)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!active) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      heldRef.current = null
+      setHeld(null)
+      return
+    }
+    if (runningDetail !== null) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      heldRef.current = runningDetail
+      setHeld(runningDetail)
+      return
+    }
+    if (heldRef.current !== null && timerRef.current === null) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null
+        heldRef.current = null
+        setHeld(null)
+      }, LIVE_DETAIL_HOLD_MS)
+    }
+  }, [active, runningDetail])
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    },
+    []
+  )
+
+  if (!active) return null
+  return runningDetail ?? held
+}
 
 interface TurnActivityProps {
   items: TimelineItem[]
@@ -121,6 +177,41 @@ function TurnActivityComponent({
   // long commands can never crowd or push the elapsed timer out of view.
   const label = active ? 'Working…' : duration ? `Worked for ${duration}` : 'Worked'
   const trimmedStatusLine = active ? statusLine?.trim() || null : null
+  // The live command/status text sits inline on the fixed-height summary row
+  // (never as a separate row under the steps), so starting or settling a tool
+  // cannot insert/unmount a row and shift the transcript below.
+  const showLiveDetail = active && !hasFinalResponse
+  const runningToolDetail = useMemo(() => {
+    if (!showLiveDetail) return null
+    const hasRunningTool = items.some(
+      (item) => item.kind === 'tool' && isToolCallRunning(item.tool)
+    )
+    if (!hasRunningTool) return null
+    return describeActiveTurn(items, null)
+  }, [showLiveDetail, items])
+  const heldToolDetail = useHeldToolDetail(runningToolDetail, showLiveDetail)
+  const inlineDetail =
+    items.length === 0
+      ? (trimmedStatusLine ?? heldToolDetail)
+      : showLiveDetail
+        ? (trimmedStatusLine ?? heldToolDetail)
+        : null
+
+  const liveDetailNode = inlineDetail ? (
+    <span
+      data-testid="turn-active-detail"
+      className="flex min-w-0 max-w-full flex-1 items-center gap-1.5 overflow-hidden pl-1 text-xs text-muted-foreground"
+    >
+      <Spinner size={12} decorative className="shrink-0 text-muted-foreground" />
+      <span
+        data-testid="turn-active-detail-text"
+        title={inlineDetail}
+        className="block min-w-0 max-w-full flex-1 fade-end"
+      >
+        {inlineDetail}
+      </span>
+    </span>
+  ) : null
 
   if (items.length === 0) {
     return (
@@ -145,25 +236,8 @@ function TurnActivityComponent({
               {liveDuration}
             </span>
           ) : null}
+          {liveDetailNode}
         </div>
-        {trimmedStatusLine ? (
-          <div
-            data-testid="turn-active-detail"
-            className={cn(
-              'flex w-full min-w-0 max-w-full items-center gap-1.5 overflow-hidden pl-4 text-xs text-muted-foreground',
-              CHAT_ROW_MIN_H
-            )}
-          >
-            <Spinner size={12} decorative className="shrink-0 text-muted-foreground" />
-            <span
-              data-testid="turn-active-detail-text"
-              title={trimmedStatusLine}
-              className="block min-w-0 max-w-full flex-1 fade-end"
-            >
-              {trimmedStatusLine}
-            </span>
-          </div>
-        ) : null}
       </div>
     )
   }
@@ -203,6 +277,7 @@ function TurnActivityComponent({
           </span>
         ) : null}
         {attentionRequired && !active ? <span className="shrink-0">· needs attention</span> : null}
+        {liveDetailNode}
       </CollapsibleTrigger>
       {!open && stepsFolded && pinnedGroups.length > 0 ? (
         <div data-turn-subagents className="w-full min-w-0 max-w-full overflow-hidden pl-4">
@@ -226,7 +301,6 @@ function TurnActivityComponent({
               // Once the trailing reply is streaming outside this fold, the
               // activity steps are no longer the live tail: settle their label.
               active={active && !hasFinalResponse}
-              statusLine={active && !hasFinalResponse ? statusLine : null}
               parentTurn={parentTurn}
               enter={enter}
               filePathContext={filePathContext}
