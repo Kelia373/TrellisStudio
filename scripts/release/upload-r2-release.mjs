@@ -422,9 +422,11 @@ async function uploadAndVerify(step, credentials, { fetchImpl, now }) {
     )
   }
 
-  // Verify the stored object exists and has the exact expected byte length
-  // before moving on. Manifests are only ever uploaded after every release
-  // asset passed this check.
+  // Verify the stored object exists and matches the expected content before
+  // moving on. Manifests are only ever uploaded after every release asset
+  // passed this check. R2 may omit content-length for HEAD responses on
+  // compressible content types (text/plain, application/json), so fall back
+  // to the S3 ETag (MD5 of the single-part object) when available.
   const headRequest = createR2Request({
     method: 'HEAD',
     bucket: step.bucket,
@@ -438,7 +440,10 @@ async function uploadAndVerify(step, credentials, { fetchImpl, now }) {
   try {
     headResponse = await fetchImpl(headRequest.url, {
       method: 'HEAD',
-      headers: headRequest.headers
+      headers: {
+        ...headRequest.headers,
+        'accept-encoding': 'identity'
+      }
     })
   } catch (error) {
     throw new Error(`R2 verification failed for ${step.key}: ${error.message}`)
@@ -447,12 +452,27 @@ async function uploadAndVerify(step, credentials, { fetchImpl, now }) {
     throw new Error(`R2 verification failed for ${step.key}: HTTP ${headResponse.status}`)
   }
   const remoteLength = headResponse.headers?.get?.('content-length')
-  if (remoteLength === null || remoteLength === undefined) {
-    throw new Error(`R2 verification failed for ${step.key}: missing content-length`)
-  }
-  if (Number(remoteLength) !== step.size) {
+  const remoteEtag = headResponse.headers?.get?.('etag')
+  const hasRemoteLength = remoteLength !== null && remoteLength !== undefined
+  if (hasRemoteLength && Number(remoteLength) !== step.size) {
     throw new Error(
       `R2 verification failed for ${step.key}: remote size ${remoteLength} != local size ${step.size}`
+    )
+  }
+
+  const localMd5 = createHash('md5').update(body).digest('hex')
+  const normalizedEtag =
+    typeof remoteEtag === 'string' ? remoteEtag.trim().replace(/^"|"$/g, '').toLowerCase() : null
+  const hasVerifiableEtag =
+    normalizedEtag !== null && normalizedEtag !== '' && !normalizedEtag.includes('-')
+  if (hasVerifiableEtag && normalizedEtag !== localMd5) {
+    throw new Error(
+      `R2 verification failed for ${step.key}: remote etag ${normalizedEtag} != local md5 ${localMd5}`
+    )
+  }
+  if (!hasRemoteLength && !hasVerifiableEtag) {
+    throw new Error(
+      `R2 verification failed for ${step.key}: missing content-length and verifiable etag`
     )
   }
 }
