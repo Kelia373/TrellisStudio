@@ -9,7 +9,7 @@
  * take the previous channel's "update available" toast down.
  */
 
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { Toaster } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -63,6 +63,7 @@ vi.mock('@/stores/updater-store', async () => {
   }
 })
 
+import { useAppSettingsStore } from '@/stores/app-settings-store'
 import * as updaterStoreModule from '@/stores/updater-store'
 import { useUpdateToast } from './UpdateAvailableToast'
 
@@ -114,7 +115,9 @@ describe('useUpdateToast with the real sonner Toaster', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     localStorage.clear()
+    // testStore holds state only; reset the zustand store module state.
     testStore.setState(testStore.getInitialState(), true)
+    useAppSettingsStore.getState().updateSetting('language', 'en')
   })
 
   afterEach(() => {
@@ -205,5 +208,43 @@ describe('useUpdateToast with the real sonner Toaster', () => {
 
     expect(screen.queryByText('Open download page')).toBeNull()
     expect(screen.queryByText('Nightly update available')).toBeNull()
+  })
+
+  it('does not resurrect a reminded toast when the language changes', () => {
+    render(<Harness />)
+    setState({ updateAvailable: true, version: VERSION })
+    settle()
+    expect(screen.getByText('Nightly update available')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remind me tomorrow' }))
+    settle()
+    expect(screen.queryByText('Nightly update available')).toBeNull()
+
+    act(() => {
+      useAppSettingsStore.getState().updateSetting('language', 'zh-CN')
+    })
+    settle()
+    expect(screen.queryByText('Nightly update available')).toBeNull()
+    expect(screen.queryByText(new RegExp(VERSION))).toBeNull()
+  })
+
+  it('does not resurrect an auto-closed toast when the language changes', () => {
+    render(<Harness />)
+    setState({ updateAvailable: true, version: VERSION })
+    settle()
+    expect(screen.getByText('Nightly update available')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(31000)
+    })
+    settle()
+    expect(screen.queryByText('Nightly update available')).toBeNull()
+
+    act(() => {
+      useAppSettingsStore.getState().updateSetting('language', 'zh-CN')
+    })
+    settle()
+    expect(screen.queryByText('Nightly update available')).toBeNull()
+    expect(screen.queryByText(new RegExp(VERSION))).toBeNull()
   })
 })

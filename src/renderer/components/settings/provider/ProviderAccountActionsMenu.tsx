@@ -52,6 +52,7 @@ export interface ProviderAccountActionsMenuProps {
  */
 export function ProviderAccountActionsMenu({
   accountName,
+  builtin = false,
   allowRemove = true,
   isDefault,
   signedOut,
@@ -72,8 +73,10 @@ export function ProviderAccountActionsMenu({
 
   const showSignIn = !(signedOut && primarySignInVisible)
   const showRemove = allowRemove
-  const hasSecondary =
-    showSignIn || extraItems.length > 0 || Boolean(onSignOut && !signedOut) || canManage
+  // A built-in account cannot be deleted; its Remove/Clear action already
+  // signs out, so a second Sign out item would be the same action twice.
+  const showSignOut = Boolean(onSignOut && !signedOut && !builtin)
+  const hasSecondary = showSignIn || extraItems.length > 0 || showSignOut || canManage
 
   return (
     <DropdownMenu>
@@ -111,9 +114,9 @@ export function ProviderAccountActionsMenu({
           </DropdownMenuItem>
         ))}
         {canManage && <DropdownMenuItem onSelect={onRename}>Rename</DropdownMenuItem>}
-        {onSignOut && !signedOut && (
+        {showSignOut && onSignOut ? (
           <DropdownMenuItem onSelect={onSignOut}>{signOutLabel}</DropdownMenuItem>
-        )}
+        ) : null}
         {showRemove && (
           <>
             {hasSecondary && <DropdownMenuSeparator />}

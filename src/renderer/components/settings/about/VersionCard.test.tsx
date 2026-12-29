@@ -17,6 +17,7 @@ interface FakeState {
   releaseNotesI18n: Record<string, string> | null
   isManualUpdateMode: boolean
   isPortableInstall: boolean
+  failedUpdateVersion: string | null
   updateChannel: 'stable' | 'nightly'
 }
 
@@ -36,6 +37,7 @@ const BASE: FakeState = {
   releaseNotesI18n: null,
   isManualUpdateMode: false,
   isPortableInstall: false,
+  failedUpdateVersion: null,
   updateChannel: 'stable'
 }
 
@@ -251,5 +253,15 @@ describe('VersionCard', () => {
   it('notes a skipped version quietly', () => {
     renderCard({ skippedVersion: '0.5.1', lastChecked: new Date() })
     expect(screen.getByText(/You skipped version/)).toBeInTheDocument()
+  })
+
+  it('offers retry and manual download after an install that did not finish', () => {
+    renderCard({ failedUpdateVersion: '1.0.1' })
+    expect(screen.getByText('The update to 1.0.1 did not finish.')).toBeInTheDocument()
+    expect(screen.getByText(/The installer may have been cancelled or blocked/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(actions.checkForUpdates).toHaveBeenCalledWith({ manual: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Go to manual download' }))
+    expect(openManualDownloadPage).toHaveBeenCalledWith('stable')
   })
 })

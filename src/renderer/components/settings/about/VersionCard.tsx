@@ -69,6 +69,7 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
     releaseNotesI18n,
     isManualUpdateMode,
     isPortableInstall,
+    failedUpdateVersion,
     updateChannel
   } = useUpdaterState()
   const { checkForUpdates, downloadUpdate, installAndRestart, skipVersion } = useUpdaterActions()
@@ -231,6 +232,41 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
         line: lastChecked ? restLine : tr('Not checked yet'),
         action: busyButton(tr('Checking…')),
         band: null
+      }
+    }
+    if (failedUpdateVersion && !updateAvailable) {
+      return {
+        dot: null,
+        line: tr(`The update to ${failedUpdateVersion} did not finish.`),
+        action: (
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              className="min-w-36"
+              onClick={checkManually}
+            >
+              <RefreshCw size={12} />
+              {tr('Try again')}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              className="min-w-36"
+              onClick={openManualDownload}
+            >
+              <ExternalLink size={12} />
+              {tr('Go to manual download')}
+            </Button>
+          </div>
+        ),
+        band: quietBand(
+          tr(
+            'The installer may have been cancelled or blocked. Trellis is still on the previous version.'
+          )
+        )
       }
     }
     if (updateAvailable && version) {

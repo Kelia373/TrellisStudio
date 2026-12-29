@@ -170,15 +170,42 @@ export function resolveBotName(lookup: BotNameLookup, slug: string | null | unde
 }
 
 /**
- * Replace `@<slug>` mentions of known bots with `@<Display Name>`. Unknown
- * (deleted) bots keep their slug so nothing disappears silently.
+ * Replace standalone `@<slug>` mentions of known bots with `@<Display Name>`.
+ * Unknown (deleted) bots keep their slug so nothing disappears silently.
+ * Emails, inline/fenced code and URLs are left untouched.
  */
 export function resolveBotMentions(text: string, lookup: BotNameLookup): string {
   if (!text.includes('@') || lookup.size === 0) return text
-  return text.replace(/@([A-Za-z0-9][A-Za-z0-9_-]*)/g, (match, slug: string) => {
-    const name = lookup.get(slug)
-    return name ? `@${name}` : match
-  })
+  const protectedRanges: Array<{ start: number; end: number }> = []
+  const protect = (pattern: RegExp): void => {
+    const globalPattern = new RegExp(
+      pattern.source,
+      pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`
+    )
+    for (const match of text.matchAll(globalPattern)) {
+      if (match.index === undefined) continue
+      protectedRanges.push({ start: match.index, end: match.index + match[0].length })
+    }
+  }
+  // Fenced code blocks, inline code, markdown link destinations, bare URLs and
+  // email addresses must never have their `@` treated as a bot mention.
+  protect(/```[\s\S]*?```|~~~[\s\S]*?~~~/)
+  protect(/`[^`\n]*`/)
+  protect(/\]\([^)\n]*\)/)
+  protect(/https?:\/\/[^\s<>()]+/)
+  protect(/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/)
+  const isProtected = (index: number): boolean =>
+    protectedRanges.some((range) => index >= range.start && index < range.end)
+
+  return text.replace(
+    /(^|[^A-Za-z0-9._%+/@-])@([A-Za-z0-9][A-Za-z0-9_-]*)/g,
+    (match, prefix: string, slug: string, offset: number) => {
+      const atIndex = offset + prefix.length
+      if (isProtected(atIndex)) return match
+      const name = lookup.get(slug)
+      return name ? `${prefix}@${name}` : match
+    }
+  )
 }
 
 /** Human-readable Chinese label for an item handed back to an upstream bot. */
