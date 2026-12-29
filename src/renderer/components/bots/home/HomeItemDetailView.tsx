@@ -83,13 +83,16 @@ import {
   type BotHomeEvent,
   type BotHomeItem,
   type BotNameLookup,
+  buildBotNameLookup,
   formatItemDateTime,
   formatSnoozedUntil,
   formatSystemEventSentence,
   getSnoozePresets,
   handoffToBotLabel,
   itemStatusMeta,
+  mergeBotNameLookups,
   parsePrBadgeLabel,
+  resolveBotMentions,
   resolveBotName,
   resolveEventAuthor,
   statusEventTarget
@@ -339,7 +342,10 @@ function CommentCard({
     [bots, author.botSlug]
   )
   const stamp = useMemo(() => formatItemDateTime(event.createdAt), [event.createdAt])
-  const renderedHtml = useMemo(() => renderChatMarkdown(event.body), [event.body])
+  const renderedHtml = useMemo(
+    () => renderChatMarkdown(resolveBotMentions(event.body, botNames)),
+    [event.body, botNames]
+  )
   const collapsible = useMemo(() => isLongComment(event.body), [event.body])
   const [expanded, setExpanded] = useState(false)
   const { attachments, externalLinks } = useMemo(
@@ -488,7 +494,10 @@ function SystemEventRow({
     [event, botNames, item.botSlug]
   )
   const stamp = useMemo(() => formatItemDateTime(event.createdAt), [event.createdAt])
-  const sentence = useMemo(() => formatSystemEventSentence(event), [event])
+  const sentence = useMemo(
+    () => resolveBotMentions(formatSystemEventSentence(event), botNames),
+    [event, botNames]
+  )
 
   return (
     <li
@@ -539,6 +548,11 @@ export function HomeItemDetailView({
   onSetStatus,
   onOpenTaskSession
 }: HomeItemDetailViewProps): React.JSX.Element {
+  const storeBots = useBotWorkspaceStore((state) => state.bots)
+  const resolvedBotNames = useMemo(
+    () => mergeBotNameLookups(botNames, buildBotNameLookup(storeBots)),
+    [storeBots, botNames]
+  )
   const [commentDraft, setCommentDraft] = useState('')
   const [askDraft, setAskDraft] = useState('')
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
@@ -563,7 +577,7 @@ export function HomeItemDetailView({
   }, [reasonPromptStatus])
 
   const statusMeta = itemStatusMeta(item.status)
-  const handoffLabel = handoffToBotLabel(botNames, item.handoffToBotSlug)
+  const handoffLabel = handoffToBotLabel(resolvedBotNames, item.handoffToBotSlug)
   const createdStamp = useMemo(() => formatItemDateTime(item.createdAt), [item.createdAt])
   const snoozedDue = useMemo(
     () => (item.status === 'snoozed' ? formatSnoozedUntil(item.snoozedUntil) : ''),
@@ -610,8 +624,8 @@ export function HomeItemDetailView({
   )
   const hasExplicitCreated = sortedEvents.some((event) => event.kind === 'created')
   const ownerBotName = useMemo(
-    () => resolveBotName(botNames, item.botSlug) || 'Bot',
-    [botNames, item.botSlug]
+    () => resolveBotName(resolvedBotNames, item.botSlug) || 'Bot',
+    [resolvedBotNames, item.botSlug]
   )
 
   const hasMetaBlock =
@@ -1057,7 +1071,7 @@ export function HomeItemDetailView({
               if (event.kind === 'comment') {
                 return (
                   <li key={event.id}>
-                    <CommentCard item={item} event={event} botNames={botNames} />
+                    <CommentCard item={item} event={event} botNames={resolvedBotNames} />
                   </li>
                 )
               }
@@ -1066,7 +1080,7 @@ export function HomeItemDetailView({
                   key={event.id}
                   item={item}
                   event={event}
-                  botNames={botNames}
+                  botNames={resolvedBotNames}
                   showConnector={showConnector}
                 />
               )

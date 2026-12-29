@@ -105,26 +105,27 @@ describe('TurnActivity live clock', () => {
     vi.useRealTimers()
   })
 
-  it('keeps the Level 1 header fixed to Working… + ticking duration while moving long running commands into Level 2 with fade-end', () => {
+  it('renders the running command inline on the fixed-height summary row instead of inserting a new row below the steps', () => {
     const longCmd =
       'gh issue list --repo org/repo --state all --limit 100 --json number,title,state,author,createdAt,updatedAt,labels,comments --jq ".[]"'
     const items = [tool('tool-1', longCmd, 'in_progress', 1000)]
     const { rerender } = renderActive(items, { startedAt: 0 })
 
-    // Level 1 header stays fixed to Working… + live tabular-nums duration, never crowded by long command.
     const trigger = screen.getByRole('button', { name: /^Working…/ })
     expect(trigger).toHaveTextContent('Working…')
-    expect(trigger).not.toHaveTextContent('gh issue list')
+    expect(trigger).toHaveTextContent('gh issue list')
     expect(trigger).toHaveClass('min-w-0', 'max-w-full', 'overflow-hidden')
     const duration = screen.getByTestId('turn-live-duration')
     expect(duration).toHaveTextContent('5s')
     expect(duration).toHaveClass('tabular-nums')
 
-    // Running command lives inside Level 2 with width constraints and right-edge fade-end.
+    // The live detail is inline in the summary row, never a separate row inside the steps body.
     const stepsBody = screen.getByTestId('turn-steps-body')
     expect(stepsBody).toHaveClass('min-w-0', 'max-w-full', 'overflow-hidden')
     const detailRow = screen.getByTestId('turn-active-detail')
-    expect(detailRow).toHaveClass('min-w-0', 'max-w-full', 'overflow-hidden')
+    expect(trigger).toContainElement(detailRow)
+    expect(stepsBody).not.toContainElement(detailRow)
+    expect(detailRow).toHaveClass('min-w-0', 'max-w-full', 'flex-1', 'overflow-hidden')
     const detailText = screen.getByTestId('turn-active-detail-text')
     expect(detailText).toHaveTextContent(`Calling ${longCmd}…`)
     expect(detailText).toHaveClass('min-w-0', 'max-w-full', 'flex-1', 'fade-end')
@@ -155,7 +156,7 @@ describe('TurnActivity live clock', () => {
     expect(screen.getByRole('button', { name: 'Worked for 7s' })).toBeInTheDocument()
   })
 
-  it('keeps an active empty-step turn header fixed to Working… + duration and places statusLine in Level 2 with fade-end', () => {
+  it('keeps an active empty-step turn to one fixed-height row with statusLine inline and fade-end', () => {
     render(
       <TooltipProvider>
         <TurnActivity
@@ -175,8 +176,9 @@ describe('TurnActivity live clock', () => {
     const header = screen.getByTestId('turn-activity-empty')
     expect(header).toHaveTextContent('Working…')
     expect(header).toHaveTextContent('5s')
-    expect(header).not.toHaveTextContent('Compacting context')
+    expect(header).toHaveTextContent('Compacting context')
     const detailText = screen.getByTestId('turn-active-detail-text')
+    expect(header).toContainElement(detailText)
     expect(detailText).toHaveTextContent('Compacting context')
     expect(detailText).toHaveClass('fade-end')
   })

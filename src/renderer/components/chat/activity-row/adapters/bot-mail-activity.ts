@@ -179,9 +179,8 @@ function mapVerb(mail: BotMailActivitySource, status: ActivityStatus): string {
   if (status === 'needs_attention') return '需要确认'
   if (mail.msgType === 'status') return '已同步'
   if (status === 'done') return '已回复'
-  if (status === 'running') return mail.msgType === 'question' ? '已询问' : '已派发'
-  if (status === 'queued') return mail.msgType === 'question' ? '已询问' : '已排队'
-  return '已派发'
+  if (mail.msgType === 'question') return '已询问'
+  return '已交给'
 }
 
 type MailTaskTypePresentation = {
@@ -236,6 +235,14 @@ function elapsedMeta(mail: BotMailActivitySource, status: ActivityStatus): strin
   return `${Math.round(delta / 1000)}s`
 }
 
+function timeMeta(mail: BotMailActivitySource): string | undefined {
+  if (!Number.isFinite(mail.createdAt) || mail.createdAt <= 0) return undefined
+  return new Date(mail.createdAt).toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit'
+  })
+}
+
 function subjectName(mail: BotMailActivitySource, bots: readonly BotView[]): string {
   const matched = bots.find((bot) => bot.slug === mail.toBotSlug)
   return matched?.name?.trim() || mail.toBotSlug || '目标 Bot'
@@ -244,7 +251,7 @@ function subjectName(mail: BotMailActivitySource, bots: readonly BotView[]): str
 /**
  * Map one BotMail / live mail phase into the canvas activity row model.
  *
- * Verbs follow the task type: `handoff` → 已派发 / 已排队, `question` → 已询问,
+ * Verbs follow the task type: `handoff` → 已交给, `question` → 已询问,
  * `status` → 已同步; terminal replies use 已回复. The expanded drawer carries
  * the task-type badge (移交任务 / 询问 / 状态同步) plus the body and failure
  * reason. Raw IDs live only in the expanded drawer's weak debug metadata,
@@ -296,7 +303,7 @@ export function botMailToActivityRow(
     verb,
     subject,
     summary,
-    meta: elapsedMeta(mail, status),
+    meta: elapsedMeta(mail, status) ?? timeMeta(mail),
     ...(glyph ? { glyph } : {}),
     detail: {
       ...(taskType ? { taskType } : {}),

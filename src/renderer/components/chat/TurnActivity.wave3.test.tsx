@@ -181,6 +181,28 @@ describe('TurnActivity live detail hold', () => {
   })
 })
 
+describe('TurnActivity live rows stay stable across tool start and finish', () => {
+  it('never adds or removes a separate spinner row under the steps body', () => {
+    const running = [
+      thought('stable-t', 'Plan', false),
+      tool('stable-c', 'npm test', 'in_progress')
+    ]
+    const { rerender } = render(turnUi(running))
+    const stepsBody = screen.getByTestId('turn-steps-body')
+    const summaryRow = screen.getByRole('button', { name: /^Working/ })
+    const detail = screen.getByTestId('turn-active-detail')
+    expect(detail.parentElement).toBe(summaryRow)
+    expect(stepsBody.contains(detail)).toBe(false)
+    const rowsBefore = stepsBody.children.length
+
+    rerender(turnUi([running[0]!, tool('stable-c', 'npm test', 'completed')]))
+    expect(screen.getByTestId('turn-active-detail')).toBe(detail)
+    expect(screen.getByRole('button', { name: /^Working/ })).toBe(summaryRow)
+    expect(stepsBody.children.length).toBe(rowsBefore)
+    expect(stepsBody.contains(detail)).toBe(false)
+  })
+})
+
 describe('TurnActivity expanded steps stability', () => {
   it('keeps the top visible step and its DOM node when live steps append', () => {
     const steps = Array.from({ length: 45 }, (_, i) => narration(`wave3-step-${i}`, `Step ${i}`))

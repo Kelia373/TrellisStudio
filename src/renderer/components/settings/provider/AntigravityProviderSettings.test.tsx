@@ -448,7 +448,7 @@ describe('AntigravityProviderSettings', () => {
     await waitFor(() => expect(api.rename).toHaveBeenCalledWith('ab12', 'Office'))
 
     openMenu('Personal')
-    expect(screen.queryByRole('menuitem', { name: 'Remove' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Remove account' })).not.toBeInTheDocument()
     expect(await screen.findByRole('menuitem', { name: 'Clear' })).toBeInTheDocument()
     fireEvent.keyDown(document.body, { key: 'Escape' })
 
@@ -457,9 +457,18 @@ describe('AntigravityProviderSettings', () => {
     await waitFor(() => expect(api.setDefault).toHaveBeenCalledWith('ab12'))
 
     openMenu('Work')
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove account' }))
+    expect(await screen.findByRole('alertdialog', { name: 'Remove Work?' })).toBeInTheDocument()
+    api.list.mockResolvedValue({
+      ...SNAPSHOT,
+      accounts: [SNAPSHOT.accounts[0]],
+      projectAccounts: {}
+    })
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith('ab12'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('antigravity-account-ab12')).not.toBeInTheDocument()
+    )
     expect(applyRemovedAntigravityAccount).toHaveBeenCalledWith({
       movedProjectIds: ['office'],
       movedChatIds: []

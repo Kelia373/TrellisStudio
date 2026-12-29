@@ -198,6 +198,7 @@ export function CodexProviderSettings(): React.JSX.Element {
                   <ProviderAccountActionsMenu
                     accountName={account.name}
                     builtin={account.builtin}
+                    allowRemove={!account.builtin}
                     isDefault={account.id === snapshot.defaultAccountId}
                     signedOut={signedOut}
                     ready={readiness === 'ready'}

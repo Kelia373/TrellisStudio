@@ -62,6 +62,8 @@ beforeEach(() => {
   api.add.mockReset()
   api.startLogin.mockReset()
   api.setDefault.mockReset()
+  api.remove.mockReset()
+  api.logout.mockReset()
   api.usage.mockReset()
   api.usage.mockResolvedValue([])
   toastApi.success.mockReset()
@@ -446,6 +448,56 @@ describe('CommandCodeProviderSettings', () => {
     expect(await screen.findByRole('menuitem', { name: 'Rename' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Sign in' })).not.toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Sign in with API key' })).toBeInTheDocument()
+  })
+
+  it('removes an added account from the menu after a danger confirm and drops it from the list', async () => {
+    let accounts: CommandCodeAccountsSnapshot['accounts'] = [
+      { id: 'default', name: 'Command Code', builtin: true, signedIn: true },
+      { id: 'ab12', name: 'Work', builtin: false, signedIn: true }
+    ]
+    api.list.mockImplementation(async () => ({
+      ...snapshot(true),
+      accounts: accounts.map((account) => ({ ...account }))
+    }))
+    api.remove.mockImplementation(async (accountId: string) => {
+      accounts = accounts.filter((account) => account.id !== accountId)
+    })
+    render(<CommandCodeProviderSettings />)
+
+    await screen.findByTestId('commandcode-account-ab12')
+    openMenu('Work')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove account' }))
+    expect(await screen.findByRole('alertdialog', { name: 'Remove Work?' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(api.remove).toHaveBeenCalledWith('ab12'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('commandcode-account-ab12')).not.toBeInTheDocument()
+    )
+    expect(toastApi.success).toHaveBeenCalledWith('Work was removed')
+  })
+
+  it('clears the built-in account login through the real logout command', async () => {
+    let signedIn = true
+    api.list.mockImplementation(async () => snapshot(signedIn))
+    api.logout.mockImplementation(async () => {
+      signedIn = false
+    })
+    render(<CommandCodeProviderSettings />)
+
+    await screen.findByTestId('commandcode-account-default')
+    openMenu('Command Code')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove account' }))
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Remove and sign out of Command Code?'
+    })
+    expect(dialog).toHaveTextContent('clears the built-in Command Code login')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(api.logout).toHaveBeenCalledWith('default'))
+    expect(api.remove).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(screen.getByTestId('commandcode-account-default')).toHaveTextContent('Signed out')
+    )
+    expect(toastApi.success).toHaveBeenCalledWith('Command Code was signed out')
   })
 
   it('reports a refused default change and reloads the account list', async () => {

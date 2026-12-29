@@ -17,8 +17,10 @@ export interface ProviderAccountMenuExtraItem {
 
 export interface ProviderAccountActionsMenuProps {
   accountName: string
-  /** Built-in accounts cannot be removed (unless the provider clears them). */
-  builtin: boolean
+  /** Built-in accounts may only support a provider-specific clear/reset. */
+  builtin?: boolean
+  /** False when the host refuses to remove this account at all. */
+  allowRemove?: boolean
   isDefault: boolean
   signedOut: boolean
   ready: boolean
@@ -32,9 +34,9 @@ export interface ProviderAccountActionsMenuProps {
   onSignIn: () => void
   onMakeDefault: () => void
   onRename: () => void
-  /** Clear/Remove/Delete action; omitted when built-in accounts cannot be removed. */
+  /** Clear/Remove/Delete action. */
   onRemove: () => void
-  /** Menu label for the destructive action ("Remove" or "Clear"). */
+  /** Menu label for the destructive action ("Remove account" or "Clear"). */
   removeLabel?: string
   /** Optional sign-out action, shown while signed in (Command Code). */
   onSignOut?: () => void
@@ -50,7 +52,7 @@ export interface ProviderAccountActionsMenuProps {
  */
 export function ProviderAccountActionsMenu({
   accountName,
-  builtin,
+  allowRemove = true,
   isDefault,
   signedOut,
   ready,
@@ -61,7 +63,7 @@ export function ProviderAccountActionsMenu({
   onMakeDefault,
   onRename,
   onRemove,
-  removeLabel = 'Remove',
+  removeLabel = 'Remove account',
   onSignOut,
   signOutLabel = 'Sign out',
   extraItems = []
@@ -69,7 +71,7 @@ export function ProviderAccountActionsMenu({
   if (!canManage) return <span aria-hidden="true" className="size-7" />
 
   const showSignIn = !(signedOut && primarySignInVisible)
-  const showRemove = !builtin || removeLabel !== 'Remove'
+  const showRemove = allowRemove
   const hasSecondary =
     showSignIn || extraItems.length > 0 || Boolean(onSignOut && !signedOut) || canManage
 
