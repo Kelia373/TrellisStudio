@@ -13,7 +13,7 @@ const OFFICIAL = 'io.modelcontextprotocol.registry/official'
 const PAGE_LIMIT = 100
 const MAX_PAGES = 5000
 const MAX_PAGE_BYTES = 8 * 1024 * 1024
-const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024
+const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 const REQUEST_TIMEOUT_MS = 30_000
 const RETRIES = 4
 
