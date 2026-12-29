@@ -202,13 +202,7 @@ pub(super) async fn run_command_loop(
                     // the rest get them ahead of the first prompt below.
                     if let Some(bot) = &bot {
                         if !instructions_in_config {
-                            if profile.antigravity_system_prompt {
-                                meta = with_bot_instructions(meta, bot);
-                            } else if profile.claude_system_prompt {
-                                meta = with_claude_instructions(meta, bot);
-                            } else if profile.codex_developer_instructions {
-                                meta = with_codex_instructions(meta, bot);
-                            }
+                            meta = profile.with_session_instructions(meta, bot);
                         }
                     }
                     if let Some(allowlist) = &tool_allowlist {
@@ -242,9 +236,7 @@ pub(super) async fn run_command_loop(
                             // `session/new` meta needs nothing more. The rest
                             // get one fence ahead of their first user turn.
                             if let Some(bot) = &bot {
-                                let native_entry = profile.antigravity_system_prompt
-                                    || profile.claude_system_prompt
-                                    || profile.codex_developer_instructions;
+                                let native_entry = profile.has_session_meta_channel();
                                 if !instructions_in_config && !native_entry {
                                     req_state
                                         .lock()
@@ -538,8 +530,16 @@ pub(super) async fn run_command_loop(
                     if let Some(mcp_servers) = mcp_servers {
                         request = request.mcp_servers(expand_mcp_secret_vars(mcp_servers));
                     }
-                    if profile.summarize_thinking {
-                        request = request.meta(summarized_thinking_meta());
+                    let mut meta = profile.summarize_thinking.then(summarized_thinking_meta);
+                    if let Some(bot) = crate::acp::session::bot_package_for_session(
+                        req_persistence.as_deref(),
+                        &session_id.0,
+                        &cwd,
+                    ) {
+                        meta = profile.with_session_instructions(meta, &bot);
+                    }
+                    if let Some(meta) = meta {
+                        request = request.meta(meta);
                     }
                     let mut result = run_session_reopen(
                         "session/load",
@@ -693,8 +693,16 @@ pub(super) async fn run_command_loop(
                     if let Some(mcp_servers) = mcp_servers {
                         request = request.mcp_servers(expand_mcp_secret_vars(mcp_servers));
                     }
-                    if profile.summarize_thinking {
-                        request = request.meta(summarized_thinking_meta());
+                    let mut meta = profile.summarize_thinking.then(summarized_thinking_meta);
+                    if let Some(bot) = crate::acp::session::bot_package_for_session(
+                        req_persistence.as_deref(),
+                        &session_id.0,
+                        &cwd,
+                    ) {
+                        meta = profile.with_session_instructions(meta, &bot);
+                    }
+                    if let Some(meta) = meta {
+                        request = request.meta(meta);
                     }
                     let result = run_session_reopen(
                         "session/resume",

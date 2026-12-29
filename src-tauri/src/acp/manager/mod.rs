@@ -112,6 +112,8 @@ mod test_driver;
 #[cfg(test)]
 pub(crate) use test_driver::{FakeAuth, FakeDriver, FakeTurn};
 #[cfg(test)]
+mod bot_delivery_tests;
+#[cfg(test)]
 mod agent_tools_loop_tests;
 #[cfg(test)]
 mod background_commands_tests;
@@ -1070,7 +1072,7 @@ impl AcpManager {
                 bot_agent::BotEntry {
                     slug: String::new(),
                     key: "opencode-providers".to_string(),
-                    _overlay: overlay,
+                    _overlay: bot_agent::BotOverlayGuard::OpenCode(overlay),
                 },
             );
         }
@@ -1820,13 +1822,29 @@ impl AcpManager {
                 &bot_agent
             }
             Some(bot) if bot.engine_binding.kind == crate::bots::EngineKind::Acp => {
-                let opencode_launch = self
-                    .agent_launch(agent_id)
-                    .map(|launch| launch.config)
-                    .filter(is_opencode_agent_config);
+                let current_launch = self.agent_launch(agent_id).map(|launch| launch.config);
+                let opencode_launch = current_launch
+                    .as_ref()
+                    .filter(|config| is_opencode_agent_config(config))
+                    .cloned();
                 if let Some(base) = opencode_launch {
                     let launch = self
                         .ensure_acp_opencode_bot_agent(bot, base, context.ephemeral)
+                        .await?;
+                    bot_agent = launch.agent_id;
+                    instructions_in_config = launch.instructions_in_config;
+                    &bot_agent
+                } else if let Some((base, engine)) = current_launch.and_then(|config| {
+                    let engine = AgentRuntimeProfile::resolve(&config).instruction_engine()?;
+                    Some((config, engine))
+                }) {
+                    let launch = self
+                        .ensure_acp_instruction_overlay_bot_agent(
+                            bot,
+                            base,
+                            engine,
+                            context.ephemeral,
+                        )
                         .await?;
                     bot_agent = launch.agent_id;
                     instructions_in_config = launch.instructions_in_config;

@@ -114,6 +114,7 @@ fn forgetting_a_provider_bound_agent_drops_its_process_entry() {
         super::ProviderAgentEntry {
             slug: "dev".into(),
             key: "provider:apip-1:codex-acp:dev:mcp-on".into(),
+            _overlay: None,
         },
     );
     manager.forget_provider_agent(&agent);
@@ -197,7 +198,7 @@ fn forgetting_an_agent_drops_its_overlay_entry() {
         super::BotEntry {
             slug: "dev".into(),
             key: "bot:apip-1:dev:mcp-on".into(),
-            _overlay: overlay,
+            _overlay: super::BotOverlayGuard::OpenCode(overlay),
         },
     );
 
@@ -237,7 +238,7 @@ async fn stopping_a_bot_runtime_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "dev".into(),
             key: "bot:apip-1:dev:mcp-on".into(),
-            _overlay: overlay(dir.path()),
+            _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
     manager.bot_overlays.lock().insert(
@@ -245,7 +246,7 @@ async fn stopping_a_bot_runtime_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "writer".into(),
             key: "bot:apip-1:writer:mcp-on".into(),
-            _overlay: overlay(dir.path()),
+            _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
 
@@ -404,7 +405,7 @@ async fn stopping_all_bot_agents_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "dev".into(),
             key: "bot:apip-1:dev:mcp-on".into(),
-            _overlay: overlay(dir.path()),
+            _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
     manager.bot_overlays.lock().insert(
@@ -412,7 +413,7 @@ async fn stopping_all_bot_agents_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "writer".into(),
             key: "bot:apip-1:writer:mcp-on".into(),
-            _overlay: overlay(dir.path()),
+            _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
 

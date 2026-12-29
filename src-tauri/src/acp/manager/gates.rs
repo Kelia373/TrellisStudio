@@ -844,6 +844,146 @@ pub(super) async fn converge_promoted_session(
     ))
 }
 
+/// The native system-prompt channel a bot's standing instructions travel
+/// through for one agent. The channel is resolved from the launch config's id,
+/// command/basename and arguments so a provider-bound or derived config id
+/// still reaches the same engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SystemPromptChannel {
+    /// OpenCode reads `AGENTS.md` from `OPENCODE_CONFIG_DIR` (existing overlay).
+    OpenCode,
+    /// `_meta.antigravity.systemPrompt.append` on `session/new`.
+    Antigravity,
+    /// `_meta.systemPrompt = { append }` on `session/new`.
+    Claude,
+    /// `_meta.jetbrains.air.customInstructions` on `session/new`.
+    Codex,
+    /// Isolated `HOME` with `.commandcode/AGENTS.md` (Command Code user memory).
+    CommandCode,
+    /// Isolated `PI_CODING_AGENT_DIR` with `APPEND_SYSTEM.md`.
+    Pi,
+    /// Isolated `GEMINI_CLI_HOME` with `.gemini/GEMINI.md`.
+    Gemini,
+    /// No native channel: the first-turn preamble fallback.
+    Fallback,
+}
+
+impl SystemPromptChannel {
+    /// The config-file overlay engine, when this channel needs one.
+    pub(super) fn instruction_engine(self) -> Option<crate::acp::instruction_overlay::InstructionEngine> {
+        use crate::acp::instruction_overlay::InstructionEngine;
+        match self {
+            Self::CommandCode => Some(InstructionEngine::CommandCode),
+            Self::Pi => Some(InstructionEngine::Pi),
+            Self::Gemini => Some(InstructionEngine::Gemini),
+            _ => None,
+        }
+    }
+}
+
+fn normalized_config_id(config: &AgentConfig) -> String {
+    config
+        .config_id
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// The executable stem of the launch command, lowercased, with common Windows
+/// shim extensions stripped (e.g. `C:\...\cmdc.cmd` -> `cmdc`).
+fn normalized_command_stem(config: &AgentConfig) -> String {
+    let trimmed = config.command.trim().trim_matches('"');
+    let leaf = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let lower = leaf.to_ascii_lowercase();
+    match lower.rsplit_once('.') {
+        Some((stem, "exe" | "cmd" | "bat" | "ps1" | "com")) => stem.to_string(),
+        _ => lower,
+    }
+}
+
+fn normalized_args(config: &AgentConfig) -> Vec<String> {
+    config
+        .args
+        .iter()
+        .map(|arg| arg.to_ascii_lowercase())
+        .collect()
+}
+
+/// Resolve which native system-prompt channel `config` belongs to. Id,
+/// command stem and launch args are all consulted so derived ids such as
+/// `bot:...` / `provider:<id>:claude-acp` and custom-agent launches still hit.
+pub(super) fn system_prompt_channel(config: &AgentConfig) -> SystemPromptChannel {
+    let id = normalized_config_id(config);
+    let stem = normalized_command_stem(config);
+    let args = normalized_args(config);
+    let arg_has = |needle: &str| args.iter().any(|arg| arg.contains(needle));
+
+    if super::bot_agent::is_opencode_agent_config(config) {
+        return SystemPromptChannel::OpenCode;
+    }
+    if id == crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID
+        || id.ends_with(":antigravity-acp")
+        || id.contains("antigravity")
+        || stem == "agy"
+        || stem == "agy_acp_server"
+        || arg_has("antigravity-acp")
+        || arg_has("agy_acp_server")
+    {
+        return SystemPromptChannel::Antigravity;
+    }
+    if id == "acp-registry:claude-acp"
+        || id.ends_with(":claude-acp")
+        || id.contains("claude-acp")
+        || id.contains("claude-agent-acp")
+        || id.contains("claude-code-acp")
+        || matches!(stem.as_str(), "claude-acp" | "claude-agent-acp" | "claude-code-acp")
+        || arg_has("claude-acp")
+        || arg_has("claude-agent-acp")
+        || arg_has("claude-code-acp")
+    {
+        return SystemPromptChannel::Claude;
+    }
+    if id == "acp-registry:codex-acp"
+        || id.ends_with(":codex-acp")
+        || id.contains("codex-acp")
+        || stem == "codex-acp"
+        || arg_has("codex-acp")
+    {
+        return SystemPromptChannel::Codex;
+    }
+    if id == "command-code-acp"
+        || id.contains("command-code-acp")
+        || id.contains("commandcode")
+        || id.contains("command-code")
+        || matches!(stem.as_str(), "cmdc" | "commandcode" | "command-code")
+        || arg_has("command-code")
+        || arg_has("commandcode")
+        || (stem == "cmd" && args.iter().any(|arg| arg == "acp"))
+    {
+        return SystemPromptChannel::CommandCode;
+    }
+    if id == "acp-registry:pi-acp"
+        || id.ends_with(":pi-acp")
+        || id.contains("pi-acp")
+        || matches!(stem.as_str(), "pi" | "pi-acp")
+        || arg_has("pi-acp")
+        || arg_has("@earendil-works/pi-coding-agent")
+    {
+        return SystemPromptChannel::Pi;
+    }
+    if id == "acp-registry:gemini"
+        || id == "acp-registry:gemini-cli"
+        || id.contains("gemini")
+        || matches!(stem.as_str(), "gemini" | "gemini-cli")
+        || arg_has("@google/gemini-cli")
+        || arg_has("gemini-cli")
+    {
+        return SystemPromptChannel::Gemini;
+    }
+    SystemPromptChannel::Fallback
+}
+
 /// Per-agent runtime behavior quirks, resolved ONCE at spawn from the
 /// agent-identity predicate ([`crate::acp::factory_key::is_factory_droid`] —
 /// the single source). Threading a bare bool through the driver made each
@@ -878,27 +1018,15 @@ pub(super) struct AgentRuntimeProfile {
     /// Optional bound on an `authenticate` round-trip (Antigravity uses it so
     /// a dropped browser login cannot pin the dedicated login process).
     pub(super) authenticate_timeout: Option<Duration>,
-    /// The Antigravity ACP agent accepts `_meta.antigravity.systemPrompt.append`
-    /// on `session/new`, so a bot's standing instructions go there instead of
-    /// ahead of the first prompt.
-    pub(super) antigravity_system_prompt: bool,
-    /// Claude Agent ACP accepts `_meta.systemPrompt = { append: ... }` on
-    /// `session/new` (`systemPrompt.append` in the SDK).
-    pub(super) claude_system_prompt: bool,
-    /// Codex ACP maps `_meta.jetbrains.air.customInstructions` onto the new
-    /// thread's `developerInstructions`.
-    pub(super) codex_developer_instructions: bool,
+    /// The native system-prompt channel for a bot's standing instructions.
+    pub(super) system_prompt: SystemPromptChannel,
 }
 
 /// True for the managed Claude ACP agent and for a process launched from the
-/// `claude-agent-acp` package.
+/// `claude-agent-acp` package (including provider-bound bodies and derived
+/// launch configs).
 pub(super) fn requests_summarized_thinking(config: &AgentConfig) -> bool {
-    config.config_id.as_deref() == Some("acp-registry:claude-acp")
-        || config.command.contains("claude-agent-acp")
-        || config
-            .args
-            .iter()
-            .any(|arg| arg.contains("claude-agent-acp"))
+    system_prompt_channel(config) == SystemPromptChannel::Claude
 }
 
 /// `_meta.claudeCode.options.thinking` for Claude Agent ACP.
@@ -1083,25 +1211,42 @@ impl AgentRuntimeProfile {
             init_timeout: super::initialize_timeout(config),
             exit_grace: super::agent_exit_grace(config),
             authenticate_timeout: super::authenticate_timeout(config),
-            antigravity_system_prompt: config
-                .config_id
-                .as_deref()
-                .is_some_and(|id| id == crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID),
-            claude_system_prompt: requests_summarized_thinking(config)
-                || config
-                    .args
-                    .iter()
-                    .any(|arg| arg.contains("claude-agent-acp")),
-            codex_developer_instructions: config
-                .config_id
-                .as_deref()
-                .is_some_and(|id| id == crate::acp::codex_adapter::CODEX_ACP_AGENT_ID
-                    || id.ends_with(":codex-acp"))
-                || config
-                    .args
-                    .iter()
-                    .any(|arg| arg.contains("codex-acp")),
+            system_prompt: system_prompt_channel(config),
         }
+    }
+
+    /// Add a bot's standing instructions to a `session/new` meta for the
+    /// session-meta engines; other channels leave the meta unchanged.
+    pub(super) fn with_session_instructions(
+        &self,
+        meta: Option<Meta>,
+        bot: &crate::bots::SessionPackage,
+    ) -> Option<Meta> {
+        match self.system_prompt {
+            SystemPromptChannel::Antigravity => with_bot_instructions(meta, bot),
+            SystemPromptChannel::Claude => with_claude_instructions(meta, bot),
+            SystemPromptChannel::Codex => with_codex_instructions(meta, bot),
+            _ => meta,
+        }
+    }
+
+    /// True when `with_session_instructions` actually attaches instructions to
+    /// `session/new` meta for this engine.
+    pub(super) fn has_session_meta_channel(&self) -> bool {
+        matches!(
+            self.system_prompt,
+            SystemPromptChannel::Antigravity
+                | SystemPromptChannel::Claude
+                | SystemPromptChannel::Codex
+        )
+    }
+
+    /// The config-file overlay engine, when this agent needs an isolated
+    /// per-bot process directory.
+    pub(super) fn instruction_engine(
+        &self,
+    ) -> Option<crate::acp::instruction_overlay::InstructionEngine> {
+        self.system_prompt.instruction_engine()
     }
 }
 
@@ -1140,10 +1285,6 @@ pub(super) fn factory_config_option_result(
         .map(|response| Some(response.config_options))
         .map_err(|_| "Factory Droid returned invalid config options".to_string())
 }
-
-#[cfg(test)]
-#[path = "bot_delivery_tests.rs"]
-mod bot_delivery_tests;
 
 #[cfg(test)]
 #[path = "bot_mcp_filter_tests.rs"]

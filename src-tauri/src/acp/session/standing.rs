@@ -2,10 +2,12 @@
 //!
 //! A bot's SOUL and the host work rules are injected natively at session start
 //! (OpenCode `AGENTS.md`, Claude `systemPrompt.append`, Codex
-//! `developerInstructions`, Antigravity meta) or ahead of the first prompt for
-//! engines with no native entry point. Each session records the content hash
-//! of the SOUL and of the host work rules that were actually delivered, kept
-//! independent from memory, skills and connectors.
+//! `developerInstructions`, Antigravity meta, Command Code
+//! `.commandcode/AGENTS.md`, Pi `APPEND_SYSTEM.md`, Gemini `.gemini/GEMINI.md`)
+//! or ahead of the first prompt for engines with no native entry point. Each
+//! session records the content hash of the SOUL and of the host work rules
+//! that were actually delivered, kept independent from memory, skills and
+//! connectors.
 //!
 //! Before every turn the two hashes are checked against the files on disk. A
 //! changed section is delivered ahead of that turn in an explicit message that

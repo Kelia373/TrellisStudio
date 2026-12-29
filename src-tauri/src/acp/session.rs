@@ -1482,6 +1482,24 @@ impl DriverState {
 /// Resolve a persisted bot session's slug and bot directory from the host's
 /// global store, when available. Used when a resumed/rebuilt session has no
 /// in-memory standing state yet.
+/// Recompile the bot package of a persisted bot session so `session/load` and
+/// `session/resume` can re-attach the native system prompt on engines that
+/// take it through `session/new` meta. `None` for unbound chats or when the
+/// bot is gone.
+pub(crate) fn bot_package_for_session(
+    persistence: Option<&crate::acp::session_persistence::SessionPersistence>,
+    session_id: &str,
+    project_root: &str,
+) -> Option<crate::bots::SessionPackage> {
+    let metadata = persistence?.metadata(session_id).ok()?;
+    let slug = metadata.bot_slug.filter(|slug| !slug.trim().is_empty())?;
+    let store = crate::web::store::global()?;
+    let app_data = store.path().parent()?;
+    crate::bots::Bots::new(app_data)
+        .session_package_with_project(&slug, Some(project_root))
+        .ok()
+}
+
 fn standing_bot_source(
     persistence: Option<&crate::acp::session_persistence::SessionPersistence>,
     session_id: &str,
