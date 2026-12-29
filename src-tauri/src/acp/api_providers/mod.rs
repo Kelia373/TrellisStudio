@@ -27,7 +27,8 @@ pub use discover::{DiscoverError, DiscoverModelsRequest, DiscoveredModels, fetch
 #[allow(unused_imports)]
 pub use health::{
     ApiProviderHealth, CheckApiProviderHealthRequest, HEALTH_TIMEOUT, HealthTarget, check_health,
-    check_health_with_timeout,
+    check_health_auto_detect_with_timeout, check_health_with_timeout, preferred_kind,
+    probe_target,
 };
 pub use store::{ApiProviderConfig, ApiProviderKind, ApiProviderView, DEFAULT_AGENT_ID};
 

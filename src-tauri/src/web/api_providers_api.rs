@@ -235,12 +235,7 @@ pub async fn check_health(
         Ok(target) => target,
         Err(error) => return refused(error),
     };
-    let health = crate::acp::api_providers::check_health(
-        target.kind,
-        &target.base_url,
-        target.api_key.as_deref().unwrap_or(""),
-    )
-    .await;
+    let health = crate::acp::api_providers::probe_target(&target).await;
     if let Err(error) = with_providers(&state, |providers| {
         providers.persist_discovered_models(&request, &health)
     }) {
@@ -251,6 +246,7 @@ pub async fn check_health(
     }
     tracing::info!(
         kind = target.kind.slug(),
+        detected_kind = health.detected_kind.map(|kind| kind.slug()),
         ok = health.ok,
         status = health.status_code,
         "API provider health check finished"

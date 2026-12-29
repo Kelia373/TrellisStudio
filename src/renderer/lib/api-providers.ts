@@ -83,6 +83,8 @@ export interface ApiProviderHealth {
   modelCount?: number
   /** Real model ids parsed from the provider's `/models` handshake. */
   models?: string[]
+  /** The protocol the host actually reached when it probed the endpoint. */
+  detectedKind?: ApiProviderKind
   message: string
 }
 
@@ -115,10 +117,12 @@ export interface ApiProviderQuota {
 /** Input for a lightweight API liveness handshake. A saved provider's key is
  * read from the vault when `apiKey` is omitted; a fresh key wins when sent. */
 export interface CheckApiProviderHealthInput {
-  kind: ApiProviderKind
+  kind?: ApiProviderKind
   baseUrl: string
   apiKey?: string
   providerId?: string
+  /** Ask the host to try the URL-implied protocol first and fall back to the other. */
+  autoDetect?: boolean
 }
 
 export interface ApiProviderOutcome<T> {
