@@ -49,28 +49,31 @@ async function makeFixture() {
 
 function mockFetch(plan: Array<{ bucket: string; key: string; size: number }>, failKey?: string) {
   const sizes = new Map(plan.map((step) => [`/${step.bucket}/${step.key}`, String(step.size)]))
-  return vi.fn(async (url: string, init?: { method?: string }) => {
-    const method = init?.method
-    const decodedPath = decodeURIComponent(new URL(url).pathname)
-    if (failKey && method === 'PUT' && decodedPath.endsWith(`/${failKey}`)) {
-      return {
-        ok: false,
-        status: 500,
-        text: async () => 'simulated upload failure'
-      }
-    }
-    if (method === 'HEAD') {
-      const length = sizes.get(decodedPath)
-      return {
-        ok: true,
-        status: 200,
-        headers: {
-          get: (name: string) => (name.toLowerCase() === 'content-length' ? (length ?? null) : null)
+  return vi.fn(
+    async (url: string, init?: { method?: string; headers?: Record<string, string> }) => {
+      const method = init?.method
+      const decodedPath = decodeURIComponent(new URL(url).pathname)
+      if (failKey && method === 'PUT' && decodedPath.endsWith(`/${failKey}`)) {
+        return {
+          ok: false,
+          status: 500,
+          text: async () => 'simulated upload failure'
         }
       }
+      if (method === 'HEAD') {
+        const length = sizes.get(decodedPath)
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (name: string) =>
+              name.toLowerCase() === 'content-length' ? (length ?? null) : null
+          }
+        }
+      }
+      return { ok: true, status: 200, text: async () => '' }
     }
-    return { ok: true, status: 200, text: async () => '' }
-  })
+  )
 }
 
 const credentials = {
@@ -371,6 +374,116 @@ describe('uploadPlan', () => {
     ).rejects.toThrow('remote size')
     const requestedUrls = fetchImpl.mock.calls.map((call) => call[0])
     expect(requestedUrls.some((url: string) => url.includes('/trellis/latest'))).toBe(false)
+  })
+
+  test('accepts a matching ETag when R2 omits content-length for compressible types', async () => {
+    const { assetsDir, latestStablePath, latestPath } = await makeFixture()
+    const plan = await buildUploadPlan({ assetsDir, version, latestStablePath, latestPath })
+    const uploadedBodies = new Map<string, Buffer>()
+    const fetchImpl = vi.fn(
+      async (url: string, init?: { method?: string; body?: Buffer | string }) => {
+        const decodedPath = decodeURIComponent(new URL(url).pathname)
+        if (init?.method === 'PUT') {
+          uploadedBodies.set(decodedPath, Buffer.from(init.body ?? ''))
+          return { ok: true, status: 200, text: async () => '' }
+        }
+        const body = uploadedBodies.get(decodedPath) ?? Buffer.alloc(0)
+        const etag = `"${createHash('md5').update(body).digest('hex')}"`
+        const omitLength =
+          decodedPath.endsWith('.sig') ||
+          decodedPath.endsWith('.json') ||
+          decodedPath.endsWith('.txt')
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (name: string) => {
+              const lower = name.toLowerCase()
+              if (lower === 'content-length') return omitLength ? null : String(body.length)
+              if (lower === 'etag') return etag
+              return null
+            }
+          }
+        }
+      }
+    )
+    const result = await uploadPlan(plan, {
+      credentials,
+      fetchImpl,
+      now: () => new Date('2026-01-01T00:00:00.000Z'),
+      log: () => {}
+    })
+    expect(result).toEqual({ uploaded: 8, assets: 6, manifests: 2 })
+  })
+
+  test('fails verification when the remote ETag does not match local MD5', async () => {
+    const { assetsDir, latestStablePath, latestPath } = await makeFixture()
+    const plan = await buildUploadPlan({ assetsDir, version, latestStablePath, latestPath })
+    const fetchImpl = vi.fn(async (_url: string, init?: { method?: string }) => {
+      if (init?.method === 'HEAD') {
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (name: string) =>
+              name.toLowerCase() === 'etag' ? '"00000000000000000000000000000000"' : null
+          }
+        }
+      }
+      return { ok: true, status: 200, text: async () => '' }
+    })
+    await expect(
+      uploadPlan(plan, {
+        credentials,
+        fetchImpl,
+        now: () => new Date('2026-01-01T00:00:00.000Z'),
+        log: () => {}
+      })
+    ).rejects.toThrow('remote etag')
+    const requestedUrls = fetchImpl.mock.calls.map((call) => call[0])
+    expect(requestedUrls.some((url: string) => url.includes('/trellis/latest'))).toBe(false)
+  })
+
+  test('fails verification when both content-length and ETag are missing', async () => {
+    const { assetsDir, latestStablePath, latestPath } = await makeFixture()
+    const plan = await buildUploadPlan({ assetsDir, version, latestStablePath, latestPath })
+    const fetchImpl = vi.fn(async (_url: string, init?: { method?: string }) => {
+      if (init?.method === 'HEAD') {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null }
+        }
+      }
+      return { ok: true, status: 200, text: async () => '' }
+    })
+    await expect(
+      uploadPlan(plan, {
+        credentials,
+        fetchImpl,
+        now: () => new Date('2026-01-01T00:00:00.000Z'),
+        log: () => {}
+      })
+    ).rejects.toThrow('missing content-length and verifiable etag')
+    const requestedUrls = fetchImpl.mock.calls.map((call) => call[0])
+    expect(requestedUrls.some((url: string) => url.includes('/trellis/latest'))).toBe(false)
+  })
+
+  test('sends accept-encoding: identity on HEAD verification requests', async () => {
+    const { assetsDir, latestStablePath, latestPath } = await makeFixture()
+    const plan = await buildUploadPlan({ assetsDir, version, latestStablePath, latestPath })
+    const fetchImpl = mockFetch(plan)
+    await uploadPlan(plan, {
+      credentials,
+      fetchImpl,
+      now: () => new Date('2026-01-01T00:00:00.000Z'),
+      log: () => {}
+    })
+    const headCalls = fetchImpl.mock.calls.filter((call) => call[1]?.method === 'HEAD')
+    expect(headCalls).toHaveLength(8)
+    for (const call of headCalls) {
+      expect(call[1]?.headers?.['accept-encoding']).toBe('identity')
+    }
   })
 })
 
