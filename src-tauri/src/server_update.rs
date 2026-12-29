@@ -108,6 +108,9 @@ pub struct Manifest {
     pub version: String,
     #[serde(default)]
     pub notes: Option<String>,
+    /// Optional per-language release notes; absent in older manifests.
+    #[serde(rename = "notes_i18n", default)]
+    pub notes_i18n: Option<std::collections::HashMap<String, String>>,
     #[serde(rename = "pub_date", default)]
     pub pub_date: Option<String>,
     #[serde(default)]

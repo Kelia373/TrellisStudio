@@ -204,6 +204,22 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
     replace: (_, hash) => `已复制 ${hash}`
   },
   {
+    regex: /^Version (.+) is available\.$/,
+    replace: (_, v) => `版本 ${v} 可用。`
+  },
+  {
+    regex: /^Version (.+) is downloaded\.$/,
+    replace: (_, v) => `版本 ${v} 已下载。`
+  },
+  {
+    regex: /^Version (.+) · (\d+)% complete$/,
+    replace: (_, v, percent) => `版本 ${v} · 已完成 ${percent}%`
+  },
+  {
+    regex: /^last checked (.+)$/,
+    replace: (_, time) => `上次检查于 ${time}`
+  },
+  {
     regex: /^Version (.+)$/,
     replace: (_, v) => `版本 ${v}`
   },

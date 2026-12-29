@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 interface FakeState {
@@ -14,7 +14,10 @@ interface FakeState {
   errorSource: 'check' | 'download' | 'install' | null
   lastChecked: Date | null
   releaseNotes: string | null
+  releaseNotesI18n: Record<string, string> | null
   isManualUpdateMode: boolean
+  isPortableInstall: boolean
+  updateChannel: 'stable' | 'nightly'
 }
 
 const BASE: FakeState = {
@@ -30,7 +33,10 @@ const BASE: FakeState = {
   errorSource: null,
   lastChecked: null,
   releaseNotes: null,
-  isManualUpdateMode: false
+  releaseNotesI18n: null,
+  isManualUpdateMode: false,
+  isPortableInstall: false,
+  updateChannel: 'stable'
 }
 
 const stateRef = vi.hoisted(() => ({ current: {} as Record<string, unknown> }))
@@ -41,6 +47,7 @@ const actions = vi.hoisted(() => ({
   skipVersion: vi.fn(async () => {})
 }))
 const confirmInstall = vi.hoisted(() => vi.fn(async () => {}))
+const openManualDownloadPage = vi.hoisted(() => vi.fn(async () => {}))
 
 vi.mock('@/stores/updater-store', () => ({
   useUpdaterState: () => stateRef.current,
@@ -48,8 +55,13 @@ vi.mock('@/stores/updater-store', () => ({
 }))
 vi.mock('@/lib/confirm-install-update', () => ({ confirmInstallAndRestart: confirmInstall }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
+vi.mock('@/lib/tauri-updater-api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tauri-updater-api')>()
+  return { ...actual, openManualDownloadPage }
+})
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
 
+import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { VersionCard } from './VersionCard'
 
 function renderCard(state: Partial<FakeState> = {}, isAurUpdater = false): void {
@@ -60,6 +72,8 @@ function renderCard(state: Partial<FakeState> = {}, isAurUpdater = false): void 
 beforeEach(() => {
   for (const action of Object.values(actions)) action.mockClear()
   confirmInstall.mockClear()
+  openManualDownloadPage.mockClear()
+  useAppSettingsStore.getState().updateSetting('language', 'en')
 })
 
 describe('VersionCard', () => {
@@ -67,7 +81,7 @@ describe('VersionCard', () => {
     renderCard()
     expect(screen.getByText('Not checked yet')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }))
-    expect(actions.checkForUpdates).toHaveBeenCalled()
+    expect(actions.checkForUpdates).toHaveBeenCalledWith({ manual: true })
   })
 
   it('says up to date after a check that found nothing', () => {
@@ -80,14 +94,78 @@ describe('VersionCard', () => {
     expect(screen.getByRole('button', { name: 'Checking…' })).toBeDisabled()
   })
 
-  it('offers Download and Skip this version for a signed update', () => {
-    renderCard({ updateAvailable: true, version: '0.5.1', releaseNotes: 'Faster chats' })
+  it('offers Download and expandable What’s new plus Skip this version for a signed update', () => {
+    renderCard({
+      updateAvailable: true,
+      version: '0.5.1',
+      releaseNotes: '- Faster chats\n- Safer updates'
+    })
     expect(screen.getByText('Version 0.5.1 is available.')).toBeInTheDocument()
-    expect(screen.getByText("What's new: Faster chats")).toBeInTheDocument()
+    expect(screen.queryByText('Faster chats')).not.toBeInTheDocument()
+    const expand = screen.getByRole('button', { name: "What's new" })
+    expect(expand).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(expand)
+    expect(screen.getByText('Faster chats')).toBeInTheDocument()
+    expect(screen.getByText('Safer updates')).toBeInTheDocument()
+    const collapse = screen.getByRole('button', { name: 'Hide details' })
+    expect(collapse).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(collapse)
+    expect(screen.queryByText('Faster chats')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Download' }))
     expect(actions.downloadUpdate).toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Skip this version' }))
     expect(actions.skipVersion).toHaveBeenCalledWith('0.5.1')
+  })
+
+  it('switches the expanded release notes live between zh-CN and en', () => {
+    renderCard({
+      updateAvailable: true,
+      version: '1.0.1',
+      releaseNotes: 'legacy fallback',
+      releaseNotesI18n: {
+        'zh-CN': '- 多智能体协作更稳\n- 国内更新更顺畅',
+        en: '- Steadier collaboration\n- Faster updates'
+      }
+    })
+    act(() => {
+      useAppSettingsStore.getState().updateSetting('language', 'zh-CN')
+    })
+    expect(screen.getByText('版本 1.0.1 可用。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '查看更新内容' }))
+    expect(screen.getByText('多智能体协作更稳')).toBeInTheDocument()
+    expect(screen.queryByText('Steadier collaboration')).not.toBeInTheDocument()
+
+    act(() => {
+      useAppSettingsStore.getState().updateSetting('language', 'en')
+    })
+    expect(screen.getByRole('button', { name: 'Hide details' })).toBeInTheDocument()
+    expect(screen.getByText('Steadier collaboration')).toBeInTheDocument()
+    expect(screen.queryByText('多智能体协作更稳')).not.toBeInTheDocument()
+  })
+
+  it('shows release notes for a downloaded update too', () => {
+    renderCard({
+      updateAvailable: true,
+      version: '1.0.1',
+      downloaded: true,
+      releaseNotesI18n: { 'zh-CN': '- 中文要点', en: '- English point' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: "What's new" }))
+    expect(screen.getByText('English point')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Install and restart' }))
+    expect(confirmInstall).toHaveBeenCalledWith('1.0.1')
+  })
+
+  it('guides portable builds to download the new zip instead of installing in-app', () => {
+    renderCard({ updateAvailable: true, version: '1.0.1', isPortableInstall: true })
+    expect(
+      screen.getByText(
+        "You're using the portable version. Download the new zip and extract it over the current folder to update."
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Install and restart' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Download portable zip' }))
+    expect(actions.downloadUpdate).toHaveBeenCalled()
   })
 
   it('shows the backup step, then the download progress', () => {
@@ -139,6 +217,23 @@ describe('VersionCard', () => {
     expect(screen.getByText('boom')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(actions[action]).toHaveBeenCalled()
+  })
+
+  it('offers a manual download fallback button in the error state with Chinese copy', () => {
+    act(() => {
+      useAppSettingsStore.getState().updateSetting('language', 'zh-CN')
+    })
+    renderCard({
+      version: '0.5.1',
+      updateAvailable: true,
+      error: 'network timeout',
+      errorSource: 'download',
+      updateChannel: 'nightly'
+    })
+    expect(screen.getByText('下载失败')).toBeInTheDocument()
+    expect(screen.getByText(/无法下载更新/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '前往手动下载' }))
+    expect(openManualDownloadPage).toHaveBeenCalledWith('nightly')
   })
 
   it('retries a failed install through the confirm', () => {

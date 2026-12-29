@@ -1,0 +1,4 @@
+{
+  "zh-CN": "- 多智能体协作更稳：多个助手一起工作时，消息回复和任务衔接更可靠，不容易中断或重复。\n- 国内更新更顺畅：更新包优先走国内高速镜像，下载更快，安装前会自动备份并校验完整性。\n- 启动与切换更流畅：打开应用、切换项目和对话时响应更轻快，长时间使用也更稳定。\n- 常用模型与账号管理更顺手：模型列表、账号登录和额度查看更清晰，出问题时也更容易重试。\n- 更新说明更好懂：新版本会用当前界面语言展示重点变化，还可以随时展开查看全部内容。",
+  "en": "- Steadier multi-agent collaboration: when several assistants work together, replies and hand-offs are more reliable and less likely to stall or repeat.\n- Faster updates in mainland China: downloads try the regional mirror first, with automatic backup and integrity checks before installing.\n- Smoother startup and switching: opening the app and moving between projects and chats feels quicker, even in long sessions.\n- Easier model and account management: model lists, sign-in flows and usage limits are clearer, with simpler retry options when something goes wrong.\n- Friendlier update notes: each release shows the highlights in your current language, with an option to expand the full list."
+}

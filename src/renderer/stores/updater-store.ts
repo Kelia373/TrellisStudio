@@ -18,7 +18,9 @@ import {
   getAutoUpdateEnabled as tauriGetAutoUpdateEnabled,
   getUpdaterState as tauriGetUpdaterState,
   installAndRestart as tauriInstallAndRestart,
+  isPortableInstall as tauriIsPortableInstall,
   setAutoUpdateEnabled as tauriSetAutoUpdateEnabled,
+  setPortableInstallMode as tauriSetPortableInstallMode,
   type UpdateChannel
 } from '@/lib/tauri-updater-api'
 import {
@@ -88,12 +90,17 @@ export interface UpdaterStoreState {
   lastChecked: Date | null
   autoUpdateEnabled: boolean
   releaseNotes: string | null
+  releaseNotesI18n: Record<string, string> | null
   hasActiveTerminals: boolean
   isManualUpdateMode: boolean
+  /** True for Windows portable zip builds: updates always open the zip URL. */
+  isPortableInstall: boolean
+  /** Monotonic id bumped by a manual check that found an update; bypasses the reminder quiet period. */
+  manualUpdatePromptId: number
   updateChannel: UpdateChannel
 
   // Actions
-  checkForUpdates: () => Promise<void>
+  checkForUpdates: (options?: { manual?: boolean }) => Promise<void>
   downloadUpdate: () => Promise<void>
   installAndRestart: () => Promise<void>
   skipVersion: (version: string) => Promise<void>
@@ -132,17 +139,26 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
   lastChecked: null,
   autoUpdateEnabled: true,
   releaseNotes: null,
+  releaseNotesI18n: null,
   hasActiveTerminals: false,
   isManualUpdateMode: false,
+  isPortableInstall: false,
+  manualUpdatePromptId: 0,
   updateChannel: 'stable',
 
   /**
-   * Check for available updates via the Tauri updater plugin
+   * Check for available updates via the Tauri updater plugin.
+   *
+   * `manual: true` marks a user-initiated check from About/menu: when a newer
+   * version is found it bumps `manualUpdatePromptId` so the renderer shows the
+   * update toast immediately, bypassing the 24-hour "remind me tomorrow"
+   * quiet period that background checks honor.
    */
-  checkForUpdates: async (): Promise<void> => {
+  checkForUpdates: async (options?: { manual?: boolean }): Promise<void> => {
     if (isDevDesktopBuild()) return
-    const { isChecking, updateChannel } = get()
+    const { isChecking, updateChannel, isPortableInstall } = get()
     if (isChecking) return
+    const isManualCheck = options?.manual === true
 
     set({ isChecking: true, error: null, errorSource: null })
 
@@ -161,6 +177,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
           version: null,
           downloadProgress: 0,
           releaseNotes: null,
+          releaseNotesI18n: null,
           error: null,
           lastChecked: checkedAt,
           isManualUpdateMode: false
@@ -170,6 +187,11 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
 
       const skippedVersion = await getSkippedVersion()
       const shouldSkipVersion = await isVersionSkipped(updateInfo.version)
+      // A portable zip has no NSIS install location: always use the manual
+      // "download the portable zip" flow instead of the in-app installer.
+      if (isPortableInstall) tauriSetPortableInstallMode(true)
+      const manualMode = updateInfo.installMode === 'manual' || isPortableInstall
+      const releaseNotesI18n = updateInfo.releaseNotesI18n ?? null
 
       if (shouldSkipVersion) {
         set({
@@ -178,10 +200,11 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
           downloaded: false,
           version: updateInfo.version,
           releaseNotes: updateInfo.releaseNotes ?? null,
+          releaseNotesI18n,
           downloadProgress: 0,
           error: null,
           lastChecked: checkedAt,
-          isManualUpdateMode: updateInfo.installMode === 'manual'
+          isManualUpdateMode: manualMode
         })
         return
       }
@@ -193,18 +216,23 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
 
       // A re-check that finds the version already downloaded keeps it ready to
       // install; the facade keeps the downloaded package for the same version.
-      const alreadyDownloaded = isUpdateDownloaded(updateInfo.version)
+      const alreadyDownloaded = !manualMode && isUpdateDownloaded(updateInfo.version)
       set({
         updateAvailable: true,
         downloaded: alreadyDownloaded,
         version: updateInfo.version,
         releaseNotes: updateInfo.releaseNotes ?? null,
+        releaseNotesI18n,
         downloadProgress: alreadyDownloaded ? 100 : 0,
         error: null,
         lastChecked: checkedAt,
         // The update mode, not the channel, decides the UI: a nightly whose
-        // signed check fell back to the release page is a manual update.
-        isManualUpdateMode: updateInfo.installMode === 'manual'
+        // signed check fell back to the release page is a manual update, and a
+        // portable zip always updates by opening the zip download.
+        isManualUpdateMode: manualMode,
+        manualUpdatePromptId: isManualCheck
+          ? get().manualUpdatePromptId + 1
+          : get().manualUpdatePromptId
       })
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to check for updates'
@@ -218,11 +246,12 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
    * Download the available update via the Tauri updater plugin
    */
   downloadUpdate: async (): Promise<void> => {
-    const { isDownloading, updateAvailable } = get()
+    const { isDownloading, updateAvailable, isManualUpdateMode, isPortableInstall } = get()
     if (isDownloading || !updateAvailable) return
     // Capture the mode before awaiting: a check that finishes mid-download
     // must not turn an opened release page into a staged update.
-    const isManualAction = get().isManualUpdateMode
+    const isManualAction = isManualUpdateMode || isPortableInstall
+    if (isPortableInstall) tauriSetPortableInstallMode(true)
 
     set({
       isDownloading: true,
@@ -251,12 +280,18 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
         set({
           error: result.error ?? 'Failed to download update',
           errorSource: 'download',
-          downloaded: false
+          downloaded: false,
+          downloadProgress: 0
         })
       }
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to download update'
-      set({ error: errorMessage, errorSource: 'download' })
+      set({
+        error: errorMessage,
+        errorSource: 'download',
+        downloaded: false,
+        downloadProgress: 0
+      })
     } finally {
       set({ isDownloading: false, isPreparingDownload: false })
     }
@@ -266,20 +301,34 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
    * Install the downloaded update and restart the application
    */
   installAndRestart: async (): Promise<void> => {
-    const { downloaded, isManualUpdateMode, updateAvailable } = get()
-    // A manual update has nothing to stage: this opens its release page.
-    if (!downloaded && !(isManualUpdateMode && updateAvailable)) return
+    const { downloaded, isManualUpdateMode, isPortableInstall, updateAvailable } = get()
+    // A manual/portable update has nothing to stage: this opens its download page.
+    if (!downloaded && !((isManualUpdateMode || isPortableInstall) && updateAvailable)) return
+    if (isPortableInstall) tauriSetPortableInstallMode(true)
 
     set({ error: null, errorSource: null })
 
     try {
       const result = await tauriInstallAndRestart()
       if (!result.success) {
-        set({ error: result.error ?? 'Failed to install update', errorSource: 'install' })
+        // The facade drops the staged package on failure; mirror that in the
+        // store so a retry re-downloads and re-verifies instead of reinstalling
+        // a failed package. The previous app version keeps running.
+        set({
+          error: result.error ?? 'Failed to install update',
+          errorSource: 'install',
+          downloaded: false,
+          downloadProgress: 0
+        })
       }
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to install update'
-      set({ error: errorMessage, errorSource: 'install' })
+      set({
+        error: errorMessage,
+        errorSource: 'install',
+        downloaded: false,
+        downloadProgress: 0
+      })
     }
   },
 
@@ -291,7 +340,13 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
 
     try {
       await tauriSkipVersion(version)
-      set({ skippedVersion: version, updateAvailable: false, downloaded: false })
+      set({
+        skippedVersion: version,
+        updateAvailable: false,
+        downloaded: false,
+        releaseNotes: null,
+        releaseNotesI18n: null
+      })
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to skip version'
       set({ error: errorMessage, errorSource: null })
@@ -377,6 +432,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
         version: null,
         downloadProgress: 0,
         releaseNotes: null,
+        releaseNotesI18n: null,
         // The manual flag described the previous channel's check, and
         // clearPendingUpdate already reset it in the facade. The next check of
         // this channel sets it again if that check falls back to manual.
@@ -499,6 +555,16 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
           set({ updateChannel: persistedChannel })
         }
 
+        const portable = await tauriIsPortableInstall()
+        if (currentGeneration !== updaterLifecycleGeneration) return
+        tauriSetPortableInstallMode(portable)
+        set((current) => ({
+          isPortableInstall: portable,
+          // A hydrated pending update on a portable build must go through the
+          // manual zip flow, never the in-app installer.
+          ...(portable && current.updateAvailable ? { isManualUpdateMode: true } : {})
+        }))
+
         if (options?.autoCheck === true && !isDevDesktopBuild() && get().autoUpdateEnabled) {
           await get().runCheckWithRetry(currentGeneration)
           if (currentGeneration !== updaterLifecycleGeneration) return
@@ -592,6 +658,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       downloaded: false,
       downloadProgress: 0,
       releaseNotes: info.releaseNotes ?? null,
+      releaseNotesI18n: info.releaseNotesI18n ?? null,
       error: null
     })
   },
@@ -606,6 +673,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       downloaded: true,
       downloadProgress: 100,
       releaseNotes: info.releaseNotes ?? null,
+      releaseNotesI18n: info.releaseNotesI18n ?? null,
       isDownloading: false,
       error: null
     })
@@ -647,6 +715,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       lastChecked: state.lastChecked ? new Date(state.lastChecked) : null,
       autoUpdateEnabled: current.autoUpdateEnabled,
       releaseNotes: null,
+      releaseNotesI18n: null,
       hasActiveTerminals: hasActiveTerminalSessions(),
       isManualUpdateMode: state.isManualUpdateMode ?? false
     }))
@@ -753,8 +822,11 @@ export function useUpdaterState() {
       lastChecked: state.lastChecked,
       autoUpdateEnabled: state.autoUpdateEnabled,
       releaseNotes: state.releaseNotes,
+      releaseNotesI18n: state.releaseNotesI18n,
       hasActiveTerminals: state.hasActiveTerminals,
       isManualUpdateMode: state.isManualUpdateMode,
+      isPortableInstall: state.isPortableInstall,
+      manualUpdatePromptId: state.manualUpdatePromptId,
       updateChannel: state.updateChannel
     }))
   )

@@ -11,6 +11,8 @@
 //! reused (not duplicated) so the desktop command, the standalone server, and
 //! the renderer error messages never drift.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -224,6 +226,25 @@ pub fn accepts_channel_update(
     }
 }
 
+/// Extract the optional localized release notes (`notes_i18n`) map from a
+/// manifest or the plugin's raw JSON. Old manifests without the field return
+/// `None` so callers can fall back to the standard `notes`/`body` text.
+pub fn parse_notes_i18n(value: &serde_json::Value) -> Option<BTreeMap<String, String>> {
+    let object = value.get("notes_i18n")?.as_object()?;
+    let mut notes = BTreeMap::new();
+    for (locale, text) in object {
+        let Some(text) = text.as_str() else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if locale.trim().is_empty() || trimmed.is_empty() {
+            continue;
+        }
+        notes.insert(locale.clone(), trimmed.to_owned());
+    }
+    (!notes.is_empty()).then_some(notes)
+}
+
 /// Mirrors the updater plugin's `check` command response so the renderer can
 /// wrap it in the plugin's JS `Update` class (`new Update(metadata)`).
 #[derive(Debug, serde::Serialize)]
@@ -234,6 +255,8 @@ pub struct SignedUpdateMetadata {
     version: String,
     date: Option<String>,
     body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes_i18n: Option<BTreeMap<String, String>>,
     raw_json: serde_json::Value,
 }
 
@@ -300,14 +323,210 @@ async fn check_signed_channel<R: tauri::Runtime>(
         .get("pub_date")
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
+    let notes_i18n = parse_notes_i18n(&update.raw_json);
     Ok(Some(SignedUpdateMetadata {
         current_version: update.current_version.clone(),
         version: update.version.clone(),
         date,
         body: update.body.clone(),
+        notes_i18n,
         raw_json: update.raw_json.clone(),
         rid: webview.resources_table().add(update),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Windows portable (green) build detection.
+// ---------------------------------------------------------------------------
+
+/// Tries to normalize an uninstall registry value (`InstallLocation`,
+/// `DisplayIcon`, `UninstallString`) into a directory path. Quoted paths and
+/// trailing icon/argument suffixes such as `"C:\App\app.exe",0` are handled.
+pub fn install_dir_from_uninstall_value(raw: &str) -> Option<PathBuf> {
+    let mut text = raw.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Some(rest) = text.strip_prefix('"') {
+        let end = rest.find('"').unwrap_or(rest.len());
+        text = &rest[..end];
+    } else if let Some((head, tail)) = text.rsplit_once(',') {
+        let tail = tail.trim();
+        if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
+            text = head.trim();
+        }
+    }
+    let text = text.trim().trim_end_matches(['\\', '/']);
+    if text.is_empty() {
+        return None;
+    }
+    let file_name = text.rsplit(['\\', '/']).next().unwrap_or(text);
+    let looks_like_file = file_name.contains('.') || Path::new(text).is_file();
+    let dir_text = if looks_like_file {
+        let idx = text.rfind(['\\', '/'])?;
+        &text[..idx]
+    } else {
+        text
+    };
+    if dir_text.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(dir_text))
+}
+
+fn normalized_dir_key(path: &Path) -> String {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy().replace('/', "\\");
+    text.trim_end_matches('\\').to_lowercase()
+}
+
+/// Pure detection rule: a release build is portable when its executable
+/// directory has no co-located NSIS `uninstall.exe` and does not match any
+/// registered uninstall entry's install directory.
+pub fn detect_portable_install(
+    exe_dir: &Path,
+    uninstaller_present: bool,
+    registered_install_dirs: &[PathBuf],
+) -> bool {
+    if uninstaller_present {
+        return false;
+    }
+    let own = normalized_dir_key(exe_dir);
+    !registered_install_dirs
+        .iter()
+        .any(|dir| normalized_dir_key(dir) == own)
+}
+
+#[cfg(target_os = "windows")]
+fn registered_install_dirs() -> Vec<PathBuf> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+
+    const UNINSTALL_ROOT: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    let mut dirs = Vec::new();
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(UNINSTALL_ROOT, KEY_READ)
+        else {
+            continue;
+        };
+        for name in root.enum_keys().flatten() {
+            let Ok(key) = root.open_subkey_with_flags(&name, KEY_READ) else {
+                continue;
+            };
+            for value_name in ["InstallLocation", "DisplayIcon", "UninstallString"] {
+                if let Ok(raw) = key.get_value::<String, _>(value_name) {
+                    if let Some(dir) = install_dir_from_uninstall_value(&raw) {
+                        dirs.push(dir);
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// Read-only detection of a Windows portable `.zip` build. Debug/test builds
+/// and non-Windows platforms always return `false`; release Windows builds
+/// check for a co-located uninstaller and the uninstall registry entries.
+pub fn is_portable_install() -> bool {
+    if crate::identity::is_dev_build() {
+        return false;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let Some(dir) = exe.parent() else {
+            return false;
+        };
+        let uninstaller_present = dir.join("uninstall.exe").is_file();
+        let registered = registered_install_dirs();
+        detect_portable_install(dir, uninstaller_present, &registered)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Desktop command: report whether this process runs from a Windows portable
+/// zip so the renderer can switch to safe manual update mode.
+#[tauri::command]
+pub fn updater_is_portable_install() -> IpcResult<bool> {
+    IpcResult::success(is_portable_install())
+}
+
+// ---------------------------------------------------------------------------
+// Portable update download URL (R2 mirror first, GitHub Releases fallback).
+// ---------------------------------------------------------------------------
+
+const PORTABLE_DOWNLOAD_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortableDownloadUrls {
+    pub primary: String,
+    pub fallback: String,
+}
+
+fn normalized_portable_version(version: &str) -> Option<String> {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Build the R2 primary and GitHub Releases fallback URLs for the portable
+/// Windows zip of `version`.
+pub fn portable_download_urls(version: &str) -> Option<PortableDownloadUrls> {
+    let version = normalized_portable_version(version)?;
+    Some(PortableDownloadUrls {
+        primary: format!(
+            "https://dl.marginworks.org/trellis/releases/{version}/Trellis_{version}_x64-portable.zip"
+        ),
+        fallback: format!(
+            "https://github.com/Kelia373/TrellisStudio/releases/download/v{version}/Trellis_{version}_x64-portable.zip"
+        ),
+    })
+}
+
+pub fn select_portable_download_url(urls: &PortableDownloadUrls, primary_available: bool) -> String {
+    if primary_available {
+        urls.primary.clone()
+    } else {
+        urls.fallback.clone()
+    }
+}
+
+/// Desktop command: probe the R2 portable zip with a short HEAD request and
+/// return the R2 URL when available, otherwise the GitHub Releases fallback.
+#[tauri::command]
+pub async fn updater_resolve_portable_download_url(version: String) -> IpcResult<String> {
+    let Some(urls) = portable_download_urls(&version) else {
+        return IpcResult::error(
+            format!("invalid update version: {version}"),
+            "INVALID_UPDATE_INFO",
+        );
+    };
+    let primary_available = match http_client() {
+        Ok(client) => client
+            .head(&urls.primary)
+            .timeout(PORTABLE_DOWNLOAD_PROBE_TIMEOUT)
+            .send()
+            .await
+            .map(|response| response.status().is_success())
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+    IpcResult::success(select_portable_download_url(&urls, primary_available))
 }
 
 #[cfg(test)]

@@ -1,8 +1,14 @@
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { confirmInstallAndRestart } from '@/lib/confirm-install-update'
+import {
+  normalizeAppLanguage,
+  resolveLocalizedReleaseNotes,
+  summarizeReleaseNotes
+} from '@/lib/localized-release-notes'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { AUR_UPDATE_COMMAND, isAurUpdateMode } from '@/lib/tauri-updater-api'
+import { useAppLanguage, useAppSettingsStore } from '@/stores/app-settings-store'
 import {
   updaterStore,
   useDownloadProgress,
@@ -91,22 +97,60 @@ export function showUpdateToast(version: string, releaseNotes?: string): void {
   const isAur = isAurUpdateMode()
   // Copy follows the update mode, not the channel: a signed nightly installs
   // in the app, while a fallback (any channel) opens the release page.
-  const { updateChannel: channel, isManualUpdateMode: isManual } = updaterStore.getState()
+  const state = updaterStore.getState() as {
+    updateChannel?: string
+    isManualUpdateMode?: boolean
+    releaseNotes?: string | null
+    releaseNotesI18n?: Record<string, string> | null
+    isPortableInstall?: boolean
+  }
+  const { updateChannel: channel, isManualUpdateMode: isManual } = state
+  const isPortable = state.isPortableInstall === true
+  const language = normalizeAppLanguage(useAppSettingsStore.getState().settings.language)
+  const isZh = language === 'zh-CN'
+  const localizedNotes = resolveLocalizedReleaseNotes(
+    language,
+    state.releaseNotesI18n ?? null,
+    releaseNotes ?? state.releaseNotes ?? null
+  )
+  const summary = summarizeReleaseNotes(localizedNotes)
   const title = channel === 'nightly' ? 'Nightly update available' : 'Update available'
+  const portableNotice = isZh
+    ? '当前为便携绿色版，请下载新版压缩包覆盖运行。'
+    : "You're using the portable version. Download the new zip and extract it over the current folder to update."
+
+  let description: string
+  if (summary) {
+    description = isZh
+      ? `版本 ${version}。更新内容：${summary}${isPortable ? ` ${portableNotice}` : ''}`
+      : `Version ${version}. What's new: ${summary}${isPortable ? ` ${portableNotice}` : ''}`
+  } else if (isAur) {
+    description = `Version ${version} is available. Update with yay.`
+  } else if (isPortable) {
+    description = isZh
+      ? `版本 ${version}。${portableNotice}`
+      : `Version ${version}. ${portableNotice}`
+  } else if (isManual) {
+    description = `Version ${version}. Open the download page to install it manually.`
+  } else {
+    description = `Version ${version} is ready to download.`
+  }
 
   toast.success(title, {
     id: availableToastId(version),
     duration: 30000,
     classNames: UPDATE_TOAST_TWO_BUTTON_CLASS_NAMES,
-    description: releaseNotes
-      ? `Version ${version}. What's new: ${releaseNotes.slice(0, 100)}${releaseNotes.length > 100 ? '…' : ''}`
-      : isAur
-        ? `Version ${version} is available. Update with yay.`
-        : isManual
-          ? `Version ${version}. Open the download page to install it manually.`
-          : `Version ${version} is ready to download.`,
+    description,
     action: {
-      label: isAur ? 'Use yay' : isManual ? 'Open download page' : 'Download',
+      label: isAur
+        ? 'Use yay'
+        : isPortable
+          ? isZh
+            ? '下载便携版压缩包'
+            : 'Download portable zip'
+          : isManual
+            ? 'Open download page'
+            : 'Download',
       onClick: async () => {
         if (isAur) {
           toast.info('Run in terminal', {
@@ -181,13 +225,15 @@ function showDownloadProgressToast(version: string, progress: number, preparing:
  */
 export function useUpdateToast(): void {
   const isDesktop = isTauriContext()
+  const language = useAppLanguage()
   const {
     updateAvailable,
     downloaded,
     isDownloading,
     isPreparingDownload,
     skippedVersion,
-    isManualUpdateMode
+    isManualUpdateMode,
+    manualUpdatePromptId = 0
   } = useUpdaterState()
   const version = useUpdateVersion()
   const _updateDownloaded = useUpdateDownloaded()
@@ -198,23 +244,48 @@ export function useUpdateToast(): void {
   // version and comes down once its state is gone.
   const shownAvailableFor = useRef<string | null>(null)
   const shownReadyFor = useRef<string | null>(null)
+  const lastManualPrompt = useRef(manualUpdatePromptId)
+  const previousLanguage = useRef(language)
 
-  // Show toast when update becomes available
+  // Show toast when update becomes available. Background checks honor the
+  // "remind me tomorrow" quiet period; a manual check from About/menu bumps
+  // `manualUpdatePromptId` and shows the toast immediately regardless.
   useEffect(() => {
-    if (
-      isDesktop &&
-      updateAvailable &&
-      version &&
-      !downloaded &&
-      shownAvailableFor.current !== version &&
-      !downloading &&
-      shouldShowReminder() &&
-      skippedVersion !== version
-    ) {
+    if (!isDesktop) return
+    const manualRequest = manualUpdatePromptId !== lastManualPrompt.current
+    lastManualPrompt.current = manualUpdatePromptId
+    if (!updateAvailable || !version || downloaded || downloading || skippedVersion === version) {
+      return
+    }
+    if (manualRequest) {
+      showUpdateToast(version)
+      shownAvailableFor.current = version
+      return
+    }
+    if (shownAvailableFor.current !== version && shouldShowReminder()) {
       showUpdateToast(version)
       shownAvailableFor.current = version
     }
-  }, [isDesktop, updateAvailable, version, downloaded, downloading, skippedVersion])
+  }, [
+    isDesktop,
+    updateAvailable,
+    version,
+    downloaded,
+    downloading,
+    skippedVersion,
+    manualUpdatePromptId
+  ])
+
+  // Re-render the visible update toast's localized release notes when the UI
+  // language changes while the toast is still on screen.
+  useEffect(() => {
+    if (previousLanguage.current === language) return
+    previousLanguage.current = language
+    const shown = shownAvailableFor.current
+    if (shown && updateAvailable && version === shown && !downloaded) {
+      showUpdateToast(shown)
+    }
+  }, [language, updateAvailable, version, downloaded])
 
   // Take the "update available" toast down once it no longer matches the
   // state: a channel switch cleared the update, or a re-check replaced it.

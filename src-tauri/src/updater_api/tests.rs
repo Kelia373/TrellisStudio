@@ -278,3 +278,128 @@ fn dev_builds_disable_the_desktop_updater() {
     );
     assert_eq!(crate::identity::is_dev_build(), cfg!(debug_assertions));
 }
+
+// --- localized release notes (notes_i18n) ---
+
+#[test]
+fn parse_notes_i18n_extracts_non_empty_localized_strings() {
+    let raw = serde_json::json!({
+        "version": "1.0.1",
+        "notes": "standard notes",
+        "notes_i18n": {
+            "zh-CN": "  中文说明  ",
+            "en": "English notes",
+            "empty": "   ",
+            "bad": 42
+        }
+    });
+    let parsed = parse_notes_i18n(&raw).expect("localized notes");
+    assert_eq!(parsed.get("zh-CN").map(String::as_str), Some("中文说明"));
+    assert_eq!(parsed.get("en").map(String::as_str), Some("English notes"));
+    assert_eq!(parsed.len(), 2);
+}
+
+#[test]
+fn parse_notes_i18n_returns_none_for_legacy_or_empty_manifests() {
+    assert!(parse_notes_i18n(&serde_json::json!({ "version": "1.0.1" })).is_none());
+    assert!(parse_notes_i18n(&serde_json::json!({ "notes_i18n": {} })).is_none());
+    assert!(parse_notes_i18n(&serde_json::json!({ "notes_i18n": [] })).is_none());
+}
+
+// --- Windows portable build detection ---
+
+#[test]
+fn install_dir_from_uninstall_value_handles_quoted_and_icon_indexed_paths() {
+    assert_eq!(
+        install_dir_from_uninstall_value(r#""C:\Program Files\Trellis""#),
+        Some(std::path::PathBuf::from(r"C:\Program Files\Trellis"))
+    );
+    assert_eq!(
+        install_dir_from_uninstall_value(r#""C:\Program Files\Trellis\trellis-studio.exe",0"#),
+        Some(std::path::PathBuf::from(r"C:\Program Files\Trellis"))
+    );
+    assert_eq!(
+        install_dir_from_uninstall_value(
+            r"C:\Users\me\AppData\Local\Programs\Trellis\uninstall.exe"
+        ),
+        Some(std::path::PathBuf::from(
+            r"C:\Users\me\AppData\Local\Programs\Trellis"
+        ))
+    );
+    assert_eq!(install_dir_from_uninstall_value("   "), None);
+}
+
+#[test]
+fn detect_portable_install_requires_no_uninstaller_and_no_registered_dir() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let own = dir.path().to_path_buf();
+
+    // Portable zip: no uninstall.exe next to the exe and no registry entry.
+    assert!(detect_portable_install(&own, false, &[]));
+
+    // NSIS installer: uninstall.exe lives beside the exe.
+    assert!(!detect_portable_install(&own, true, &[]));
+
+    // MSI/NSIS install registered in uninstall registry (trailing slash and
+    // case differences must still match).
+    let registered = std::path::PathBuf::from(format!("{}\\", own.display()));
+    assert!(!detect_portable_install(&own, false, &[registered]));
+
+    // A registry entry for a different folder does not mark this dir installed.
+    let other = tempfile::tempdir().expect("other tempdir");
+    assert!(detect_portable_install(
+        &own,
+        false,
+        &[other.path().to_path_buf()]
+    ));
+}
+
+#[test]
+fn is_portable_install_never_reports_in_dev_or_test_builds() {
+    if crate::identity::is_dev_build() {
+        assert!(!is_portable_install());
+    }
+    #[cfg(not(target_os = "windows"))]
+    assert!(!is_portable_install());
+}
+
+// --- portable zip download URLs ---
+
+#[test]
+fn portable_download_urls_prefer_r2_and_fall_back_to_github() {
+    let urls = portable_download_urls("1.0.1").expect("valid version");
+    assert_eq!(
+        urls.primary,
+        "https://dl.marginworks.org/trellis/releases/1.0.1/Trellis_1.0.1_x64-portable.zip"
+    );
+    assert_eq!(
+        urls.fallback,
+        "https://github.com/Kelia373/TrellisStudio/releases/download/v1.0.1/Trellis_1.0.1_x64-portable.zip"
+    );
+    assert_eq!(
+        portable_download_urls("v1.0.1").expect("leading v allowed"),
+        urls
+    );
+    assert_eq!(
+        select_portable_download_url(&urls, true),
+        urls.primary.as_str()
+    );
+    assert_eq!(
+        select_portable_download_url(&urls, false),
+        urls.fallback.as_str()
+    );
+}
+
+#[test]
+fn portable_download_urls_reject_path_injection() {
+    assert!(portable_download_urls("").is_none());
+    assert!(portable_download_urls("../1.0.1").is_none());
+    assert!(portable_download_urls("1.0.1/../../evil").is_none());
+}
+
+#[tokio::test]
+async fn resolve_portable_download_url_rejects_invalid_version_without_network() {
+    let result = updater_resolve_portable_download_url("../evil".into()).await;
+    assert!(!result.success);
+    assert_eq!(result.code.as_deref(), Some("INVALID_UPDATE_INFO"));
+}

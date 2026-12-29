@@ -28,7 +28,7 @@ export function useMenuUpdaterListener(): void {
 
     try {
       unlisten = listen(MENU_EVENTS.CHECK_FOR_UPDATES_TRIGGERED, () => {
-        void checkForUpdates()
+        void checkForUpdates({ manual: true })
       })
     } catch (error) {
       console.error('[useMenuUpdaterListener] Failed to register menu updater listener:', error)

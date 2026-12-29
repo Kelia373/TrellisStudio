@@ -72,6 +72,24 @@ function assertStringArray(value, description) {
   }
 }
 
+/**
+ * Validate the optional `notes_i18n` map written into update manifests. Both
+ * supported UI languages must be present and nonempty so the renderer can
+ * switch languages locally without falling back mid-release.
+ */
+export function validateLocalizedNotes(value, description = 'Localized release notes') {
+  assertPlainObject(value, description)
+  const localized = {}
+  for (const locale of ['zh-CN', 'en']) {
+    const text = value[locale]
+    if (typeof text !== 'string' || text.trim() === '') {
+      throw new Error(`${description} ${locale} must be a nonempty string`)
+    }
+    localized[locale] = text.trim()
+  }
+  return localized
+}
+
 function releaseUrlAssetName(url, tag, description) {
   let parsed
   try {
@@ -224,12 +242,19 @@ export function buildR2Manifest({ manifest, version, baseUrl, assetNames, releas
     }
     platforms[key] = { url, signature: record.signature.trim() }
   }
-  return {
+  const r2Manifest = {
     version,
     notes: manifest.notes,
     pub_date: manifest.pub_date,
     platforms
   }
+  if (manifest.notes_i18n !== undefined) {
+    r2Manifest.notes_i18n = validateLocalizedNotes(
+      manifest.notes_i18n,
+      'Merged updater manifest notes_i18n'
+    )
+  }
+  return r2Manifest
 }
 
 /**
@@ -251,6 +276,7 @@ export async function mergeUpdaterManifests({
   outputPath,
   version,
   notes,
+  localizedNotes,
   pubDate,
   channel = 'stable',
   tag,
@@ -261,6 +287,10 @@ export async function mergeUpdaterManifests({
   assertNonEmptyString(version, 'version')
   assertNonEmptyString(pubDate, 'pub_date')
   if (typeof notes !== 'string') throw new Error('notes must be a string')
+  const validatedLocalizedNotes =
+    localizedNotes === undefined
+      ? undefined
+      : validateLocalizedNotes(localizedNotes, 'Localized release notes')
   if (!Array.isArray(inputPaths) || inputPaths.length === 0) {
     throw new Error('At least one updater manifest is required')
   }
@@ -326,7 +356,13 @@ export async function mergeUpdaterManifests({
     throw new Error(`Missing required updater platforms: ${missing.join(', ')}`)
   }
 
-  const output = { version, notes, pub_date: pubDate, platforms }
+  const output = {
+    version,
+    notes,
+    ...(validatedLocalizedNotes !== undefined ? { notes_i18n: validatedLocalizedNotes } : {}),
+    pub_date: pubDate,
+    platforms
+  }
   const r2Output =
     r2BaseUrl !== undefined
       ? buildR2Manifest({
@@ -353,6 +389,7 @@ async function runCli() {
     channel: undefined,
     tag: undefined,
     platforms: undefined,
+    localizedNotesPath: undefined,
     r2BaseUrl: undefined,
     r2OutputPath: undefined
   }
@@ -371,6 +408,9 @@ async function runCli() {
         .map((entry) => entry.trim())
         .filter(Boolean)
       index += 1
+    } else if (arg === '--localized-notes') {
+      options.localizedNotesPath = argv[index + 1]
+      index += 1
     } else if (arg === '--base-url') {
       options.r2BaseUrl = argv[index + 1]
       index += 1
@@ -385,7 +425,25 @@ async function runCli() {
   const [outputPath, version, notesPath, pubDate, ...inputPaths] = positional
   if (!outputPath || !version || !notesPath || !pubDate || inputPaths.length === 0) {
     throw new Error(
-      'Usage: merge-updater-manifests.mjs [--channel <stable|nightly>] [--tag <tag>] [--platforms <csv>] [--base-url <r2-release-base-url> --r2-output <r2-manifest>] <output> <version> <notes-file> <pub-date> <manifest> [manifest...]'
+      'Usage: merge-updater-manifests.mjs [--channel <stable|nightly>] [--tag <tag>] [--platforms <csv>] [--localized-notes <json>] [--base-url <r2-release-base-url> --r2-output <r2-manifest>] <output> <version> <notes-file> <pub-date> <manifest> [manifest...]'
+    )
+  }
+  let localizedNotes
+  if (options.localizedNotesPath !== undefined) {
+    assertNonEmptyString(options.localizedNotesPath, '--localized-notes path')
+    let parsed
+    try {
+      parsed = JSON.parse(await readFile(options.localizedNotesPath, 'utf8'))
+    } catch (error) {
+      throw new Error(
+        `Invalid localized release notes JSON in ${options.localizedNotesPath}: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      )
+    }
+    localizedNotes = validateLocalizedNotes(
+      parsed,
+      `Localized release notes ${options.localizedNotesPath}`
     )
   }
   await mergeUpdaterManifests({
@@ -393,6 +451,7 @@ async function runCli() {
     outputPath,
     version,
     notes: await readFile(notesPath, 'utf8'),
+    localizedNotes,
     pubDate,
     channel: options.channel,
     tag: options.tag,

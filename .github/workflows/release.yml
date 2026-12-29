@@ -415,11 +415,22 @@ jobs:
           done
 
           PUB_DATE="$(date -u +'%Y-%m-%dT%H:%M:%S.000Z')"
+          merge_args=(
+            --channel stable
+            --platforms windows-x64
+            --base-url "https://dl.marginworks.org/trellis/releases/${VERSION}/"
+            --r2-output latest-stable.r2.json
+          )
+          localized_notes="docs/release-notes/v${VERSION}.json"
+          if [[ -f "$localized_notes" ]]; then
+            if [[ ! -s "$localized_notes" ]]; then
+              echo "Localized release notes file is empty: $localized_notes" >&2
+              exit 1
+            fi
+            merge_args+=(--localized-notes "$localized_notes")
+          fi
           node scripts/release/merge-updater-manifests.mjs \
-            --channel stable \
-            --platforms windows-x64 \
-            --base-url "https://dl.marginworks.org/trellis/releases/${VERSION}/" \
-            --r2-output latest-stable.r2.json \
+            "${merge_args[@]}" \
             latest-stable.json "$VERSION" release-notes.md "$PUB_DATE" "${manifests[@]}"
 
           # The `latest.json` alias keeps the Tauri updater plugin's build-time

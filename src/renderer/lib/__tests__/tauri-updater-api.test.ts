@@ -5,8 +5,9 @@ vi.mock('@tauri-apps/api/app', () => ({
   getVersion: vi.fn()
 }))
 
-const { mockInvoke, constructedUpdates } = vi.hoisted(() => ({
+const { mockInvoke, mockOpenUrl, constructedUpdates } = vi.hoisted(() => ({
   mockInvoke: vi.fn(),
+  mockOpenUrl: vi.fn(),
   constructedUpdates: [] as Array<{
     rid: number
     version: string
@@ -46,6 +47,10 @@ vi.mock('@tauri-apps/plugin-process', () => ({
   relaunch: vi.fn()
 }))
 
+vi.mock('@tauri-apps/plugin-opener', () => ({
+  openUrl: mockOpenUrl
+}))
+
 vi.mock('../tauri-backup-api', () => ({
   BackupErrorCodes: {
     BACKUP_FAILED: 'BACKUP_FAILED',
@@ -79,13 +84,17 @@ import {
   clearPendingUpdate,
   downloadUpdate,
   getAutoUpdateEnabled,
+  getPortableDownloadFallbackUrl,
+  getPortableDownloadUrl,
   getUpdaterState,
   installAndRestart,
   isUpdateAvailable,
   isUpdateDownloaded,
   mapTauriUpdateToInfo,
+  normalizeNotesI18n,
   registerUpdateEventHandlers,
-  setAutoUpdateEnabled
+  setAutoUpdateEnabled,
+  setPortableInstallMode
 } from '../tauri-updater-api'
 
 function createMockUpdate(version: string, body?: string, date?: string) {
@@ -177,6 +186,7 @@ describe('tauri-updater-api', () => {
         version: '0.5.0-nightly.20261028.bbbbbbb',
         releaseDate: '2026-10-27T17:46:13Z',
         releaseNotes: 'nightly notes',
+        releaseNotesI18n: null,
         isSecurityUpdate: false,
         installMode: 'in-app'
       })
@@ -313,6 +323,7 @@ describe('tauri-updater-api', () => {
         version: '2.0.0',
         releaseDate: '2026-03-01T00:00:00.000Z',
         releaseNotes: 'release notes',
+        releaseNotesI18n: null,
         isSecurityUpdate: false,
         installMode: 'in-app'
       })
@@ -342,6 +353,7 @@ describe('tauri-updater-api', () => {
         version: '0.3.4',
         releaseDate: '2026-05-01T15:13:12Z',
         releaseNotes: 'release notes',
+        releaseNotesI18n: null,
         isSecurityUpdate: false,
         downloadUrl: 'https://github.com/Kelia373/TrellisStudio/releases/tag/v0.3.4',
         installMode: 'manual'
@@ -765,9 +777,124 @@ describe('tauri-updater-api', () => {
         version: '3.0.0',
         releaseDate: '2026-03-01T12:00:00.000Z',
         releaseNotes: 'notes',
+        releaseNotesI18n: null,
         isSecurityUpdate: false,
         installMode: 'in-app'
       })
+    })
+
+    it('mapTauriUpdateToInfo parses notes_i18n from the plugin raw JSON', () => {
+      const info = mapTauriUpdateToInfo({
+        ...createMockUpdate('3.1.0', 'legacy notes'),
+        rawJson: {
+          notes_i18n: { 'zh-CN': '  中文要点  ', en: 'English points', bad: 1 }
+        }
+      } as never)
+      expect(info.releaseNotesI18n).toEqual({
+        'zh-CN': '中文要点',
+        en: 'English points'
+      })
+      expect(info.releaseNotes).toBe('legacy notes')
+    })
+
+    it('channel fallback manifest carries normalized notes_i18n', async () => {
+      mockInvoke.mockImplementation(async (command: string) => {
+        if (command === 'updater_check_channel') throw new Error('signature verification failed')
+        if (command === 'updater_fetch_channel_manifest') {
+          return {
+            success: true,
+            data: {
+              version: '0.5.38',
+              notes: 'legacy notes',
+              notes_i18n: { 'zh-CN': '- 中文要点', en: '- English point' },
+              platforms: {}
+            }
+          }
+        }
+        throw new Error(`unexpected invoke: ${command}`)
+      })
+      vi.mocked(getVersion).mockResolvedValue('0.5.37')
+
+      const result = await checkForUpdates('nightly')
+
+      expect(result?.releaseNotes).toBe('legacy notes')
+      expect(result?.releaseNotesI18n).toEqual({
+        'zh-CN': '- 中文要点',
+        en: '- English point'
+      })
+      expect(result?.installMode).toBe('manual')
+    })
+
+    it('download failure drops the staged download so install cannot consume it', async () => {
+      const update = createMockUpdate('2.0.9')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+      vi.mocked(update.download).mockRejectedValue(
+        new Error('minisign signature verification failed')
+      )
+
+      const result = await downloadUpdate()
+      expect(result.success).toBe(false)
+      expect(isUpdateDownloaded('2.0.9')).toBe(false)
+      const install = await installAndRestart()
+      expect(install).toEqual({
+        success: false,
+        error: 'No downloaded update ready to install',
+        code: 'UPDATE_NOT_AVAILABLE'
+      })
+      expect(update.install).not.toHaveBeenCalled()
+    })
+
+    it('install failure drops the staged package so a retry must download and verify again', async () => {
+      const update = createMockUpdate('2.1.4')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+      vi.mocked(update.download).mockImplementation(async () => {})
+      await downloadUpdate()
+      vi.mocked(update.install).mockRejectedValue(new Error('install failed'))
+
+      const result = await installAndRestart()
+      expect(result.success).toBe(false)
+      expect(isUpdateDownloaded('2.1.4')).toBe(false)
+      const second = await installAndRestart()
+      expect(second.success).toBe(false)
+      expect(update.install).toHaveBeenCalledTimes(1)
+    })
+
+    it('normalizeNotesI18n keeps valid nonempty strings and returns null for empty maps', () => {
+      expect(normalizeNotesI18n({ 'zh-CN': ' 中文 ', en: '' })).toEqual({ 'zh-CN': '中文' })
+      expect(normalizeNotesI18n({})).toBeNull()
+      expect(normalizeNotesI18n(['not', 'a', 'map'])).toBeNull()
+      expect(normalizeNotesI18n(null)).toBeNull()
+    })
+
+    it('builds portable zip URLs from the R2 mirror and GitHub Releases fallback', () => {
+      expect(getPortableDownloadUrl('v1.0.1')).toBe(
+        'https://dl.marginworks.org/trellis/releases/1.0.1/Trellis_1.0.1_x64-portable.zip'
+      )
+      expect(getPortableDownloadFallbackUrl('1.0.1')).toBe(
+        'https://github.com/Kelia373/TrellisStudio/releases/download/v1.0.1/Trellis_1.0.1_x64-portable.zip'
+      )
+    })
+
+    it('portable mode opens the portable zip instead of running the in-app installer', async () => {
+      const update = createMockUpdate('1.0.1')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+      setPortableInstallMode(true)
+
+      const result = await downloadUpdate()
+      expect(result).toEqual({ success: true, data: undefined })
+      expect(update.download).not.toHaveBeenCalled()
+      expect(mockOpenUrl).toHaveBeenCalledWith(
+        'https://dl.marginworks.org/trellis/releases/1.0.1/Trellis_1.0.1_x64-portable.zip'
+      )
+      expect(isUpdateDownloaded('1.0.1')).toBe(false)
+
+      vi.mocked(update.install).mockResolvedValue(undefined)
+      const install = await installAndRestart()
+      expect(install).toEqual({ success: true, data: undefined })
+      expect(update.install).not.toHaveBeenCalled()
     })
 
     it('isUpdateAvailable returns boolean guard semantics', () => {

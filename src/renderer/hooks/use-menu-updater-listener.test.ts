@@ -70,7 +70,7 @@ describe('useMenuUpdaterListener', () => {
     menuCallback?.()
 
     await waitFor(() => {
-      expect(mockCheckForUpdates).toHaveBeenCalledTimes(1)
+      expect(mockCheckForUpdates).toHaveBeenCalledWith({ manual: true })
     })
   })
 

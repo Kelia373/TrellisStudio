@@ -19,7 +19,9 @@ vi.mock('@/lib/tauri-updater-api', async () => {
     getAutoUpdateEnabled: vi.fn(),
     registerUpdateEventHandlers: vi.fn(() => () => {}),
     clearPendingUpdate: vi.fn(),
-    isUpdateDownloaded: vi.fn(() => false)
+    isUpdateDownloaded: vi.fn(() => false),
+    isPortableInstall: vi.fn(async () => false),
+    setPortableInstallMode: vi.fn()
   }
 })
 
@@ -112,6 +114,8 @@ beforeEach(() => {
     success: true,
     data: true
   })
+  vi.mocked(tauriUpdaterApi.isPortableInstall).mockResolvedValue(false)
+  vi.mocked(tauriUpdaterApi.setPortableInstallMode).mockReturnValue(undefined)
 
   vi.mocked(tauriVersionSkip.getSkippedVersion).mockResolvedValue(null)
   vi.mocked(tauriVersionSkip.skipVersion).mockResolvedValue()
@@ -136,8 +140,11 @@ beforeEach(() => {
     lastChecked: null,
     autoUpdateEnabled: true,
     releaseNotes: null,
+    releaseNotesI18n: null,
     hasActiveTerminals: false,
     isManualUpdateMode: false,
+    isPortableInstall: false,
+    manualUpdatePromptId: 0,
     // Reset the channel so tests that mutate it (channel-preference suite)
     // stay isolated — the store's create() default is 'stable'.
     updateChannel: 'stable'
@@ -170,6 +177,7 @@ describe('updater-store', () => {
         version: '2.0.0',
         releaseDate: '2026-01-01T00:00:00.000Z',
         releaseNotes: 'Important fixes',
+        releaseNotesI18n: { 'zh-CN': '重要修复', en: 'Important fixes' },
         isSecurityUpdate: false
       })
 
@@ -179,7 +187,45 @@ describe('updater-store', () => {
       expect(state.updateAvailable).toBe(true)
       expect(state.version).toBe('2.0.0')
       expect(state.releaseNotes).toBe('Important fixes')
+      expect(state.releaseNotesI18n).toEqual({ 'zh-CN': '重要修复', en: 'Important fixes' })
       expect(state.lastChecked).toBeInstanceOf(Date)
+      expect(state.manualUpdatePromptId).toBe(0)
+    })
+
+    it('bumps manualUpdatePromptId only for a manual check that finds an update', async () => {
+      vi.mocked(tauriUpdaterApi.checkForUpdates).mockResolvedValue({
+        version: '2.0.0',
+        isSecurityUpdate: false,
+        installMode: 'in-app'
+      })
+
+      await useUpdaterStore.getState().checkForUpdates()
+      expect(useUpdaterStore.getState().manualUpdatePromptId).toBe(0)
+
+      await useUpdaterStore.getState().checkForUpdates({ manual: true })
+      expect(useUpdaterStore.getState().manualUpdatePromptId).toBe(1)
+    })
+
+    it('forces manual mode and never marks downloads ready for a portable install', async () => {
+      useUpdaterStore.setState({ isPortableInstall: true })
+      vi.mocked(tauriUpdaterApi.checkForUpdates).mockResolvedValue({
+        version: '1.0.1',
+        releaseNotes: 'notes',
+        isSecurityUpdate: false,
+        installMode: 'in-app'
+      })
+
+      await useUpdaterStore.getState().checkForUpdates()
+
+      expect(tauriUpdaterApi.setPortableInstallMode).toHaveBeenCalledWith(true)
+      const state = useUpdaterStore.getState()
+      expect(state.updateAvailable).toBe(true)
+      expect(state.isManualUpdateMode).toBe(true)
+      expect(state.downloaded).toBe(false)
+
+      await useUpdaterStore.getState().downloadUpdate()
+      expect(tauriUpdaterApi.downloadUpdate).toHaveBeenCalledTimes(1)
+      expect(useUpdaterStore.getState().downloaded).toBe(false)
     })
 
     it('should clear pending update state when no update is available', async () => {
@@ -396,7 +442,7 @@ describe('updater-store', () => {
       expect(state.errorSource).toBe('download')
     })
 
-    it('should surface tauri install failure', async () => {
+    it('should surface tauri install failure and drop the staged download', async () => {
       useUpdaterStore.setState({ downloaded: true, error: null })
       vi.mocked(tauriUpdaterApi.installAndRestart).mockResolvedValue({
         success: false,
@@ -408,6 +454,8 @@ describe('updater-store', () => {
 
       expect(useUpdaterStore.getState().error).toBe('tauri install failed')
       expect(useUpdaterStore.getState().errorSource).toBe('install')
+      expect(useUpdaterStore.getState().downloaded).toBe(false)
+      expect(useUpdaterStore.getState().downloadProgress).toBe(0)
     })
 
     it('does not mark a manual update as downloaded after opening the download page', async () => {
@@ -491,6 +539,27 @@ describe('updater-store', () => {
       expect(state.updateAvailable).toBe(true)
       expect(state.version).toBe('2.0.0')
       expect(state.lastChecked).toBeInstanceOf(Date)
+    })
+
+    it('hydrates the portable install flag and forces manual mode for a pending update', async () => {
+      vi.mocked(tauriUpdaterApi.isPortableInstall).mockResolvedValue(true)
+      vi.mocked(tauriUpdaterApi.getUpdaterState).mockResolvedValue({
+        success: true,
+        data: {
+          ...INITIAL_UPDATER_STATE,
+          updateAvailable: true,
+          version: '1.0.1',
+          isManualUpdateMode: false
+        }
+      })
+
+      await useUpdaterStore.getState().initializeUpdater({ autoCheck: false })
+
+      expect(tauriUpdaterApi.setPortableInstallMode).toHaveBeenCalledWith(true)
+      const state = useUpdaterStore.getState()
+      expect(state.isPortableInstall).toBe(true)
+      expect(state.isManualUpdateMode).toBe(true)
+      expect(state.downloaded).toBe(false)
     })
 
     it('should run startup auto-check after non-auto initialization if requested later', async () => {

@@ -36,6 +36,7 @@ vi.mock('@/stores/updater-store', async () => {
     skippedVersion: null as string | null,
     isDownloading: false,
     isManualUpdateMode: false,
+    manualUpdatePromptId: 0,
     updateChannel: 'nightly'
   }))
   return {
@@ -50,7 +51,8 @@ vi.mock('@/stores/updater-store', async () => {
           downloadProgress: s.downloadProgress,
           skippedVersion: s.skippedVersion,
           isDownloading: s.isDownloading,
-          isManualUpdateMode: s.isManualUpdateMode
+          isManualUpdateMode: s.isManualUpdateMode,
+          manualUpdatePromptId: s.manualUpdatePromptId
         }))
       ),
     useUpdaterActions: () => ({ skipVersion: vi.fn() }),
@@ -72,6 +74,7 @@ type TestState = {
   skippedVersion: string | null
   isDownloading: boolean
   isManualUpdateMode: boolean
+  manualUpdatePromptId: number
   updateChannel: string
 }
 const testStore = (
@@ -169,6 +172,19 @@ describe('useUpdateToast with the real sonner Toaster', () => {
     settle()
 
     expect(screen.getByText('Update ready to install')).toBeTruthy()
+  })
+
+  it('shows the update toast immediately on a manual check even during the remind-tomorrow quiet period', () => {
+    localStorage.setItem('update-reminder-timestamp', new Date().toISOString())
+    render(<Harness />)
+    setState({ updateAvailable: true, version: NEWER })
+    settle()
+    expect(screen.queryByText('Nightly update available')).toBeNull()
+
+    // About page "Check for updates" bumped the manual prompt id.
+    setState({ manualUpdatePromptId: 1 })
+    settle()
+    expect(screen.getByText('Nightly update available')).toBeTruthy()
   })
 
   it('N3b: takes the previous channel update toast down after a channel switch', () => {

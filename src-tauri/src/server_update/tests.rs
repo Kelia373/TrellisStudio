@@ -490,6 +490,33 @@ fn tauri_conf_pubkey_parses_as_minisign_public_key() {
 }
 
 #[test]
+fn manifest_parses_optional_notes_i18n_and_keeps_old_manifests_compatible() {
+    let manifest: Manifest = serde_json::from_value(serde_json::json!({
+        "version": "1.0.1",
+        "notes": "standard notes",
+        "notes_i18n": { "zh-CN": "中文说明", "en": "English notes" },
+        "platforms": {}
+    }))
+    .expect("manifest with notes_i18n parses");
+    assert_eq!(manifest.notes.as_deref(), Some("standard notes"));
+    let localized = manifest.notes_i18n.expect("localized notes");
+    assert_eq!(localized.get("zh-CN").map(String::as_str), Some("中文说明"));
+    assert_eq!(
+        localized.get("en").map(String::as_str),
+        Some("English notes")
+    );
+
+    let legacy: Manifest = serde_json::from_value(serde_json::json!({
+        "version": "1.0.0",
+        "notes": "legacy notes",
+        "platforms": {}
+    }))
+    .expect("legacy manifest without notes_i18n parses");
+    assert!(legacy.notes_i18n.is_none());
+    assert_eq!(legacy.notes.as_deref(), Some("legacy notes"));
+}
+
+#[test]
 fn embedded_public_key_disabled_when_secret_absent() {
     // Without the secret baked in, the resolver must surface a clear error
     // (self-update stays disabled) rather than panic or silently proceed.
