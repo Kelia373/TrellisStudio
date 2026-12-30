@@ -37,6 +37,7 @@ import {
 import { useAcpStore } from '@/stores/acp-store'
 import { configIdForAgentId } from '@/stores/acp-store/helpers'
 import { poolById, useModelPoolsStore } from '@/stores/model-pools-store'
+import { useQuotaStore } from '@/stores/quota-store'
 import { sessionBindingNow, useSessionBindingsStore } from '@/stores/session-bindings-store'
 
 const SOURCE = 'pool-routing-actions'
@@ -310,6 +311,7 @@ function fallbackPlan(
   const cooldowns = useModelPoolsStore.getState().cooldowns
   const pool = isAutoPoolId(poolId) ? null : poolById(pools, poolId)
   const failureClass = classifyFailure(input.message, input.code)
+  const availability = useQuotaStore.getState().availability
   return {
     class: failureClass,
     plan: planAfterFailure({
@@ -319,7 +321,8 @@ function fallbackPlan(
       failureClass,
       cooldowns,
       nowMs: Date.now(),
-      retried: input.retried ?? false
+      retried: input.retried ?? false,
+      availability: availability.loaded ? availability.snapshot : null
     })
   }
 }
@@ -452,7 +455,13 @@ export async function clearPoolCooldownsAndRetry(sessionId: string): Promise<boo
     await useModelPoolsStore.getState().resumeAccount(key)
   }
   useSessionBindingsStore.getState().clearExhausted(sessionId)
-  const health = annotatePoolSlots(pool, useModelPoolsStore.getState().cooldowns, Date.now())
+  const availability = useQuotaStore.getState().availability
+  const health = annotatePoolSlots(
+    pool,
+    useModelPoolsStore.getState().cooldowns,
+    Date.now(),
+    availability.loaded ? availability.snapshot : null
+  )
   const next = health.find((entry) => entry.available)?.slot
   if (!next) return false
   const result = await hotSwitchSession(sessionId, slotToPendingBinding(next, poolId), {

@@ -409,6 +409,7 @@ impl WorkerChats {
                 SpawnScope {
                     project_id: project_id.clone(),
                     chat,
+                    account_key: None,
                 },
             )
             .await

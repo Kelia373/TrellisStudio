@@ -101,17 +101,29 @@ pub(super) type ProviderAgents = parking_lot::Mutex<HashMap<AgentId, ProviderAge
 /// host-managed API provider channel).
 #[must_use]
 pub(crate) fn is_opencode_agent_config(config: &AgentConfig) -> bool {
-    let trimmed = config.command.trim().trim_matches('"');
-    let leaf = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
-    let command = leaf.to_ascii_lowercase();
-    command.starts_with("opencode")
-        || config
-            .config_id
-            .as_deref()
-            .is_some_and(|id| id.to_ascii_lowercase().contains("opencode"))
+    crate::acp::config::is_opencode_identity(&config.command, config.config_id.as_deref())
 }
 
 impl AcpManager {
+    /// Spawn a bot runtime in the scope of the bot's bound routing-slot
+    /// account so an explicit real account (`claude:<id>`, `codex:<id>`,
+    /// `antigravity:<id>`, `commandcode:<id>`) is honored at launch.
+    async fn spawn_bot_scoped(
+        &self,
+        config: AgentConfig,
+        bot: &SessionPackage,
+    ) -> Result<super::SpawnOutcome, String> {
+        self.spawn_with_command_id(
+            config,
+            None,
+            super::SpawnScope {
+                account_key: bot.engine_binding.account_id.clone(),
+                ..super::SpawnScope::default()
+            },
+        )
+        .await
+    }
+
     /// Start or reuse an isolated OpenCode process for an ordinary ACP OpenCode
     /// bot: `OPENCODE_CONFIG_DIR` carries the bot's `AGENTS.md` (SOUL + host
     /// standing rules) and allowed skills, merged over the user's own config so
@@ -189,7 +201,7 @@ impl AcpManager {
         config.config_id = Some(key.clone());
         config.name = format!("{} (OpenCode)", bot.name);
         config.args.extend(bot.extra_args.iter().cloned());
-        let outcome = self.spawn(config).await?;
+        let outcome = self.spawn_bot_scoped(config, bot).await?;
         log::info!(
             "[bots] started isolated OpenCode ACP runtime for bot {}",
             bot.slug
@@ -253,7 +265,7 @@ impl AcpManager {
         config.config_id = Some(key.clone());
         config.name = format!("{} ({})", bot.name, engine.tag());
         config.args.extend(bot.extra_args.iter().cloned());
-        let outcome = self.spawn(config).await?;
+        let outcome = self.spawn_bot_scoped(config, bot).await?;
         log::info!(
             "[bots] started isolated {} ACP runtime for bot {}",
             engine.tag(),
@@ -301,10 +313,20 @@ impl AcpManager {
         let store = crate::web::store::global()
             .ok_or_else(|| "BOT_STORE_UNAVAILABLE: this host has no data directory".to_string())?;
         let providers = ApiProviders::new(store.as_ref(), SecretService::global());
-        let config = providers
-            .config_of(&provider_id)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("API_PROVIDER_NOT_FOUND: {provider_id}"))?;
+        let config = providers.schedulable_config(&provider_id).map_err(|error| {
+            match &error {
+                crate::acp::api_providers::ApiProviderError::NotFound(id) => {
+                    format!("API_PROVIDER_NOT_FOUND: {id}")
+                }
+                crate::acp::api_providers::ApiProviderError::Disabled(id) => {
+                    format!("API_PROVIDER_DISABLED: {id}")
+                }
+                crate::acp::api_providers::ApiProviderError::KeyMissing(id) => {
+                    format!("API_PROVIDER_KEY_MISSING: {id}")
+                }
+                other => other.to_string(),
+            }
+        })?;
         let api_key = providers
             .api_key_of(&provider_id)
             .map_err(|error| error.to_string())?
@@ -398,7 +420,7 @@ impl AcpManager {
             env,
             allow_terminal: false,
         };
-        let outcome = self.spawn(agent).await?;
+        let outcome = self.spawn_bot_scoped(agent, bot).await?;
         log::info!(
             "[bots] started OpenCode for bot {} on provider {provider_id}",
             bot.slug
@@ -479,7 +501,7 @@ impl AcpManager {
             }
             None => None,
         };
-        let outcome = self.spawn(launch).await?;
+        let outcome = self.spawn_bot_scoped(launch, bot).await?;
         log::info!(
             "[bots] started {effective_agent} for bot {} on provider {provider_id}",
             bot.slug
@@ -749,9 +771,10 @@ impl AcpManager {
         if config.env.contains_key(CONFIG_DIR_ENV) {
             return None;
         }
-        let command = super::stderr_ring::command_basename(&config.command).to_ascii_lowercase();
-        let config_id = config.config_id.as_deref().unwrap_or_default().to_ascii_lowercase();
-        if !command.starts_with("opencode") && !config_id.contains("opencode") {
+        if !crate::acp::config::is_opencode_identity(
+            &config.command,
+            config.config_id.as_deref(),
+        ) {
             return None;
         }
         let store = crate::web::store::global()?;
@@ -760,7 +783,7 @@ impl AcpManager {
             .list()
             .ok()?
             .into_iter()
-            .filter(|view| view.config.enabled && view.has_api_key)
+            .filter(|view| view.is_schedulable())
             .filter_map(|view| {
                 providers
                     .api_key_of(&view.config.id)

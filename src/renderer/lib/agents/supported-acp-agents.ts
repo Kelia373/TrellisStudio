@@ -168,6 +168,14 @@ export interface SupportedAcpAgentEntry {
    * settings list groups and labels rows by it.
    */
   source: EntrySource
+  /**
+   * Set by the shared availability filter when this row is only shown as a
+   * historical binding whose account is no longer usable. Such a row is
+   * read-only context: it cannot be selected or saved as a new valid choice.
+   */
+  selectionUnavailableReason?: string | null
+  /** True when the row is historical read-only context (Item 234). */
+  selectionReadOnly?: boolean
 }
 
 /** The source shown in the settings list. */

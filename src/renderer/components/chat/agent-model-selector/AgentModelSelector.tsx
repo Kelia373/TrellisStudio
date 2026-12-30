@@ -314,11 +314,12 @@ export function AgentModelSelector({
         activation,
         rawSource.currentConfigId,
         {
-          strict: true
+          strict: true,
+          purpose: rawSource.selectionPurpose ?? (draft ? 'default-config' : 'history')
         }
       )
     }),
-    [rawSource, activation]
+    [rawSource, activation, draft]
   )
   const agent = draft
     ? {

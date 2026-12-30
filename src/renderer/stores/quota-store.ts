@@ -16,9 +16,15 @@ import {
   type ApiProviderQuota,
   fetchProviderQuotaSafe
 } from '@/components/settings/provider/api-provider-quota'
+import {
+  type AccountAvailabilitySnapshot,
+  EMPTY_ACCOUNT_AVAILABILITY,
+  getAccountAvailability
+} from '@/lib/account-availability'
 import { syncProviderAgentConfig } from '@/lib/agents/provider-agent-sync'
 import { antigravityLaunchConfig } from '@/lib/antigravity-account-sign-in'
 import { antigravityAccountsApi } from '@/lib/antigravity-accounts-api'
+import { isApiProviderSchedulable } from '@/lib/api-provider-compat'
 import type { ApiProviderView } from '@/lib/api-providers'
 import { listApiProviders } from '@/lib/api-providers'
 import { claudeAccountsApi } from '@/lib/claude-accounts-api'
@@ -47,12 +53,21 @@ export interface ApiQuotaSlice {
   refreshing: boolean
 }
 
+export interface AccountAvailabilitySlice {
+  snapshot: AccountAvailabilitySnapshot
+  loaded: boolean
+  loading: boolean
+  error: string | null
+}
+
 export interface QuotaStoreState {
   antigravity: AntigravityQuotaSlice
   claude: QuotaAccountSlice<ClaudeAccountsSnapshot, ClaudeAccountUsage>
   codex: QuotaAccountSlice<CodexAccountsSnapshot, CodexAccountUsage>
   commandcode: QuotaAccountSlice<CommandCodeAccountsSnapshot, CommandCodeAccountUsage>
   api: ApiQuotaSlice
+  /** The host's unified account availability snapshot (Item 234). */
+  availability: AccountAvailabilitySlice
 
   reloadAntigravity: () => Promise<void>
   refreshAntigravityUsage: (force?: boolean) => Promise<void>
@@ -70,6 +85,8 @@ export interface QuotaStoreState {
   loadApiProviders: () => Promise<void>
   /** Project an already-loaded provider list into the shared store. */
   setApiProviders: (providers: ApiProviderView[]) => void
+  /** Re-read the unified account availability snapshot from the host. */
+  reloadAccountAvailability: () => Promise<void>
   /** Probe quotas for an explicit provider list (replaces the list's quota map). */
   refreshApiQuotas: (
     providers: readonly ApiProviderView[]
@@ -110,6 +127,7 @@ function initialState(): Omit<
   | 'refreshCommandCodeUsage'
   | 'loadApiProviders'
   | 'setApiProviders'
+  | 'reloadAccountAvailability'
   | 'refreshApiQuotas'
   | 'probeApiAccounts'
   | 'refreshApiQuota'
@@ -131,6 +149,12 @@ function initialState(): Omit<
       loading: false,
       error: null,
       refreshing: false
+    },
+    availability: {
+      snapshot: EMPTY_ACCOUNT_AVAILABILITY,
+      loaded: false,
+      loading: false,
+      error: null
     }
   }
 }
@@ -144,6 +168,7 @@ let codexUsageReq = 0
 let commandCodeReloadReq = 0
 let commandCodeUsageReq = 0
 let apiProvidersReq = 0
+let accountAvailabilityReq = 0
 /// Per-account request sequence so one account's single refresh never
 /// invalidates another account's result from a concurrent full batch.
 const apiQuotaProviderReq = new Map<string, number>()
@@ -170,6 +195,7 @@ export const useQuotaStore = create<QuotaStoreState>((set, get) => ({
       if (next.accounts.some((account) => account.signedIn === true)) {
         void syncProviderAgentConfig('antigravity')
       }
+      void get().reloadAccountAvailability()
     } catch (error) {
       if (generation !== antigravityReloadGen) return
       set((s) => ({
@@ -231,6 +257,7 @@ export const useQuotaStore = create<QuotaStoreState>((set, get) => ({
       if (next.accounts.some((account) => account.signedIn === true)) {
         void syncProviderAgentConfig('claude')
       }
+      void get().reloadAccountAvailability()
     } catch (error) {
       if (generation !== claudeReloadGen) return
       set((s) => ({ claude: { ...s.claude, error: message(error), loading: false } }))
@@ -262,6 +289,7 @@ export const useQuotaStore = create<QuotaStoreState>((set, get) => ({
       if (next.accounts.some((account) => account.signedIn === true)) {
         void syncProviderAgentConfig('codex')
       }
+      void get().reloadAccountAvailability()
     } catch (error) {
       if (generation !== codexReloadGen) return
       set((s) => ({ codex: { ...s.codex, error: message(error), loading: false } }))
@@ -295,6 +323,7 @@ export const useQuotaStore = create<QuotaStoreState>((set, get) => ({
       if (next.accounts.some((account) => account.signedIn === true)) {
         void syncProviderAgentConfig('commandcode')
       }
+      void get().reloadAccountAvailability()
     } catch (error) {
       if (request !== commandCodeReloadReq) return
       set((s) => ({
@@ -350,6 +379,7 @@ export const useQuotaStore = create<QuotaStoreState>((set, get) => ({
           error: null
         }
       }))
+      void get().reloadAccountAvailability()
     } else {
       set((s) => ({
         api: {
@@ -366,6 +396,36 @@ export const useQuotaStore = create<QuotaStoreState>((set, get) => ({
     set((s) => ({
       api: { ...s.api, providers: [...providers], loaded: true, loading: false }
     }))
+    void get().reloadAccountAvailability()
+  },
+
+  reloadAccountAvailability: async () => {
+    const request = ++accountAvailabilityReq
+    set((s) => ({ availability: { ...s.availability, loading: true } }))
+    const outcome = await getAccountAvailability()
+    if (request !== accountAvailabilityReq) return
+    if (outcome.ok && outcome.data) {
+      set((s) => ({
+        availability: {
+          ...s.availability,
+          snapshot: outcome.data as AccountAvailabilitySnapshot,
+          loaded: true,
+          loading: false,
+          error: null
+        }
+      }))
+    } else {
+      // Keep the previous resolved state (and leave `loaded` false on first
+      // failure) so a transient host error does not masquerade as "every
+      // account is signed out".
+      set((s) => ({
+        availability: {
+          ...s.availability,
+          loading: false,
+          error: outcome.message ?? 'Could not read account availability'
+        }
+      }))
+    }
   },
 
   refreshApiQuotas: async (providers) => {
@@ -414,9 +474,7 @@ export const useQuotaStore = create<QuotaStoreState>((set, get) => ({
 
   probeApiAccounts: async () => {
     await get().loadApiProviders()
-    const providers = get().api.providers.filter(
-      (provider) => provider.enabled !== false && provider.hasApiKey !== false
-    )
+    const providers = get().api.providers.filter(isApiProviderSchedulable)
     await get().refreshApiQuotas(providers)
   },
 
@@ -462,6 +520,7 @@ export const useQuotaStore = create<QuotaStoreState>((set, get) => ({
     commandCodeReloadReq = 0
     commandCodeUsageReq = 0
     apiProvidersReq = 0
+    accountAvailabilityReq = 0
     apiQuotaProviderReq.clear()
     apiQuotaPending = 0
     set(initialState())

@@ -15,34 +15,15 @@ use axum::{
 };
 use crate::acp::api_providers::{
     ApiProviderError, ApiProviderHealth, ApiProviderView, ApiProviders,
-    CheckApiProviderHealthRequest, DeleteApiProviderRequest, DiscoverError,
-    DiscoverModelsRequest, DiscoveredModels, SaveApiProviderRequest,
+    CheckApiProviderHealthRequest, DeleteApiProviderRequest, DiscoverModelsRequest,
+    DiscoveredModels, SaveApiProviderRequest, fetch_models, resolve_discover_target,
 };
 use crate::api_providers::quota::{ApiProviderQuota, FetchApiProviderQuotaRequest};
-use crate::acp::opencode_overlay::{self, ChannelError, ChannelOptions};
 use crate::secrets::SecretService;
 use crate::web::fs_api::{check_local_only, IpcBody};
 use crate::web::ws::AppState;
 
-/// What the panel's Test action reports: whether this host can start the
-/// channel for the provider right now, and why not when it cannot.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelReadiness {
-    pub ready: bool,
-    /// This host has an OpenCode 2.x binary.
-    pub opencode2: bool,
-    pub has_api_key: bool,
-    /// The stable code when `ready` is false.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
-}
-
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct VerifyApiProviderRequest {
-    pub provider_id: String,
-}
+pub use crate::acp::api_providers::{ChannelReadiness, VerifyApiProviderRequest};
 
 /// Run `work` against the host's store, or answer with the missing-store code.
 fn with_providers<T>(
@@ -161,38 +142,8 @@ pub async fn verify(
             ));
         }
     };
-    let version = crate::acp::opencode_version::installed_v2_version();
     let outcome = with_providers(&state, |providers| {
-        let provider = providers
-            .config_of(&request.provider_id)?
-            .ok_or_else(|| ApiProviderError::NotFound(request.provider_id.clone()))?;
-        let has_api_key = providers.api_key_of(&provider.id)?.is_some();
-        let started = match &version {
-            Some(version) => {
-                let base = opencode_overlay::user_config_dir();
-                opencode_overlay::start(
-                    &std::env::temp_dir(),
-                    base.as_deref(),
-                    providers,
-                    &provider.id,
-                    version,
-                    ChannelOptions::default(),
-                )
-            }
-            None => Err(ChannelError::Version("not installed".to_string())),
-        };
-        if let Ok(overlay) = &started {
-            // What a real start would add to the agent's environment. The
-            // directory goes in the log, never the config that holds the key.
-            let (variable, directory) = overlay.env();
-            tracing::debug!(%variable, %directory, "API provider channel overlay verified");
-        }
-        Ok(ChannelReadiness {
-            ready: started.is_ok(),
-            opencode2: version.is_some(),
-            has_api_key,
-            code: started.err().map(|error| error.code().to_string()),
-        })
+        providers.verify_channel(&request.provider_id)
     });
     match outcome {
         Ok(readiness) => Json(IpcBody::ok(readiness)),
@@ -284,41 +235,25 @@ pub async fn discover_models(
         }
     };
 
-    let (kind, base_url, key) = match request.provider_id.as_deref() {
-        Some(id) => {
-            let id = id.trim().to_string();
-            let resolved = with_providers(&state, |providers| {
-                let config = providers
-                    .config_of(&id)?
-                    .ok_or_else(|| ApiProviderError::NotFound(id.clone()))?;
-                let key = providers
-                    .api_key_of(&id)?
-                    .ok_or_else(|| ApiProviderError::Invalid(format!("{id} has no key yet")))?;
-                Ok((config.kind, config.base_url, key))
-            });
-            match resolved {
-                Ok(values) => values,
-                Err((detail, code)) => return Json(IpcBody::err(detail, code)),
-            }
+    let target = match request.provider_id.as_deref().map(str::trim) {
+        Some(id) if !id.is_empty() => {
+            let Some(store) = state.store.as_deref() else {
+                return Json(IpcBody::err(
+                    "This host has no store for API providers".to_string(),
+                    "API_PROVIDER_STORE_UNAVAILABLE",
+                ));
+            };
+            let providers = ApiProviders::new(store, SecretService::global());
+            resolve_discover_target(Some(&providers), &request)
         }
-        None => {
-            let Some(kind) = request.kind else {
-                let error = DiscoverError::MissingBaseUrl;
-                return Json(IpcBody::err(error.to_string(), error.code()));
-            };
-            let Some(base_url) = request.base_url.filter(|url| !url.trim().is_empty()) else {
-                let error = DiscoverError::MissingBaseUrl;
-                return Json(IpcBody::err(error.to_string(), error.code()));
-            };
-            let Some(key) = request.api_key.filter(|key| !key.is_empty()) else {
-                let error = DiscoverError::KeyMissing("(unsaved)".to_string());
-                return Json(IpcBody::err(error.to_string(), error.code()));
-            };
-            (kind, base_url, key)
-        }
+        _ => resolve_discover_target(None, &request),
+    };
+    let target = match target {
+        Ok(target) => target,
+        Err(error) => return Json(IpcBody::err(error.to_string(), error.code())),
     };
 
-    match crate::acp::api_providers::fetch_models(kind, &base_url, &key).await {
+    match fetch_models(target.kind, &target.base_url, &target.api_key).await {
         Ok(models) => Json(IpcBody::ok(DiscoveredModels { models })),
         Err(error) => {
             tracing::warn!(code = error.code(), "model discovery failed");

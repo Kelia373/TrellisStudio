@@ -27,15 +27,15 @@ describe('the agent a bot chat spawns', () => {
     ).toBe('cfg-opencode')
   })
 
-  it('falls back to the last chat’s agent, then to any agent there is', () => {
+  it('falls back only to a known last-chat agent and never to the first configured agent', () => {
     expect(agentForBot({ kind: 'acp', agentId: null }, [claude, opencode], 'cfg-opencode')).toBe(
       'cfg-opencode'
     )
-    expect(agentForBot({ kind: 'acp', agentId: null }, [claude], null)).toBe('cfg-claude')
+    expect(agentForBot({ kind: 'acp', agentId: null }, [claude], null)).toBeNull()
   })
 
-  it('ignores an id for a config that no longer exists', () => {
-    expect(agentForBot({ kind: 'acp', agentId: 'cfg-gone' }, [claude], null)).toBe('cfg-claude')
+  it('does not silently replace a stale explicit binding with the first configured agent', () => {
+    expect(agentForBot({ kind: 'acp', agentId: 'cfg-gone' }, [claude], null)).toBeNull()
   })
 
   it('has nothing to start when the host configures no agent', () => {

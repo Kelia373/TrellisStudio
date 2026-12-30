@@ -95,7 +95,7 @@ Renderer UI rules: `DESIGN.md` (entry) and `docs/design/` (topics). Use semantic
 
 | 域 / 能力 | 唯一真源 / 共享骨架路径 | 归属职责边界 |
 |---|---|---|
-| **账号凭据与额度投影** | 后端真源：`src-tauri/src/acp/`（各供应商 accounts 模块）；前端唯一投影：`src/renderer/stores/quota-store.ts` | 账号登录态、凭据快照与共享前端状态投影 |
+| **账号凭据与额度投影** | 后端真源：`src-tauri/src/acp/account_availability.rs`；前端唯一投影：`src/renderer/stores/quota-store.ts` | 账号登录态、凭据快照与共享前端状态投影 |
 | **API Provider 注册与模型发现** | `src-tauri/src/acp/api_providers/store.rs` | Provider CRUD、兼容 Agent 判定、模型发现与启用/Key 校验 |
 | **路由池与冷却/故障决策** | `src-tauri/src/routing/`（`model_pools.rs` / `provider_cooldown.rs` / `failure.rs`） | 路由池持久化、共享冷却/暂停优先级、故障分类与切流决策 |
 | **会话绑定与生命周期** | `src-tauri/src/routing/session_bindings.rs` + `src-tauri/src/acp/session_persistence/mod.rs` | 会话级 `activeBinding` 与已提交主会话（Home）身份持久化 |

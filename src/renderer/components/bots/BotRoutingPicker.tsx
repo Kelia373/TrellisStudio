@@ -29,6 +29,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
+import { useAccountAvailability } from '@/hooks/use-account-availability'
 import type { EngineBinding } from '@/lib/bots-api'
 import { AUTO_POOL_ID, AUTO_POOL_NAME } from '@/lib/model-pools-api'
 import { annotatePoolSlots, effectivePoolId, isKnownCustomPool } from '@/lib/routing-model'
@@ -63,6 +64,7 @@ export function BotRoutingPicker({
   const refresh = useModelPoolsStore((state) => state.refresh)
   const agentConfigs = useAcpStore((state) => state.agentConfigs ?? [])
   const accountChoices = usePoolAccountChoices()
+  const accountAvailability = useAccountAvailability().snapshot
 
   useEffect(() => {
     if (!loaded) void refresh()
@@ -81,8 +83,9 @@ export function BotRoutingPicker({
   const nowMs = useCooldownTicker(showPoolSummary && Boolean(selectedPool) && hasCooling)
 
   const selectedSlots = useMemo(
-    () => (selectedPool ? annotatePoolSlots(selectedPool, cooldowns, nowMs) : []),
-    [selectedPool, cooldowns, nowMs]
+    () =>
+      selectedPool ? annotatePoolSlots(selectedPool, cooldowns, nowMs, accountAvailability) : [],
+    [selectedPool, cooldowns, nowMs, accountAvailability]
   )
   const selectedSummary = useMemo(() => summarizePoolHealth(selectedSlots), [selectedSlots])
 
@@ -117,7 +120,9 @@ export function BotRoutingPicker({
             <SelectItem value={AUTO_POOL_ID}>{AUTO_POOL_NAME}</SelectItem>
             {choices.length > 0 ? <SelectSeparator /> : null}
             {choices.map((pool) => {
-              const summary = summarizePoolHealth(annotatePoolSlots(pool, cooldowns, nowMs))
+              const summary = summarizePoolHealth(
+                annotatePoolSlots(pool, cooldowns, nowMs, accountAvailability)
+              )
               return (
                 <SelectItem key={pool.id} value={pool.id}>
                   <span className="flex w-full items-center justify-between gap-3">
@@ -275,12 +280,19 @@ export function BotRoutingPicker({
                               {formatCountdown(health.untilTs, nowMs)}
                             </span>
                           ) : (
-                            <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                            <span
+                              className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
+                              title={health.unavailableReason}
+                            >
                               <span
                                 className="size-1.5 shrink-0 rounded-full bg-muted-foreground/45"
                                 aria-hidden="true"
                               />
-                              {health.availability === 'paused' ? '已暂停' : '已停用'}
+                              {health.availability === 'paused'
+                                ? '已暂停'
+                                : health.availability === 'unavailable'
+                                  ? '不可用'
+                                  : '已停用'}
                             </span>
                           )}
                         </li>
@@ -318,7 +330,7 @@ export function BotRoutingPicker({
                 cwd={cwd}
                 disabled={disabled}
                 keepInactiveSelection={keepInactiveSelection}
-                onChange={(next) => onChange({ ...next, poolId: AUTO_POOL_ID, accountId: null })}
+                onChange={(next) => onChange({ ...next, poolId: AUTO_POOL_ID })}
               />
             </div>
           )}

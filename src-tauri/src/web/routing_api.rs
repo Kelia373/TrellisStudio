@@ -14,12 +14,14 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::acp::account_availability::{self, AccountAvailabilitySnapshot};
 use crate::routing::{
     classify_failure, failure, model_pools, provider_cooldown, CreateModelPoolRequest,
     FailureClass, FailurePlan, ModelPool, ModelPoolSlot, ModelPools, ProviderCooldown,
     ProviderCooldownStore, SessionActiveBinding, SessionBindings, UpdateModelPoolRequest,
     AUTO_POOL_ID,
 };
+use crate::secrets::SecretService;
 use crate::web::fs_api::{check_local_only, IpcBody};
 use crate::web::ws::AppState;
 
@@ -34,6 +36,29 @@ fn app_data(state: &AppState) -> Result<&std::path::Path, (String, &'static str)
                 "ROUTING_STORE_UNAVAILABLE",
             )
         })
+}
+
+async fn host_account_availability(state: &AppState) -> AccountAvailabilitySnapshot {
+    let app_data = state
+        .store
+        .as_deref()
+        .and_then(|store| store.path().parent())
+        .map(std::path::Path::to_path_buf);
+    account_availability::snapshot_for_host(
+        state.acp.as_ref(),
+        state.store.as_deref(),
+        SecretService::global(),
+        app_data.as_deref(),
+    )
+    .await
+}
+
+/// `GET /account-availability` — the same unified snapshot Tauri IPC exposes as
+/// the desktop transport for Item 234.
+pub async fn account_availability(
+    State(state): State<AppState>,
+) -> Json<IpcBody<AccountAvailabilitySnapshot>> {
+    Json(IpcBody::ok(host_account_availability(&state).await))
 }
 
 fn refused<T>(error: (String, &'static str)) -> Json<IpcBody<T>> {
@@ -284,7 +309,8 @@ pub async fn resolve_slot(
         Ok(snapshot) => snapshot,
         Err(error) => return refused(routing_err(error)),
     };
-    match failure::resolve_effective_slot(&pool, &cooldown, now) {
+    let accounts = host_account_availability(&state).await;
+    match failure::resolve_effective_slot_with_accounts(&pool, &cooldown, now, Some(&accounts)) {
         Ok(slot) => Json(IpcBody::ok(slot.clone())),
         Err(error) => refused(routing_err(error)),
     }
@@ -350,7 +376,8 @@ pub async fn record_failure(
         Ok(store) => store,
         Err(error) => return refused(routing_err(error)),
     };
-    match failure::record_and_plan(
+    let accounts = host_account_availability(&state).await;
+    match failure::record_and_plan_with_accounts(
         &pools,
         &store,
         pool_id,
@@ -358,6 +385,7 @@ pub async fn record_failure(
         class,
         now,
         request.retried,
+        Some(&accounts),
     ) {
         Ok(plan) => {
             if class == FailureClass::QuotaExhausted && request.current_account_key.is_some() {

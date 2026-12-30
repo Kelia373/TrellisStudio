@@ -291,6 +291,10 @@ pub fn router(
             get(crate::web::bots_api::list).post(crate::web::bots_api::save),
         )
         .route(
+            "/account-availability",
+            get(crate::web::routing_api::account_availability),
+        )
+        .route(
             "/model-pools",
             get(crate::web::routing_api::list_pools)
                 .post(crate::web::routing_api::create_pool),
@@ -862,6 +866,10 @@ pub fn router_with_static(
         .route(
             "/bots",
             get(crate::web::bots_api::list).post(crate::web::bots_api::save),
+        )
+        .route(
+            "/account-availability",
+            get(crate::web::routing_api::account_availability),
         )
         .route(
             "/model-pools",

@@ -16,6 +16,7 @@
 
 import { flattenConfigOptionValues } from '@/components/chat/chat-input-bar-config'
 import type { SessionConfigOption } from '@/lib/acp-api'
+import { isOpenCodeIdentity } from '@/lib/agents/opencode-identity'
 import type { ApiProviderView } from '@/lib/api-providers'
 import type { EngineBinding } from '@/lib/bots-api'
 
@@ -38,8 +39,11 @@ export interface BotModelSelection {
 /** True when a configured agent runs OpenCode (the host engine for custom API providers). */
 export function isOpenCodeConfig(config: BotAgentConfigRef | null | undefined): boolean {
   if (!config) return false
-  if (config.templateId === 'opencode') return true
-  return /(?:^|[/\\])opencode(?:\.exe)?$/i.test((config.command ?? '').trim())
+  return isOpenCodeIdentity({
+    id: config.id,
+    templateId: config.templateId,
+    command: config.command
+  })
 }
 
 /**
@@ -121,22 +125,24 @@ export function engineBindingToSelection(
   agentConfigs: readonly BotAgentConfigRef[]
 ): BotModelSelection {
   if (!binding) {
-    return { configId: agentConfigs[0]?.id ?? null, modelId: null }
+    return { configId: null, modelId: null }
   }
   const modelId = canonicalBindingModelId(binding)
   if (binding.kind === 'opencode-api') {
     const openCode = agentConfigs.find((config) => isOpenCodeConfig(config))
     return {
-      configId: openCode?.id ?? agentConfigs[0]?.id ?? null,
+      // A custom-API bot needs an OpenCode body; when none is configured keep
+      // the historical selection empty instead of pinning the first config.
+      configId: openCode?.id ?? null,
       modelId,
       ...(binding.thoughtLevel ? { thoughtLevel: binding.thoughtLevel } : {})
     }
   }
-  const hasConfig = binding.agentId
-    ? agentConfigs.some((config) => config.id === binding.agentId)
-    : false
+  const agentId = binding.agentId?.trim() || null
+  // Preserve an explicit (possibly missing/inactive) historical binding id so
+  // the UI can mark it unavailable; never silently substitute agentConfigs[0].
   return {
-    configId: hasConfig ? (binding.agentId ?? null) : (agentConfigs[0]?.id ?? null),
+    configId: agentId,
     modelId,
     ...(binding.thoughtLevel ? { thoughtLevel: binding.thoughtLevel } : {})
   }

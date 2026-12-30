@@ -96,9 +96,13 @@ vi.mock('@/stores/acp-store', () => {
   return { useAcpStore }
 })
 
-vi.mock('@/lib/api-providers', () => ({
-  listApiProviders: async () => ({ ok: true, data: state.providers })
-}))
+vi.mock('@/lib/api-providers', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api-providers')>()
+  return {
+    ...actual,
+    listApiProviders: async () => ({ ok: true, data: state.providers })
+  }
+})
 
 vi.mock('@/components/chat/agent-model-selector/AgentModelSelector', () => ({
   AgentModelSelector: ({
@@ -119,9 +123,11 @@ vi.mock('@/components/chat/agent-model-selector/AgentModelSelector', () => ({
   }
 }))
 
+import { useQuotaStore } from '@/stores/quota-store'
 import { BotModelPicker } from './BotModelPicker'
 
 beforeEach(() => {
+  useQuotaStore.getState().resetForTests()
   state.activation = {
     loaded: false,
     oauthActiveAgentIds: new Set(['claude-acp', 'codex-acp', 'antigravity-acp']),

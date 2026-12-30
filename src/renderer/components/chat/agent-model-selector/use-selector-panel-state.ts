@@ -206,8 +206,11 @@ export function useSelectorPanelState(
   useProviderAgentSync(sw.entries, sw.agentConfigs)
   const activation = useActivatedAgents()
   const activatedEntries = useMemo(
-    () => filterActivatedAgentEntries(sw.entries, activation, sw.currentConfigId),
-    [sw.entries, activation, sw.currentConfigId]
+    () =>
+      filterActivatedAgentEntries(sw.entries, activation, sw.currentConfigId, {
+        purpose: sw.selectionPurpose ?? 'history'
+      }),
+    [sw.entries, activation, sw.currentConfigId, sw.selectionPurpose]
   )
   const favorites = options.favorites ?? NO_FAVORITES
   const [query, setQueryState] = useState('')
@@ -226,7 +229,8 @@ export function useSelectorPanelState(
       armedConfigId: sw.armedConfigId,
       viewConfigId: viewId,
       entries: activatedEntries,
-      agentConfigs: sw.agentConfigs
+      agentConfigs: sw.agentConfigs,
+      purpose: sw.selectionPurpose ?? 'history'
     }
     if (stableTabCapacity != null) {
       return stableAgentTabs({ ...args, capacity: stableTabCapacity })
@@ -240,7 +244,8 @@ export function useSelectorPanelState(
     activatedEntries,
     sw.agentConfigs,
     reserveMoreTab,
-    stableTabCapacity
+    stableTabCapacity,
+    sw.selectionPurpose
   ])
   const allTabs = useMemo(() => [...tabs.visible, ...tabs.overflow], [tabs])
   const tabById = useMemo(() => new Map(allTabs.map((t) => [t.configId, t])), [allTabs])

@@ -4,6 +4,11 @@
  * renderer can render health and explain a switch without a round trip.
  */
 
+import {
+  type AccountAvailabilitySnapshot,
+  resolveSlotAccount,
+  slotAccountUnavailableReason
+} from '@/lib/account-availability'
 import type {
   FailureClass,
   FailurePlan,
@@ -13,16 +18,17 @@ import type {
 } from '@/lib/model-pools-api'
 import { AUTO_POOL_ID, AUTO_POOL_NAME } from '@/lib/model-pools-api'
 
-export type SlotAvailabilityState = 'available' | 'disabled' | 'paused' | 'cooldown'
+export type SlotAvailabilityState = 'available' | 'disabled' | 'paused' | 'cooldown' | 'unavailable'
 
 export interface SlotHealth {
   slot: ModelPoolSlot
   index: number
   availability: SlotAvailabilityState
   available: boolean
-  /** Small label under the slot row (`可用`, `已暂停`, `冷却中`, `已停用`). */
+  /** Small label under the slot row (`可用`, `已暂停`, `冷却中`, `已停用`, `不可用`). */
   label: string
   untilTs?: number
+  unavailableReason?: string
 }
 
 export function isAutoPoolId(poolId: string | null | undefined): boolean {
@@ -65,10 +71,17 @@ export function cooldownFor(
 export function slotAvailability(
   slot: ModelPoolSlot,
   cooldowns: Readonly<Record<string, ProviderCooldown>>,
-  nowMs: number
+  nowMs: number,
+  availability?: AccountAvailabilitySnapshot | null
 ): SlotAvailabilityState {
   if (!slot.enabled) return 'disabled'
-  const row = cooldownFor(slot.accountId, cooldowns)
+  if (availability && slotAccountUnavailableReason(availability, slot.accountId)) {
+    return 'unavailable'
+  }
+  const resolved = resolveSlotAccount(availability, slot.accountId)
+  const row =
+    cooldownFor(slot.accountId, cooldowns) ??
+    (resolved ? cooldownFor(resolved.accountKey, cooldowns) : null)
   if (!row || row.status === 'active') return 'available'
   if (row.status === 'paused') return 'paused'
   if (row.untilTs == null || row.untilTs <= nowMs) return 'available'
@@ -79,26 +92,37 @@ export function slotAvailability(
 export function annotatePoolSlots(
   pool: ModelPool,
   cooldowns: Readonly<Record<string, ProviderCooldown>>,
-  nowMs: number
+  nowMs: number,
+  availability?: AccountAvailabilitySnapshot | null
 ): SlotHealth[] {
   return pool.entries.map((slot, index) => {
-    const row = cooldownFor(slot.accountId, cooldowns)
-    const availability = slotAvailability(slot, cooldowns, nowMs)
+    const resolved = resolveSlotAccount(availability, slot.accountId)
+    const row =
+      cooldownFor(slot.accountId, cooldowns) ??
+      (resolved ? cooldownFor(resolved.accountKey, cooldowns) : null)
+    const state = slotAvailability(slot, cooldowns, nowMs, availability)
+    const unavailableReason =
+      state === 'unavailable'
+        ? (slotAccountUnavailableReason(availability, slot.accountId) ?? undefined)
+        : undefined
     const label =
-      availability === 'available'
+      state === 'available'
         ? '可用'
-        : availability === 'disabled'
+        : state === 'disabled'
           ? '已停用'
-          : availability === 'paused'
+          : state === 'paused'
             ? '已暂停'
-            : '冷却中'
+            : state === 'unavailable'
+              ? '不可用'
+              : '冷却中'
     return {
       slot,
       index,
-      availability,
-      available: availability === 'available',
+      availability: state,
+      available: state === 'available',
       label,
-      ...(availability === 'cooldown' && row?.untilTs != null ? { untilTs: row.untilTs } : {})
+      ...(state === 'cooldown' && row?.untilTs != null ? { untilTs: row.untilTs } : {}),
+      ...(unavailableReason ? { unavailableReason } : {})
     }
   })
 }
@@ -107,11 +131,14 @@ export function annotatePoolSlots(
 export function resolveEffectiveSlot(
   pool: ModelPool | null | undefined,
   cooldowns: Readonly<Record<string, ProviderCooldown>>,
-  nowMs: number
+  nowMs: number,
+  availability?: AccountAvailabilitySnapshot | null
 ): ModelPoolSlot | null {
   if (!pool || isAutoPoolId(pool.id)) return null
   return (
-    pool.entries.find((slot) => slotAvailability(slot, cooldowns, nowMs) === 'available') ?? null
+    pool.entries.find(
+      (slot) => slotAvailability(slot, cooldowns, nowMs, availability) === 'available'
+    ) ?? null
   )
 }
 
@@ -210,8 +237,10 @@ export function planAfterFailure(args: {
   cooldowns: Readonly<Record<string, ProviderCooldown>>
   nowMs: number
   retried?: boolean
+  availability?: AccountAvailabilitySnapshot | null
 }): FailurePlan {
-  const { poolId, pool, currentAccountKey, failureClass, cooldowns, nowMs, retried } = args
+  const { poolId, pool, currentAccountKey, failureClass, cooldowns, nowMs, retried, availability } =
+    args
   if (failureClass === 'fatal') return { action: 'reportOnly' }
   if (failureClass === 'transient') {
     if (!retried) {
@@ -229,7 +258,7 @@ export function planAfterFailure(args: {
   }
   const next = pool.entries.find((slot) => {
     if (currentAccountKey && slot.accountId === currentAccountKey) return false
-    return slotAvailability(slot, cooldowns, nowMs) === 'available'
+    return slotAvailability(slot, cooldowns, nowMs, availability) === 'available'
   })
   if (!next) return { action: 'exhausted', poolId: pool.id, cooledAccountKey: cooled }
   if (next.requireConfirm) {

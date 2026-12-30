@@ -5,6 +5,7 @@ import { useClaudeAccounts } from '@/hooks/use-claude-accounts'
 import { useCodexAccounts } from '@/hooks/use-codex-accounts'
 import { useCommandCodeAccounts } from '@/hooks/use-commandcode-accounts'
 import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
+import { isApiProviderSchedulable } from '@/lib/api-provider-compat'
 import { logFrontendError } from '@/lib/log-api'
 import { useWorkspaceRouteStore } from '@/lib/workspace-route'
 import { type AcpState, useAcpStore } from '@/stores/acp-store'
@@ -295,15 +296,13 @@ export function useQuotaOverview(): QuotaOverviewState {
         refreshing: commandcode.refreshingUsage,
         error: commandcode.error
       }),
-      ...apiProviders
-        .filter((provider) => provider.enabled !== false)
-        .map((provider) =>
-          buildApiProviderSummary(provider, apiQuotas[provider.id], {
-            loading: apiLoading,
-            refreshing: apiRefreshing,
-            error: apiError
-          })
-        )
+      ...apiProviders.filter(isApiProviderSchedulable).map((provider) =>
+        buildApiProviderSummary(provider, apiQuotas[provider.id], {
+          loading: apiLoading,
+          refreshing: apiRefreshing,
+          error: apiError
+        })
+      )
     ],
     [
       antigravity.snapshot,

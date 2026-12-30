@@ -70,6 +70,18 @@ impl From<&SessionId> for agent_client_protocol::schema::v1::SessionId {
     }
 }
 
+/// The single OpenCode identity rule shared by the backend and mirrored by
+/// `src/renderer/lib/agents/opencode-identity.ts`: an agent runs OpenCode when
+/// its command leaf starts with `opencode` (quotes and path stripped,
+/// case-insensitive) or its config id contains `opencode`.
+#[must_use]
+pub fn is_opencode_identity(command: &str, config_id: Option<&str>) -> bool {
+    let trimmed = command.trim().trim_matches('"');
+    let leaf = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    leaf.to_ascii_lowercase().starts_with("opencode")
+        || config_id.is_some_and(|id| id.to_ascii_lowercase().contains("opencode"))
+}
+
 /// Configuration describing how to launch an ACP agent subprocess.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

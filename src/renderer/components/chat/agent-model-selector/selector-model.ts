@@ -253,6 +253,7 @@ export function armableConfigId(
 
 /** Why an agent cannot be used from the selector, or null when it can. */
 export function entryDisableReason(entry: SupportedAcpAgentEntry): string | null {
+  if (entry.selectionUnavailableReason) return entry.selectionUnavailableReason
   if (entry.status === 'manual-install') {
     return entry.unavailableReason ?? 'Manual install required'
   }
@@ -322,7 +323,8 @@ function allAgentTabs({
   armedConfigId,
   viewConfigId,
   entries,
-  agentConfigs
+  agentConfigs,
+  purpose = 'history'
 }: AgentTabSource): {
   all: AgentTab[]
   pinnedTab: (configId: string | null) => AgentTab | null
@@ -333,6 +335,10 @@ function allAgentTabs({
     if (!configId) return null
     const found = all.find((tab) => agentTabSelected(tab, configId))
     if (found) return found
+    // A new default-config or scheduling surface must never synthesize an
+    // executable tab for an agent the availability filter removed. Only a
+    // historical display keeps the saved agent read-only.
+    if (purpose !== 'history') return null
     const config = agentConfigs.find((c) => c.id === configId)
     return config
       ? {
@@ -364,6 +370,8 @@ interface AgentTabSource {
   viewConfigId: string | null
   entries: readonly SupportedAcpAgentEntry[]
   agentConfigs: readonly StoredAgentConfig[]
+  /** `history` may pin the saved agent read-only; config/schedule never pin. */
+  purpose?: 'default-config' | 'history' | 'schedule'
 }
 
 /**
@@ -377,6 +385,7 @@ export function buildAgentTabs({
   ...source
 }: AgentTabSource & { max?: number }): { visible: AgentTab[]; overflow: AgentTab[] } {
   const { currentConfigId, armedConfigId, viewConfigId, entries, agentConfigs } = source
+  void source.purpose
   const { pinnedTab } = allAgentTabs(source)
   const all = entries.map((entry) => tabFromEntry(entry, agentConfigs))
   const visible: AgentTab[] = []

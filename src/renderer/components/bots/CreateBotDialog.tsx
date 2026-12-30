@@ -32,7 +32,13 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { useAccountAvailability } from '@/hooks/use-account-availability'
 import { useBotTemplates } from '@/hooks/use-bot-templates'
+import {
+  type AccountAvailabilitySnapshot,
+  defaultAccountKeyForAgent,
+  engineBindingAvailability
+} from '@/lib/account-availability'
 import { defaultBotAvatar, encodeBotAvatar, randomAvatarSeed } from '@/lib/bot-avatar'
 import { prewarmBotSilently } from '@/lib/bot-prewarm'
 import { type BotTemplate, localizedTemplateText, templateAvatar } from '@/lib/bot-templates'
@@ -48,6 +54,7 @@ import {
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
 import { useAppLanguage } from '@/stores/app-settings-store'
+import { useQuotaStore } from '@/stores/quota-store'
 
 export type CreateBotDialogMode = 'template' | 'blank'
 
@@ -64,13 +71,36 @@ function initialAvatar(): string {
   return encodeBotAvatar(defaultBotAvatar(randomAvatarSeed()))
 }
 
+function defaultEngineBinding(
+  agentConfigs: readonly { id: string; templateId?: string | null; command?: string | null }[],
+  snapshot: AccountAvailabilitySnapshot | null
+): EngineBinding {
+  // Pick the first agent whose account is actually usable; never seed the
+  // first raw config when it is signed out / missing credentials.
+  for (const config of agentConfigs) {
+    const candidate: EngineBinding = {
+      kind: 'acp',
+      agentId: config.id,
+      providerId: null,
+      model: null,
+      accountId: defaultAccountKeyForAgent(snapshot, config.templateId ?? config.id)
+    }
+    if (engineBindingAvailability(candidate, snapshot, agentConfigs).available) {
+      return candidate
+    }
+  }
+  return { kind: 'acp', agentId: null, providerId: null, model: null }
+}
+
 export function CreateBotDialog({
   open,
   onClose,
   onCreated,
   initialMode = 'template'
 }: CreateBotDialogProps): React.JSX.Element {
-  const defaultAgentId = useAcpStore((state) => state.agentConfigs[0]?.id ?? null)
+  const agentConfigs = useAcpStore((state) => state.agentConfigs ?? [])
+  const availability = useAccountAvailability()
+  const snapshot = availability.loaded ? availability.snapshot : null
   const language = useAppLanguage()
   const [mode, setMode] = useState<CreateBotDialogMode>(initialMode)
   const {
@@ -81,31 +111,43 @@ export function CreateBotDialog({
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [avatar, setAvatar] = useState<string>(initialAvatar)
-  const [engineBinding, setEngineBinding] = useState<EngineBinding>({
-    kind: 'acp',
-    agentId: defaultAgentId,
-    providerId: null,
-    model: null
-  })
+  const [engineBinding, setEngineBinding] = useState<EngineBinding>(() =>
+    defaultEngineBinding(agentConfigs, snapshot)
+  )
+  const [bindingTouched, setBindingTouched] = useState(false)
   const [permissionBias, setPermissionBias] = useState<PermissionBias>('same-as-chat')
   const [soulContent, setSoulContent] = useState('')
   const [busy, setBusy] = useState(false)
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset the form only when the dialog opens or its mode changes; later snapshot updates fill an empty binding in the effect below
   useEffect(() => {
     if (!open) return
     setMode(initialMode)
     setSelectedTemplateId(null)
     setName('')
     setAvatar(initialAvatar())
-    setEngineBinding({
-      kind: 'acp',
-      agentId: useAcpStore.getState().agentConfigs[0]?.id ?? null,
-      providerId: null,
-      model: null
-    })
+    setEngineBinding(defaultEngineBinding(useAcpStore.getState().agentConfigs ?? [], snapshot))
+    setBindingTouched(false)
     setPermissionBias('same-as-chat')
     setSoulContent('')
+    // Reset only when the dialog opens changes its mode; account resolution
+    // later fills/replaces an untouched binding through the effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialMode])
+
+  useEffect(() => {
+    if (!open || !availability.loaded || bindingTouched) return
+    const currentCheck = engineBindingAvailability(engineBinding, snapshot, agentConfigs)
+    if (currentCheck.available) return
+    const next = defaultEngineBinding(agentConfigs, snapshot)
+    if (
+      next.agentId === engineBinding.agentId &&
+      (next.accountId ?? null) === (engineBinding.accountId ?? null)
+    ) {
+      return
+    }
+    setEngineBinding(next)
+  }, [open, bindingTouched, engineBinding, availability.loaded, agentConfigs, snapshot])
 
   const selectedTemplate: BotTemplate | undefined =
     mode === 'template'
@@ -130,10 +172,28 @@ export function CreateBotDialog({
     setSoulContent('')
   }
 
+  const bindingCheck = engineBindingAvailability(engineBinding, snapshot, agentConfigs)
+
   const handleCreate = async (): Promise<void> => {
     const trimmed = name.trim()
     if (!trimmed) {
       toast.error('A bot needs a name')
+      return
+    }
+    let availabilityNow = useQuotaStore.getState().availability
+    if (!availabilityNow.loaded) {
+      await useQuotaStore.getState().reloadAccountAvailability()
+      availabilityNow = useQuotaStore.getState().availability
+    }
+    const currentCheck = engineBindingAvailability(
+      engineBinding,
+      availabilityNow.loaded ? availabilityNow.snapshot : snapshot,
+      useAcpStore.getState().agentConfigs ?? agentConfigs
+    )
+    if (!currentCheck.available) {
+      toast.error('Choose an available agent for this bot', {
+        description: currentCheck.reason ?? undefined
+      })
       return
     }
     setBusy(true)
@@ -271,8 +331,20 @@ export function CreateBotDialog({
               disabled={busy}
               keepInactiveSelection={false}
               showPoolSummary={false}
-              onChange={setEngineBinding}
+              onChange={(next) => {
+                setBindingTouched(true)
+                setEngineBinding(next)
+              }}
             />
+            {!bindingCheck.available ? (
+              <p
+                data-testid="create-bot-binding-unavailable"
+                className="text-xs leading-relaxed text-warning"
+              >
+                当前没有可用账号作为默认智能体：{bindingCheck.reason}
+                。请先在账户设置中登录或启用账号。
+              </p>
+            ) : null}
           </div>
 
           <div className="space-y-1.5">

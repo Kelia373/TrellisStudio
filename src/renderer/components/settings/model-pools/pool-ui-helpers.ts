@@ -31,6 +31,7 @@ export interface PoolHealthSummary {
   cooling: number
   paused: number
   disabled: number
+  unavailable: number
   exhausted: boolean
   earliestUntilTs: number | null
 }
@@ -40,6 +41,7 @@ export function summarizePoolHealth(slots: readonly SlotHealth[]): PoolHealthSum
   let cooling = 0
   let paused = 0
   let disabled = 0
+  let unavailable = 0
   let earliestUntilTs: number | null = null
 
   for (const item of slots) {
@@ -52,6 +54,8 @@ export function summarizePoolHealth(slots: readonly SlotHealth[]): PoolHealthSum
       }
     } else if (item.availability === 'paused') {
       paused += 1
+    } else if (item.availability === 'unavailable') {
+      unavailable += 1
     } else {
       disabled += 1
     }
@@ -63,6 +67,7 @@ export function summarizePoolHealth(slots: readonly SlotHealth[]): PoolHealthSum
     cooling,
     paused,
     disabled,
+    unavailable,
     exhausted: slots.length > 0 && available === 0,
     earliestUntilTs
   }

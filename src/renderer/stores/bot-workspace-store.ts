@@ -26,6 +26,7 @@ function workspaceHasOpenTabs(workspace: { root: PaneNode; activePaneId: string 
 
 import { toast } from 'sonner'
 import { create } from 'zustand'
+import { engineBindingAvailability } from '@/lib/account-availability'
 import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
 import { filesystemApi } from '@/lib/api'
 import { agentForBot } from '@/lib/bot-agent'
@@ -54,6 +55,7 @@ import { agentReuseKey } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotSettingsDraftStore } from '@/stores/bot-settings-draft-store'
 import { useModelPoolsStore } from '@/stores/model-pools-store'
+import { useQuotaStore } from '@/stores/quota-store'
 import { sessionBindingNow, useSessionBindingsStore } from '@/stores/session-bindings-store'
 import { agentChatTabId, findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
 import type { PaneNode } from '@/types/workspace.types'
@@ -482,6 +484,16 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       // first slot; auto-route bots start synchronously as before.
       await useModelPoolsStore.getState().refresh()
     }
+    const availability = useQuotaStore.getState().availability
+    const accountAvailability = availability.loaded ? availability.snapshot : null
+    if (!availability.loaded) void useQuotaStore.getState().reloadAccountAvailability()
+    const bindingCheck = engineBindingAvailability(bot.engineBinding, accountAvailability)
+    if (!bindingCheck.available) {
+      toast.error('This bot’s saved agent is unavailable', {
+        description: bindingCheck.reason ?? 'Choose an available agent in Bot settings.'
+      })
+      return null
+    }
     const pools = useModelPoolsStore.getState().pools
     const cooldowns = useModelPoolsStore.getState().cooldowns
     // Snapshot this new session's own active binding now. Later edits to the
@@ -492,7 +504,8 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       pools,
       cooldowns,
       nowMs: Date.now(),
-      lastSelectedAgentId: cachedLastSelectedAgentId()
+      lastSelectedAgentId: cachedLastSelectedAgentId(),
+      accountAvailability
     })
     const agentConfigId =
       initialBinding.agentId ||

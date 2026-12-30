@@ -6,7 +6,7 @@
  * persisted `EngineBinding`, hiding low-level ACP vs OpenCode API plumbing.
  */
 
-import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import { useCallback, useId, useMemo } from 'react'
 import { AgentModelSelector } from '@/components/chat/agent-model-selector/AgentModelSelector'
 import {
   armableConfigId,
@@ -15,19 +15,23 @@ import {
 } from '@/components/chat/agent-model-selector/selector-model'
 import type { SelectorSource } from '@/components/chat/agent-model-selector/selector-source'
 import {
+  type AgentSelectionPurpose,
   filterActivatedAgentEntries,
+  isEntrySelectable,
   useActivatedAgents
 } from '@/components/chat/agent-model-selector/use-activated-agents'
 import {
   flattenConfigOptionValues,
   THOUGHT_LEVEL_CATEGORY
 } from '@/components/chat/chat-input-bar-config'
+import { useAccountAvailability } from '@/hooks/use-account-availability'
 import { useResolvedSupportedAcpAgents } from '@/hooks/use-resolved-supported-acp-agents'
+import { defaultAccountKeyForAgent, engineBindingAvailability } from '@/lib/account-availability'
 import type { SessionConfigOption } from '@/lib/acp-api'
 import { canonicalAgentDisplayName } from '@/lib/agents/acp-registry'
 import { apiProviderEffectiveAgentId } from '@/lib/agents/provider-agent-sync'
-import { useApiProvidersRevision } from '@/lib/api-provider-events'
-import { type ApiProviderView, listApiProviders } from '@/lib/api-providers'
+import { isApiProviderSchedulable } from '@/lib/api-provider-compat'
+import type { ApiProviderView } from '@/lib/api-providers'
 import {
   type BotAgentConfigRef,
   engineBindingToSelection,
@@ -36,6 +40,7 @@ import {
 } from '@/lib/bot-model-binding'
 import type { EngineBinding } from '@/lib/bots-api'
 import { useAcpStore } from '@/stores/acp-store'
+import { useQuotaStore } from '@/stores/quota-store'
 
 export interface BotModelPickerProps {
   /** Current bot engine binding. */
@@ -67,7 +72,7 @@ function providerModelsCatalog(
   const options = providers
     .filter(
       (provider) =>
-        provider.enabled !== false &&
+        isApiProviderSchedulable(provider) &&
         apiProviderEffectiveAgentId(provider) === 'opencode' &&
         Array.isArray(provider.models) &&
         provider.models.length > 0
@@ -167,37 +172,33 @@ export function BotModelPicker({
   const agentOptionsCache = useAcpStore((state) => state.agentOptionsCache)
   const supportedAgents = useResolvedSupportedAcpAgents(agentConfigs)
   const activation = useActivatedAgents()
-  const providersRevision = useApiProvidersRevision()
-  const [providers, setProviders] = useState<ApiProviderView[]>([])
-
-  useEffect(() => {
-    // Re-read providers when an API account changes its models.
-    void providersRevision
-    let alive = true
-    void listApiProviders().then((outcome) => {
-      if (alive && outcome.ok) setProviders(outcome.data ?? [])
-    })
-    return () => {
-      alive = false
-    }
-  }, [providersRevision])
+  const availability = useAccountAvailability()
+  const snapshot = availability.loaded ? availability.snapshot : null
+  // API providers come from the shared quota store; no component-local fetch.
+  const providers = useQuotaStore((state) => state.api.providers) as ApiProviderView[]
+  const purpose: AgentSelectionPurpose = keepInactiveSelection ? 'history' : 'default-config'
 
   const selection = useMemo(
     () => engineBindingToSelection(value, agentConfigs),
     [value, agentConfigs]
   )
 
-  // Same activated-account filter as the chat model selector. For a brand-new
-  // bot there is no existing binding to preserve, so treat account resolution
-  // as strict immediately and never fail open to an inactive CLI (Gemini CLI).
+  // Same activated-account filter as the chat model selector, but with the
+  // explicit purpose: creating a bot never exempts an inactive current config,
+  // while editing shows a historical inactive binding read-only with a reason.
   const candidateEntries = useMemo(() => {
-    const effectiveActivation = keepInactiveSelection ? activation : { ...activation, loaded: true }
     return filterActivatedAgentEntries(
       supportedAgents,
-      effectiveActivation,
-      keepInactiveSelection ? selection.configId : null
+      activation,
+      keepInactiveSelection ? selection.configId : null,
+      { strict: true, purpose }
     )
-  }, [activation, keepInactiveSelection, selection.configId, supportedAgents])
+  }, [activation, keepInactiveSelection, purpose, selection.configId, supportedAgents])
+
+  const bindingCheck = useMemo(
+    () => engineBindingAvailability(value, snapshot, agentConfigs),
+    [agentConfigs, snapshot, value]
+  )
 
   const currentConfig = useMemo(
     () => agentConfigs.find((config) => config.id === selection.configId) ?? null,
@@ -233,33 +234,6 @@ export function BotModelPicker({
     () => agentConfigs.find((config) => config.id === effectiveConfigId) ?? null,
     [agentConfigs, effectiveConfigId]
   )
-
-  // A new bot must persist an activated binding, not the inactive fallback the
-  // dialog seeded from the raw agent catalogue (for example Gemini CLI).
-  useEffect(() => {
-    if (keepInactiveSelection || !effectiveConfigId) return
-    if (selection.configId === effectiveConfigId) return
-    onChange(
-      selectionToEngineBinding(
-        {
-          configId: effectiveConfigId,
-          modelId: selection.modelId,
-          thoughtLevel: selection.thoughtLevel
-        },
-        agentConfigs,
-        providers
-      )
-    )
-  }, [
-    agentConfigs,
-    effectiveConfigId,
-    keepInactiveSelection,
-    onChange,
-    providers,
-    selection.configId,
-    selection.modelId,
-    selection.thoughtLevel
-  ])
 
   const cachedEntry = effectiveConfigId ? agentOptionsCache?.[effectiveConfigId] : undefined
   const cachedCatalog = useMemo(
@@ -321,11 +295,39 @@ export function BotModelPicker({
 
   const emitPick = useCallback(
     (configId: string | null, modelId: string | null, thoughtLevel: string | null): void => {
-      onChange(
-        selectionToEngineBinding({ configId, modelId, thoughtLevel }, agentConfigs, providers)
+      if (configId) {
+        const picked = candidateEntries.find(
+          (entry) =>
+            armableConfigId(entry, agentConfigs) === configId ||
+            entry.configId === configId ||
+            matchesConfig(entry, configId)
+        )
+        // A historical read-only binding cannot be re-selected as a new valid
+        // default; the user must pick an executable agent.
+        if (picked && !isEntrySelectable(picked)) return
+      }
+      const binding = selectionToEngineBinding(
+        { configId, modelId, thoughtLevel },
+        agentConfigs,
+        providers
       )
+      if (binding.kind === 'acp' && binding.agentId) {
+        const pickedConfig = agentConfigs.find((config) => config.id === binding.agentId)
+        onChange({
+          ...binding,
+          accountId:
+            defaultAccountKeyForAgent(
+              snapshot,
+              pickedConfig?.templateId ?? pickedConfig?.id ?? binding.agentId
+            ) ??
+            binding.accountId ??
+            null
+        })
+      } else {
+        onChange({ ...binding, accountId: null })
+      }
     },
-    [agentConfigs, onChange, providers]
+    [agentConfigs, candidateEntries, matchesConfig, onChange, providers, snapshot]
   )
 
   const selectorSource = useMemo<SelectorSource>(() => {
@@ -355,7 +357,8 @@ export function BotModelPicker({
       cancelThenSwitch: async () => {},
       selectAgent: (tab) => emitPick(tab.configId, null, null),
       modelStatus: null,
-      updateAgentIds: null
+      updateAgentIds: null,
+      selectionPurpose: purpose
     }
   }, [
     pickerId,
@@ -365,51 +368,68 @@ export function BotModelPicker({
     cwd,
     availableCatalog,
     emitPick,
-    selection.thoughtLevel
+    selection.thoughtLevel,
+    purpose
   ])
 
   const agentName = effectiveConfig
     ? canonicalAgentDisplayName(effectiveConfig.id, effectiveConfig.name)
     : (currentEntry?.agent.name ?? null)
 
+  const unavailableNotice = !bindingCheck.available ? (
+    <p
+      data-testid="bot-model-binding-unavailable"
+      className="rounded-lg border border-warning/25 bg-warning/[0.07] px-3 py-2 text-xs leading-relaxed text-warning"
+    >
+      当前历史绑定不可用：{bindingCheck.reason}
+      。它仅用于展示，不会作为新的有效配置保存；请选择可用智能体。
+    </p>
+  ) : null
+
   if (!effectiveConfigId && candidateEntries.length === 0) {
     return (
-      <div className="rounded-lg border border-field-border bg-card px-3 py-2 text-xs text-muted-foreground">
-        No agents are configured on this host. Add one in Settings, Agents.
+      <div className="flex flex-col gap-1.5">
+        {unavailableNotice}
+        <div className="rounded-lg border border-field-border bg-card px-3 py-2 text-xs text-muted-foreground">
+          No agents are configured on this host. Add one in Settings, Agents.
+        </div>
       </div>
     )
   }
 
   return (
-    <div className="flex items-center">
-      <AgentModelSelector
-        draft={{
-          source: selectorSource,
-          agentName
-        }}
-        disabled={disabled}
-        busy={false}
-        modelOption={modelOption}
-        modelSource={modelSource}
-        thoughtLevel={thoughtOption}
-        fastMode={null}
-        agentTemplateId={effectiveConfig?.templateId ?? currentEntry?.agent.id ?? null}
-        agentIcon={effectiveConfig?.icon ?? null}
-        genericOptions={[]}
-        onSetConfig={(configId, valueId) => {
-          if (typeof valueId !== 'string') return
-          if (thoughtOption && configId === thoughtOption.id) {
-            emitPick(effectiveConfigId, selection.modelId, valueId)
-            return
+    <div className="flex flex-col gap-1.5">
+      {unavailableNotice}
+      <div className="flex items-center">
+        <AgentModelSelector
+          draft={{
+            source: selectorSource,
+            agentName
+          }}
+          disabled={disabled}
+          busy={false}
+          modelOption={modelOption}
+          modelSource={modelSource}
+          thoughtLevel={thoughtOption}
+          fastMode={null}
+          agentTemplateId={effectiveConfig?.templateId ?? currentEntry?.agent.id ?? null}
+          agentIcon={effectiveConfig?.icon ?? null}
+          genericOptions={[]}
+          onSetConfig={(configId, valueId) => {
+            if (typeof valueId !== 'string') return
+            if (thoughtOption && configId === thoughtOption.id) {
+              emitPick(effectiveConfigId, selection.modelId, valueId)
+              return
+            }
+            if (modelOption && configId === modelOption.id) {
+              emitPick(effectiveConfigId, valueId, selection.thoughtLevel ?? null)
+            }
+          }}
+          onSetModel={(modelId) =>
+            emitPick(effectiveConfigId, modelId, selection.thoughtLevel ?? null)
           }
-          if (modelOption && configId === modelOption.id) {
-            emitPick(effectiveConfigId, valueId, selection.thoughtLevel ?? null)
-          }
-        }}
-        onSetModel={(modelId) =>
-          emitPick(effectiveConfigId, modelId, selection.thoughtLevel ?? null)
-        }
-      />
+        />
+      </div>
     </div>
   )
 }

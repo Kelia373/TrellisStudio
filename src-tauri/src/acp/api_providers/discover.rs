@@ -61,6 +61,8 @@ pub struct DiscoveredModels {
 /// Why a model list could not be read. The code is the wire code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiscoverError {
+    /// The request named a provider that is not saved on this host.
+    NotFound(String),
     /// The request named neither a provider nor a dialect + base URL.
     MissingBaseUrl,
     /// The named provider has no stored key and none was sent.
@@ -79,6 +81,7 @@ impl DiscoverError {
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
+            Self::NotFound(_) => "API_PROVIDER_NOT_FOUND",
             Self::MissingBaseUrl => "API_PROVIDER_BASE_URL_REQUIRED",
             Self::KeyMissing(_) => "API_PROVIDER_KEY_MISSING",
             Self::BadUrl(_) => "API_PROVIDER_BAD_URL",
@@ -92,6 +95,7 @@ impl DiscoverError {
 impl fmt::Display for DiscoverError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotFound(id) => write!(f, "API provider {id} was not found"),
             Self::MissingBaseUrl => {
                 write!(f, "choose a provider, or send its API and base URL")
             }
@@ -107,6 +111,82 @@ impl fmt::Display for DiscoverError {
 }
 
 impl std::error::Error for DiscoverError {}
+
+/// The endpoint, dialect and key to probe for a discovery request. The key is
+/// redacted from `Debug` so it can never leak through a log line.
+pub struct DiscoverTarget {
+    pub kind: ApiProviderKind,
+    pub base_url: String,
+    pub api_key: String,
+}
+
+impl fmt::Debug for DiscoverTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscoverTarget")
+            .field("kind", &self.kind)
+            .field("baseUrl", &self.base_url)
+            .field("apiKey", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The single resolution every transport uses for `discover-models`: a saved
+/// `providerId` reads its config and vault key; an unsaved draft carries
+/// `kind`, `baseUrl` and `apiKey` directly. Tauri commands and `/api-providers`
+/// both call this so their validation and wire codes cannot drift.
+pub fn resolve_discover_target(
+    providers: Option<&super::ApiProviders<'_>>,
+    request: &DiscoverModelsRequest,
+) -> Result<DiscoverTarget, DiscoverError> {
+    if let Some(id) = request
+        .provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        let Some(providers) = providers else {
+            return Err(DiscoverError::NotFound(id.to_string()));
+        };
+        let config = providers
+            .config_of(id)
+            .map_err(|_| DiscoverError::NotFound(id.to_string()))?
+            .ok_or_else(|| DiscoverError::NotFound(id.to_string()))?;
+        let api_key = providers
+            .api_key_of(id)
+            .map_err(|_| DiscoverError::KeyMissing(id.to_string()))?
+            .ok_or_else(|| DiscoverError::KeyMissing(id.to_string()))?;
+        return Ok(DiscoverTarget {
+            kind: config.kind,
+            base_url: config.base_url,
+            api_key,
+        });
+    }
+    let Some(kind) = request.kind else {
+        return Err(DiscoverError::MissingBaseUrl);
+    };
+    let Some(base_url) = request
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
+    else {
+        return Err(DiscoverError::MissingBaseUrl);
+    };
+    let Some(api_key) = request
+        .api_key
+        .as_deref()
+        .filter(|key| !key.is_empty())
+        .map(str::to_string)
+    else {
+        return Err(DiscoverError::KeyMissing("(unsaved)".to_string()));
+    };
+    Ok(DiscoverTarget {
+        kind,
+        base_url,
+        api_key,
+    })
+}
 
 /// The endpoint for `kind`, from the base URL a user typed.
 pub fn models_url(kind: ApiProviderKind, base_url: &str) -> Result<String, DiscoverError> {

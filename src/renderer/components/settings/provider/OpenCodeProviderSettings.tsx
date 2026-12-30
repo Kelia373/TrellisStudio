@@ -58,6 +58,7 @@ import {
   getInstalledCompatibleAgents,
   type SupportedAcpAgentEntry
 } from '@/lib/agents/supported-acp-agents'
+import { isApiProviderSchedulable } from '@/lib/api-provider-compat'
 import { refreshModelCatalogsForApiProviders } from '@/lib/api-provider-model-sync'
 import {
   type ApiProviderHealth,
@@ -68,7 +69,6 @@ import {
   checkApiProviderHealth,
   DEFAULT_PROVIDER_AGENT_ID,
   deleteApiProvider,
-  listApiProviders,
   PROVIDER_KIND_LABEL,
   providerAgentLabel,
   providerAgentOptionLabel,
@@ -319,6 +319,9 @@ export function OpenCodeProviderSettings(): React.JSX.Element {
   const [verdicts, setVerdicts] = useState<Record<string, HealthVerdict>>({})
   /** Generic quota / balance state is shared with the Rail quota popover. */
   const quotas = useQuotaStore((s) => s.api.quotas)
+  const sharedProviders = useQuotaStore((s) => s.api.providers)
+  const apiLoaded = useQuotaStore((s) => s.api.loaded)
+  const loadApiProviders = useQuotaStore((s) => s.loadApiProviders)
   const refreshApiQuotas = useQuotaStore((s) => s.refreshApiQuotas)
   const removeApiQuota = useQuotaStore((s) => s.removeApiQuota)
   const [refreshingQuota, setRefreshingQuota] = useState(false)
@@ -335,12 +338,13 @@ export function OpenCodeProviderSettings(): React.JSX.Element {
         setRefreshingQuota(false)
         return
       }
+      const eligible = list.filter(isApiProviderSchedulable)
       setRefreshingQuota(true)
       const [quotaEntries, healthEntries] = await Promise.all([
-        refreshApiQuotas(list),
+        refreshApiQuotas(eligible),
         options.probeHealth
           ? Promise.all(
-              list.map(async (provider) => {
+              eligible.map(async (provider) => {
                 const outcome = await checkApiProviderHealth({
                   providerId: provider.id,
                   kind: provider.kind,
@@ -405,24 +409,30 @@ export function OpenCodeProviderSettings(): React.JSX.Element {
   )
 
   const refresh = useCallback(async (): Promise<ApiProviderView[]> => {
-    const outcome = await listApiProviders()
+    await loadApiProviders()
+    const state = useQuotaStore.getState().api
     setLoading(false)
-    if (!outcome.ok) {
-      setLoadError(outcome.message ?? 'Could not read the API accounts')
-      toast.error('Could not read the API accounts', { description: outcome.message })
+    if (state.error) {
+      setLoadError(state.error)
+      setProviders([])
+      toast.error('Could not read the API accounts', { description: state.error })
       return []
     }
     setLoadError(null)
-    const loaded = outcome.data ?? []
+    const loaded = state.providers
     setProviders(loaded)
-    useQuotaStore.getState().setApiProviders(loaded)
     void refreshAccounts(loaded, { probeHealth: false })
     return loaded
-  }, [refreshAccounts])
+  }, [loadApiProviders, refreshAccounts])
 
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  useEffect(() => {
+    if (!apiLoaded || loadError) return
+    setProviders(sharedProviders)
+  }, [apiLoaded, sharedProviders, loadError])
 
   const openAgentsSettings = useCallback(() => {
     setEditor(null)
