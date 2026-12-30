@@ -87,6 +87,7 @@ export const SETTINGS: Surface[] = [
   ),
   pref('skills', 'Skills', 'Skills in your home folder and in the open project.'),
   pref('provider', 'Accounts', 'The Claude and Codex accounts that agent chats use'),
+  pref('model-pools', '路由池', '自动路由'),
   pref('mcp-servers', 'MCP servers', 'No MCP servers yet', [
     { text: 'Loading the catalog', gone: true, timeoutMs: 15_000 }
   ]),

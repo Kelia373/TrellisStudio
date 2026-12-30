@@ -181,13 +181,17 @@ export type BotsWatchEvent =
   | 'bot_items_changed'
   | 'bot_groups_changed'
   | 'bot_group_changed'
+  | 'provider_cooldown_changed'
+  | 'model_pools_changed'
 
 export const BotsWatchEventValues = [
   'bots_changed',
   'bot_file_changed',
   'bot_items_changed',
   'bot_groups_changed',
-  'bot_group_changed'
+  'bot_group_changed',
+  'provider_cooldown_changed',
+  'model_pools_changed'
 ] as const
 
 /** `bots` watch state: the slugs currently known to the host. */

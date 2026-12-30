@@ -1,5 +1,5 @@
-import { BotModelPicker } from '@/components/bots/BotModelPicker'
-import { Check, MessageSquare, ShieldCheck, Zap } from '@/components/icons'
+import { BotRoutingPicker } from '@/components/bots/BotRoutingPicker'
+import { Check, FileEdit, MessageSquare, ShieldCheck, Zap } from '@/components/icons'
 import { SettingsGroup } from '@/components/settings/SettingsGroup'
 import { SettingsSection } from '@/components/settings/SettingsLayout'
 import { SettingsRow } from '@/components/settings/SettingsRow'
@@ -22,7 +22,7 @@ const PERMISSION_OPTIONS: readonly {
   value: PermissionBias
   label: string
   hint: string
-  icon: 'chat' | 'ask' | 'full'
+  icon: 'chat' | 'ask' | 'edits' | 'full'
 }[] = [
   {
     value: 'same-as-chat',
@@ -37,6 +37,12 @@ const PERMISSION_OPTIONS: readonly {
     icon: 'ask'
   },
   {
+    value: 'accept-edits',
+    label: '接受编辑',
+    hint: '自动放行文件编辑，执行命令与高风险操作仍需确认。',
+    icon: 'edits'
+  },
+  {
     value: 'full-access',
     label: '完全访问',
     hint: '自动放行文件编辑与命令执行，适合全权委托任务。',
@@ -44,8 +50,13 @@ const PERMISSION_OPTIONS: readonly {
   }
 ]
 
-function PermissionOptionIcon({ icon }: { icon: 'chat' | 'ask' | 'full' }): React.JSX.Element {
+function PermissionOptionIcon({
+  icon
+}: {
+  icon: 'chat' | 'ask' | 'edits' | 'full'
+}): React.JSX.Element {
   if (icon === 'ask') return <ShieldCheck size={15} aria-hidden="true" />
+  if (icon === 'edits') return <FileEdit size={15} aria-hidden="true" />
   if (icon === 'full') return <Zap size={15} aria-hidden="true" />
   return <MessageSquare size={15} aria-hidden="true" />
 }
@@ -66,14 +77,17 @@ export function BotModelSection({
   return (
     <SettingsSection id="model" className={flat ? 'gap-5' : undefined}>
       {showAgent ? (
-        <SettingsGroup title="默认模型" description="与该 Bot 发起新对话时默认使用的智能体和模型。">
+        <SettingsGroup
+          title="智能体 & 模型"
+          description="决定新建会话与后续派单的默认路由。修改只影响新会话，不会破坏已有历史会话。"
+        >
           <BotSettingsSurfaceBox>
             <SettingsRow
-              label="智能体与模型"
-              description="与对话输入框共享同一套模型选择器。"
+              label="路由策略"
+              description="默认「自动路由」；创建自定义路由池后可按优先级与切前确认自动切流。"
               className={flat ? 'px-0 py-2' : undefined}
             >
-              <BotModelPicker
+              <BotRoutingPicker
                 value={engineBinding}
                 cwd={folderPath}
                 disabled={busy}

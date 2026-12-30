@@ -44,7 +44,7 @@ const fn page(
 /// The web client's About description: it updates with its server.
 pub const WEB_ABOUT: &str = "This Trellis server, logs for bug reports, and a full reset.";
 
-pub const APP_PAGES: [Page; 13] = [
+pub const APP_PAGES: [Page; 14] = [
     page(
         "preferences",
         "Preferences",
@@ -68,6 +68,14 @@ pub const APP_PAGES: [Page; 13] = [
         "KeyRound",
         "The accounts that agent chats use, and how much of each limit is used.",
         Owner::Here,
+    ),
+    page(
+        "model-pools",
+        "路由池",
+        Some("Agents"),
+        "Network",
+        "自定义模型路由池、优先级槽位、切前确认与全局共享冷却。",
+        Owner::Later("the routing pools UI unit"),
     ),
     page(
         "ai-agents",

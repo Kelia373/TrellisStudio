@@ -26,6 +26,7 @@ fn request(name: &str) -> SaveBotRequest {
         permission_bias: PermissionBias::SameAsChat,
         enabled: true,
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
     }
 }
@@ -542,11 +543,16 @@ fn legacy_permission_bias_values_load_and_map_to_the_three_tiers() {
     assert_eq!(parse("\"same-as-chat\""), PermissionBias::SameAsChat);
     assert_eq!(parse("\"read-only\""), PermissionBias::Ask);
     assert_eq!(parse("\"ask\""), PermissionBias::Ask);
+    assert_eq!(parse("\"accept-edits\""), PermissionBias::AcceptEdits);
     assert_eq!(parse("\"full-access\""), PermissionBias::FullAccess);
-    // New saves always write the canonical three-tier names.
+    // New saves always write the canonical tier names.
     assert_eq!(
         serde_json::to_value(PermissionBias::Ask).unwrap(),
         serde_json::json!("ask")
+    );
+    assert_eq!(
+        serde_json::to_value(PermissionBias::AcceptEdits).unwrap(),
+        serde_json::json!("accept-edits")
     );
     assert_eq!(
         serde_json::to_value(PermissionBias::FullAccess).unwrap(),
@@ -555,7 +561,7 @@ fn legacy_permission_bias_values_load_and_map_to_the_three_tiers() {
 }
 
 #[test]
-fn runtime_identity_changes_only_for_engine_mcp_or_extra_flags() {
+fn runtime_identity_changes_only_for_mcp_or_extra_flags() {
     let (dir, bots) = fixture();
     let before = bots.save(request("Dev")).unwrap();
     assert!(!super::runtime_identity_changed(&before, &before));
@@ -569,7 +575,12 @@ fn runtime_identity_changes_only_for_engine_mcp_or_extra_flags() {
 
     let mut engine = before.clone();
     engine.meta.engine_binding.model = Some("gpt-5".into());
-    assert!(super::runtime_identity_changed(&before, &engine));
+    assert!(
+        !super::runtime_identity_changed(&before, &engine),
+        "changing default routing must not kill existing sessions' runtime (Item 221)"
+    );
+    engine.meta.engine_binding.pool_id = Some("pool_1".into());
+    assert!(!super::runtime_identity_changed(&before, &engine));
 
     let mut mcp = before.clone();
     mcp.meta.mcp_mode = McpMode::Isolated;
@@ -626,6 +637,8 @@ fn a_manifest_the_renderer_reads_back_is_camel_case_and_keeps_its_enums() {
         provider_id: Some("apip-1".into()),
         model: Some("gpt-5".into()),
         thought_level: Some("high".into()),
+        pool_id: None,
+        account_id: None,
     };
     body.mcp_server_ids = vec!["docs".into()];
     body.permission_bias = PermissionBias::FullAccess;

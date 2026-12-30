@@ -148,6 +148,12 @@ fn allowlist(tools: &[AgentTool], bias: crate::bots::PermissionBias) -> ToolAllo
         PermissionBias::Ask => ToolAllowlist::new(
             kinds.filter(|kind| matches!(kind, ToolKind::Read | ToolKind::Search)),
         ),
+        PermissionBias::AcceptEdits => ToolAllowlist::new(kinds.filter(|kind| {
+            matches!(
+                kind,
+                ToolKind::Read | ToolKind::Search | ToolKind::Edit | ToolKind::Delete | ToolKind::Move
+            )
+        })),
         PermissionBias::SameAsChat | PermissionBias::FullAccess => ToolAllowlist::new(kinds),
     }
 }

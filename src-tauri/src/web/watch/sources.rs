@@ -138,6 +138,18 @@ pub fn publish_bots_changed(relay: &WsRelaySink, slug: Option<&str>) {
     publish_bot_delta(relay, "bots_changed", slug, None);
 }
 
+/// The global provider cooldown/pause table changed (a quota trip, a manual
+/// pause or a resume): every open window refreshes its pool health and the
+/// composer's route status.
+pub fn publish_provider_cooldown_changed(relay: &WsRelaySink) {
+    publish_bot_delta(relay, "provider_cooldown_changed", None, None);
+}
+
+/// The routing pools changed (create, update, delete).
+pub fn publish_model_pools_changed(relay: &WsRelaySink) {
+    publish_bot_delta(relay, "model_pools_changed", None, None);
+}
+
 /// A bot's item list changed (create, status, comment, ask answer, done or
 /// cancel): tell every `bots` watcher so its Home panel and `needs_you` badge
 /// refresh.

@@ -11,6 +11,8 @@ import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
 import { useBotMailStore } from '@/stores/bot-mail-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
+import { useModelPoolsStore } from '@/stores/model-pools-store'
+import { useSessionBindingsStore } from '@/stores/session-bindings-store'
 
 const SOURCE = 'bot-watch-sync'
 
@@ -20,6 +22,8 @@ function describe(error: unknown): string {
 
 /** Subscribe the bot store to host bot and bot-file changes. Returns the stop. */
 export function startBotWatchSync(transport: AcpTransport = getAcpTransport()): () => void {
+  useSessionBindingsStore.getState().hydrateFromCache()
+  void useModelPoolsStore.getState().refresh()
   const refresh = (): void => {
     void useBotWorkspaceStore.getState().refreshBots()
   }
@@ -45,6 +49,14 @@ export function startBotWatchSync(transport: AcpTransport = getAcpTransport()): 
       }
       if (delta?.event === 'bot_group_changed') {
         if (delta.groupId) void useBotGroupsStore.getState().refreshHome(delta.groupId)
+        return
+      }
+      if (delta?.event === 'provider_cooldown_changed') {
+        void useModelPoolsStore.getState().refreshCooldowns()
+        return
+      }
+      if (delta?.event === 'model_pools_changed') {
+        void useModelPoolsStore.getState().refreshPools()
         return
       }
       if (delta?.event === 'bots_changed' || delta?.event === 'bot_file_changed') refresh()

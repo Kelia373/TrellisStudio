@@ -335,7 +335,8 @@ describe('BotSettingsPanel (Orca drill-down sidebar)', () => {
 
     // Real entries with live summaries (including promoted 共享画像)
     expect(screen.getByTestId('bot-settings-row-general')).toHaveTextContent('开发Bot')
-    expect(screen.getByTestId('bot-settings-row-agent')).toHaveTextContent('Claude Code')
+    expect(screen.getByTestId('bot-settings-row-agent')).toHaveTextContent('自动路由')
+    expect(screen.getByTestId('bot-settings-row-agent')).not.toHaveTextContent('Claude Code')
     expect(screen.getByTestId('bot-settings-row-permission')).toHaveTextContent('与聊天相同')
     expect(screen.getByRole('switch', { name: '已启用' })).toHaveAttribute('data-state', 'checked')
     expect(screen.getByTestId('bot-settings-row-soul')).toHaveTextContent('SOUL.md')

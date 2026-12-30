@@ -129,6 +129,7 @@ fn the_item_tools_operate_against_the_bot_item_store() {
         skill_names: Vec::new(),
         permission_bias: Default::default(),
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
         enabled: true,
     })
@@ -296,6 +297,7 @@ fn save_named_bot(bots: &crate::bots::Bots, name: &str) {
         skill_names: Vec::new(),
         permission_bias: Default::default(),
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
         enabled: true,
     })

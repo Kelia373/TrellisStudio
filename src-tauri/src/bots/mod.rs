@@ -32,6 +32,7 @@ pub mod memory;
 pub mod memory_changelog;
 pub mod memory_entries;
 mod slug;
+pub mod templates;
 mod types;
 
 #[cfg(test)]
@@ -46,6 +47,8 @@ mod instructions_tests;
 mod memory_tests;
 #[cfg(test)]
 mod slug_tests;
+#[cfg(test)]
+mod templates_tests;
 #[cfg(test)]
 mod tests;
 
@@ -326,17 +329,53 @@ impl Bots {
         if !update && dir.exists() {
             return Err(BotError::Exists(slug.to_string()));
         }
+        let selected_template = match request
+            .template_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => Some(
+                templates::find(id).ok_or_else(|| {
+                    BotError::InvalidInput(format!("unknown bot template {id:?}"))
+                })?,
+            ),
+            None => None,
+        };
+        let existing_template_id = if update {
+            read_meta(&dir).and_then(|meta| meta.template_id)
+        } else {
+            None
+        };
         fs::create_dir_all(&dir)?;
 
         let mut meta = BotMeta::from(request);
         meta.slug = slug.to_string();
         meta.name = name.clone();
+        if !update {
+            if let Some(template) = selected_template {
+                meta.template_id = Some(template.id.clone());
+                // The template's default tier applies unless the caller
+                // already chose an explicit one.
+                if meta.permission_bias == PermissionBias::SameAsChat {
+                    meta.permission_bias = template.default_permission_bias;
+                }
+            }
+        } else if meta.template_id.is_none() {
+            // An older client updating a template-created bot must not lose
+            // the link that drives its empty-chat starter prompt.
+            meta.template_id = existing_template_id;
+        }
         write_meta(&dir, &meta)?;
 
         // A fresh bot starts with a page to edit, and its memory is empty. A
-        // second save finds both and leaves them alone.
-        let template = soul_template(&name);
-        files::create_if_missing(&dir, &FileTarget::Soul, &template)?;
+        // second save finds both and leaves them alone. A template-created
+        // bot starts from that template's authored SOUL.md.
+        let soul = match selected_template {
+            Some(template) if !update => template.soul_md.clone(),
+            _ => soul_template(&name),
+        };
+        files::create_if_missing(&dir, &FileTarget::Soul, &soul)?;
         files::create_if_missing(&dir, &FileTarget::Memory, MEMORY_TEMPLATE)?;
         write_entry_files(&dir, &name, true)?;
 
@@ -736,15 +775,20 @@ fn session_fingerprint(instructions: &str, skills: &[SkillRef]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// Whether saving a bot changed the identity of its OpenCode runtime: the
-/// engine binding (provider/model/thought level), the MCP posture/list, or the
-/// extra CLI flags. Only these changes require stopping the old live process.
+/// Whether saving a bot changed the process identity of its *default* runtime
+/// (MCP posture/list or extra CLI flags).
+///
+/// An `engine_binding` change (default model, thought level, provider, or
+/// routing pool) intentionally does NOT stop the old live runtime: existing
+/// sessions own their own active binding and must keep running/resuming on the
+/// process they started with (Item 221). The next new session derives a fresh
+/// runtime key from the updated binding (provider id is part of the OpenCode
+/// overlay key), so no stale process is ever reused by new chats.
 #[must_use]
 pub fn runtime_identity_changed(before: &BotView, after: &BotView) -> bool {
     let left = &before.meta;
     let right = &after.meta;
-    left.engine_binding != right.engine_binding
-        || left.mcp_mode != right.mcp_mode
+    left.mcp_mode != right.mcp_mode
         || left.mcp_server_ids != right.mcp_server_ids
         || left.extra_args != right.extra_args
 }
@@ -1000,3 +1044,7 @@ fn validate_file_manager_path(path: &Path) -> Result<PathBuf, BotError> {
 #[cfg(test)]
 #[path = "reveal_tests.rs"]
 mod reveal_tests;
+
+#[cfg(test)]
+#[path = "binding_tests.rs"]
+mod binding_tests;

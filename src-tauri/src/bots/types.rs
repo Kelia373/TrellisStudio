@@ -39,6 +39,33 @@ pub struct EngineBinding {
     /// with this bot starts on. Optional: older manifests load as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thought_level: Option<String>,
+    /// Routing pool id. Absent or `auto` means the built-in `自动路由` pool;
+    /// a custom id points at a user-authored pool. Older `bot.json` files load
+    /// as `None`, which keeps their existing single-model binding intact as the
+    /// auto pool's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_id: Option<String>,
+    /// Account id of the default channel (optional; older manifests have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+}
+
+impl EngineBinding {
+    /// Effective routing pool id: absent or blank means the built-in `auto`.
+    #[must_use]
+    pub fn effective_pool_id(&self) -> &str {
+        self.pool_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(crate::routing::AUTO_POOL_ID)
+    }
+
+    /// Whether this bot uses the built-in `auto` pool.
+    #[must_use]
+    pub fn is_auto_pool(&self) -> bool {
+        self.effective_pool_id() == crate::routing::AUTO_POOL_ID
+    }
 }
 
 /// Who owns the bot's memory.
@@ -88,6 +115,8 @@ pub enum PermissionBias {
     /// Pick the agent's ask-for-approval mode when the chat starts.
     #[serde(alias = "read-only")]
     Ask,
+    /// Auto-accept file edits while commands and risky actions still ask.
+    AcceptEdits,
     /// Pick the agent's full-access (auto-approve) mode when the chat starts.
     FullAccess,
 }
@@ -124,6 +153,10 @@ pub struct BotMeta {
     /// re-split), for CLIs that take options the host does not model.
     #[serde(default)]
     pub extra_args: Vec<String>,
+    /// The built-in template this bot was created from, when any. Lets the
+    /// empty chat show that template's starter prompt without copying it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
     /// The folder a chat in this bot starts in when the caller names none: the
     /// bot's own folder by default, so its notes and skills are the workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,6 +216,10 @@ pub struct SaveBotRequest {
     pub permission_bias: PermissionBias,
     #[serde(default)]
     pub extra_args: Vec<String>,
+    /// The built-in template to create this bot from. On create it seeds the
+    /// default permission tier and `SOUL.md`; unknown ids are refused.
+    #[serde(default)]
+    pub template_id: Option<String>,
     #[serde(default)]
     pub default_working_dir: Option<String>,
     #[serde(default = "yes")]
@@ -226,6 +263,7 @@ impl From<SaveBotRequest> for BotMeta {
             skill_names: request.skill_names,
             permission_bias: request.permission_bias,
             extra_args: request.extra_args,
+            template_id: request.template_id,
             default_working_dir: request.default_working_dir,
             enabled: request.enabled,
         }

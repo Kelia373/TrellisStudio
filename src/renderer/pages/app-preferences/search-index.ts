@@ -243,6 +243,22 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     keywords: ['usage', 'limit', 'rate limit', 'quota', 'reset']
   },
   {
+    categoryId: 'model-pools',
+    label: '路由池',
+    description: 'Create custom routing pools, order priority slots and manage shared cooldowns.',
+    keywords: [
+      'model pool',
+      'routing pool',
+      '路由池',
+      '自动路由',
+      'cooldown',
+      '冷却',
+      'failover',
+      'priority',
+      'require confirm'
+    ]
+  },
+  {
     categoryId: 'ai-agents',
     label: 'Available agents',
     description: 'View ACP agent availability and warm/auth status.',

@@ -35,6 +35,7 @@ import {
   useHasExperimentalSettings
 } from './app-preferences/experimental-section'
 import { McpServersSection } from './app-preferences/mcp-servers-section'
+import { ModelPoolsSection } from './app-preferences/model-pools-section'
 import { PreferencesSection } from './app-preferences/preferences-section'
 import { ProviderSection } from './app-preferences/provider-section'
 import { ShortcutsSection } from './app-preferences/shortcuts-section'
@@ -188,6 +189,7 @@ export function AppPreferencesModal(): React.JSX.Element {
           <SubagentsSection />
           <SkillsSection />
           <ProviderSection />
+          <ModelPoolsSection />
           <McpServersSection />
           <ControlsSection />
           <UsageAnalyticsSection />

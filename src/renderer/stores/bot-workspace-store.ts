@@ -40,11 +40,14 @@ import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { navigateToChatSession, navigateToWorkspaceRoot } from '@/lib/router-navigate'
+import { resolveInitialSessionBinding } from '@/lib/session-active-binding'
 import { botWorkspaceId, parseWorkspaceTarget, workspaceTargetId } from '@/lib/workspace-target'
 import { agentReuseKey } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotSettingsDraftStore } from '@/stores/bot-settings-draft-store'
+import { useModelPoolsStore } from '@/stores/model-pools-store'
 import { useProjectStore } from '@/stores/project-store'
+import { sessionBindingNow, useSessionBindingsStore } from '@/stores/session-bindings-store'
 import { agentChatTabId, findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
 import type { PaneNode } from '@/types/workspace.types'
 
@@ -109,8 +112,12 @@ function prewakeBotHistorySession(sessionId: string): void {
     const botSlug = entry?.botSlug ?? session?.botSlug ?? activeSlug
     if (!activeSlug || !botSlug || botSlug !== activeSlug) return
     const bot = useBotWorkspaceStore.getState().bots.find((item) => item.slug === botSlug)
+    // Item 221: an existing chat resumes on its own active binding, never on
+    // whatever the Bot's settings happen to say today.
+    const ownBinding = sessionBindingNow(sessionId)
     const configId =
-      entry?.agentConfigId ??
+      ownBinding?.agentId ||
+      entry?.agentConfigId ||
       (bot
         ? agentForBot(bot.engineBinding, state.agentConfigs ?? [], cachedLastSelectedAgentId())
         : null)
@@ -421,11 +428,27 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       }
     }
     if (get().busySlug === bot.slug) return null
-    const agentConfigId = agentForBot(
-      bot.engineBinding,
-      acp.agentConfigs,
-      cachedLastSelectedAgentId()
-    )
+    const botPoolId = bot.engineBinding.poolId?.trim()
+    if (!useModelPoolsStore.getState().loaded && botPoolId && botPoolId !== 'auto') {
+      // Only a custom-pool bot needs the pool list before it can resolve its
+      // first slot; auto-route bots start synchronously as before.
+      await useModelPoolsStore.getState().refresh()
+    }
+    const pools = useModelPoolsStore.getState().pools
+    const cooldowns = useModelPoolsStore.getState().cooldowns
+    // Snapshot this new session's own active binding now. Later edits to the
+    // Bot's settings only affect newer sessions (Item 221).
+    const initialBinding = resolveInitialSessionBinding({
+      engineBinding: bot.engineBinding,
+      agentConfigs: acp.agentConfigs,
+      pools,
+      cooldowns,
+      nowMs: Date.now(),
+      lastSelectedAgentId: cachedLastSelectedAgentId()
+    })
+    const agentConfigId =
+      initialBinding.agentId ||
+      agentForBot(bot.engineBinding, acp.agentConfigs, cachedLastSelectedAgentId())
     if (!agentConfigId) {
       toast.error('Choose an agent for this bot first')
       return null
@@ -436,7 +459,15 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     const applyBindingAndOpen = async (sessionId: string): Promise<void> => {
       const live = useAcpStore.getState()
       const configOptions = live.sessions[sessionId]?.configOptions ?? []
-      const pending = pendingOptionsForBinding(bot.engineBinding, configOptions)
+      const pending = pendingOptionsForBinding(
+        {
+          kind: 'acp',
+          agentId: initialBinding.agentId,
+          model: initialBinding.modelId ?? null,
+          thoughtLevel: initialBinding.thinkingLevel ?? null
+        },
+        configOptions
+      )
       try {
         await live.applyPendingLauncherOptions(sessionId, pending)
       } catch (error) {
@@ -446,6 +477,17 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
           message: `Could not apply the bot binding to ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
         })
       }
+      // Persist the session's own binding and publish it to the composer.
+      await useSessionBindingsStore
+        .getState()
+        .setBinding(sessionId, initialBinding)
+        .catch((error) => {
+          void logFrontendError({
+            level: 'warn',
+            source: 'BotWorkspaceStore.saveActiveBinding',
+            message: `Could not save the active binding for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+          })
+        })
       if (bot.permissionBias && bot.permissionBias !== 'same-as-chat') {
         try {
           const live = useAcpStore.getState()

@@ -290,6 +290,28 @@ pub fn router(
             "/bots",
             get(crate::web::bots_api::list).post(crate::web::bots_api::save),
         )
+        .route(
+            "/model-pools",
+            get(crate::web::routing_api::list_pools)
+                .post(crate::web::routing_api::create_pool),
+        )
+        .route("/model-pools/update", post(crate::web::routing_api::update_pool))
+        .route("/model-pools/delete", post(crate::web::routing_api::delete_pool))
+        .route("/provider-cooldown", get(crate::web::routing_api::list_cooldowns))
+        .route("/provider-cooldown/pause", post(crate::web::routing_api::pause_cooldown))
+        .route("/provider-cooldown/resume", post(crate::web::routing_api::resume_cooldown))
+        .route("/routing/resolve-slot", post(crate::web::routing_api::resolve_slot))
+        .route("/routing/record-failure", post(crate::web::routing_api::record_failure))
+        .route(
+            "/session-bindings",
+            get(crate::web::routing_api::list_session_bindings)
+                .post(crate::web::routing_api::set_session_binding),
+        )
+        .route(
+            "/session-bindings/get",
+            get(crate::web::routing_api::get_session_binding),
+        )
+        .route("/bots/templates", get(crate::web::bots_api::templates))
         .route("/bots/delete", post(crate::web::bots_api::delete))
         .route("/bots/duplicate", post(crate::web::bots_api::duplicate))
         .route(
@@ -837,6 +859,28 @@ pub fn router_with_static(
             "/bots",
             get(crate::web::bots_api::list).post(crate::web::bots_api::save),
         )
+        .route(
+            "/model-pools",
+            get(crate::web::routing_api::list_pools)
+                .post(crate::web::routing_api::create_pool),
+        )
+        .route("/model-pools/update", post(crate::web::routing_api::update_pool))
+        .route("/model-pools/delete", post(crate::web::routing_api::delete_pool))
+        .route("/provider-cooldown", get(crate::web::routing_api::list_cooldowns))
+        .route("/provider-cooldown/pause", post(crate::web::routing_api::pause_cooldown))
+        .route("/provider-cooldown/resume", post(crate::web::routing_api::resume_cooldown))
+        .route("/routing/resolve-slot", post(crate::web::routing_api::resolve_slot))
+        .route("/routing/record-failure", post(crate::web::routing_api::record_failure))
+        .route(
+            "/session-bindings",
+            get(crate::web::routing_api::list_session_bindings)
+                .post(crate::web::routing_api::set_session_binding),
+        )
+        .route(
+            "/session-bindings/get",
+            get(crate::web::routing_api::get_session_binding),
+        )
+        .route("/bots/templates", get(crate::web::bots_api::templates))
         .route("/bots/delete", post(crate::web::bots_api::delete))
         .route("/bots/duplicate", post(crate::web::bots_api::duplicate))
         .route(
