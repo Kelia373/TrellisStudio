@@ -8,7 +8,6 @@ import { isChatRouteCurrent } from '@/lib/router-navigate'
 import { clearChatClosedOnRoute, isChatClosedOnRoute } from '@/lib/web-tab-session'
 import { sessionProjectId, useAcpStore } from '@/stores/acp-store'
 import { isLaunchPlaceholderSessionId } from '@/stores/acp-store/live-turn'
-import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useProjectStore } from '@/stores/project-store'
 import { isQuickChatLeaving } from '@/stores/quick-chat-store'
 import { agentChatTabId, findPaneContainingTab, useWorkspaceStore } from '@/stores/workspace-store'
@@ -94,38 +93,30 @@ function openRouteInOwnerProject(sessionId: string): boolean {
   // leaves on the next task. Do not open it again.
   if (isQuickChatLeaving(sessionId)) return true
   const acp = useAcpStore.getState()
-  // A bot chat belongs to its bot's isolated workspace: switch into that bot
-  // and open its tab there rather than in whatever tree is on screen.
-  const routeEntry =
-    acp.sessions[sessionId] ?? acp.sessionIndex.find((item) => item.id === sessionId)
-  if (routeEntry?.botSlug) {
-    const bots = useBotWorkspaceStore.getState()
-    const bot = bots.bots.find((item) => item.slug === routeEntry.botSlug)
-    if (bot) {
-      bots.openBotChat(bot, sessionId)
-      return true
-    }
-    // Bots not read yet: hand the route to its bot workspace once they are,
-    // never to the project tree that happens to be on screen.
-    void bots.refreshBots().then((list) => {
-      const found = list.find((item) => item.slug === routeEntry.botSlug)
-      if (found) useBotWorkspaceStore.getState().openBotChat(found, sessionId)
-    })
-    return true
-  }
   // A quick or older chat has no project: the quick view shows it (reload,
   // Back, a copied `#c/<id>` link). The caller still loads a closed session.
   if (openNoProjectChat(sessionId, 'ChatRoute')) return true
+  const routeEntry =
+    acp.sessions[sessionId] ?? acp.sessionIndex.find((item) => item.id === sessionId)
   const owner = sessionProjectId(acp, sessionId)
   const activeProjectId = useProjectStore.getState().activeProjectId
   const inBotWorkspace = isBotWorkspaceOnScreen()
-  if (!owner || (!inBotWorkspace && (!activeProjectId || owner === activeProjectId))) {
+  const botSlug = routeEntry?.botSlug ?? null
+  // A route that names a bot chat, another project's chat, or a project chat
+  // while a virtual workspace is on screen is handed to the one ownership
+  // resolver (it owns the async bot lookup and request-validity guards).
+  if (
+    !botSlug &&
+    (!owner || (!inBotWorkspace && (!activeProjectId || owner === activeProjectId)))
+  ) {
     return false
   }
   void logFrontendError({
     level: 'info',
     source: 'ChatRoute',
-    message: `Chat route (session ${sessionId}) names project ${owner}; opening it there while ${inBotWorkspace ? 'a bot workspace' : `project ${activeProjectId}`} is on screen`
+    message: botSlug
+      ? `Chat route (session ${sessionId}) names bot ${botSlug}; opening it in its bot workspace`
+      : `Chat route (session ${sessionId}) names project ${owner}; opening it there while ${inBotWorkspace ? 'a bot workspace' : `project ${activeProjectId}`} is on screen`
   })
   openAgentChatInOwnProject(sessionId, 'ChatRoute')
   return true

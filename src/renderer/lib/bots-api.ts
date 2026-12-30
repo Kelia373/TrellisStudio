@@ -402,6 +402,24 @@ export function deleteBot(slug: string): Promise<BotOutcome<boolean>> {
   })
 }
 
+/**
+ * Restart a bot's main chat at the host: demote its persisted home chat now
+ * (one host transaction). Returns the demoted session ids.
+ */
+export function clearBotHome(slug: string, txnId?: string): Promise<BotOutcome<string[]>> {
+  return run('clear-home', async () => {
+    if (isTauriContext()) {
+      const changed = await invoke<string[]>('bots_clear_home', {
+        request: { slug, ...(txnId ? { txnId } : {}) }
+      })
+      return { ok: true, data: changed }
+    }
+    const result = await webServerBots.clearHome(slug, txnId)
+    if (!result.success) return outcomeFailure(result)
+    return { ok: true, data: result.data ?? [] }
+  })
+}
+
 /** Copy a bot's authored files into a new one. */
 export function duplicateBot(slug: string, name: string): Promise<BotOutcome<BotView>> {
   return run('duplicate', async () => {

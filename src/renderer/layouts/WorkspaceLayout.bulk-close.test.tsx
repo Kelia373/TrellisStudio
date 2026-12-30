@@ -221,6 +221,7 @@ vi.mock('@/stores/workspace-store', () => {
   useWorkspaceStore.subscribe = () => vi.fn()
   return {
     useWorkspaceStore,
+    selectVisibleActiveChatSessionId: () => null,
     useActiveTab: () => undefined,
     useFullscreenPaneId: () => null,
     useLeafCount: () => 1,

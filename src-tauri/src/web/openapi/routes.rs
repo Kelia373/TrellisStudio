@@ -548,6 +548,13 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::post("/bots/duplicate", Tag::Host, "Copy a bot's files into a new bot")
         .json::<crate::bots::DuplicateBotRequest>()
         .ipc::<crate::bots::BotView>(),
+    ApiRoute::post(
+        "/bots/clear-home",
+        Tag::Host,
+        "Demote a bot's persisted home chat as one transaction",
+    )
+    .json::<crate::web::bots_api::ClearBotHomeRequest>()
+    .ipc::<Vec<String>>(),
     ApiRoute::get(
         "/account-availability",
         Tag::Host,

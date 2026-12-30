@@ -182,6 +182,13 @@ struct Inner {
     cache_apply_hook: Mutex<Option<session_cache::CacheScanTestCallback>>,
 }
 
+/// One session whose `bot_home` pin was cleared, kept so a failed home
+/// transaction can restore the previous pin.
+struct DemotedHome {
+    session_id: String,
+    entry: Arc<Mutex<SessionMetadata>>,
+}
+
 pub struct SessionPersistence {
     inner: Arc<Inner>,
     #[cfg(test)]
@@ -478,6 +485,7 @@ impl SessionPersistence {
         let metadata = SessionMetadata {
             bot_slug: registration.bot_slug.clone(),
             bot_home: registration.bot_home,
+            bot_home_txn: registration.bot_home_txn.clone(),
             bot_session_kind: registration.bot_session_kind,
             ref_id: registration.ref_id.clone(),
             archived_at: registration.archived_at,
@@ -526,25 +534,34 @@ impl SessionPersistence {
             }
             return Err(error);
         }
-        // A bot has one home chat at a time. Registering a fresh home chat
-        // demotes the previous one so it stays in history as an ordinary
-        // secondary chat instead of claiming the same pinned row.
+        // A bot has one home chat at a time. Registering a fresh home chat is
+        // ONE transaction under `registration_lock`: register the new row,
+        // demote the previous home(s), persist the index; any failure unwinds
+        // the new session and restores the previous home pins so the store can
+        // never be left with two homes or zero homes after a failed promotion.
+        let mut demoted_homes = Vec::new();
         if registration.bot_home == Some(true) {
             if let Some(slug) = registration.bot_slug.as_deref() {
-                if let Err(error) = self
-                    .demote_other_bot_homes_locked(slug, &registration.session_id)
+                match self
+                    .demote_other_bot_homes_locked(slug, &registration.session_id, None)
                     .await
                 {
-                    log::warn!(
-                        "[acp-history] could not demote the previous home chat of bot {slug}: {error}"
-                    );
+                    Ok(changed) => demoted_homes = changed,
+                    Err(error) => {
+                        self.inner.sessions.lock().remove(&registration.session_id);
+                        self.remove_catalog_entry(&registration.session_id);
+                        let _ = fs::remove_dir_all(self.session_dir(&metadata.storage_key)?);
+                        return Err(error);
+                    }
                 }
             }
         }
         if let Err(error) = self.persist_index().await {
+            self.restore_demoted_homes(&demoted_homes);
             self.inner.sessions.lock().remove(&registration.session_id);
             self.remove_catalog_entry(&registration.session_id);
             let _ = fs::remove_dir_all(self.session_dir(&metadata.storage_key)?);
+            let _ = self.persist_index().await;
             return Err(error);
         }
         log::info!(
@@ -612,6 +629,7 @@ impl SessionPersistence {
         let metadata = SessionMetadata {
             bot_slug: registration.bot_slug.clone(),
             bot_home: registration.bot_home,
+            bot_home_txn: registration.bot_home_txn.clone(),
             bot_session_kind: registration.bot_session_kind,
             ref_id: registration.ref_id.clone(),
             archived_at: registration.archived_at,
@@ -695,6 +713,7 @@ impl SessionPersistence {
         let metadata = SessionMetadata {
             bot_slug: registration.bot_slug.clone(),
             bot_home: registration.bot_home,
+            bot_home_txn: registration.bot_home_txn.clone(),
             bot_session_kind: registration.bot_session_kind,
             ref_id: registration.ref_id.clone(),
             archived_at: registration.archived_at,
@@ -1185,15 +1204,18 @@ impl SessionPersistence {
     }
 
     /// Clear `bot_home` on every persisted session of `slug` except
-    /// `keep_session_id`. The caller holds `registration_lock`, so the new
-    /// home registration and the demotion cannot interleave. Each changed
-    /// session's metadata goes through its writer when one is installed; the
-    /// caller rewrites the durable index afterwards.
+    /// `keep_session_id` (and except a session registered by the same
+    /// `keep_txn`). The caller holds `registration_lock`, so the new home
+    /// registration and the demotion cannot interleave. Each changed session's
+    /// metadata goes through its writer when one is installed; the caller
+    /// rewrites the durable index afterwards. On a write error every entry
+    /// demoted so far is restored before returning.
     async fn demote_other_bot_homes_locked(
         &self,
         slug: &str,
         keep_session_id: &str,
-    ) -> Result<Vec<String>> {
+        keep_txn: Option<&str>,
+    ) -> Result<Vec<DemotedHome>> {
         let targets: Vec<(String, Arc<Mutex<SessionMetadata>>)> = {
             let catalog = self.inner.catalog.lock();
             catalog
@@ -1208,19 +1230,24 @@ impl SessionPersistence {
                 .map(|(session_id, entry)| (session_id.clone(), Arc::clone(entry)))
                 .collect()
         };
-        let mut changed = Vec::new();
+        let mut changed: Vec<DemotedHome> = Vec::new();
         for (session_id, entry) in targets {
-            let previous_home = {
+            let should_demote = {
                 let mut metadata = entry.lock();
                 if metadata.bot_slug.as_deref() != Some(slug)
                     || metadata.bot_home != Some(true)
                     || session_id == keep_session_id
+                    || keep_txn.is_some_and(|txn| metadata.bot_home_txn.as_deref() == Some(txn))
                 {
-                    continue;
+                    false
+                } else {
+                    metadata.bot_home = None;
+                    true
                 }
-                metadata.bot_home = None;
-                Some(true)
             };
+            if !should_demote {
+                continue;
+            }
             let write_error = match self.runtime(&session_id) {
                 Ok(runtime) => {
                     if self
@@ -1248,11 +1275,58 @@ impl SessionPersistence {
                 Err(_) => self.persist_mark_inline(&session_id, &entry),
             };
             if let Some(error) = write_error {
-                entry.lock().bot_home = previous_home;
+                entry.lock().bot_home = Some(true);
+                self.restore_demoted_homes(&changed);
                 return Err(error);
             }
-            changed.push(session_id);
+            changed.push(DemotedHome { session_id, entry });
         }
+        Ok(changed)
+    }
+
+    /// Undo a batch of home demotions (transaction rollback): put `bot_home`
+    /// back on every entry and rewrite its metadata file inline.
+    fn restore_demoted_homes(&self, demoted: &[DemotedHome]) {
+        for restored in demoted {
+            restored.entry.lock().bot_home = Some(true);
+            if let Some(error) = self.persist_mark_inline(&restored.session_id, &restored.entry) {
+                log::warn!(
+                    "[acp-history] could not restore the previous home chat of a rolled-back transaction: {error}"
+                );
+            }
+        }
+    }
+
+    /// Restart a bot's main chat: demote the persisted home immediately, as a
+    /// single transaction under `registration_lock`. A session registered for
+    /// the same launch transaction `txn_id` is kept (a late reset call cannot
+    /// demote the fresh home it belongs to). On index-write failure the
+    /// previous pins are restored. Returns the demoted session ids.
+    pub async fn clear_bot_home(
+        &self,
+        slug: &str,
+        txn_id: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let _guard = self.inner.registration_lock.lock().await;
+        let demoted = self
+            .demote_other_bot_homes_locked(slug, "", txn_id)
+            .await?;
+        let changed: Vec<String> = demoted
+            .iter()
+            .map(|entry| entry.session_id.clone())
+            .collect();
+        if changed.is_empty() {
+            return Ok(changed);
+        }
+        if let Err(error) = self.persist_index().await {
+            self.restore_demoted_homes(&demoted);
+            let _ = self.persist_index().await;
+            return Err(error);
+        }
+        log::info!(
+            "[acp-history] cleared the home chat of bot {slug} ({} session(s))",
+            changed.len()
+        );
         Ok(changed)
     }
 
@@ -1282,12 +1356,14 @@ impl SessionPersistence {
                 let previous = (
                     metadata.bot_slug.clone(),
                     metadata.bot_home,
+                    metadata.bot_home_txn.clone(),
                     metadata.bot_session_kind,
                     metadata.ref_id.clone(),
                     metadata.archived_at,
                 );
                 metadata.bot_slug = None;
                 metadata.bot_home = None;
+                metadata.bot_home_txn = None;
                 metadata.bot_session_kind = None;
                 metadata.ref_id = None;
                 metadata.archived_at = None;
@@ -1323,9 +1399,10 @@ impl SessionPersistence {
                 let mut metadata = entry.lock();
                 metadata.bot_slug = previous.0;
                 metadata.bot_home = previous.1;
-                metadata.bot_session_kind = previous.2;
-                metadata.ref_id = previous.3;
-                metadata.archived_at = previous.4;
+                metadata.bot_home_txn = previous.2;
+                metadata.bot_session_kind = previous.3;
+                metadata.ref_id = previous.4;
+                metadata.archived_at = previous.5;
                 return Err(error);
             }
             changed.push(session_id);

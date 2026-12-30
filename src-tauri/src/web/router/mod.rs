@@ -317,6 +317,10 @@ pub fn router(
         )
         .route("/bots/templates", get(crate::web::bots_api::templates))
         .route("/bots/delete", post(crate::web::bots_api::delete))
+        .route(
+            "/bots/clear-home",
+            post(crate::web::bots_api::clear_home),
+        )
         .route("/bots/duplicate", post(crate::web::bots_api::duplicate))
         .route(
             "/bots/connectors/status",
@@ -890,6 +894,10 @@ pub fn router_with_static(
         )
         .route("/bots/templates", get(crate::web::bots_api::templates))
         .route("/bots/delete", post(crate::web::bots_api::delete))
+        .route(
+            "/bots/clear-home",
+            post(crate::web::bots_api::clear_home),
+        )
         .route("/bots/duplicate", post(crate::web::bots_api::duplicate))
         .route(
             "/bots/connectors/status",

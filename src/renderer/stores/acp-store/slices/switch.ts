@@ -530,12 +530,9 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
         //     convention across live and reopened views.
         spliceLiveSwitchTranscript(newSessionId)
 
-        // 4. Remap the tab old → new in the same pane (guarded: never add an
-        //    uninvited tab when the old tab is gone).
-        const ws = useWorkspaceStore.getState()
-        if (findPaneContainingTab(ws.root, agentChatTabId(sessionId))) {
-          ws.remapAgentChatSession(sessionId, newSessionId)
-        }
+        // 4. Remap the tab old → new in its pane/workspace; the store no-ops
+        //    when the old tab is gone (never adds an uninvited tab).
+        useWorkspaceStore.getState().remapAgentChatSession(sessionId, newSessionId)
 
         // 5. Dispatch the handoff prompt to the NEW session. `skipUserAppend`
         //    keeps the user bubble to the pending draft only (the summary

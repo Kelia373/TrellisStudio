@@ -15,6 +15,7 @@ import { BotAvatar } from '@/components/bots/BotAvatar'
 import { BotStarterPromptCard } from '@/components/bots/BotStarterPromptCard'
 import { useBotTemplates } from '@/hooks/use-bot-templates'
 import { chatsOfBot } from '@/lib/bot-chats'
+import { effectiveBotChatEntries, useBotHomeTxnStore } from '@/lib/bot-home-txn'
 import { findBotTemplate } from '@/lib/bot-templates'
 import { BOT_FILE_TARGETS, readBotFile } from '@/lib/bots-api'
 import { useAcpStore } from '@/stores/acp-store'
@@ -62,7 +63,9 @@ export function BotWorkspaceWelcome({
 }: BotWorkspaceWelcomeProps): React.JSX.Element {
   const bot = useBotWorkspaceStore((state) => state.bots.find((item) => item.slug === botSlug))
   const draftHome = useBotWorkspaceStore((state) => state.draftHomeByBot[botSlug] === true)
+  const homeTxn = useBotHomeTxnStore((state) => state.draftTxnByBot[botSlug])
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
+  const pendingReset = useBotHomeTxnStore((state) => state.pendingReset[botSlug]?.txnId)
   const [excerpt, setExcerpt] = useState<string | null>(null)
   const templateId = bot?.templateId ?? null
   const { templates } = useBotTemplates(Boolean(templateId))
@@ -102,7 +105,9 @@ export function BotWorkspaceWelcome({
     )
   }
 
-  const homeExists = chatsOfBot(sessionIndex, bot.slug).home !== null
+  // Pending reset hides a stale host home pin without mutating the index.
+  void pendingReset
+  const homeExists = chatsOfBot(effectiveBotChatEntries(sessionIndex), bot.slug).home !== null
   const home = draftHome || !homeExists
 
   return (
@@ -115,6 +120,7 @@ export function BotWorkspaceWelcome({
           name: bot.name,
           folderPath: bot.folderPath,
           home,
+          ...(home && homeTxn ? { homeTxn } : {}),
           binding: bot.engineBinding,
           permissionBias: bot.permissionBias
         }}

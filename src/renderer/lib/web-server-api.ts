@@ -712,6 +712,12 @@ export const webServerBots = {
   remove(slug: string): Promise<IpcResult<boolean>> {
     return postJson<boolean>('/bots/delete', { slug })
   },
+  clearHome(slug: string, txnId?: string): Promise<IpcResult<string[]>> {
+    return postJson<string[]>('/bots/clear-home', {
+      slug,
+      ...(txnId ? { txnId } : {})
+    })
+  },
   duplicate(slug: string, name: string): Promise<IpcResult<BotView>> {
     return postJson<BotView>('/bots/duplicate', { slug, name })
   },

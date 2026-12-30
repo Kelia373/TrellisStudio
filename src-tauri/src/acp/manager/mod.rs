@@ -244,6 +244,9 @@ pub struct SessionCreationContext {
     /// True when this session is that bot's home chat, the row its tree lists
     /// first. Meaningless without `bot`.
     pub bot_home: bool,
+    /// Home-chat launch transaction id (renderer placeholder id), correlated
+    /// with a restart's home reset.
+    pub bot_home_txn: Option<String>,
     /// Bot session lifecycle category; `None` is treated as ordinary chat.
     pub bot_session_kind: Option<crate::acp::session_persistence::BotSessionKind>,
     /// Related item/group/run reference, when the session is layered under one.
@@ -302,6 +305,8 @@ enum AcpCommand {
         bot: Option<crate::bots::SessionPackage>,
         /// The session is that bot's home chat.
         bot_home: bool,
+        /// Home-chat launch transaction id (renderer placeholder id).
+        bot_home_txn: Option<String>,
         /// Bot session lifecycle category, when layered.
         bot_session_kind: Option<crate::acp::session_persistence::BotSessionKind>,
         /// Related item/group/run reference, when layered.
@@ -437,6 +442,9 @@ enum AcpCommand {
     /// mark. Idempotent for already-durable sessions; unknown sessions error.
     PromoteSession {
         session_id: SessionId,
+        /// Home-chat launch transaction id supplied at promotion (overrides
+        /// the create-time one when present).
+        bot_home_txn: Option<String>,
         reply: oneshot::Sender<Result<(), String>>,
     },
     IsTurnActive {
@@ -2124,6 +2132,7 @@ impl AcpManager {
                 started_by: context.started_by,
                 bot: context.bot,
                 bot_home: context.bot_home,
+                bot_home_txn: context.bot_home_txn,
                 bot_session_kind: context.bot_session_kind,
                 ref_id: context.ref_id,
                 archived_at: context.archived_at,
@@ -2670,10 +2679,12 @@ impl AcpManager {
         &self,
         agent_id: &AgentId,
         session_id: SessionId,
+        bot_home_txn: Option<String>,
     ) -> Result<(), String> {
         let tx = self.command_tx(agent_id)?;
         send_command(&tx, |reply| AcpCommand::PromoteSession {
             session_id,
+            bot_home_txn,
             reply,
         })
         .await

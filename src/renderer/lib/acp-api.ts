@@ -1325,6 +1325,8 @@ export async function acpNewSession(
     botSlug?: string
     /** This chat is the bot's home chat. */
     botHome?: boolean
+    /** Home-chat launch transaction id (renderer placeholder id). */
+    botHomeTxn?: string
   }
 ): Promise<NewSessionOutcome> {
   // The key names every field that distinguishes one create from another (the
@@ -1343,6 +1345,7 @@ export async function acpNewSession(
     // plain one at the same cwd, even with the same ephemeral flags.
     options?.botSlug ?? '',
     options?.botHome ? 'home' : '',
+    options?.botHomeTxn ?? '',
     // Content-derived parts (MCP servers can carry env / headers): digest only,
     // so a different server set or extra roots is a different create.
     keyDigest(JSON.stringify([mcpServers ?? null, options?.additionalDirectories ?? []]))
@@ -1463,7 +1466,11 @@ export async function acpDisposeEphemeralSession(
  * real prompt persists. On web the transport then subscribes the session.
  * Idempotent for already-durable sessions.
  */
-export async function acpPromoteSession(agentId: AgentId, sessionId: SessionId): Promise<void> {
+export async function acpPromoteSession(
+  agentId: AgentId,
+  sessionId: SessionId,
+  options?: { botHomeTxn?: string }
+): Promise<void> {
   const transport = getAcpTransport()
   // Fail loud when a transport lacks the method — a silent no-op would leave
   // the session backend-ephemeral (non-durable) with no signal.
@@ -1474,7 +1481,11 @@ export async function acpPromoteSession(agentId: AgentId, sessionId: SessionId):
     await ledgered(
       'promote_session',
       `${agentId}|${sessionId}`,
-      (call) => transport.promoteSession?.(agentId, sessionId, call) ?? Promise.resolve(),
+      (call) =>
+        transport.promoteSession?.(agentId, sessionId, {
+          ...call,
+          ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {})
+        }) ?? Promise.resolve(),
       { acceptedWithoutResult: () => undefined }
     )
     void logFrontendError({

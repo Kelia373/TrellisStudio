@@ -15,7 +15,6 @@ import {
   SETUP_ERROR_LABELS
 } from '@/lib/agents/acp-spawn-errors'
 import { findStoredAgentConfig } from '@/lib/agents/agent-aliases'
-import { demoteOtherBotHomesInState } from '@/lib/bot-chats'
 import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
 import { listBots } from '@/lib/bots-api'
 import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-context'
@@ -237,7 +236,13 @@ function promotePreparedSession(
   projectId: string,
   get: () => AcpState,
   set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void,
-  opts?: { onFailure?: 'remark' | 'silent' }
+  opts?: {
+    onFailure?: 'remark' | 'silent'
+    botHomeTxn?: string
+    /** A launch placeholder already holds the optimistic row: publish the real
+     * row only through the placeholder replacement, never before it. */
+    deferIndexPublish?: boolean
+  }
 ): Promise<void> {
   // Promoted: no longer an un-promoted pooled session — remove from the
   // ephemeral set so a later disconnect/close persists (not drops) it.
@@ -251,7 +256,11 @@ function promotePreparedSession(
   if (promoteAgentId && !promotion) {
     const onFailure = opts?.onFailure ?? 'remark'
     promotion = acpApi
-      .promoteSession(promoteAgentId, sessionId)
+      .promoteSession(
+        promoteAgentId,
+        sessionId,
+        opts?.botHomeTxn ? { botHomeTxn: opts.botHomeTxn } : undefined
+      )
       .then(() => {
         promotionFailures.delete(sessionId)
       })
@@ -296,7 +305,9 @@ function promotePreparedSession(
       pendingRestartVersions: pendingRestartVersionsAfterSpawn(s, kConfig)
     }
   })
-  persistSession(get(), sessionId, (entries) => set(() => ({ sessionIndex: entries })))
+  if (!opts?.deferIndexPublish) {
+    persistSession(get(), sessionId, (entries) => set(() => ({ sessionIndex: entries })))
+  }
   cancelPreparedChatEntry(key, set)
   const state = get()
   // `key` is a prepareChatKey (`configId\0cwd\0mcpKey`) — not a reuse key.
@@ -621,7 +632,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
                 backendEphemeral: true,
                 promotable: true,
                 ...(opts?.botSlug ? { botSlug: opts.botSlug } : {}),
-                ...(opts?.botHome ? { botHome: true } : {})
+                ...(opts?.botHome ? { botHome: true } : {}),
+                ...(opts?.botHomeTxn ? { botHomeTxn: opts.botHomeTxn } : {})
               }
         )
         createdSessionId = sessionId
@@ -763,6 +775,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     if (!config) throw new Error(`unknown agent config ${configId}`)
     const botSlug = opts?.botSlug
     const botHome = opts?.botHome === true
+    const botHomeTxn = opts?.botHomeTxn
+    const deferIndexPublish = opts?.deferIndexPublish === true
     const key = prepareChatKey(configId, trimmedCwd, mcpServers, botSlug)
     // Loop so a cancelled in-flight prepare that returns null can pick up a
     // newer prepare that started during the await (cancel+reopen race).
@@ -788,11 +802,10 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           break
         }
         void promotePreparedSession(key, prepared, projectId, get, set, {
-          onFailure: 'silent'
+          onFailure: 'silent',
+          botHomeTxn,
+          deferIndexPublish
         })
-        if (botSlug && botHome) {
-          set((s) => demoteOtherBotHomesInState(s, botSlug, prepared))
-        }
         return prepared
       }
       const inFlight = inFlightPrepared.get(key)
@@ -812,9 +825,6 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     })
     if (!agentId) throw new Error(`failed to spawn agent for config ${configId}`)
     const sessionId = await get().createSession(agentId, trimmedCwd, mcpServers, projectId, opts)
-    if (botSlug && botHome) {
-      set((s) => demoteOtherBotHomesInState(s, botSlug, sessionId))
-    }
     return sessionId
   },
 
@@ -925,6 +935,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     kind,
     botSlug,
     botHome,
+    botHomeTxn,
     botThoughtLevel,
     botPermissionBias
   }) => {
@@ -963,7 +974,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       ...(worktreeBranch ? { worktreeBranch } : {}),
       ...(kind === 'quick' ? { kind: 'quick' as const } : {}),
       ...(botSlug ? { botSlug } : {}),
-      ...(botHome ? { botHome: true } : {})
+      ...(botHome ? { botHome: true } : {}),
+      ...(botHomeTxn ? { botHomeTxn } : {})
     }
     set((s) => ({
       sessions: {
@@ -990,6 +1002,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           ...(kind === 'quick' ? { kind: 'quick' as const } : {}),
           ...(botSlug ? { botSlug } : {}),
           ...(botHome ? { botHome: true } : {}),
+          ...(botHomeTxn ? { botHomeTxn } : {}),
           ...(botThoughtLevel ? { launchBotThoughtLevel: botThoughtLevel } : {}),
           ...(botPermissionBias ? { launchBotPermissionBias: botPermissionBias } : {})
         }
@@ -1290,6 +1303,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     worktreeBranch,
     botSlug,
     botHome,
+    botHomeTxn,
     botThoughtLevel,
     botPermissionBias
   }) => {
@@ -1312,7 +1326,11 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             worktreePath,
             worktreeBranch,
             ...(botSlug ? { botSlug } : {}),
-            ...(botHome ? { botHome: true } : {})
+            ...(botHome ? { botHome: true } : {}),
+            ...(botHomeTxn ? { botHomeTxn } : {}),
+            // The placeholder row stays the sole index row until the atomic
+            // merge below replaces it with the real session's row.
+            deferIndexPublish: true
           })
       launchedSessionId = sessionId
       // Cancellation tombstone: the failed chat was deleted from history
@@ -1385,7 +1403,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
                 worktreePath: real.worktreePath ?? placeholder.worktreePath,
                 worktreeBranch: real.worktreeBranch ?? placeholder.worktreeBranch,
                 worktreeProgressId: real.worktreeProgressId ?? placeholder.worktreeProgressId,
-                kind: real.kind ?? placeholder.kind
+                kind: real.kind ?? placeholder.kind,
+                botHomeTxn: real.botHomeTxn ?? placeholder.botHomeTxn ?? botHomeTxn
               }
             : real
           sessions[sessionId] = mergedReal
@@ -1458,6 +1477,18 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             ...((mergedReal.botHome ?? baseEntry?.botHome ?? placeholderEntry?.botHome)
               ? { botHome: true }
               : {}),
+            ...((mergedReal.botHomeTxn ??
+            baseEntry?.botHomeTxn ??
+            placeholderEntry?.botHomeTxn ??
+            botHomeTxn)
+              ? {
+                  botHomeTxn:
+                    mergedReal.botHomeTxn ??
+                    baseEntry?.botHomeTxn ??
+                    placeholderEntry?.botHomeTxn ??
+                    botHomeTxn
+                }
+              : {}),
             ...((mergedReal.botSessionKind ??
             baseEntry?.botSessionKind ??
             placeholderEntry?.botSessionKind)
@@ -1483,12 +1514,6 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           }
         })
         adoptSession?.(placeholderId, sessionId)
-      }
-      if (botSlug && botHome) {
-        // The fresh home chat replaces the bot's previous main chat: mirror the
-        // host's demotion locally before the first turn paints so the sidebar
-        // pins this chat and leaves the old home in history.
-        set((s) => demoteOtherBotHomesInState(s, botSlug, sessionId))
       }
       await get().applyPendingLauncherOptions(sessionId, pending)
 

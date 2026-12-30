@@ -52,6 +52,16 @@ pub struct WriteBotFileRequest {
     pub expected_revision: Option<String>,
 }
 
+/// `POST /bots/clear-home` body: demote the bot's persisted home chat.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearBotHomeRequest {
+    pub slug: String,
+    /// Launch transaction id whose registered home must be kept (late reset).
+    #[serde(default)]
+    pub txn_id: Option<String>,
+}
+
 /// The preview body.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PreviewBotRequest {
@@ -216,6 +226,53 @@ pub async fn delete(
             Json(IpcBody::ok(removed))
         }
         Err(error) => refused(error),
+    }
+}
+
+/// `POST /bots/clear-home` — body `{ "slug": "...", "txnId": "..." }`.
+/// Demotes the bot's persisted home chat immediately (restart main chat) as
+/// one host transaction; returns the demoted session ids.
+pub async fn clear_home(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<Vec<String>>> {
+    if let Some(forbidden) = check_local_only::<Vec<String>>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/clear-home",
+    ) {
+        return Json(forbidden);
+    }
+    let request: ClearBotHomeRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
+    };
+    let Some(persistence) = state.acp.persistence() else {
+        return Json(IpcBody::ok(Vec::new()));
+    };
+    match persistence
+        .clear_bot_home(&request.slug, request.txn_id.as_deref())
+        .await
+    {
+        Ok(changed) => {
+            if !changed.is_empty() {
+                crate::web::watch::publish_chat_history(&state.relay, &[]);
+            }
+            Json(IpcBody::ok(changed))
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                slug = %request.slug,
+                "bot home clear failed"
+            );
+            Json(IpcBody::err(
+                format!("Could not reset the bot's main chat: {error}"),
+                "BOT_HOME_CLEAR_FAILED",
+            ))
+        }
     }
 }
 

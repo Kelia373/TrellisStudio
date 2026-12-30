@@ -879,3 +879,6 @@ mod journey_tests;
 #[cfg(test)]
 #[path = "account_availability_tests.rs"]
 mod account_availability_tests;
+
+#[path = "home_tests.rs"]
+mod home_tests;

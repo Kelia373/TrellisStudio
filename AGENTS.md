@@ -87,3 +87,24 @@ These still need a human: release tags and publishing, deploys, signing keys and
 ## Design system
 
 Renderer UI rules: `DESIGN.md` (entry) and `docs/design/` (topics). Use semantic tokens and listed variants only. Never Tailwind palette primitives (`bg-red-500`, `text-white`, `bg-black/50`). `Button` has no `primary` variant (`default` is the fill). `ConfirmDialog` uses `danger`, not `destructive`.
+
+## 核心真源与共享组件登记表（Core SSOT & Shared UI Registry）
+
+> 硬上限 20 行：仅登记核心后端实体真源、跨模块状态协调器与高频跨页面共享 UI 骨架，不登记零散工具函数。
+> **PR 硬门槛**：凡 PR 新增前端业务组件（`*.tsx`）或后端实体查询/校验函数，必须在 PR 描述/交付汇报的「新增组件/查询复用声明」中用 **1 句话说明为何无法扩展下表既有入口**；无合理理由直接打回。
+
+| 域 / 能力 | 唯一真源 / 共享骨架路径 | 归属职责边界 |
+|---|---|---|
+| **账号凭据与额度投影** | 后端真源：`src-tauri/src/acp/account_availability.rs`；前端唯一投影：`src/renderer/stores/quota-store.ts` | 账号登录态、凭据快照与共享前端状态投影 |
+| **API Provider 注册与模型发现** | `src-tauri/src/acp/api_providers/store.rs` | Provider CRUD、兼容 Agent 判定、模型发现与启用/Key 校验 |
+| **路由池与冷却/故障决策** | `src-tauri/src/routing/`（`model_pools.rs` / `provider_cooldown.rs` / `failure.rs`） | 路由池持久化、共享冷却/暂停优先级、故障分类与切流决策 |
+| **会话绑定与生命周期** | `src-tauri/src/routing/session_bindings.rs` + `src-tauri/src/acp/session_persistence/mod.rs` | 会话级 `activeBinding` 与已提交主会话（Home）身份持久化 |
+| **ACP 进程托管** | `src-tauri/src/acp/manager/mod.rs` | Agent 启动/复用、预热、失败回收与跨智能体切换 |
+| **Bot 元数据与模板** | 后端真源：`src-tauri/src/bots/`（`mod.rs` / `templates.rs`）；前端唯一投影：`src/renderer/stores/bot-workspace-store.ts` | Bot CRUD、模板真源、权限解析与前端唯一 Bot 清单投影 |
+| **Worktree 生命周期与归属** | `src-tauri/src/worktree/`（`manager.rs` / `ownership.rs`） | Worktree 创建/路径合法性校验与 Git 归属验证 |
+| **工作区切换与会话打开导航** | `src/renderer/lib/project-switch/coordinator.ts` + `src/renderer/lib/open-agent-chat.ts` | 项目/Bot/群组唯一切换协调、过期请求取消与会话归属打开 |
+| **主画布分屏与可见会话** | `src/renderer/stores/workspace-store/selectors.ts` + `src/renderer/components/workspace/PaneContent.tsx` | 唯一已提交画布树、跨树占位替换、分屏可见会话与已读派生 |
+| **高频模型选择器** | `src/renderer/components/chat/agent-model-selector/AgentModelSelector.tsx` | 统一模型/思考档选择骨架，各入口通过 props/adapter 注入动作 |
+| **聊天启动器与对话主容器** | `src/renderer/components/agents/AgentLauncher.tsx` + `src/renderer/components/chat/AgentChatPanel.tsx` | 统一新建/首发启动器与正式对话时间线/输入栏骨架 |
+| **活动状态信号与账号胶囊** | `src/renderer/components/workspace/tabs/agent-chat-status.tsx` + `src/renderer/components/chat/UnifiedAccountChip.tsx` | 统一会话活动状态信号与多账号顶部状态胶囊 |
+| **设置项布局与危险确认** | `src/renderer/components/settings/SettingsLayout.tsx` + `src/renderer/components/ConfirmDialog.tsx` | 统一设置分区容器与危险操作二次确认（`variant="danger"`） |

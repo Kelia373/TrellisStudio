@@ -139,9 +139,11 @@ export function PaneContent({
   const activeTab = pane.tabs.find((t) => t.id === pane.activeTabId)
   // Only the visible project has a visible tab: a hidden tree's panels stay
   // mounted but see `isVisible=false` (no focus, fit, stream renders or webview).
-  const visibleTabId = isActiveProject ? activeTab?.id : undefined
   const launcherCoversPane = agentLauncherPaneId === pane.id
-  const visibleBrowserTabId = launcherCoversPane ? undefined : visibleTabId
+  // The new-chat overlay covers the pane's old tab: it is no longer visible
+  // (no focus, fit, stream visibility or read marker) while the overlay is up.
+  const visibleTabId = isActiveProject && !launcherCoversPane ? activeTab?.id : undefined
+  const visibleBrowserTabId = visibleTabId
   // File drags from Explorer onto a chat surface belong to the composer drop
   // zone (attach as resource_link), not the pane-split editor drop overlay.
   const fileDragOnChatSurface =

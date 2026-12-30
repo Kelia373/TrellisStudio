@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { startChatPanelDetach } from '@/lib/chat-panel-detach'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { createProjectSwitchDeps, dropTreesOfDeletedProjects } from '@/lib/project-switch/wiring'
@@ -37,6 +36,8 @@ export function useEditorPersistence(projectId: string): void {
 
   // The project store is the user's intent; the coordinator makes it visible.
   // A repeat of the same pick (effect re-run) is a no-op or joins an open.
+  // From a virtual Bot/group workspace the coordinator switches straight to
+  // the picked project (the previously-visited project is never flashed).
   useEffect(() => {
     if (!projectId) return
     if (parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId).kind !== 'project') {
@@ -44,11 +45,6 @@ export function useEditorPersistence(projectId: string): void {
       // Bot/group workspace. That is not a user pick: keep the chosen virtual
       // workspace instead of leaving it.
       if (projectSwitch.consumeRestoredSelection(projectId)) return
-      // A project pick while a bot/group workspace is on screen restores the
-      // project tree it was entered from first; a pick of another project then
-      // runs through the coordinator as usual.
-      const leftBot = leaveBotWorkspace()
-      if (leftBot && useWorkspaceStore.getState().activeProjectId === projectId) return
     }
     void projectSwitch.request({ kind: 'pick', projectId })
   }, [projectId])
