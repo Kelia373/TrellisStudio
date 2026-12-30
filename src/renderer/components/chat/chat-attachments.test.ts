@@ -63,14 +63,58 @@ describe('isTextLike', () => {
     expect(isTextLike('photo.png')).toBe(false)
     expect(isTextLike('doc.pdf')).toBe(false)
     expect(isTextLike('archive.zip')).toBe(false)
+    expect(isTextLike('report.docx')).toBe(false)
+    expect(isTextLike('sheet.xlsx')).toBe(false)
+    expect(isTextLike('deck.pptx')).toBe(false)
+    expect(isTextLike('clip.mp4')).toBe(false)
   })
 })
 
 describe('guessMimeType', () => {
-  it('maps known extensions and defaults to text/plain', () => {
+  it('maps known extensions and falls back to binary for unknown suffixes', () => {
     expect(guessMimeType('a.json')).toBe('application/json')
     expect(guessMimeType('a.png')).toBe('image/png')
-    expect(guessMimeType('a.unknownext')).toBe('text/plain')
+    expect(guessMimeType('Dockerfile')).toBe('text/plain')
+    expect(guessMimeType('a.unknownext')).toBe('application/octet-stream')
+  })
+
+  it('maps common documents, archives, media, design and data files', () => {
+    expect(guessMimeType('report.pdf')).toBe('application/pdf')
+    expect(guessMimeType('letter.doc')).toBe('application/msword')
+    expect(guessMimeType('letter.docx')).toBe(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    )
+    expect(guessMimeType('sheet.xls')).toBe('application/vnd.ms-excel')
+    expect(guessMimeType('sheet.xlsx')).toBe(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+    expect(guessMimeType('slides.ppt')).toBe('application/vnd.ms-powerpoint')
+    expect(guessMimeType('slides.pptx')).toBe(
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    )
+    expect(guessMimeType('book.epub')).toBe('application/epub+zip')
+    expect(guessMimeType('notes.odt')).toBe('application/vnd.oasis.opendocument.text')
+    expect(guessMimeType('table.ods')).toBe('application/vnd.oasis.opendocument.spreadsheet')
+    expect(guessMimeType('deck.odp')).toBe('application/vnd.oasis.opendocument.presentation')
+    expect(guessMimeType('bundle.zip')).toBe('application/zip')
+    expect(guessMimeType('bundle.tar')).toBe('application/x-tar')
+    expect(guessMimeType('bundle.tar.gz')).toBe('application/gzip')
+    expect(guessMimeType('bundle.tgz')).toBe('application/gzip')
+    expect(guessMimeType('bundle.7z')).toBe('application/x-7z-compressed')
+    expect(guessMimeType('bundle.rar')).toBe('application/vnd.rar')
+    expect(guessMimeType('track.mp3')).toBe('audio/mpeg')
+    expect(guessMimeType('track.wav')).toBe('audio/wav')
+    expect(guessMimeType('track.m4a')).toBe('audio/mp4')
+    expect(guessMimeType('track.ogg')).toBe('audio/ogg')
+    expect(guessMimeType('track.flac')).toBe('audio/flac')
+    expect(guessMimeType('clip.mp4')).toBe('video/mp4')
+    expect(guessMimeType('clip.webm')).toBe('video/webm')
+    expect(guessMimeType('clip.mov')).toBe('video/quicktime')
+    expect(guessMimeType('clip.mkv')).toBe('video/x-matroska')
+    expect(guessMimeType('data.sqlite')).toBe('application/vnd.sqlite3')
+    expect(guessMimeType('data.db')).toBe('application/x-sqlite3')
+    expect(guessMimeType('data.parquet')).toBe('application/vnd.apache.parquet')
+    expect(guessMimeType('design.psd')).toBe('image/vnd.adobe.photoshop')
   })
 })
 
@@ -123,6 +167,38 @@ describe('attachmentToBlock', () => {
       uri: 'file:///D:/a/a.ts',
       name: 'a.ts',
       mimeType: 'text/typescript'
+    })
+  })
+
+  it('maps a PDF file-ref to a standard resource_link block', () => {
+    const a: PendingAttachment = {
+      kind: 'file-ref',
+      id: 'pdf-1',
+      name: 'report.pdf',
+      mimeType: guessMimeType('report.pdf'),
+      path: 'D:\\Projects\\docs\\report.pdf'
+    }
+    expect(attachmentToBlock(a)).toEqual({
+      type: 'resource_link',
+      uri: 'file:///D:/Projects/docs/report.pdf',
+      name: 'report.pdf',
+      mimeType: 'application/pdf'
+    })
+  })
+
+  it('maps an Office file-ref to a standard resource_link block', () => {
+    const a: PendingAttachment = {
+      kind: 'file-ref',
+      id: 'docx-1',
+      name: 'brief.docx',
+      mimeType: guessMimeType('brief.docx'),
+      path: '/home/u/docs/brief.docx'
+    }
+    expect(attachmentToBlock(a)).toEqual({
+      type: 'resource_link',
+      uri: 'file:///home/u/docs/brief.docx',
+      name: 'brief.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
     })
   })
 

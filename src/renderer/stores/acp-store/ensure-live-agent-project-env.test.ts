@@ -10,7 +10,8 @@ import { ephemeralSessionIds } from './ephemeral-ids'
 import {
   _resetDefiniteSpawnRejectionsForTesting,
   _resetInFlightPreparedForTesting,
-  ensureLiveAgent
+  ensureLiveAgent,
+  releaseWarmAgent
 } from './shared-state'
 import type { AcpState } from './types'
 
@@ -154,7 +155,7 @@ describe('ensureLiveAgent — project environment variables (#1118)', () => {
     expect(spawnedEnv(state.spawnAgent)).toEqual({ FOO: 'bar' })
   })
 
-  it('gives the next chat a fresh agent when the project env changed and leaves the old one running', async () => {
+  it('stops an idle stale agent when the project env changed instead of detaching it', async () => {
     seedProjectStore([project()])
     const { state, get, set } = makeStore()
     state.spawnAgent.mockResolvedValueOnce('agent-1').mockResolvedValueOnce('agent-2')
@@ -172,9 +173,9 @@ describe('ensureLiveAgent — project environment variables (#1118)', () => {
       CLAUDE_CONFIG_DIR: '/home/me/.claude-personal'
     })
     expect(state.configToLiveAgent[WORK_KEY]).toBe('agent-2')
-    // A session/new on agent-1 may still be in flight with no session in view.
-    expect(state.killAgent).not.toHaveBeenCalled()
-    expect(state.configToLiveAgent[detachedReuseKey(WORK_KEY, 'agent-1')]).toBe('agent-1')
+    // The old process had no session at all: stop it now, leave no detached key.
+    expect(state.killAgent).toHaveBeenCalledWith('agent-1')
+    expect(state.configToLiveAgent[detachedReuseKey(WORK_KEY, 'agent-1')]).toBeUndefined()
   })
 
   it('does not stop a commit message generation running on the stale agent', async () => {
@@ -312,6 +313,31 @@ describe('ensureLiveAgent — one Agent process per chat, warm sessions included
     expect(await ensureLiveAgent(get, set, 'cfg-1', '/work/app', { holder: 'warm' })).toBe(
       'agent-warm'
     )
+  })
+
+  it('stops a detached warm process that only hosted an unclaimed warm session', async () => {
+    const { state, get, set } = makeStore()
+    state.spawnAgent.mockResolvedValueOnce('agent-warm').mockResolvedValueOnce('agent-chat')
+    expect(await ensureLiveAgent(get, set, 'cfg-1', '/work/app', { holder: 'warm' })).toBe(
+      'agent-warm'
+    )
+    releaseWarmAgent('agent-warm')
+    state.agentStatus['agent-warm'] = 'connected'
+    state.agentStatus['agent-chat'] = 'connected'
+    state.sessions.warm = { id: 'warm', agentId: 'agent-warm', status: 'active' }
+    ephemeralSessionIds.add('warm')
+    state.preparedSessions['cfg-1\0/work/app\0'] = 'warm'
+    try {
+      expect(await ensureLiveAgent(get, set, 'cfg-1', '/work/app', { holder: 'chat' })).toBe(
+        'agent-chat'
+      )
+      // The old warm-only process was stopped and its prepared slot dropped.
+      expect(state.killAgent).toHaveBeenCalledWith('agent-warm')
+      expect(state.preparedSessions['cfg-1\0/work/app\0']).toBeUndefined()
+      expect(state.configToLiveAgent[detachedReuseKey(WORK_KEY, 'agent-warm')]).toBeUndefined()
+    } finally {
+      ephemeralSessionIds.delete('warm')
+    }
   })
 })
 

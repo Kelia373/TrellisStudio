@@ -3832,3 +3832,282 @@ async fn delete_of_a_reopened_quick_chat_stops_the_live_agent() {
     live_task.abort();
     other_task.abort();
 }
+
+// --- Sessionless orphan-agent reclamation (Item 219) ------------------------
+
+struct SessionFake {
+    sessions: Arc<Mutex<std::collections::HashSet<String>>>,
+    shut_down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Fake agent driver for session lifecycle tests: owns `sessions`, marks
+/// `ephemeral` sessions, optionally fails `session/new`, and records whether
+/// `Shutdown` reached it.
+fn install_session_fake(
+    manager: &AcpManager,
+    agent_id: AgentId,
+    sessions: &[&str],
+    ephemeral: &[&str],
+    new_session_error: Option<&str>,
+    can_close: bool,
+) -> SessionFake {
+    let sessions = Arc::new(Mutex::new(
+        sessions
+            .iter()
+            .map(|id| (*id).to_string())
+            .collect::<std::collections::HashSet<String>>(),
+    ));
+    let ephemeral = Arc::new(Mutex::new(
+        ephemeral
+            .iter()
+            .map(|id| (*id).to_string())
+            .collect::<std::collections::HashSet<String>>(),
+    ));
+    let shut_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fake = SessionFake {
+        sessions: sessions.clone(),
+        shut_down: shut_down.clone(),
+    };
+    let error = new_session_error.map(str::to_string);
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(command) = command_rx.recv().await {
+            match command {
+                AcpCommand::NewSession { reply, .. } => {
+                    if let Some(error) = &error {
+                        let _ = reply.send(Err(error.clone()));
+                    } else {
+                        sessions.lock().insert("sess-new".to_string());
+                        let _ = reply.send(Ok(NewSessionOutcome {
+                            session_id: SessionId("sess-new".to_string()),
+                            modes: None,
+                            models: None,
+                            config_options: None,
+                            cwd: None,
+                            antigravity_tier: None,
+                            agent_id: None,
+                        }));
+                    }
+                }
+                AcpCommand::SessionIds { reply } => {
+                    let _ = reply.send(Ok(sessions.lock().iter().cloned().collect()));
+                }
+                AcpCommand::IsEphemeralSession { session_id, reply } => {
+                    let _ = reply.send(Ok(ephemeral.lock().contains(&session_id.0)));
+                }
+                AcpCommand::CloseSession { session_id, reply } => {
+                    sessions.lock().remove(&session_id.0);
+                    ephemeral.lock().remove(&session_id.0);
+                    let _ = reply.send(Ok(()));
+                }
+                AcpCommand::DisposeEphemeralSession { session_id, reply } => {
+                    sessions.lock().remove(&session_id.0);
+                    ephemeral.lock().remove(&session_id.0);
+                    let _ = reply.send(Ok(()));
+                }
+                AcpCommand::Shutdown => {
+                    shut_down.store(true, Ordering::Release);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+    let mut capabilities = AgentCapabilities::default();
+    if can_close {
+        capabilities.session_capabilities.close = Some(Default::default());
+    }
+    manager.agents.lock().insert(
+        agent_id,
+        AgentEntry {
+            command_tx,
+            capabilities,
+            stable_namespace: None,
+            name: "test-agent".to_string(),
+            config_id: None,
+            join_handle: None,
+            exit: Default::default(),
+            stamp: SpawnStamp::default(),
+        },
+    );
+    fake
+}
+
+async fn wait_until_shutdown(fake: &SessionFake) {
+    for _ in 0..100 {
+        if fake.shut_down.load(Ordering::Acquire) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("fake driver never observed Shutdown");
+}
+
+#[tokio::test]
+async fn failed_ephemeral_session_creation_reclaims_sessionless_agent() {
+    let manager = AcpManager::new(vec![]);
+    let agent = AgentId("ephemeral-fail".to_string());
+    let fake = install_session_fake(
+        &manager,
+        agent.clone(),
+        &[],
+        &[],
+        Some("session/new failed"),
+        true,
+    );
+    let context = SessionCreationContext {
+        ephemeral: true,
+        promotable: true,
+        ..Default::default()
+    };
+    let error = manager
+        .new_session_with_context(&agent, "/work".to_string(), vec![], context)
+        .await
+        .expect_err("session/new failure");
+    assert!(error.contains("session/new failed"), "{error}");
+    assert!(manager.list_agents().is_empty(), "orphan agent removed");
+    assert!(manager.launches.lock().get(&agent).is_none());
+    wait_until_shutdown(&fake).await;
+}
+
+#[tokio::test]
+async fn failed_session_creation_reclaims_sessionless_agent() {
+    let manager = AcpManager::new(vec![]);
+    let agent = AgentId("durable-fail".to_string());
+    let fake = install_session_fake(
+        &manager,
+        agent.clone(),
+        &[],
+        &[],
+        Some("session/new failed"),
+        true,
+    );
+    let error = manager
+        .new_session_with_context(
+            &agent,
+            "/work".to_string(),
+            vec![],
+            SessionCreationContext::default(),
+        )
+        .await
+        .expect_err("session/new failure");
+    assert!(error.contains("session/new failed"), "{error}");
+    assert!(manager.list_agents().is_empty(), "orphan agent removed");
+    wait_until_shutdown(&fake).await;
+}
+
+#[tokio::test]
+async fn failed_session_creation_keeps_agent_serving_another_session() {
+    let manager = AcpManager::new(vec![]);
+    let agent = AgentId("busy-fail".to_string());
+    let fake = install_session_fake(
+        &manager,
+        agent.clone(),
+        &["chat"],
+        &[],
+        Some("session/new failed"),
+        true,
+    );
+    let context = SessionCreationContext {
+        ephemeral: true,
+        ..Default::default()
+    };
+    manager
+        .new_session_with_context(&agent, "/work".to_string(), vec![], context)
+        .await
+        .expect_err("session/new failure");
+    assert_eq!(manager.list_agents(), vec![agent]);
+    assert!(!fake.shut_down.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn auth_required_session_failure_keeps_agent_for_sign_in() {
+    let manager = AcpManager::new(vec![]);
+    let agent = AgentId("sign-in".to_string());
+    let fake = install_session_fake(
+        &manager,
+        agent.clone(),
+        &[],
+        &[],
+        Some("ACP_AUTH_REQUIRED: Authentication required"),
+        true,
+    );
+    let context = SessionCreationContext {
+        ephemeral: true,
+        ..Default::default()
+    };
+    manager
+        .new_session_with_context(&agent, "/work".to_string(), vec![], context)
+        .await
+        .expect_err("auth required");
+    assert_eq!(manager.list_agents(), vec![agent]);
+    assert!(!fake.shut_down.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn closing_unpromoted_ephemeral_session_reclaims_sessionless_agent() {
+    let manager = AcpManager::new(vec![]);
+    let agent = AgentId("warm-close".to_string());
+    let fake = install_session_fake(&manager, agent.clone(), &["warm"], &["warm"], None, true);
+    manager
+        .close_session(&agent, SessionId("warm".to_string()))
+        .await
+        .expect("close");
+    assert!(fake.sessions.lock().is_empty());
+    assert!(manager.list_agents().is_empty(), "agent stopped after warm close");
+    wait_until_shutdown(&fake).await;
+}
+
+#[tokio::test]
+async fn closing_unpromoted_ephemeral_session_keeps_agent_with_other_session() {
+    let manager = AcpManager::new(vec![]);
+    let agent = AgentId("warm-close-busy".to_string());
+    let fake = install_session_fake(
+        &manager,
+        agent.clone(),
+        &["warm", "chat"],
+        &["warm"],
+        None,
+        true,
+    );
+    manager
+        .close_session(&agent, SessionId("warm".to_string()))
+        .await
+        .expect("close");
+    assert_eq!(*fake.sessions.lock(), ["chat".to_string()].into());
+    assert_eq!(manager.list_agents(), vec![agent]);
+    assert!(!fake.shut_down.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn disposing_ephemeral_session_reclaims_sessionless_agent() {
+    let manager = AcpManager::new(vec![]);
+    let agent = AgentId("warm-dispose".to_string());
+    let fake = install_session_fake(&manager, agent.clone(), &["warm"], &["warm"], None, true);
+    manager
+        .dispose_ephemeral_session(&agent, SessionId("warm".to_string()))
+        .await
+        .expect("dispose");
+    assert!(manager.list_agents().is_empty(), "agent stopped after warm dispose");
+    wait_until_shutdown(&fake).await;
+}
+
+#[tokio::test]
+async fn disposing_ephemeral_session_keeps_agent_with_other_session() {
+    let manager = AcpManager::new(vec![]);
+    let agent = AgentId("warm-dispose-busy".to_string());
+    let fake = install_session_fake(
+        &manager,
+        agent.clone(),
+        &["warm", "chat"],
+        &["warm"],
+        None,
+        true,
+    );
+    manager
+        .dispose_ephemeral_session(&agent, SessionId("warm".to_string()))
+        .await
+        .expect("dispose");
+    assert_eq!(manager.list_agents(), vec![agent]);
+    assert!(!fake.shut_down.load(Ordering::Acquire));
+}

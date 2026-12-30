@@ -163056,6 +163056,7 @@
      "capabilities": {},
      "authMethods": []
     },
+    null,
     {
      "agentId": "agent-10",
      "capabilities": {},
@@ -163297,8 +163298,12 @@
      {
       "kind": "log",
       "level": "info",
-      "source": "acp-store.ensureLiveAgent",
-      "message": "Detached agent agent-9: its launch (env or Claude account) no longer matches the project"
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-9 (detached: its launch (env or account) no longer matches the project)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-9"
      },
      {
       "kind": "log",
@@ -163340,7 +163345,6 @@
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
      "agentStatus": {
-      "agent-9": "connected",
       "agent-10": "connected"
      },
      "turnEndNotices": {},
@@ -163348,19 +163352,12 @@
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
      "configToLiveAgent": {
-      "claude\u0000/work/sub\u0000project\u0000p1\u0000agent-9": "agent-9",
       "claude\u0000/work/sub\u0000project\u0000p1": "agent-10"
      },
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
      "agents": {
-      "agent-9": {
-       "id": "agent-9",
-       "capabilities": {},
-       "authMethods": [],
-       "hostAuthReady": false
-      },
       "agent-10": {
        "id": "agent-10",
        "capabilities": {},
@@ -163420,7 +163417,6 @@
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
      "agentStatus": {
-      "agent-9": "connected",
       "agent-10": "connected"
      },
      "turnEndNotices": {},
@@ -163428,19 +163424,12 @@
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
      "configToLiveAgent": {
-      "claude\u0000/work/sub\u0000project\u0000p1\u0000agent-9": "agent-9",
       "claude\u0000/work/sub\u0000project\u0000p1": "agent-10"
      },
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
      "agents": {
-      "agent-9": {
-       "id": "agent-9",
-       "capabilities": {},
-       "authMethods": [],
-       "hostAuthReady": false
-      },
       "agent-10": {
        "id": "agent-10",
        "capabilities": {},
@@ -163500,7 +163489,6 @@
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
      "agentStatus": {
-      "agent-9": "connected",
       "agent-10": "connected"
      },
      "turnEndNotices": {},
@@ -163508,19 +163496,12 @@
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
      "configToLiveAgent": {
-      "claude\u0000/work/sub\u0000project\u0000p1\u0000agent-9": "agent-9",
       "claude\u0000/work/sub\u0000project\u0000p1": "agent-10"
      },
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
      "agents": {
-      "agent-9": {
-       "id": "agent-9",
-       "capabilities": {},
-       "authMethods": [],
-       "hostAuthReady": false
-      },
       "agent-10": {
        "id": "agent-10",
        "capabilities": {},
@@ -172888,6 +172869,7 @@
     {
      "sessions": []
     },
+    null,
     {
      "agentId": "agent-9",
      "capabilities": {
@@ -173126,8 +173108,12 @@
      {
       "kind": "log",
       "level": "info",
-      "source": "acp-store.ensureLiveAgent",
-      "message": "Detached agent agent-8: its launch (env or Claude account) no longer matches the project"
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-8 (detached: its launch (env or account) no longer matches the project)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-8"
      },
      {
       "kind": "spawnAgent",
@@ -173178,7 +173164,6 @@
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
      "agentStatus": {
-      "agent-8": "connected",
       "agent-9": "connected"
      },
      "turnEndNotices": {},
@@ -173186,24 +173171,12 @@
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
      "configToLiveAgent": {
-      "claude\u0000/work\u0000agent-8": "agent-8",
       "claude\u0000/work": "agent-9"
      },
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
      "agents": {
-      "agent-8": {
-       "id": "agent-8",
-       "capabilities": {
-        "loadSession": true,
-        "sessionCapabilities": {
-         "list": {}
-        }
-       },
-       "authMethods": [],
-       "hostAuthReady": false
-      },
       "agent-9": {
        "id": "agent-9",
        "capabilities": {
@@ -182271,6 +182244,16 @@
       "message": "session/new for agent agent-1 was answered by entity lookup (session s5) but the session is ephemeral; it cannot be reopened from history"
      },
      {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (ephemeral session creation failed)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
+     },
+     {
       "kind": "actionRejected",
       "message": "Error: The temporary session could not be confirmed after the connection dropped. Try again."
      }
@@ -182288,25 +182271,16 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
-     "configToLiveAgent": {
-      "claude\u0000/work": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -202764,6 +202738,16 @@
      },
      {
       "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (ephemeral session creation failed)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
+     },
+     {
+      "kind": "log",
       "level": "error",
       "source": "acp.generateCommitMessage",
       "message": "Commit message generation failed: Error: session refused"
@@ -202786,26 +202770,16 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
-     "configToLiveAgent": {
-      "gemini\u0000/work": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {},
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -211598,6 +211572,16 @@
       "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (warm prepare failed or was abandoned)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
      }
     ],
     "state": {
@@ -211613,26 +211597,16 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {},
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -214469,6 +214443,16 @@
      {
       "kind": "deleteSessionTempFiles",
       "sessionId": "w1"
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (warm prepare failed or was abandoned)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
      }
     ],
     "state": {
@@ -214484,9 +214468,7 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
@@ -214506,19 +214488,11 @@
        "updatedAt": 1700000003000
       }
      },
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {},
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -216026,7 +216000,18 @@
      "args": []
     },
     "ids": [],
-    "effects": [],
+    "effects": [
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-9 (warm prepare failed or was abandoned)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-9"
+     }
+    ],
     "state": {
      "sessions": {},
      "messages": {},
@@ -216041,16 +216026,13 @@
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
      "agentStatus": {
-      "agent-1": "connected",
-      "agent-9": "connected"
+      "agent-1": "connected"
      },
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-9"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
@@ -216059,12 +216041,6 @@
        "id": "agent-1",
        "capabilities": {},
        "authMethods": []
-      },
-      "agent-9": {
-       "id": "agent-9",
-       "capabilities": {},
-       "authMethods": [],
-       "hostAuthReady": false
       }
      },
      "pendingSignIn": {},
@@ -216310,7 +216286,18 @@
      "args": []
     },
     "ids": [],
-    "effects": [],
+    "effects": [
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (warm prepare failed or was abandoned)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
+     }
+    ],
     "state": {
      "sessions": {},
      "messages": {

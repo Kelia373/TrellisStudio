@@ -2649,6 +2649,7 @@ pub fn run() {
             // Bots: the assets a persona runs on. The matching routes are
             // `/bots`.
             commands::bots::bots_list,
+            commands::bots::bots_templates,
             commands::bots::bots_save,
             commands::bots::bots_delete,
             commands::bots::bots_duplicate,

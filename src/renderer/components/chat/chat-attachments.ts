@@ -45,6 +45,8 @@ export type PendingAttachment =
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 /** Max bytes for an embedded text file (keeps the context window sane). */
 export const MAX_EMBED_BYTES = 512 * 1024
+/** Max bytes for a desktop temp-file `resource_link` (non-text drag/paste). */
+export const MAX_TEMP_LINK_BYTES = 50 * 1024 * 1024
 
 const EXT_MIME: Record<string, string> = {
   // text / docs
@@ -104,7 +106,66 @@ const EXT_MIME: Record<string, string> = {
   gql: 'application/graphql',
   vue: 'text/plain',
   svelte: 'text/plain',
-  astro: 'text/plain'
+  astro: 'text/plain',
+  // common documents / office
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  odt: 'application/vnd.oasis.opendocument.text',
+  ods: 'application/vnd.oasis.opendocument.spreadsheet',
+  odp: 'application/vnd.oasis.opendocument.presentation',
+  epub: 'application/epub+zip',
+  // archives
+  zip: 'application/zip',
+  tar: 'application/x-tar',
+  gz: 'application/gzip',
+  tgz: 'application/gzip',
+  '7z': 'application/x-7z-compressed',
+  rar: 'application/vnd.rar',
+  bz2: 'application/x-bzip2',
+  xz: 'application/x-xz',
+  // audio
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  ogg: 'audio/ogg',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+  opus: 'audio/opus',
+  // video
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  ogv: 'video/ogg',
+  // design / data / binaries
+  psd: 'image/vnd.adobe.photoshop',
+  ai: 'application/postscript',
+  eps: 'application/postscript',
+  sqlite: 'application/vnd.sqlite3',
+  sqlite3: 'application/vnd.sqlite3',
+  db: 'application/x-sqlite3',
+  parquet: 'application/vnd.apache.parquet',
+  wasm: 'application/wasm'
+}
+
+const TEXT_APPLICATION_MIMES = new Set([
+  'application/json',
+  'application/xml',
+  'application/yaml',
+  'application/toml',
+  'application/sql',
+  'application/graphql'
+])
+
+function isTextMime(mimeType: string): boolean {
+  return mimeType.startsWith('text/') || TEXT_APPLICATION_MIMES.has(mimeType)
 }
 
 /** Extension-less filenames that are still plain text. */
@@ -140,27 +201,21 @@ export function isImageMime(mimeType: string | undefined): boolean {
 
 /** True for files an LLM can read as text (code, config, docs). */
 export function isTextLike(name: string, mimeType?: string): boolean {
-  if (mimeType) {
-    if (mimeType.startsWith('text/')) return true
-    if (
-      mimeType === 'application/json' ||
-      mimeType === 'application/xml' ||
-      mimeType === 'application/yaml' ||
-      mimeType === 'application/toml' ||
-      mimeType === 'application/sql' ||
-      mimeType === 'application/graphql'
-    ) {
-      return true
-    }
-  }
+  if (mimeType && isTextMime(mimeType)) return true
   const ext = fileExtension(name)
   if (!ext) return TEXT_BASENAMES.has(basename(name).toLowerCase())
-  return ext === 'svg' || Object.hasOwn(EXT_MIME, ext)
+  if (ext === 'svg') return true
+  const mapped = EXT_MIME[ext]
+  return mapped !== undefined && isTextMime(mapped)
 }
 
-/** Best-effort MIME type from a filename; defaults to text/plain. */
+/** Best-effort MIME type from a filename; unknown extensions fall back to binary. */
 export function guessMimeType(name: string): string {
-  return mediaMimeForPath(name) ?? EXT_MIME[fileExtension(name)] ?? 'text/plain'
+  const media = mediaMimeForPath(name)
+  if (media) return media
+  const ext = fileExtension(name)
+  if (!ext) return 'text/plain'
+  return EXT_MIME[ext] ?? 'application/octet-stream'
 }
 
 /**

@@ -128,7 +128,7 @@ function prewakeBotHistorySession(sessionId: string): void {
     const liveAgent = state.configToLiveAgent?.[reuseKey]
     if (liveAgent && state.agentStatus?.[liveAgent] === 'connected') return
     if (typeof state.prewarmAgent !== 'function') return
-    void Promise.resolve(state.prewarmAgent(configId, cwd)).catch((error: unknown) => {
+    void Promise.resolve(state.prewarmAgent(configId, cwd, projectId)).catch((error: unknown) => {
       void logFrontendError({
         level: 'warn',
         source: 'BotWorkspaceStore.prewakeHistory',

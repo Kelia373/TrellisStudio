@@ -25,6 +25,7 @@ use crate::bots::connectors::composio::{
     StartComposioOAuthRequest,
 };
 use crate::secrets::SecretService;
+use crate::bots::templates::BotTemplate;
 use crate::bots::{
     BotConnectorsConfig, BotError, BotFile, BotMemoryChangelogEntry, BotMemoryDeleted,
     BotMemoryEntry, BotMemoryFile, BotView, Bots, ConnectorStatus, DeleteBotRequest,
@@ -104,6 +105,11 @@ pub async fn list(State(state): State<AppState>) -> Json<IpcBody<Vec<BotView>>> 
         Ok(bots) => Json(IpcBody::ok(bots)),
         Err(error) => refused(error),
     }
+}
+
+/// `GET /bots/templates` - the built-in single-bot template catalog.
+pub async fn templates() -> Json<IpcBody<Vec<BotTemplate>>> {
+    Json(IpcBody::ok(crate::bots::templates::all()))
 }
 
 /// `POST /bots` — body `SaveBotRequest` → the saved bot.

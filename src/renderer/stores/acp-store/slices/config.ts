@@ -36,6 +36,7 @@ import {
   applyAgentUpdateFlow,
   detachAgentForNewCredentials as detachAgentForNewCredentialsFlow
 } from '../../agent-update-orchestration'
+import { derivedBotConfig } from '../bot-agent-config'
 import {
   isConfigWriteQueueIdle,
   markConfigWritesBusy,
@@ -54,10 +55,12 @@ import {
 } from '../helpers'
 import { hydrateOptionsCacheFromCatalog, restorePersistedModelCatalog } from '../model-catalog'
 import {
+  agentHasLiveWork,
   ensureLiveAgent,
   inFlightPrepared,
   inFlightWarms,
-  isEphemeralAcpSession
+  isEphemeralAcpSession,
+  reclaimAgentIfUnused
 } from '../shared-state'
 import type { AcpGet, AcpSession, AcpSet, AcpState, TurnEndSetter } from '../types'
 import {
@@ -604,10 +607,27 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
     }
   },
 
-  prewarmAgent: async (configId, cwd) => {
-    await ensureLiveAgent(get, set, configId, cwd, {
+  prewarmAgent: async (configId, cwd, projectId, bot) => {
+    let effectiveConfigId = configId
+    if (bot && bot.extraArgs.length > 0) {
+      // A flagged bot runs a derived config id; warm that exact process key
+      // so its launcher/chat start reuses it instead of spawning a second.
+      const base = findStoredAgentConfig(get().agentConfigs, configId)
+      const derived = base ? derivedBotConfig(base, bot.slug, bot.extraArgs) : null
+      if (base && derived) {
+        set((s) => ({
+          agentConfigs: [
+            ...s.agentConfigs.filter((entry) => entry.id !== derived.id),
+            { ...base, ...derived }
+          ]
+        }))
+        effectiveConfigId = derived.id
+      }
+    }
+    await ensureLiveAgent(get, set, effectiveConfigId, cwd, {
       registerWarmUi: true,
-      silentSpawnFailure: true
+      silentSpawnFailure: true,
+      projectId
     })
   },
 
@@ -835,14 +855,24 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
     // retarget to the same target drains nothing and `prepareChat` dedupes the seed.
     const state = get()
     const targetCwd = normalizeCwd(trimmedCwd)
-    for (const k of new Set([
+    const drainedKeys = new Set<string>([
       ...Object.keys(state.preparedSessions),
       ...Object.keys(state.preparingChatKeys)
-    ])) {
+    ])
+    for (const k of drainedKeys) {
       const { configId: kConfig, cwd: kCwd } = parseReuseKey(k)
       if (kConfig !== configId && normalizeCwd(kCwd) === targetCwd) {
-        get().cancelPreparedChat(k)
+        get().cancelPreparedChat(k, { reclaim: true })
       }
+    }
+    // A drained agent that only had an idle prewarm process (no prepared slot
+    // left to cancel) is released here too, unless it serves another session.
+    for (const [reuseKey, agentId] of Object.entries(get().configToLiveAgent)) {
+      if (isDetachedReuseKey(reuseKey)) continue
+      const parsed = parseReuseKey(reuseKey)
+      if (parsed.configId === configId || normalizeCwd(parsed.cwd) !== targetCwd) continue
+      if (agentHasLiveWork(get(), agentId)) continue
+      void reclaimAgentIfUnused(get, set, agentId, { reason: 'warm pool retarget' })
     }
     // Seed the new target (fire-and-forget; prepareChat dedupes in-flight work
     // and is silent on failure — chat still lazy-spawns if the warm-up fails).

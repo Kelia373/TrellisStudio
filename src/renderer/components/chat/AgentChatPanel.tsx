@@ -1341,7 +1341,7 @@ export function AgentChatPanel({
         isEmptyChat={isEmptyChat}
         isMobileShell={isMobileShell}
         reduced={reducedMotion}
-        hero={<ChatEmptyState sessionId={session.id} />}
+        hero={<ChatEmptyState sessionId={session.id} onPickStarter={seedComposer} />}
         statusOverlay={timelineStatusOverlay}
       >
         <SkillFilesProvider projectRoot={skillsProjectRoot} botSlug={session?.botSlug}>

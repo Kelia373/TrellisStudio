@@ -10,6 +10,7 @@ use serde::Deserialize;
 use crate::bots::connectors::composio::{
     self, ComposioOAuthLink, ComposioStatus, SaveComposioKeyRequest, StartComposioOAuthRequest,
 };
+use crate::bots::templates::BotTemplate;
 use crate::bots::{
     BotConnectorsConfig, BotFile, BotMemoryChangelogEntry, BotMemoryDeleted, BotMemoryEntry,
     BotMemoryFile, BotView, Bots, ConnectorStatus, DeleteBotRequest, DuplicateBotRequest,
@@ -28,6 +29,12 @@ pub async fn bots_list(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
 ) -> Result<Vec<BotView>, String> {
     bots(&data).list().map_err(|error| error.to_string())
+}
+
+/// The built-in single-bot templates, grouped by category.
+#[tauri::command]
+pub async fn bots_templates() -> Result<Vec<BotTemplate>, String> {
+    Ok(crate::bots::templates::all())
 }
 
 /// Create a bot, or rewrite the manifest of one that exists.

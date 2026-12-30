@@ -311,6 +311,7 @@ pub fn router(
             "/session-bindings/get",
             get(crate::web::routing_api::get_session_binding),
         )
+        .route("/bots/templates", get(crate::web::bots_api::templates))
         .route("/bots/delete", post(crate::web::bots_api::delete))
         .route("/bots/duplicate", post(crate::web::bots_api::duplicate))
         .route(
@@ -879,6 +880,7 @@ pub fn router_with_static(
             "/session-bindings/get",
             get(crate::web::routing_api::get_session_binding),
         )
+        .route("/bots/templates", get(crate::web::bots_api::templates))
         .route("/bots/delete", post(crate::web::bots_api::delete))
         .route("/bots/duplicate", post(crate::web::bots_api::duplicate))
         .route(

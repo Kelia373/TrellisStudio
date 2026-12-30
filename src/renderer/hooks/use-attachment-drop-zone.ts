@@ -1,5 +1,8 @@
 import { type DragEvent, useCallback, useRef, useState } from 'react'
-import { dataTransferFiles } from '@/components/chat/use-composer-attachments'
+import {
+  dataTransferFilePaths,
+  dataTransferFiles
+} from '@/components/chat/use-composer-attachments'
 
 /** Props to spread on the composer container element that owns the drop zone. */
 export interface AttachmentDropZoneProps {
@@ -20,8 +23,10 @@ export interface AttachmentDropZoneProps {
 export function useAttachmentDropZone(opts: {
   canDropPaste: boolean
   addFiles: (files: FileList | File[]) => Promise<void>
+  /** Optional local-path channel (Project Explorer / native drag payloads). */
+  addPaths?: (paths: readonly string[]) => Promise<void>
 }): { dragActive: boolean; dropProps: AttachmentDropZoneProps } {
-  const { canDropPaste, addFiles } = opts
+  const { canDropPaste, addFiles, addPaths } = opts
   const [dragActive, setDragActive] = useState(false)
   const dragDepth = useRef(0)
   const handleDrop = useCallback(
@@ -29,12 +34,14 @@ export function useAttachmentDropZone(opts: {
       dragDepth.current = 0
       setDragActive(false)
       if (!canDropPaste) return
+      const paths = addPaths ? dataTransferFilePaths(e.dataTransfer) : []
       const files = dataTransferFiles(e.dataTransfer)
-      if (files.length === 0) return
+      if (paths.length === 0 && files.length === 0) return
       e.preventDefault()
-      void addFiles(files)
+      if (paths.length > 0 && addPaths) void addPaths(paths)
+      if (files.length > 0) void addFiles(files)
     },
-    [canDropPaste, addFiles]
+    [canDropPaste, addFiles, addPaths]
   )
   const handleDragEnter = useCallback(() => {
     if (!canDropPaste) return

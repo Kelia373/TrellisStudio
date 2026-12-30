@@ -164,6 +164,7 @@ import {
   useAcpStore
 } from '@/stores/acp-store'
 import { useProjectStore } from '@/stores/project-store'
+import { _resetDefiniteSpawnRejectionsForTesting, inFlightWarms } from './shared-state'
 import { FRESH, flushTurnEnd, seedSession } from './testkit'
 
 describe('acp-store', () => {
@@ -180,6 +181,7 @@ describe('acp-store', () => {
     _resetAcpTransportForTests(null)
     _resetInFlightHistoryOpensForTesting()
     _resetAcpAuthForTesting()
+    _resetDefiniteSpawnRejectionsForTesting()
     _resetInFlightPreparedForTesting()
     _resetCoalesceForTesting()
     _resetEphemeralSessionIdsForTesting()
@@ -313,6 +315,114 @@ describe('acp-store', () => {
       (c) => c[0] === 'acp_spawn_agent'
     )
     expect(spawnCalls).toHaveLength(2)
+  })
+
+  it.each([
+    'acp-registry:opencode',
+    'cfg-generic'
+  ])('prewarmAgent(projectId) + retargetWarmPool + startChat spawns once for %s', async (configId) => {
+    await useAcpStore.getState().saveAgentConfig({
+      id: configId,
+      name: configId === 'acp-registry:opencode' ? 'OpenCode' : 'Generic',
+      command: 'opencode',
+      args: ['acp'],
+      env: {}
+    })
+    // The project is not in the store: only the explicit projectId matches
+    // the launcher/startChat reuse key (a boot prewarm without it splits).
+    useProjectStore.setState({ projects: [], activeProjectId: 'p1' })
+    let nextSession = 0
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(
+      async (command: string, args?: unknown) => {
+        if (command === 'acp_spawn_agent') {
+          return { agentId: 'agent-warm', capabilities: {}, authMethods: [] }
+        }
+        if (command === 'acp_new_session') {
+          nextSession += 1
+          return { sessionId: `sess-${nextSession}` }
+        }
+        if (command === 'acp_dispose_ephemeral_session') return undefined
+        if (command === 'acp_kill_agent') return undefined
+        if (command === 'acp_promote_session') return undefined
+        if (command === 'acp_set_config_option') return null
+        void args
+        return undefined
+      }
+    )
+
+    await useAcpStore.getState().prewarmAgent(configId, '/work', 'p1')
+    useAcpStore.getState().retargetWarmPool(configId, '/work', 'p1')
+    const key = prepareChatKey(configId, '/work', undefined)
+    await vi.waitFor(() => {
+      expect(useAcpStore.getState().preparedSessions[key]).toBe('sess-1')
+    })
+    const sessionId = await useAcpStore.getState().startChat(configId, '/work', undefined, 'p1')
+    expect(sessionId).toBe('sess-1')
+    const spawnCalls = vi
+      .mocked(invoke)
+      .mock.calls.filter(([command]) => command === 'acp_spawn_agent')
+    expect(spawnCalls).toHaveLength(1)
+  })
+
+  it('prepareChat failure stops the spawned warm agent and clears all warm state', async () => {
+    await useAcpStore.getState().saveAgentConfig({
+      id: 'cfg-w',
+      name: 'OpenCode',
+      command: 'opencode',
+      args: ['acp'],
+      env: {}
+    })
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+      if (command === 'acp_spawn_agent') {
+        return { agentId: 'agent-orphan', capabilities: {}, authMethods: [] }
+      }
+      if (command === 'acp_new_session') throw new Error('session/new failed')
+      if (command === 'acp_kill_agent') return undefined
+      return undefined
+    })
+    const key = prepareChatKey('cfg-w', '/work', undefined)
+    useAcpStore.getState().prepareChat('cfg-w', '/work', undefined, 'p1')
+    await vi.waitFor(() => {
+      expect(useAcpStore.getState().prepareChatErrors[key]).toBeDefined()
+    })
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('acp_kill_agent', { agentId: 'agent-orphan' })
+    })
+    const state = useAcpStore.getState()
+    expect(state.configToLiveAgent[agentReuseKey('cfg-w', '/work', 'p1')]).toBeUndefined()
+    expect(state.preparedSessions[key]).toBeUndefined()
+    expect(state.preparingChatKeys[key]).toBeUndefined()
+    expect(state.warmingConfigs[agentReuseKey('cfg-w', '/work', 'p1')]).toBeUndefined()
+    expect(inFlightWarms.size).toBe(0)
+  })
+
+  it('createSession(ephemeral) failure stops a sessionless agent', async () => {
+    await useAcpStore
+      .getState()
+      .saveAgentConfig({ id: 'cfg-e', name: 'Agent', command: 'agent', args: [], env: {} })
+    useAcpStore.setState((s) => ({
+      agents: { ...s.agents, 'agent-e': { id: 'agent-e', capabilities: null } },
+      agentStatus: { ...s.agentStatus, 'agent-e': 'connected' },
+      configToLiveAgent: {
+        ...s.configToLiveAgent,
+        [agentReuseKey('cfg-e', '/work', 'p1')]: 'agent-e'
+      }
+    }))
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+      if (command === 'acp_new_session') throw new Error('session/new failed')
+      if (command === 'acp_kill_agent') return undefined
+      return undefined
+    })
+    await expect(
+      useAcpStore.getState().createSession('agent-e', '/work', undefined, 'p1', {
+        ephemeral: true,
+        backendEphemeral: true
+      })
+    ).rejects.toThrow('session/new failed')
+    expect(invoke).toHaveBeenCalledWith('acp_kill_agent', { agentId: 'agent-e' })
+    expect(
+      useAcpStore.getState().configToLiveAgent[agentReuseKey('cfg-e', '/work', 'p1')]
+    ).toBeUndefined()
   })
 
   it('prewarmAgent stays silent and leaves no mapping when spawn fails (GH-288)', async () => {

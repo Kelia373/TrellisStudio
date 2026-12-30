@@ -493,6 +493,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   const {
     attachments,
     addFiles,
+    addPaths,
     pickFiles,
     handlePaste,
     removeAttachment,
@@ -515,7 +516,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   )
   // Drag feedback for the attachment drop zone (shared with ChatInputBar):
   // depth-counted dragenter/dragleave pairs; the overlay render stays local.
-  const { dragActive, dropProps } = useAttachmentDropZone({ canDropPaste, addFiles })
+  const { dragActive, dropProps } = useAttachmentDropZone({ canDropPaste, addFiles, addPaths })
   const { recents: mentionRecents, pushRecent: pushMentionRecent } = useMentionRecents(
     activeProjectId,
     projectRoot

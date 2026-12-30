@@ -115,6 +115,8 @@ pub enum PermissionBias {
     /// Pick the agent's ask-for-approval mode when the chat starts.
     #[serde(alias = "read-only")]
     Ask,
+    /// Auto-accept file edits while commands and risky actions still ask.
+    AcceptEdits,
     /// Pick the agent's full-access (auto-approve) mode when the chat starts.
     FullAccess,
 }
@@ -151,6 +153,10 @@ pub struct BotMeta {
     /// re-split), for CLIs that take options the host does not model.
     #[serde(default)]
     pub extra_args: Vec<String>,
+    /// The built-in template this bot was created from, when any. Lets the
+    /// empty chat show that template's starter prompt without copying it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
     /// The folder a chat in this bot starts in when the caller names none: the
     /// bot's own folder by default, so its notes and skills are the workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,6 +216,10 @@ pub struct SaveBotRequest {
     pub permission_bias: PermissionBias,
     #[serde(default)]
     pub extra_args: Vec<String>,
+    /// The built-in template to create this bot from. On create it seeds the
+    /// default permission tier and `SOUL.md`; unknown ids are refused.
+    #[serde(default)]
+    pub template_id: Option<String>,
     #[serde(default)]
     pub default_working_dir: Option<String>,
     #[serde(default = "yes")]
@@ -253,6 +263,7 @@ impl From<SaveBotRequest> for BotMeta {
             skill_names: request.skill_names,
             permission_bias: request.permission_bias,
             extra_args: request.extra_args,
+            template_id: request.template_id,
             default_working_dir: request.default_working_dir,
             enabled: request.enabled,
         }

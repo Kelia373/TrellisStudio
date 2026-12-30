@@ -5,7 +5,7 @@
 //! (an edited env, another account, a changed MCP list) is dropped and
 //! disposed (`reapOrphanPreparedSession`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -49,6 +49,16 @@ pub(crate) struct Prepare {
     cwd: String,
     held_agent: Option<String>,
     agent_id: String,
+    keep_agent_for_sign_in: bool,
+}
+
+/// What a reaped warm session does after its delete completes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReapAfter {
+    /// Finish a stale prepare: release its warm hold and reclaim an idle agent.
+    FinishPrepare(PrepareId),
+    /// Stop the agent when no live work remains.
+    Reclaim { agent_id: String, reason: String },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,6 +67,8 @@ pub(crate) struct WarmBook {
     tasks: BTreeMap<PrepareId, Prepare>,
     /// The prepare that owns each key (`inFlightPrepared`).
     in_flight: BTreeMap<String, PrepareId>,
+    /// Continuations waiting for a reaped session's history delete to finish.
+    after_delete: BTreeMap<String, ReapAfter>,
 }
 
 /// `mcpServersFingerprint`: the list in any order.
@@ -110,8 +122,25 @@ impl State {
             if parsed.config_id != config_id
                 && super::discovery::normalize_cwd(parsed.cwd) == target
             {
-                self.cancel_prepared_chat(&key, fx);
+                self.cancel_prepared_chat_with_reclaim(&key, fx);
             }
+        }
+        // An idle prewarm process for another config in the folder has no pool
+        // slot left to drain: stop it unless it serves live work.
+        let idle_agents: Vec<String> = self
+            .config_to_live_agent
+            .iter()
+            .filter(|(key, _)| {
+                let parsed = super::reuse_key::parse_reuse_key(key);
+                parsed.detached_agent_id.is_none()
+                    && parsed.config_id != config_id
+                    && super::discovery::normalize_cwd(parsed.cwd) == target
+            })
+            .filter_map(|(_, live)| live.as_str().map(str::to_owned))
+            .filter(|agent_id| !self.agent_has_live_work(agent_id, false))
+            .collect();
+        for agent_id in idle_agents {
+            self.reclaim_agent_if_unused(&agent_id, "warm pool retarget", false, fx);
         }
         let request = PrepareRequest(
             config_id.to_owned(),
@@ -165,6 +194,7 @@ impl State {
                 cwd: cwd.clone(),
                 held_agent: None,
                 agent_id: String::new(),
+                keep_agent_for_sign_in: false,
             },
         );
         self.ensure_live_agent(&config_id, &cwd, options, Caller::Prepare(id), fx);
@@ -250,8 +280,15 @@ impl State {
             return self.finish_prepare(id, false, fx);
         }
         if !self.prepare_current(id) {
-            self.reap_orphan_prepared_session(&session_id, None, fx);
-            return self.finish_prepare(id, false, fx);
+            // Await the reap before the prepare's `finally` releases the warm
+            // hold and reclaims the now sessionless agent.
+            self.reap_orphan_prepared_session(
+                &session_id,
+                None,
+                Some(ReapAfter::FinishPrepare(id)),
+                fx,
+            );
+            return;
         }
         let PrepareRequest(config_id, _, _, project_id, _) = &task.request;
         if !self.runs_current_launch(&agent_id, config_id, &task.cwd, project_id.as_deref()) {
@@ -259,7 +296,7 @@ impl State {
                 PREPARE_SOURCE,
                 format!("Warm session {session_id} on agent {agent_id} started with an outdated launch; preparing it again"),
             ));
-            self.reap_orphan_prepared_session(&session_id, Some(agent_id), fx);
+            self.reap_orphan_prepared_session(&session_id, Some(agent_id), None, fx);
             return self.finish_prepare(id, true, fx);
         }
         self.prepared_sessions
@@ -301,8 +338,15 @@ impl State {
                 message: js::string_of(classified.get("detail")),
             });
         }
-        self.prepare_chat_errors
-            .insert(task.key.clone(), classified);
+        let keep_for_sign_in = matches!(
+            classified["category"].as_str(),
+            Some("multi-auth" | "auth")
+        );
+        let key = self.book.warm.tasks[&id].key.clone();
+        if let Some(task) = self.book.warm.tasks.get_mut(&id) {
+            task.keep_agent_for_sign_in = keep_for_sign_in;
+        }
+        self.prepare_chat_errors.insert(key, classified);
     }
 
     /// The prepare's `finally`: the warm hold ends and, for the task that
@@ -315,6 +359,14 @@ impl State {
         };
         if let Some(agent_id) = &task.held_agent {
             self.release_warm_agent(agent_id);
+            if !task.keep_agent_for_sign_in {
+                self.reclaim_agent_if_unused(
+                    agent_id,
+                    "warm prepare failed or was abandoned",
+                    false,
+                    fx,
+                );
+            }
         }
         if !current {
             return;
@@ -328,7 +380,20 @@ impl State {
 
     /// `cancelPreparedChat`.
     pub(crate) fn cancel_prepared_chat(&mut self, key: &str, fx: &mut Vec<Effect>) {
+        self.cancel_prepared_chat_with(key, false, fx);
+    }
+
+    fn cancel_prepared_chat_with_reclaim(&mut self, key: &str, fx: &mut Vec<Effect>) {
+        self.cancel_prepared_chat_with(key, true, fx);
+    }
+
+    fn cancel_prepared_chat_with(&mut self, key: &str, reclaim: bool, fx: &mut Vec<Effect>) {
         let session_id = self.prepared_sessions.get(key).cloned();
+        let agent_id = session_id.as_ref().and_then(|session_id| {
+            self.sessions
+                .get(session_id)
+                .map(|session| session.agent_id.clone())
+        });
         self.cancel_prepared_entry(key);
         let Some(session_id) = session_id else {
             return;
@@ -336,7 +401,11 @@ impl State {
         if self.active_session_id.as_deref() == Some(&session_id) {
             return;
         }
-        self.reap_orphan_prepared_session(&session_id, None, fx);
+        let after = reclaim.then(|| ReapAfter::Reclaim {
+            agent_id: agent_id.unwrap_or_default(),
+            reason: "warm prepare cancelled".into(),
+        });
+        self.reap_orphan_prepared_session(&session_id, None, after, fx);
     }
 
     /// The keys whose prepare is in flight (`inFlightPrepared`).
@@ -463,9 +532,92 @@ impl State {
         if self.sessions.contains_key(&session_id)
             && self.active_session_id.as_deref() != Some(&session_id)
         {
-            self.reap_orphan_prepared_session(&session_id, None, fx);
+            self.reap_orphan_prepared_session(&session_id, None, None, fx);
         }
         None
+    }
+
+    /// Whether `agent_id` still has live work: a pending chat/warm hand-off, a
+    /// live session (optionally ignoring unclaimed prepared warm slots), or an
+    /// in-flight history open.
+    pub(crate) fn agent_has_live_work(&self, agent_id: &str, drop_prepared_warm: bool) -> bool {
+        if self.book.ensure.pending_chat_agents.contains(agent_id)
+            || self.book.ensure.pending_warm_agents.contains_key(agent_id)
+        {
+            return true;
+        }
+        let prepared: BTreeSet<&str> = self.prepared_sessions.values().map(String::as_str).collect();
+        let live_session = self.sessions.values().any(|session| {
+            if session.agent_id != agent_id || session.status == SessionStatus::Closed {
+                return false;
+            }
+            if drop_prepared_warm
+                && self.book.ephemeral_sessions.contains(&session.id)
+                && prepared.contains(session.id.as_str())
+            {
+                return false;
+            }
+            true
+        });
+        if live_session {
+            return true;
+        }
+        self.history_opening_ids()
+            .any(|session_id| self.sessions.get(session_id).is_some_and(|s| s.agent_id == agent_id))
+    }
+
+    /// Kill an agent with no remaining live work, dropping its reuse mapping
+    /// and prepared warm slots first so no orphan can be reused.
+    pub(crate) fn reclaim_agent_if_unused(
+        &mut self,
+        agent_id: &str,
+        reason: &str,
+        drop_prepared_warm: bool,
+        fx: &mut Vec<Effect>,
+    ) -> bool {
+        if self.agent_has_live_work(agent_id, drop_prepared_warm) {
+            return false;
+        }
+        let prepared: BTreeSet<String> = self.prepared_sessions.values().cloned().collect();
+        let dropped_warm: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|session| {
+                session.agent_id == agent_id
+                    && self.book.ephemeral_sessions.contains(&session.id)
+                    && prepared.contains(&session.id)
+            })
+            .map(|session| session.id.clone())
+            .collect();
+        let drop_keys: Vec<String> = self
+            .prepared_sessions
+            .iter()
+            .filter(|(_, session_id)| {
+                self.sessions
+                    .get(*session_id)
+                    .is_some_and(|session| session.agent_id == agent_id)
+                    || dropped_warm.iter().any(|id| id == *session_id)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in drop_keys {
+            self.prepared_sessions.remove(&key);
+        }
+        for session_id in &dropped_warm {
+            self.book.ephemeral_sessions.remove(session_id);
+        }
+        self.config_to_live_agent
+            .retain(|_, live| live.as_str() != Some(agent_id));
+        self.book.ensure.signatures.remove(agent_id);
+        fx.push(Effect::info(
+            "acp-store.reclaimAgent",
+            format!("Stopping unused agent {agent_id} ({reason})"),
+        ));
+        fx.push(Effect::KillAgent {
+            agent_id: agent_id.to_owned(),
+            by: Killer::Quiet,
+        });
+        true
     }
 
     /// `preparedLaunchIsCurrent`: the agent runs the launch a new chat would
@@ -508,6 +660,7 @@ impl State {
         &mut self,
         session_id: &str,
         then_stop: Option<String>,
+        after_delete: Option<ReapAfter>,
         fx: &mut Vec<Effect>,
     ) {
         let indexed = self
@@ -516,10 +669,14 @@ impl State {
             .any(|entry| entry.get("id").and_then(Value::as_str) == Some(session_id));
         if indexed {
             self.book.ephemeral_sessions.remove(session_id);
-            return fx.push(Effect::warn(
+            fx.push(Effect::warn(
                 REAP_SOURCE,
                 format!("Skipped teardown of indexed session {session_id}; orphan reap must not close or delete a persisted chat"),
             ));
+            if let Some(after) = after_delete {
+                self.run_reap_after(after, fx);
+            }
+            return;
         }
         if self.active_session_id.as_deref() == Some(session_id) {
             self.active_session_id = None;
@@ -532,6 +689,7 @@ impl State {
         let reap = super::oneshot::Disposer::Reap {
             session_id: session_id.to_owned(),
             then_stop,
+            after_delete,
         };
         match agent_id {
             Some(agent_id) => fx.push(Effect::DisposeEphemeralSession {
@@ -553,6 +711,7 @@ impl State {
         let super::oneshot::Disposer::Reap {
             session_id,
             then_stop,
+            after_delete,
         } = reap
         else {
             return;
@@ -563,11 +722,32 @@ impl State {
                 format!("Failed to dispose warm session {session_id}: {message}"),
             ));
         }
+        if let Some(after) = after_delete {
+            self.book.warm.after_delete.insert(session_id.clone(), after);
+        }
         self.delete_history_session(session_id.clone(), fx);
         self.book.registry_mcp.remove(&session_id);
         self.drop_ephemeral_session(&session_id);
         if let Some(agent_id) = then_stop {
             self.stop_idle_outdated_agent(&agent_id, fx);
+        }
+    }
+
+    /// Run a continuation queued after a reaped session's delete completed.
+    pub(crate) fn flush_reap_after(&mut self, session_id: &str, fx: &mut Vec<Effect>) {
+        if let Some(after) = self.book.warm.after_delete.remove(session_id) {
+            self.run_reap_after(after, fx);
+        }
+    }
+
+    fn run_reap_after(&mut self, after: ReapAfter, fx: &mut Vec<Effect>) {
+        match after {
+            ReapAfter::FinishPrepare(id) => self.finish_prepare(id, false, fx),
+            ReapAfter::Reclaim { agent_id, reason } => {
+                if !agent_id.is_empty() {
+                    self.reclaim_agent_if_unused(&agent_id, &reason, false, fx);
+                }
+            }
         }
     }
 

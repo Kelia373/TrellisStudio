@@ -1467,6 +1467,96 @@ describe('ChatInputBar morph button', () => {
   })
 })
 
+describe('ChatInputBar common file attachments', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockIsTauri.mockReturnValue(true)
+    mockWriteTempFile.mockImplementation(async (_bytes: Uint8Array, name: string) => `/tmp/${name}`)
+  })
+
+  afterEach(() => {
+    mockIsTauri.mockReturnValue(false)
+  })
+
+  it('stages a dropped PDF on desktop as a temp resource_link and sends it', async () => {
+    const onSendBlocks = vi.fn()
+    renderInputBar({ onSendBlocks })
+    const file = Object.assign(new File(['pdf'], 'report.pdf', { type: 'application/pdf' }), {
+      arrayBuffer: async () => new ArrayBuffer(3)
+    })
+    const dataTransfer = { files: [file], items: [] } as unknown as DataTransfer
+
+    fireEvent.drop(screen.getByRole('textbox'), { dataTransfer })
+
+    const chip = await screen.findByText('report.pdf')
+    expect(chip).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Remove report\.pdf/ })).toBeInTheDocument()
+    expect(mockToastError).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+    await waitFor(() => expect(onSendBlocks).toHaveBeenCalledTimes(1))
+    expect(onSendBlocks.mock.calls[0][0]).toEqual([
+      {
+        type: 'resource_link',
+        uri: 'file:///tmp/report.pdf',
+        name: 'report.pdf',
+        mimeType: 'application/pdf'
+      }
+    ])
+    expect(mockRegisterTempFiles).toHaveBeenLastCalledWith('session-1', ['/tmp/report.pdf'])
+  })
+
+  it('attaches a Project Explorer file path drop as a direct resource_link without temp copy', async () => {
+    const onSendBlocks = vi.fn()
+    renderInputBar({ onSendBlocks })
+    const dataTransfer = {
+      files: [] as unknown as FileList,
+      items: [] as unknown as DataTransferItemList,
+      types: ['application/json'],
+      getData: (type: string) =>
+        type === 'application/json'
+          ? JSON.stringify({ type: 'file', filePath: 'D:\\project\\docs\\spec.pdf' })
+          : ''
+    } as unknown as DataTransfer
+
+    fireEvent.drop(screen.getByRole('textbox'), { dataTransfer })
+
+    const chip = await screen.findByText('spec.pdf')
+    expect(chip).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Remove spec\.pdf/ })).toBeInTheDocument()
+    expect(mockWriteTempFile).not.toHaveBeenCalled()
+    expect(mockToastError).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+    await waitFor(() => expect(onSendBlocks).toHaveBeenCalledTimes(1))
+    expect(onSendBlocks.mock.calls[0][0]).toEqual([
+      {
+        type: 'resource_link',
+        uri: 'file:///D:/project/docs/spec.pdf',
+        name: 'spec.pdf',
+        mimeType: 'application/pdf'
+      }
+    ])
+    expect(mockRegisterTempFiles).toHaveBeenLastCalledWith('session-1', [])
+  })
+
+  it('removes a dropped archive attachment from the composer chip row', async () => {
+    renderInputBar()
+    const file = Object.assign(new File(['zip'], 'bundle.zip', { type: 'application/zip' }), {
+      arrayBuffer: async () => new ArrayBuffer(3)
+    })
+    const dataTransfer = { files: [file], items: [] } as unknown as DataTransfer
+
+    fireEvent.drop(screen.getByRole('textbox'), { dataTransfer })
+    await screen.findByText('bundle.zip')
+    fireEvent.click(screen.getByRole('button', { name: /Remove bundle\.zip/ }))
+
+    await waitFor(() => {
+      expect(screen.queryByText('bundle.zip')).not.toBeInTheDocument()
+    })
+  })
+})
+
 describe('ChatInputBar command chip', () => {
   beforeEach(() => {
     vi.clearAllMocks()

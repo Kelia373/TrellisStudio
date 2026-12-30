@@ -253,11 +253,13 @@ export function detachAgentForNewCredentials(
     ...Object.keys(get().preparingChatKeys),
     ...Object.keys(get().prepareChatErrors)
   ]) {
-    if (key.startsWith(`${reuseKey}\0`)) get().cancelPreparedChat(key)
+    if (key.startsWith(`${reuseKey}\0`)) get().cancelPreparedChat(key, { reclaim: true })
   }
   // Preserve the old process and its active sessions. Only future launches
   // may consume the newly stored credentials. Detach every Project-scoped
   // key for this config and cwd, not only the legacy two-segment key.
+  const detachedAgents = new Set<AgentId>()
+  const unkeptAgents = new Set<AgentId>()
   set((s) => {
     const configToLiveAgent = { ...s.configToLiveAgent }
     let changed = false
@@ -279,10 +281,31 @@ export function detachAgentForNewCredentials(
         // Keep the old agent resolvable for live chat history, model changes,
         // and cleanup, without allowing the next prepare to reuse its key.
         configToLiveAgent[detachedReuseKey(key, previousAgent)] = previousAgent
+        detachedAgents.add(previousAgent)
+      } else if (previousAgent) {
+        unkeptAgents.add(previousAgent)
       }
     }
     return changed ? { configToLiveAgent } : {}
   })
+  // A detached process with no live session at all (an unused prewarm) is
+  // stopped instead of left to the idle reaper.
+  for (const agentId of unkeptAgents) {
+    if (detachedAgents.has(agentId)) continue
+    const sessions = Object.values(get().sessions)
+    if (sessions.some((session) => session.agentId === agentId && session.status !== 'closed')) {
+      continue
+    }
+    void get()
+      .killAgent(agentId)
+      .catch((error: unknown) => {
+        void logFrontendError({
+          level: 'warn',
+          source: 'acp-store.detachAgentForNewCredentials',
+          message: `Could not stop unused detached agent ${agentId}: ${error instanceof Error ? error.message : String(error)}`
+        })
+      })
+  }
 }
 
 /**

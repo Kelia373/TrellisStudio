@@ -143,6 +143,9 @@ impl AcpManager {
                     AcpCommand::IsTurnActive { reply, .. } => {
                         let _ = reply.send(Ok(false));
                     }
+                    AcpCommand::IsEphemeralSession { reply, .. } => {
+                        let _ = reply.send(Ok(false));
+                    }
                     AcpCommand::CloseSession { session_id, reply } => {
                         if close_works {
                             live_for_driver.lock().retain(|id| *id != session_id.0);

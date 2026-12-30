@@ -93,13 +93,13 @@ pub(crate) struct EnsureBook {
     /// Reuse key to the launch signature the host rejected definitively.
     definite_rejections: BTreeMap<String, String>,
     /// Agent id to the launch signature it was spawned with.
-    signatures: BTreeMap<String, String>,
+    pub(crate) signatures: BTreeMap<String, String>,
     /// `config\0project` to its credential epoch.
     credential_epochs: BTreeMap<String, u64>,
     /// Agents handed to a chat whose session is not on them yet.
-    pending_chat_agents: BTreeSet<String>,
+    pub(crate) pending_chat_agents: BTreeSet<String>,
     /// Agents handed to a warm prepare, with a count per prepare.
-    pending_warm_agents: BTreeMap<String, u64>,
+    pub(crate) pending_warm_agents: BTreeMap<String, u64>,
     /// Spawns a config update or removal detached while they ran: the
     /// process they land is old, so it stops unless a chat already holds it.
     detached: BTreeSet<EnsureId>,
@@ -369,17 +369,32 @@ impl State {
                 .get(&current)
                 .is_some_and(|recorded| *recorded != launch.signature);
             if stale || held_against(self.agent_holder(&current), holder) {
-                self.config_to_live_agent.shift_remove(&key);
-                self.config_to_live_agent
-                    .insert(detached_reuse_key(&key, &current), json!(current));
-                let message = if stale {
-                    format!(
-                        "Detached agent {current}: its launch (env or Claude account) no longer matches the project"
-                    )
+                let reason = if stale {
+                    "its launch (env or account) no longer matches the project"
                 } else {
-                    format!("Detached agent {current} so the next Agent chat gets its own process")
+                    "the next Agent chat gets its own process"
                 };
-                fx.push(Effect::info(SOURCE, message));
+                let reclaimable = !self.agent_has_live_work(&current, true);
+                self.config_to_live_agent.shift_remove(&key);
+                if reclaimable {
+                    self.reclaim_agent_if_unused(
+                        &current,
+                        &format!("detached: {reason}"),
+                        true,
+                        fx,
+                    );
+                } else {
+                    self.config_to_live_agent
+                        .insert(detached_reuse_key(&key, &current), json!(current));
+                    let message = if stale {
+                        format!(
+                            "Detached agent {current}: its launch (env or Claude account) no longer matches the project"
+                        )
+                    } else {
+                        format!("Detached agent {current} so the next Agent chat gets its own process")
+                    };
+                    fx.push(Effect::info(SOURCE, message));
+                }
             }
         }
         if let Some(existing) = self.live_agent(&key)

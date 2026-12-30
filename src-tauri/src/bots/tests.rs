@@ -26,6 +26,7 @@ fn request(name: &str) -> SaveBotRequest {
         permission_bias: PermissionBias::SameAsChat,
         enabled: true,
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
     }
 }
@@ -542,11 +543,16 @@ fn legacy_permission_bias_values_load_and_map_to_the_three_tiers() {
     assert_eq!(parse("\"same-as-chat\""), PermissionBias::SameAsChat);
     assert_eq!(parse("\"read-only\""), PermissionBias::Ask);
     assert_eq!(parse("\"ask\""), PermissionBias::Ask);
+    assert_eq!(parse("\"accept-edits\""), PermissionBias::AcceptEdits);
     assert_eq!(parse("\"full-access\""), PermissionBias::FullAccess);
-    // New saves always write the canonical three-tier names.
+    // New saves always write the canonical tier names.
     assert_eq!(
         serde_json::to_value(PermissionBias::Ask).unwrap(),
         serde_json::json!("ask")
+    );
+    assert_eq!(
+        serde_json::to_value(PermissionBias::AcceptEdits).unwrap(),
+        serde_json::json!("accept-edits")
     );
     assert_eq!(
         serde_json::to_value(PermissionBias::FullAccess).unwrap(),

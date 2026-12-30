@@ -167,11 +167,12 @@ export interface EngineBinding {
 export type MemoryMode = 'trellis' | 'native' | 'off'
 export type McpMode = 'inherit' | 'isolated'
 export type SkillMode = 'inherit' | 'isolated'
-export type PermissionBias = 'same-as-chat' | 'ask' | 'full-access'
+export type PermissionBias = 'same-as-chat' | 'ask' | 'accept-edits' | 'full-access'
 
-/** Map legacy bot.json permission values to the current three tiers. */
+/** Map legacy bot.json permission values to the current permission tiers. */
 export function normalizePermissionBias(raw: unknown): PermissionBias {
   if (raw === 'ask' || raw === 'read-only') return 'ask'
+  if (raw === 'accept-edits') return 'accept-edits'
   if (raw === 'full-access') return 'full-access'
   // same-as-chat plus legacy workspace-write/auto-worktree and unknown values.
   return 'same-as-chat'
@@ -193,6 +194,8 @@ export interface BotMeta {
   enabled: boolean
   /** Flags the bot engine starts with; one entry is one argument. */
   extraArgs: string[]
+  /** Built-in template this bot was created from, when any. */
+  templateId?: string | null
   /** Where a chat starts when no workspace is named. */
   defaultWorkingDir?: string | null
 }
@@ -314,6 +317,7 @@ export const MEMORY_MODE_LABEL: Record<MemoryMode, string> = {
 export const PERMISSION_BIAS_LABEL: Record<PermissionBias, string> = {
   'same-as-chat': 'Same as chat',
   ask: 'Ask for approval',
+  'accept-edits': 'Accept edits',
   'full-access': 'Full access'
 }
 
@@ -336,6 +340,7 @@ export function saveInputFromBot(
     permissionBias: normalizePermissionBias(bot.permissionBias),
     enabled: bot.enabled,
     extraArgs: bot.extraArgs,
+    templateId: bot.templateId ?? null,
     defaultWorkingDir: bot.defaultWorkingDir ?? null,
     ...overrides
   }

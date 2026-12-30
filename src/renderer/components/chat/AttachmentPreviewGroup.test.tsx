@@ -83,6 +83,44 @@ describe('AttachmentPreviewGroup', () => {
     expect(screen.queryByRole('button', { name: /Open / })).not.toBeInTheDocument()
   })
 
+  it('renders PDF/Office/media/archive file-refs as filename chips with remove controls', () => {
+    const refs: PendingAttachment[] = [
+      {
+        kind: 'file-ref',
+        id: 'doc-pdf',
+        name: 'report.pdf',
+        mimeType: 'application/pdf',
+        path: 'D:\\proj\\report.pdf'
+      },
+      {
+        kind: 'file-ref',
+        id: 'doc-docx',
+        name: 'brief.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        path: 'D:\\proj\\brief.docx'
+      },
+      {
+        kind: 'file-ref',
+        id: 'doc-zip',
+        name: 'bundle.zip',
+        mimeType: 'application/zip',
+        path: 'D:\\proj\\bundle.zip'
+      },
+      {
+        kind: 'file-ref',
+        id: 'doc-mp4',
+        name: 'clip.mp4',
+        mimeType: 'video/mp4',
+        path: 'D:\\proj\\clip.mp4'
+      }
+    ]
+    render(<AttachmentPreviewGroup attachments={refs} onRemove={() => {}} />)
+    for (const ref of refs) {
+      expect(screen.getByText(ref.name)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: `Remove ${ref.name}` })).toBeInTheDocument()
+    }
+  })
+
   it('renders the remove control disabled when removeDisabled is set', () => {
     const onRemove = vi.fn()
     render(<AttachmentPreviewGroup attachments={[imageAtt]} onRemove={onRemove} removeDisabled />)

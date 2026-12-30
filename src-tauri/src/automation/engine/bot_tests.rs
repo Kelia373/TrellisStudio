@@ -31,6 +31,7 @@ fn save_bot(te: &TestEngine, enabled: bool) {
             skill_names: Vec::new(),
             permission_bias: Default::default(),
             extra_args: Vec::new(),
+            template_id: None,
             default_working_dir: None,
             enabled,
         })
