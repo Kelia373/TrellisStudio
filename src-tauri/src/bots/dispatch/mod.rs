@@ -1219,12 +1219,12 @@ impl BotDispatch {
                 return;
             }
         };
-        let question = truncate_chars(
+        let question = truncate_question(
             &format!(
-                "Background task \"{}\" hit a limit; switching route to {} · {} requires confirmation: {reason}",
+                "Background task \"{}\" hit a limit; switching route to {} · {} requires confirmation",
                 mail.subject, slot.account_id, slot.model_id
             ),
-            500,
+            140,
         );
         let ask = ItemAsk {
             question,
@@ -1238,6 +1238,13 @@ impl BotDispatch {
             ),
             1000,
         );
+        let comment = truncate_chars(
+            &format!(
+                "Background task \"{}\" hit a limit; switching route to {} · {} requires confirmation.\nReason: {reason}",
+                mail.subject, slot.account_id, slot.model_id
+            ),
+            4000,
+        );
         match items.set_status(
             &item.bot_slug,
             &item.id,
@@ -1249,7 +1256,7 @@ impl BotDispatch {
                 worktree_path: None,
                 worktree_branch: None,
                 cancel_reason: None,
-                comment: None,
+                comment: Some(comment),
                 snoozed_until: None,
             },
             ItemAuthorKind::System,
@@ -3701,6 +3708,21 @@ fn truncate_chars(text: &str, max: usize) -> String {
         text.to_string()
     } else {
         text.chars().take(max).collect()
+    }
+}
+
+/// Collapse an ask into a single line that fits `max` characters and always
+/// ends with a question mark. Truncation is character-based so multibyte
+/// UTF-8 text never splits inside a code point.
+fn truncate_question(text: &str, max: usize) -> String {
+    let max = max.max(1);
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let body = normalized.trim_end_matches(['?', '？']);
+    if body.chars().count() < max {
+        format!("{body}?")
+    } else {
+        let cut = truncate_chars(body, max - 1);
+        format!("{}?", cut.trim_end())
     }
 }
 

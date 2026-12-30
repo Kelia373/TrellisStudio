@@ -503,6 +503,222 @@ async fn journey_2b_confirm_gate_escalates_item_and_pool_exhaustion_recovers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn journey_2d_long_subject_and_quota_reason_still_escalate_route_confirm() {
+    let harness = TestHarness::new().await.expect("harness");
+    let slot1_key = harness.unique_agent_key("slot-1");
+    let slot2_key = harness.unique_agent_key("slot-2");
+    let long_reason = format!(
+        "错误详情开始：{}错误详情结束（配额已用尽，请确认是否切换）",
+        "中文原因🚀".repeat(50)
+    );
+    assert!(
+        long_reason.chars().count() > 200,
+        "429 error detail must exceed 200 characters"
+    );
+    let _slot1_agent = harness.install_agent(
+        &slot1_key,
+        HarnessAgentScript::new().turns(vec![HarnessTurn::quota_exhausted(&long_reason)]),
+    );
+    let slot2_agent = harness.install_agent(
+        &slot2_key,
+        HarnessAgentScript::new().turns(vec![HarnessTurn::Complete]),
+    );
+
+    let pool = harness
+        .create_pool(
+            "Long text confirm gate",
+            vec![
+                slot("acct-1", &slot1_key, "model-1", false),
+                slot("acct-2", &slot2_key, "model-2", true),
+            ],
+            retry_policy(300),
+        )
+        .expect("pool");
+    harness
+        .create_bot(
+            "worker",
+            bot_binding(&pool.id, "acct-1", &slot1_key, "model-1"),
+        )
+        .expect("worker bot");
+    harness
+        .create_bot("arch", EngineBinding::default())
+        .expect("sender bot");
+
+    // Mail subjects are capped at 200 chars by the real mail store; fill the
+    // full 200-char budget with multibyte Chinese/emoji content.
+    let long_subject = format!("长邮件主题开始：{}【主题结尾】", "中🚀".repeat(93));
+    assert_eq!(long_subject.chars().count(), 200);
+    let item = harness
+        .create_item("worker", "Long subject task")
+        .expect("item");
+    let dispatch = harness.dispatch().expect("dispatch");
+    harness
+        .submit_task_mail(&dispatch, "arch", "worker", &item.id, &long_subject)
+        .expect("submit long-subject mail");
+
+    wait_until(
+        || {
+            harness
+                .items()
+                .ok()
+                .and_then(|items| items.find_item(&item.id).ok().flatten())
+                .is_some_and(|current| current.status == ItemStatus::NeedsYou)
+        },
+        "linked item to enter needs_you for long route-confirm context",
+    )
+    .await;
+
+    let detail = harness
+        .items()
+        .expect("items")
+        .get("worker", &item.id)
+        .expect("get item")
+        .expect("item exists");
+    assert_eq!(detail.item.status, ItemStatus::NeedsYou);
+    let ask = detail.item.pending_ask.as_ref().expect("needs_you ask");
+    assert!(
+        ask.question.chars().count() <= 140,
+        "ask question length: {}",
+        ask.question.chars().count()
+    );
+    assert!(
+        ask.question.ends_with('?'),
+        "ask question must end with a question mark: {}",
+        ask.question
+    );
+    ask.validate().expect("ask must satisfy ItemAsk::validate");
+    let waiting_note = detail.item.waiting_note.as_deref().unwrap_or_default();
+    assert!(
+        waiting_note.contains("acct-2") && waiting_note.contains("model-2"),
+        "waiting note: {waiting_note:?}"
+    );
+    let comment = detail
+        .events
+        .iter()
+        .rev()
+        .find(|event| event.kind == crate::bots::items::ItemEventKind::Comment)
+        .expect("full route-confirm context comment");
+    assert!(
+        comment.body.contains(&long_subject),
+        "comment must retain the full mail subject"
+    );
+    assert!(
+        comment.body.contains(&long_reason),
+        "comment must retain the full 429 error detail"
+    );
+    assert!(
+        comment.body.contains("acct-2") && comment.body.contains("model-2"),
+        "comment must retain route target: {}",
+        comment.body
+    );
+    assert_eq!(
+        slot2_agent.prompt_count(),
+        0,
+        "slot 2 must not run silently"
+    );
+
+    drop(dispatch);
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn journey_2e_route_confirm_truncation_handles_multibyte_utf8_boundaries() {
+    let harness = TestHarness::new().await.expect("harness");
+    let slot1_key = harness.unique_agent_key("slot-1");
+    let slot2_key = harness.unique_agent_key("slot-2");
+    // Emoji-heavy subject and reason guarantee the 140-character cut lands
+    // inside a multibyte UTF-8 sequence if truncation ever slices by bytes.
+    let emoji_subject = "🚀".repeat(200);
+    assert_eq!(emoji_subject.chars().count(), 200);
+    let multibyte_reason = format!(
+        "429 Too Many Requests: 中文😀边界开始{}中文😀边界结束",
+        "中文🚀😀".repeat(60)
+    );
+    assert!(multibyte_reason.chars().count() > 200);
+    let _slot1_agent = harness.install_agent(
+        &slot1_key,
+        HarnessAgentScript::new().turns(vec![HarnessTurn::Fail(multibyte_reason.clone())]),
+    );
+    let slot2_agent = harness.install_agent(
+        &slot2_key,
+        HarnessAgentScript::new().turns(vec![HarnessTurn::Complete]),
+    );
+
+    let pool = harness
+        .create_pool(
+            "Multibyte confirm gate",
+            vec![
+                slot("acct-1", &slot1_key, "model-1", false),
+                slot("acct-2", &slot2_key, "model-2", true),
+            ],
+            retry_policy(300),
+        )
+        .expect("pool");
+    harness
+        .create_bot(
+            "worker",
+            bot_binding(&pool.id, "acct-1", &slot1_key, "model-1"),
+        )
+        .expect("worker bot");
+    harness
+        .create_bot("arch", EngineBinding::default())
+        .expect("sender bot");
+
+    let item = harness
+        .create_item("worker", "Multibyte boundary task")
+        .expect("item");
+    let dispatch = harness.dispatch().expect("dispatch");
+    harness
+        .submit_task_mail(&dispatch, "arch", "worker", &item.id, &emoji_subject)
+        .expect("submit emoji-subject mail");
+
+    wait_until(
+        || {
+            harness
+                .items()
+                .ok()
+                .and_then(|items| items.find_item(&item.id).ok().flatten())
+                .is_some_and(|current| current.status == ItemStatus::NeedsYou)
+        },
+        "linked item to enter needs_you after multibyte truncation",
+    )
+    .await;
+
+    let detail = harness
+        .items()
+        .expect("items")
+        .get("worker", &item.id)
+        .expect("get item")
+        .expect("item exists");
+    assert_eq!(detail.item.status, ItemStatus::NeedsYou);
+    let ask = detail.item.pending_ask.as_ref().expect("needs_you ask");
+    assert!(
+        ask.question.chars().count() <= 140,
+        "ask question length: {}",
+        ask.question.chars().count()
+    );
+    assert!(
+        ask.question.ends_with('?'),
+        "ask question must end with a question mark: {}",
+        ask.question
+    );
+    ask.validate().expect("multibyte ask must validate");
+    assert!(
+        detail
+            .events
+            .iter()
+            .any(|event| event.kind == crate::bots::items::ItemEventKind::Comment
+                && event.body.contains(&emoji_subject)
+                && event.body.contains(&multibyte_reason)),
+        "full multibyte context must remain in the item timeline"
+    );
+    assert_eq!(slot2_agent.prompt_count(), 0);
+
+    drop(dispatch);
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn journey_2c_warm_failure_and_ephemeral_close_leave_no_orphan_processes() {
     let harness = TestHarness::new().await.expect("harness");
     let agent_key = harness.unique_agent_key("warm");
