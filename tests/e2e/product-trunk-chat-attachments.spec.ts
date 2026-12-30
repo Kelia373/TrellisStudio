@@ -49,6 +49,8 @@ test('主干路径 3：流式对话、右下角模型热切续聊与 Explorer �
     await expect
       .poll(async () => doneCount(await page.locator('body').innerText()), { timeout: 20_000 })
       .toBe(1)
+    // Let the post-turn UI state settle before opening the model picker.
+    await page.waitForTimeout(800)
 
     // 2. Switch the model from the composer's bottom-right model selector.
     const trigger = visibleModelSelectorTrigger(page)
@@ -60,12 +62,13 @@ test('主干路径 3：流式对话、右下角模型热切续聊与 Explorer �
     await expect(sonnetRow).toBeVisible()
     // The picker popover animates on open; dispatch the row's click directly.
     await sonnetRow.dispatchEvent('click')
-    await panel
-      .waitFor({ state: 'hidden', timeout: 10_000 })
-      .catch(() => page.keyboard.press('Escape'))
     await expect(visibleModelSelectorTrigger(page)).toContainText('Sonnet 5.5', {
-      timeout: 15_000
+      timeout: 20_000
     })
+    // A model pick keeps the picker open (so effort/Fast can be tuned next);
+    // dismiss it with Escape before sending the next message.
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0, { timeout: 10_000 })
 
     // 3. Continue the same chat after the model switch.
     const secondPrompt = '[DURATION:1] trunk second turn after switch'

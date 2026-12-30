@@ -113,6 +113,16 @@ const DEFAULT_RETRY_POLICY = {
   cooldownSecs: 60
 }
 
+export async function deleteApiProviderApi(request: APIRequestContext, id: string): Promise<void> {
+  await apiCall(request, 'POST', '/api-providers/delete', { id }).catch(() => undefined)
+}
+
+export async function deletePoolApi(request: APIRequestContext, poolId: string): Promise<void> {
+  await apiCall<boolean>(request, 'POST', '/model-pools/delete', { id: poolId }).catch(
+    () => undefined
+  )
+}
+
 export async function createPoolApi(
   request: APIRequestContext,
   input: { name: string; slots: PoolSlotInput[] }
@@ -175,6 +185,10 @@ export async function createBotApi(
     defaultWorkingDir: null,
     enabled: true
   })
+}
+
+export async function listBotsApi(request: APIRequestContext): Promise<BotView[]> {
+  return apiCall<BotView[]>(request, 'GET', '/bots')
 }
 
 export async function deleteBotApi(request: APIRequestContext, slug: string): Promise<void> {

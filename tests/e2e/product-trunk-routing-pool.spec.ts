@@ -1,5 +1,7 @@
 import { expect, test } from 'playwright/test'
 import {
+  deleteApiProviderApi,
+  deletePoolApi,
   listPoolsApi,
   openRoutingPoolSettings,
   seedApiProvider,
@@ -26,7 +28,7 @@ test('主干路径 1：路由池新建、槽位排序、切前确认与启停持
   const providerName = uniqueName('Trunk Provider')
   const fastModel = 'fast-model'
   const steadyModel = 'steady-model'
-  await seedApiProvider(request, {
+  const provider = await seedApiProvider(request, {
     name: providerName,
     models: [fastModel, steadyModel]
   })
@@ -79,7 +81,8 @@ test('主干路径 1：路由池新建、槽位排序、切前确认与启停持
   await expect(page.getByTestId(`pool-slot-row-${poolId}-1`)).toContainText(steadyModel)
 
   // Reorder via the row menu: move slot 1 down so steady becomes primary.
-  await page.getByRole('button', { name: '槽位 1 操作', exact: true }).click()
+  const firstRow = page.getByTestId(`pool-slot-row-${poolId}-0`)
+  await firstRow.getByRole('button', { name: '槽位 1 操作', exact: true }).click()
   await page.getByRole('menuitem', { name: '下移', exact: true }).click()
   await expect(page.getByTestId(`pool-slot-row-${poolId}-0`)).toContainText(steadyModel)
   await expect(page.getByTestId(`pool-slot-row-${poolId}-1`)).toContainText(fastModel)
@@ -90,7 +93,8 @@ test('主干路径 1：路由池新建、槽位排序、切前确认与启停持
   await confirmToggle.click()
   await expect(confirmToggle).toHaveAttribute('aria-pressed', 'true')
 
-  const enableSwitch = page.getByRole('switch', { name: '槽位 1 启用' })
+  const reorderedFirstRow = page.getByTestId(`pool-slot-row-${poolId}-0`)
+  const enableSwitch = reorderedFirstRow.getByRole('switch', { name: '槽位 1 启用' })
   await expect(enableSwitch).toHaveAttribute('data-state', 'checked')
   await enableSwitch.click()
   await expect(enableSwitch).toHaveAttribute('data-state', 'unchecked')
@@ -130,12 +134,14 @@ test('主干路径 1：路由池新建、槽位排序、切前确认与启停持
     'aria-pressed',
     'true'
   )
-  await expect(page.getByRole('switch', { name: '槽位 1 启用' })).toHaveAttribute(
-    'data-state',
-    'unchecked'
-  )
-  await expect(page.getByRole('switch', { name: '槽位 2 启用' })).toHaveAttribute(
-    'data-state',
-    'checked'
-  )
+  await expect(
+    page.getByTestId(`pool-slot-row-${poolId}-0`).getByRole('switch', { name: '槽位 1 启用' })
+  ).toHaveAttribute('data-state', 'unchecked')
+  await expect(
+    page.getByTestId(`pool-slot-row-${poolId}-1`).getByRole('switch', { name: '槽位 2 启用' })
+  ).toHaveAttribute('data-state', 'checked')
+
+  // Leave no fixture behind on the shared suite server.
+  await deletePoolApi(request, poolId)
+  await deleteApiProviderApi(request, provider.id)
 })

@@ -54,7 +54,7 @@ test('主干路径 4：Projects/Bots 工作区与右侧工具条切换，Bot 设
     await expect(botRow).toBeVisible({ timeout: 15_000 })
     await botRow.click()
     await expect(botRow).toHaveAttribute('aria-current', 'page')
-    await expect(page.locator('[data-testid^="bot-welcome-"]')).toBeVisible()
+    await expect(page.getByTestId(`bot-welcome-${bot.slug}`)).toBeVisible()
 
     // Bot workspace right toolbar: Explorer, Items, Settings.
     await openRightPanelView(page, 'Explorer')

@@ -1,7 +1,11 @@
 import { expect, test } from 'playwright/test'
 import {
   createPoolApi,
+  deleteApiProviderApi,
+  deleteBotApi,
+  deletePoolApi,
   ensureSidebarTab,
+  listBotsApi,
   seedApiProvider,
   toolStripButton,
   uniqueName
@@ -77,6 +81,10 @@ test('主干路径 2：Bots + 菜单新建与模板创建，路由命名合规�
   await expect(page.getByRole('heading', { name: blankBotName })).toBeVisible({
     timeout: 30_000
   })
+  const blankBot = (await listBotsApi(request)).find((item) => item.name === blankBotName)
+  if (!blankBot) throw new Error('blank bot was not persisted')
+  const blankWelcome = page.getByTestId(`bot-welcome-${blankBot.slug}`)
+  await expect(blankWelcome).toContainText(blankBotName)
 
   // The blank bot's home summary shows only the pool name; no model/vendor text.
   await toolStripButton(page, 'Settings').click()
@@ -87,7 +95,7 @@ test('主干路径 2：Bots + 菜单新建与模板创建，路由命名合规�
   expect(agentSummaryText).not.toContain(providerName)
   expect(agentSummaryText).not.toContain('fast-model')
   expect(agentSummaryText).not.toMatch(FORBIDDEN_VENDOR_OR_MODEL)
-  await expect(page.getByTestId('bot-starter-prompt')).toHaveCount(0)
+  await expect(blankWelcome.getByTestId('bot-starter-prompt')).toHaveCount(0)
 
   // Close the right panel (settings root toggles closed on the second click).
   await toolStripButton(page, 'Settings').click()
@@ -120,21 +128,31 @@ test('主干路径 2：Bots + 菜单新建与模板创建，路由命名合规�
   await expect(page.getByRole('heading', { name: templateBotName })).toBeVisible({
     timeout: 30_000
   })
-  await expect(page.locator('[data-testid^="bot-welcome-"]')).toBeVisible()
+  const templateBot = (await listBotsApi(request)).find(
+    (item) => item.name === templateBotName && item.slug !== blankBot.slug
+  )
+  if (!templateBot) throw new Error('template bot was not persisted')
+  const templateWelcome = page.getByTestId(`bot-welcome-${templateBot.slug}`)
+  await expect(templateWelcome).toBeVisible()
 
   // Template bot's empty session shows the starter prompt; clicking it fills
   // the launcher composer with that template's prompt.
-  const starter = page.getByTestId('bot-starter-prompt')
+  const starter = templateWelcome.getByTestId('bot-starter-prompt')
   await expect(starter).toBeVisible()
   await expect(starter).toContainText('AGENTS.md')
   await starter.click()
-  const launcherComposer = page
+  const launcherComposer = templateWelcome
     .locator('[data-composer-editor="true"][aria-label="Agent prompt"]')
-    .filter({ visible: true })
     .first()
   await expect(launcherComposer).toHaveAttribute('contenteditable', 'true')
   await expect(launcherComposer).toContainText('AGENTS.md')
 
   // Keep the seeded pool referenced (it is what the picker selected above).
   expect(pool.name).toBe(poolName)
+
+  // Leave no fixture behind on the shared suite server.
+  await deleteBotApi(request, blankBot.slug)
+  await deleteBotApi(request, templateBot.slug)
+  await deletePoolApi(request, pool.id)
+  await deleteApiProviderApi(request, provider.id)
 })
