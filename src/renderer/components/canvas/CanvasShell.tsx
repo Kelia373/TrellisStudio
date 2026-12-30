@@ -52,8 +52,14 @@ function sameRect(a: SlotRect | null, b: SlotRect): boolean {
   )
 }
 
-/** The slot's viewport rectangle, followed every frame while there is a
- * slot: pane resizes, splits and sidebar moves all shift it. */
+/**
+ * The slot's viewport rectangle, measured only when layout can have moved it
+ * instead of polling every display frame forever. ResizeObserver catches pane
+ * and sidebar resizes; window resize/scroll, visual-viewport changes and
+ * returning from a hidden/blurred window cover the rest. Measurements are
+ * coalesced into one requestAnimationFrame per burst and never scheduled while
+ * the document is hidden, so an inactive window schedules no frames.
+ */
 function useSlotRect(slot: HTMLElement | null): SlotRect | null {
   const [rect, setRect] = useState<SlotRect | null>(null)
   useEffect(() => {
@@ -61,19 +67,54 @@ function useSlotRect(slot: HTMLElement | null): SlotRect | null {
       setRect(null)
       return
     }
-    let frame = 0
     let last: SlotRect | null = null
-    const follow = (): void => {
+    let pendingFrame: number | null = null
+    let cancelled = false
+
+    const measure = (): void => {
+      pendingFrame = null
+      if (cancelled) return
       const box = slot.getBoundingClientRect()
       const next = { left: box.left, top: box.top, width: box.width, height: box.height }
       if (!sameRect(last, next)) {
         last = next
         setRect(next)
       }
-      frame = requestAnimationFrame(follow)
     }
-    follow()
-    return () => cancelAnimationFrame(frame)
+
+    const scheduleMeasure = (): void => {
+      if (cancelled || pendingFrame !== null) return
+      if (typeof document !== 'undefined' && document.hidden) return
+      if (typeof requestAnimationFrame !== 'function') {
+        measure()
+        return
+      }
+      pendingFrame = requestAnimationFrame(measure)
+    }
+
+    scheduleMeasure()
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleMeasure)
+    observer?.observe(slot)
+    window.addEventListener('resize', scheduleMeasure)
+    window.addEventListener('scroll', scheduleMeasure, true)
+    window.addEventListener('focus', scheduleMeasure)
+    document.addEventListener('visibilitychange', scheduleMeasure)
+    const viewport = window.visualViewport
+    viewport?.addEventListener('resize', scheduleMeasure)
+    viewport?.addEventListener('scroll', scheduleMeasure)
+
+    return () => {
+      cancelled = true
+      if (pendingFrame !== null) cancelAnimationFrame(pendingFrame)
+      observer?.disconnect()
+      window.removeEventListener('resize', scheduleMeasure)
+      window.removeEventListener('scroll', scheduleMeasure, true)
+      window.removeEventListener('focus', scheduleMeasure)
+      document.removeEventListener('visibilitychange', scheduleMeasure)
+      viewport?.removeEventListener('resize', scheduleMeasure)
+      viewport?.removeEventListener('scroll', scheduleMeasure)
+    }
   }, [slot])
   return slot ? rect : null
 }

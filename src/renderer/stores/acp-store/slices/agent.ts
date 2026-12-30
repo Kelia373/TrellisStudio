@@ -939,6 +939,8 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
     }),
 
   _onAgentError: (e) => {
+    // Ordering boundary: land buffered transcript text before the error state.
+    flushCoalescedSync()
     const sessionId = e.sessionId
     const hadCommit = sessionId ? commitMessageCollectors.has(sessionId) : false
     const hadAssist = sessionId ? terminalAssistCollectors.has(sessionId) : false
@@ -1061,6 +1063,8 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
   // agent. The UI shows a manual-restart action (no silent respawn, honoring
   // ADR-003).
   _onAgentCrashed: (e) => {
+    // Ordering boundary: land buffered transcript text before the crash state.
+    flushCoalescedSync()
     const sessionId = e.sessionId
     const hadCommit = sessionId ? commitMessageCollectors.has(sessionId) : false
     const hadAssist = sessionId ? terminalAssistCollectors.has(sessionId) : false
@@ -1154,6 +1158,8 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
   },
 
   _onAgentDisconnected: (e) => {
+    // Ordering boundary: land buffered transcript text before disconnect state.
+    flushCoalescedSync()
     for (const [sessionId, collector] of commitMessageCollectors) {
       if (collector.agentId === e.agentId) {
         rejectCommitMessageCollector(sessionId, 'The ACP agent disconnected')

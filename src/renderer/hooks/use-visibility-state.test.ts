@@ -146,4 +146,43 @@ describe('useVisibilityState', () => {
 
     expect(mockSetVisibilityState.mock.calls.at(0)?.at(0)).toBe(false)
   })
+
+  it('marks the document inactive while hidden or blurred and clears it when visible and focused', async () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    try {
+      const view = renderHook(() => useVisibilityState())
+      await waitFor(() => {
+        expect(mockSetVisibilityState).toHaveBeenCalled()
+      })
+      expect(document.documentElement.hasAttribute('data-app-inactive')).toBe(false)
+
+      window.dispatchEvent(new Event('blur'))
+      expect(document.documentElement.dataset.appInactive).toBe('true')
+
+      window.dispatchEvent(new Event('focus'))
+      expect(document.documentElement.hasAttribute('data-app-inactive')).toBe(false)
+
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'hidden'
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await waitFor(() => {
+        expect(document.documentElement.dataset.appInactive).toBe('true')
+      })
+
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'visible'
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await waitFor(() => {
+        expect(document.documentElement.hasAttribute('data-app-inactive')).toBe(false)
+      })
+      view.unmount()
+      expect(document.documentElement.hasAttribute('data-app-inactive')).toBe(false)
+    } finally {
+      hasFocus.mockRestore()
+    }
+  })
 })

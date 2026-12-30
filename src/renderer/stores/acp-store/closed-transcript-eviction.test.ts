@@ -113,6 +113,12 @@ vi.mock('@/stores/workspace-store', () => {
 })
 
 import {
+  _clearPayloadCacheForTesting,
+  getCachedSessionPayload,
+  loadSessionPayload,
+  setCachedSessionPayload
+} from '@/lib/acp-history-persistence'
+import {
   _resetAcpTransportForTests,
   _setAcpTransportForTests,
   type AcpTransport
@@ -184,6 +190,7 @@ describe('closed chat transcript kept while a tab shows it', () => {
   beforeEach(() => {
     liveSwitchSources.clear()
     vi.clearAllMocks()
+    _clearPayloadCacheForTesting()
     _resetCoalesceForTesting()
     useAcpStore.setState(FRESH)
     setTabs([])
@@ -300,6 +307,101 @@ describe('closed chat transcript kept while a tab shows it', () => {
     const st = useAcpStore.getState()
     expect(st.messages.s1).toBeUndefined()
     expect(st.messages.s2).toHaveLength(1)
+  })
+
+  it('closing the last tab releases the large transcript and payload cache, and reopening restores from disk', async () => {
+    seedTranscript('s1')
+    useAcpStore.setState((s) => ({
+      messages: {
+        ...s.messages,
+        s1: [
+          {
+            id: 'big-image-message',
+            role: 'user',
+            blocks: [
+              { type: 'text', text: 'look at this' },
+              { type: 'image', mimeType: 'image/png', data: 'A'.repeat(256 * 1024) }
+            ],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          ...(s.messages.s1 ?? [])
+        ]
+      },
+      sessionUsage: { ...s.sessionUsage, s1: { used: 10, size: 100 } }
+    }))
+    setCachedSessionPayload('s1', {
+      metadata: {
+        id: 's1',
+        agentId: 'agent-1',
+        title: 'seed',
+        cwd: '/w',
+        projectId: 'p1',
+        createdAt: 1,
+        lastActivityAt: 2,
+        messageCount: 2,
+        status: 'closed'
+      },
+      messages: useAcpStore.getState().messages.s1 ?? []
+    })
+    setTabs([chatTab('s1')])
+    close('s1')
+    // While the tab is open the kept transcript and cached payload survive.
+    expect(useAcpStore.getState().messages.s1?.length).toBeGreaterThan(0)
+    expect(getCachedSessionPayload('s1')).toBeDefined()
+
+    setTabs([])
+    const evicted = useAcpStore.getState()
+    expect(evicted.messages.s1).toBeUndefined()
+    expect(evicted.toolCalls.s1).toBeUndefined()
+    expect(evicted.sessionUsage.s1).toBeUndefined()
+    expect(getCachedSessionPayload('s1')).toBeUndefined()
+    // The persisted history index entry is untouched.
+    expect(evicted.sessionIndex.find((entry) => entry.id === 's1')?.status).toBe('closed')
+
+    const persisted = {
+      metadata: {
+        id: 's1',
+        agentId: 'agent-1',
+        title: 'seed',
+        cwd: '/w',
+        projectId: 'p1',
+        createdAt: 1,
+        lastActivityAt: 2,
+        messageCount: 2,
+        status: 'closed' as const
+      },
+      messages: [
+        {
+          id: 'restored-user',
+          role: 'user' as const,
+          blocks: [
+            { type: 'text', text: 'restored from host' },
+            { type: 'image', mimeType: 'image/png', data: 'B'.repeat(128 * 1024) }
+          ],
+          streaming: false,
+          timestamp: 1,
+          seq: 1
+        },
+        {
+          id: 'restored-agent',
+          role: 'agent' as const,
+          blocks: [{ type: 'text', text: 'restored reply' }],
+          streaming: false,
+          timestamp: 2,
+          seq: 2
+        }
+      ]
+    }
+    vi.mocked(loadSessionPayload).mockResolvedValueOnce(persisted)
+    await useAcpStore.getState().openHistorySession('s1', { deferAgent: true })
+    const reopened = useAcpStore.getState()
+    expect(reopened.messages.s1?.map((message) => message.id)).toEqual([
+      'restored-user',
+      'restored-agent'
+    ])
+    expect(reopened.sessions.s1?.deferredWake).toBe(true)
   })
 })
 

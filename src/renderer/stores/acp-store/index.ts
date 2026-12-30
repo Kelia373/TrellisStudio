@@ -187,6 +187,7 @@ export {
   _clampedToolCallIdsSizeForTesting,
   _flushCoalescedForTesting,
   _isCoalescePendingForTesting,
+  _pendingEventQueueSizesForTesting,
   _resetBackfillForTesting,
   _resetCoalesceForTesting,
   _resetLoadingOlderForTesting

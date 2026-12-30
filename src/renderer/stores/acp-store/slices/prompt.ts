@@ -1855,6 +1855,8 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
   },
 
   _onPromptComplete: (e, eventSeq) => {
+    // Ordering boundary: land every buffered chunk before the turn closes.
+    flushCoalescedSync()
     // A terminator from an agent the chat no longer runs on must not close the
     // current agent's turn or touch its transcript. The tracked background
     // bot-wake agent is the exception while its wake turn runs.
