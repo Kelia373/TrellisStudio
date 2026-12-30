@@ -553,6 +553,7 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Updating…': '正在更新…',
   Downloading: '正在下载',
   'Download failed': '下载失败',
+  'Backup failed': '备份失败',
   'Install update': '安装更新',
   'Install and restart': '安装并重启',
   'Open download page': '打开下载页面',
@@ -572,6 +573,8 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Failed to install update': '安装更新失败',
   'Trellis could not check for updates. Check your connection, then try again.':
     'Trellis 无法检查更新，请检查网络连接后重试。',
+  'Trellis could not back up your data before the update, so the update was not downloaded. Check free disk space and try again.':
+    'Trellis 无法在更新前备份你的数据，因此未下载更新。请检查磁盘空间后重试。',
   'Trellis could not download the update. Check your connection, then try again.':
     'Trellis 无法下载更新，请检查网络连接后重试。',
   'Trellis could not install the update. Try again, or download it from the release page.':

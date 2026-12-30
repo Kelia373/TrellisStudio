@@ -272,7 +272,7 @@ async function prepareUpdateRecovery(): Promise<IpcResult<void>> {
       code:
         backupResult.code === BackupErrorCodes.DISK_SPACE_ERROR
           ? UpdaterErrorCodes.DISK_SPACE_INSUFFICIENT
-          : UpdaterErrorCodes.INSTALL_FAILED
+          : UpdaterErrorCodes.BACKUP_FAILED
     }
   }
 

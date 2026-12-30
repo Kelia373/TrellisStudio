@@ -606,6 +606,27 @@ describe('tauri-updater-api', () => {
         code: 'DISK_SPACE_INSUFFICIENT'
       })
     })
+
+    it('returns BACKUP_FAILED when backup preparation fails for another reason', async () => {
+      const update = createMockUpdate('2.0.4')
+      vi.mocked(check).mockResolvedValue(update as never)
+      await checkForUpdates()
+
+      vi.mocked(createBackup).mockResolvedValue({
+        success: false,
+        error: 'Failed to create backup: os error 33',
+        code: 'BACKUP_FAILED'
+      } as never)
+
+      const result = await downloadUpdate()
+
+      expect(update.download).not.toHaveBeenCalled()
+      expect(result).toEqual({
+        success: false,
+        error: 'Failed to create backup: os error 33',
+        code: 'BACKUP_FAILED'
+      })
+    })
   })
 
   describe('installAndRestart', () => {
