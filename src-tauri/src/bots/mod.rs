@@ -32,6 +32,7 @@ pub mod memory;
 pub mod memory_changelog;
 pub mod memory_entries;
 mod slug;
+pub mod templates;
 mod types;
 
 #[cfg(test)]
@@ -46,6 +47,8 @@ mod instructions_tests;
 mod memory_tests;
 #[cfg(test)]
 mod slug_tests;
+#[cfg(test)]
+mod templates_tests;
 #[cfg(test)]
 mod tests;
 
@@ -326,17 +329,53 @@ impl Bots {
         if !update && dir.exists() {
             return Err(BotError::Exists(slug.to_string()));
         }
+        let selected_template = match request
+            .template_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => Some(
+                templates::find(id).ok_or_else(|| {
+                    BotError::InvalidInput(format!("unknown bot template {id:?}"))
+                })?,
+            ),
+            None => None,
+        };
+        let existing_template_id = if update {
+            read_meta(&dir).and_then(|meta| meta.template_id)
+        } else {
+            None
+        };
         fs::create_dir_all(&dir)?;
 
         let mut meta = BotMeta::from(request);
         meta.slug = slug.to_string();
         meta.name = name.clone();
+        if !update {
+            if let Some(template) = selected_template {
+                meta.template_id = Some(template.id.clone());
+                // The template's default tier applies unless the caller
+                // already chose an explicit one.
+                if meta.permission_bias == PermissionBias::SameAsChat {
+                    meta.permission_bias = template.default_permission_bias;
+                }
+            }
+        } else if meta.template_id.is_none() {
+            // An older client updating a template-created bot must not lose
+            // the link that drives its empty-chat starter prompt.
+            meta.template_id = existing_template_id;
+        }
         write_meta(&dir, &meta)?;
 
         // A fresh bot starts with a page to edit, and its memory is empty. A
-        // second save finds both and leaves them alone.
-        let template = soul_template(&name);
-        files::create_if_missing(&dir, &FileTarget::Soul, &template)?;
+        // second save finds both and leaves them alone. A template-created
+        // bot starts from that template's authored SOUL.md.
+        let soul = match selected_template {
+            Some(template) if !update => template.soul_md.clone(),
+            _ => soul_template(&name),
+        };
+        files::create_if_missing(&dir, &FileTarget::Soul, &soul)?;
         files::create_if_missing(&dir, &FileTarget::Memory, MEMORY_TEMPLATE)?;
         write_entry_files(&dir, &name, true)?;
 

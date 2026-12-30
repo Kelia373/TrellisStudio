@@ -537,6 +537,8 @@ pub static ROUTES: &[ApiRoute] = &[
     // a host-state write and needs a local peer.
     ApiRoute::get("/bots", Tag::Host, "List bots with the state of their files")
         .ipc::<Vec<crate::bots::BotView>>(),
+    ApiRoute::get("/bots/templates", Tag::Host, "List built-in single-bot templates")
+        .ipc::<Vec<crate::bots::templates::BotTemplate>>(),
     ApiRoute::post("/bots", Tag::Host, "Create a bot, or update one's manifest")
         .json::<crate::bots::SaveBotRequest>()
         .ipc::<crate::bots::BotView>(),

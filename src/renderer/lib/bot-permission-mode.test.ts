@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionModeState } from '@/lib/acp-api'
-import { HOST_ASK_MODE_ID, HOST_FULL_ACCESS_MODE_ID } from '@/lib/agents/permission-tiers'
+import {
+  HOST_ACCEPT_EDITS_MODE_ID,
+  HOST_ASK_MODE_ID,
+  HOST_FULL_ACCESS_MODE_ID
+} from '@/lib/agents/permission-tiers'
 import { applyBotPermissionMode, pickBotPermissionMode } from './bot-permission-mode'
 
 function modes(
@@ -52,6 +56,24 @@ describe('pickBotPermissionMode', () => {
     })
   })
 
+  it('picks the auto-accept-file-edits mode for accept-edits', () => {
+    expect(
+      pickBotPermissionMode(
+        'accept-edits',
+        modes('default', 'default', 'acceptEdits', 'bypassPermissions')
+      )
+    ).toEqual({ modeId: 'acceptEdits', policy: 'accept-edits' })
+    expect(
+      pickBotPermissionMode('accept-edits', modes('standard', 'standard', 'autoEdit'))
+    ).toEqual({ modeId: 'autoEdit', policy: 'accept-edits' })
+    expect(
+      pickBotPermissionMode(
+        'accept-edits',
+        modes('turbo', ['turbo', 'Turbo'], ['edits', 'Accept edits', 'Auto-accept file edits'])
+      )
+    ).toEqual({ modeId: 'edits', policy: 'accept-edits' })
+  })
+
   it('prefers bypass over dont-ask when Command Code advertises both', () => {
     expect(
       pickBotPermissionMode(
@@ -87,6 +109,10 @@ describe('pickBotPermissionMode', () => {
       modeId: HOST_ASK_MODE_ID,
       policy: 'ask'
     })
+    expect(pickBotPermissionMode('accept-edits', modes('plan', 'plan'))).toEqual({
+      modeId: HOST_ACCEPT_EDITS_MODE_ID,
+      policy: 'accept-edits'
+    })
     expect(pickBotPermissionMode('full-access', modes('plan', 'plan'))).toEqual({
       modeId: HOST_FULL_ACCESS_MODE_ID,
       policy: 'full-access'
@@ -94,6 +120,10 @@ describe('pickBotPermissionMode', () => {
     expect(pickBotPermissionMode('ask', null)).toEqual({
       modeId: HOST_ASK_MODE_ID,
       policy: 'ask'
+    })
+    expect(pickBotPermissionMode('accept-edits', null)).toEqual({
+      modeId: HOST_ACCEPT_EDITS_MODE_ID,
+      policy: 'accept-edits'
     })
     expect(pickBotPermissionMode('full-access', null)).toEqual({
       modeId: HOST_FULL_ACCESS_MODE_ID,

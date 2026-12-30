@@ -89,7 +89,7 @@ export const BOT_SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   {
     categoryId: 'model',
     label: '权限模式',
-    description: '与聊天相同、请求批准或完全访问。',
+    description: '与聊天相同、请求批准、接受编辑或完全访问。',
     keywords: ['permission', 'read', 'write', 'worktree', '权限']
   },
   {

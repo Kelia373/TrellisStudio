@@ -1643,6 +1643,7 @@ fn cross_agent_reopen_keeps_the_old_token_for_bot_item_add_and_routes_to_new_age
             skill_names: Vec::new(),
             permission_bias: Default::default(),
             extra_args: Vec::new(),
+            template_id: None,
             default_working_dir: None,
             enabled: true,
         })
@@ -1779,6 +1780,7 @@ fn same_agent_resume_keeps_the_old_token_valid_for_bot_item_add() {
             skill_names: Vec::new(),
             permission_bias: Default::default(),
             extra_args: Vec::new(),
+            template_id: None,
             default_working_dir: None,
             enabled: true,
         })

@@ -22,6 +22,7 @@ fn meta() -> BotMeta {
         permission_bias: Default::default(),
         enabled: true,
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
     }
 }

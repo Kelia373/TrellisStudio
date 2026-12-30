@@ -129,7 +129,20 @@ impl AcpBotDriver {
         );
         self.manager
             .set_session_full_access(agent_id, session_id.clone(), enabled)
-            .await
+            .await?;
+        if bot.permission_bias == PermissionBias::AcceptEdits && !enabled {
+            // Dispatch has no UI chip to pick the tier after launch: apply
+            // the host-managed accept-edits tier from session creation so
+            // edit tools are auto-approved while commands still surface.
+            self.manager
+                .set_mode(
+                    agent_id,
+                    session_id.clone(),
+                    crate::acp::session::HOST_ACCEPT_EDITS_MODE_ID.to_string(),
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     /// The ACP launch config for this bot, or `None` when the bot runs on the
@@ -1060,6 +1073,7 @@ mod tests {
     fn permission_bias_maps_to_host_full_access_only_for_full_access() {
         assert!(AcpBotDriver::bias_requests_full_access(PermissionBias::FullAccess));
         assert!(!AcpBotDriver::bias_requests_full_access(PermissionBias::Ask));
+        assert!(!AcpBotDriver::bias_requests_full_access(PermissionBias::AcceptEdits));
         assert!(!AcpBotDriver::bias_requests_full_access(PermissionBias::SameAsChat));
     }
 
