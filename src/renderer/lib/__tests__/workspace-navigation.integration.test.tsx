@@ -702,6 +702,8 @@ describe('workspace navigation integration (real stores, real UI)', () => {
     const activeTabBefore =
       root.type === 'leaf' ? root.tabs.find((tab) => tab.id === root.activeTabId)?.id : null
     expect(activeTabBefore).toBe('chat-other')
+    const urlBefore = screen.getByTestId('location').textContent
+    expect(urlBefore).toBe('/c/other')
 
     await act(async () => {
       promote.resolve(undefined)
@@ -714,6 +716,10 @@ describe('workspace navigation integration (real stores, real UI)', () => {
     const activeAfter =
       after.type === 'leaf' ? after.tabs.find((tab) => tab.id === after.activeTabId)?.id : null
     expect(activeAfter).toBe('chat-other')
+    // The placeholder completed as a background tab in the same pane: the
+    // route must stay on the chat the user switched to, never jump to the
+    // replaced real session.
+    expect(screen.getByTestId('location').textContent).toBe(urlBefore)
     expect(useAcpStore.getState().sessionIndex.some((entry) => entry.id === placeholder)).toBe(
       false
     )

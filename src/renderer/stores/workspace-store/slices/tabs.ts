@@ -445,9 +445,15 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSliceStat
     const state = get()
     const remapTree = (
       treeRoot: typeof state.root
-    ): { root: typeof state.root; changed: boolean; paneId: string | null } => {
+    ): {
+      root: typeof state.root
+      changed: boolean
+      paneId: string | null
+      wasActiveTab: boolean
+    } => {
       const pane = findPaneContainingTab(treeRoot, fromId)
-      if (!pane) return { root: treeRoot, changed: false, paneId: null }
+      if (!pane) return { root: treeRoot, changed: false, paneId: null, wasActiveTab: false }
+      const wasActiveTab = pane.activeTabId === fromId
       const nextRoot = updateLeaf(treeRoot, pane.id, (leaf) => {
         const tabs = leaf.tabs
           // Drop a pre-existing destination tab before the swap so the
@@ -469,17 +475,19 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSliceStat
           activeTabId: leaf.activeTabId === fromId ? toId : leaf.activeTabId
         }
       })
-      return { root: nextRoot, changed: true, paneId: pane.id }
+      return { root: nextRoot, changed: true, paneId: pane.id, wasActiveTab }
     }
 
     // 1) The visible tree. The tab id swaps in place in its own pane; focus
     //    and route change ONLY while the user is still looking at the old
-    //    placeholder (not a background tab, not a covered pane, not another
-    //    workspace).
+    //    placeholder (it was the pane's active tab — not a background tab in
+    //    the same pane — and the pane is visible, uncovered and in the
+    //    current workspace).
     const active = remapTree(state.root)
     const visiblePaneId = state.fullscreenPaneId ?? state.activePaneId
     const viewingPlaceholder =
       active.changed &&
+      active.wasActiveTab &&
       active.paneId !== null &&
       active.paneId === visiblePaneId &&
       state.agentLauncherPaneId !== active.paneId

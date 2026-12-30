@@ -387,32 +387,38 @@ pub fn remap_agent_chat_session(
     }
     let from_id = ids::agent_chat(from);
     let to_id = ids::agent_chat(to);
-    let remap_root = |root: &PaneNode| -> Option<(PaneNode, String)> {
+    let remap_root = |root: &PaneNode| -> Option<(PaneNode, String, bool)> {
         let pane_id = pane_of_tab(root, &from_id)?;
-        let next_root = update_leaf(root, &pane_id, &mut |leaf| Leaf {
-            id: leaf.id.clone(),
-            // Drop a destination tab first so the remapped source, which keeps
-            // the stable mount key, is the one survivor.
-            tabs: leaf
-                .tabs
-                .iter()
-                .filter(|tab| !(matches!(tab, Tab::AgentChat { .. }) && tab.id() == to_id))
-                .map(|tab| match tab {
-                    Tab::AgentChat { id, mount_key, .. } if *id == from_id => Tab::AgentChat {
-                        id: to_id.clone(),
-                        session_id: to.to_owned(),
-                        mount_key: Some(mount_key.clone().unwrap_or_else(|| id.clone())),
-                    },
-                    other => other.clone(),
-                })
-                .collect(),
-            active_tab_id: if leaf.active_tab_id.as_deref() == Some(from_id.as_str()) {
-                Some(to_id.clone())
-            } else {
-                leaf.active_tab_id.clone()
-            },
+        let mut was_active_tab = false;
+        let next_root = update_leaf(root, &pane_id, &mut |leaf| {
+            was_active_tab = leaf.active_tab_id.as_deref() == Some(from_id.as_str());
+            Leaf {
+                id: leaf.id.clone(),
+                // Drop a destination tab first so the remapped source, which keeps
+                // the stable mount key, is the one survivor.
+                tabs: leaf
+                    .tabs
+                    .iter()
+                    .filter(|tab| !(matches!(tab, Tab::AgentChat { .. }) && tab.id() == to_id))
+                    .map(|tab| match tab {
+                        Tab::AgentChat { id, mount_key, .. } if *id == from_id => {
+                            Tab::AgentChat {
+                                id: to_id.clone(),
+                                session_id: to.to_owned(),
+                                mount_key: Some(mount_key.clone().unwrap_or_else(|| id.clone())),
+                            }
+                        }
+                        other => other.clone(),
+                    })
+                    .collect(),
+                active_tab_id: if leaf.active_tab_id.as_deref() == Some(from_id.as_str()) {
+                    Some(to_id.clone())
+                } else {
+                    leaf.active_tab_id.clone()
+                },
+            }
         });
-        Some((next_root, pane_id))
+        Some((next_root, pane_id, was_active_tab))
     };
 
     let active = remap_root(&state.tree.root);
@@ -421,7 +427,7 @@ pub fn remap_agent_chat_session(
     let mut remapped_parked = Vec::new();
     for key in keys {
         if let Some(tree) = state.parked_trees.get(&key) {
-            if let Some((root, _)) = remap_root(&tree.root) {
+            if let Some((root, _, _)) = remap_root(&tree.root) {
                 let mut next = tree.clone();
                 next.root = root;
                 remapped_parked.push((key, next));
@@ -432,7 +438,7 @@ pub fn remap_agent_chat_session(
         state.parked_trees.insert(key, tree);
         parked_changed = true;
     }
-    let Some((next_root, pane_id)) = active else {
+    let Some((next_root, pane_id, was_active_tab)) = active else {
         let _ = parked_changed;
         return;
     };
@@ -442,7 +448,8 @@ pub fn remap_agent_chat_session(
         .fullscreen_pane_id
         .clone()
         .unwrap_or_else(|| state.tree.active_pane_id.clone());
-    let viewing_placeholder = pane_id == visible_pane
+    let viewing_placeholder = was_active_tab
+        && pane_id == visible_pane
         && state.tree.agent_launcher_pane_id.as_deref() != Some(pane_id.as_str());
     if viewing_placeholder {
         state.tree.active_pane_id =
