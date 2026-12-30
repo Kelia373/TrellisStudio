@@ -93,7 +93,7 @@
     },
     "shell-layout": {
       "sources": {
-        "src/renderer/stores/shell-layout-store.ts": "c86940d95c7d633fac5f561a3533b4d7bfde9ebe",
+        "src/renderer/stores/shell-layout-store.ts": "1f46d4f4ddc5d0a6d7151a599a16aaa3ecbd6654",
         "src/renderer/lib/shell-layout-record.ts": "0c6212f8ed938923f6c5b17b2ac000c7fb37cc28",
         "src/renderer/lib/shell-layout-migration.ts": "b4206d6a3565e40b7fec7e4b328225cbe8eea610"
       },

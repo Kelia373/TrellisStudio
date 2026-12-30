@@ -73,6 +73,8 @@ interface ShellLayoutState extends ShellLayoutRecord {
   setSidePanelWidth: (width: number) => void
   /** Remembers the active Bot Settings subpage inside one Bot workspace. */
   setBotSettingsPage: (workspaceId: string, page: BotSettingsPage) => void
+  /** Forgets the remembered subpage so the workspace opens on the Bot Settings root. */
+  clearBotSettingsPage: (workspaceId: string) => void
   setSshSectionVisible: (visible: boolean) => void
   setSshSectionHeight: (height: number) => void
   setGitHistoryDetailWidth: (width: number) => void
@@ -317,6 +319,13 @@ export const useShellLayoutStore = create<ShellLayoutState>((_set, get) => ({
         ...state.botSettingsPageByProject,
         [workspaceId]: page
       }
+    }))
+  },
+  clearBotSettingsPage: (workspaceId) => {
+    if (!workspaceId || workspaceId === '__proto__') return
+    if (!(workspaceId in get().botSettingsPageByProject)) return
+    mutate('clearBotSettingsPage', (state) => ({
+      botSettingsPageByProject: withoutKey(state.botSettingsPageByProject, workspaceId)
     }))
   },
   setSshSectionVisible: (visible) => {
