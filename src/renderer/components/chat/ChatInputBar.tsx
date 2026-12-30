@@ -24,6 +24,7 @@ import type { TermulToolId } from '@/lib/composer/termul-tools'
 import { isComposerOpensOnFocusEnabled } from '@/lib/composer-fold-flag'
 import { errorDetail } from '@/lib/error-detail'
 import { logFrontendError } from '@/lib/log-api'
+import { isKnownCustomPool } from '@/lib/routing-model'
 import { cn } from '@/lib/utils'
 import {
   type AcpSession,
@@ -34,10 +35,14 @@ import {
 } from '@/stores/acp-store'
 import type { OptionValues } from '@/stores/acp-store/composer-options'
 import { useAntigravityRestartingStore } from '@/stores/antigravity-account-restart'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useCodexRestartingStore } from '@/stores/codex-account-restart'
+import { useModelPoolsStore } from '@/stores/model-pools-store'
+import { useSessionBindingsStore } from '@/stores/session-bindings-store'
 import { ModeChip } from './AgentHeader'
 import { AttachmentPreviewGroup } from './AttachmentPreviewGroup'
 import { AgentModelSelector } from './agent-model-selector/AgentModelSelector'
+import { PoolComposerSelector } from './agent-model-selector/pool/PoolComposerSelector'
 import { PoolConfirmBar } from './agent-model-selector/pool/PoolConfirmBar'
 import { ComposerBeamShell } from './ComposerBeamShell'
 import { ContextUsageIndicator } from './ContextUsageIndicator'
@@ -635,8 +640,20 @@ export function ChatInputBar({
   // session would never mount it. The config id covers a launch placeholder
   // before its agent spawns and the reopen window where openHistorySession
   // installs the restored session before its agent reconnects.
+  const sessionPoolId = useSessionBindingsStore((state) => state.bindings[session.id]?.poolId)
+  const botPoolId = useBotWorkspaceStore((state) =>
+    session.botSlug
+      ? state.bots.find((item) => item.slug === session.botSlug)?.engineBinding.poolId
+      : undefined
+  )
+  const pools = useModelPoolsStore((state) => state.pools)
+  const useCustomPoolSelector =
+    Boolean(session.botSlug) &&
+    (isKnownCustomPool(sessionPoolId, pools) || isKnownCustomPool(botPoolId, pools))
+
   const agentControlMounted = Boolean(session.agentId) || Boolean(currentAgentConfigId)
   const selectorMounted =
+    useCustomPoolSelector ||
     agentControlMounted ||
     Boolean(modelOption) ||
     Boolean(thoughtLevel) ||
@@ -645,36 +662,45 @@ export function ChatInputBar({
     nonFastGenericOptions.length > 0 ||
     (sessionUsage != null && Number.isFinite(sessionUsage.size) && sessionUsage.size > 0)
   const modelSelector = selectorMounted ? (
-    <AgentModelSelector
-      sessionId={session.id}
-      busy={busy}
-      disabled={controlsDisabled}
-      modelOption={modelOption}
-      modelSource={modelSource}
-      thoughtLevel={thoughtLevel}
-      fastMode={fastMode}
-      genericOptions={[...modelConfig, ...nonFastGenericOptions]}
-      usage={sessionUsage}
-      messages={messages}
-      agentTemplateId={agentTemplateId}
-      agentIcon={agentIcon}
-      onSetConfig={onSetConfig}
-      onSetModel={onSetModel}
-      compact={!fold.expanded}
-      // The first-send morph moves the pill itself (Motion `position`).
-      compactSlide={!firstSendMorph}
-      phone={
-        isMobileShell
-          ? {
-              modes: session.modes,
-              hostPermissionTier: session.hostPermissionTier,
-              hostFullAccess: session.hostFullAccess,
-              onSetMode,
-              compact: { onCompact, signals: compactSignals }
-            }
-          : undefined
-      }
-    />
+    useCustomPoolSelector ? (
+      <PoolComposerSelector
+        sessionId={session.id}
+        busy={busy}
+        disabled={controlsDisabled}
+        compact={!fold.expanded}
+      />
+    ) : (
+      <AgentModelSelector
+        sessionId={session.id}
+        busy={busy}
+        disabled={controlsDisabled}
+        modelOption={modelOption}
+        modelSource={modelSource}
+        thoughtLevel={thoughtLevel}
+        fastMode={fastMode}
+        genericOptions={[...modelConfig, ...nonFastGenericOptions]}
+        usage={sessionUsage}
+        messages={messages}
+        agentTemplateId={agentTemplateId}
+        agentIcon={agentIcon}
+        onSetConfig={onSetConfig}
+        onSetModel={onSetModel}
+        compact={!fold.expanded}
+        // The first-send morph moves the pill itself (Motion `position`).
+        compactSlide={!firstSendMorph}
+        phone={
+          isMobileShell
+            ? {
+                modes: session.modes,
+                hostPermissionTier: session.hostPermissionTier,
+                hostFullAccess: session.hostFullAccess,
+                onSetMode,
+                compact: { onCompact, signals: compactSignals }
+              }
+            : undefined
+        }
+      />
+    )
   ) : null
 
   const agentModeChip = (

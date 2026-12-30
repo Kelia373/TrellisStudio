@@ -23,7 +23,7 @@ import { SETTINGS_CARD_CLASS } from '@/components/settings/SettingsGroup'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { Switch } from '@/components/ui/switch'
 import type { PermissionBias } from '@/lib/bots-api'
-import { routeDisplayName } from '@/lib/routing-model'
+import { annotatePoolSlots, isKnownCustomPool, routeDisplayName } from '@/lib/routing-model'
 import { cn } from '@/lib/utils'
 import { useBotConnectorsStore } from '@/stores/bot-connectors-store'
 import { useModelPoolsStore } from '@/stores/model-pools-store'
@@ -43,6 +43,7 @@ function DrillRow({
   icon,
   label,
   summary,
+  summaryDot,
   testId,
   disabled,
   onClick
@@ -50,6 +51,7 @@ function DrillRow({
   icon: React.ReactNode
   label: string
   summary?: string
+  summaryDot?: { className: string; title: string; testId?: string }
   testId: string
   disabled?: boolean
   onClick: () => void
@@ -70,8 +72,17 @@ function DrillRow({
       </span>
       <span className="min-w-0 flex-1 truncate font-medium text-foreground">{label}</span>
       {summary ? (
-        <span className="max-w-[46%] shrink truncate text-right text-xs tabular-nums text-muted-foreground">
-          {summary}
+        <span className="inline-flex max-w-[46%] shrink items-center justify-end gap-1.5 text-right text-xs tabular-nums text-muted-foreground">
+          {summaryDot ? (
+            <span
+              role="img"
+              data-testid={summaryDot.testId}
+              title={summaryDot.title}
+              aria-label={summaryDot.title}
+              className={cn('size-1.5 shrink-0 rounded-full', summaryDot.className)}
+            />
+          ) : null}
+          <span className="truncate">{summary}</span>
         </span>
       ) : null}
       <ChevronRight size={13} aria-hidden="true" className="shrink-0 text-muted-foreground/75" />
@@ -110,6 +121,7 @@ export function BotSettingsHomeList({
 }): React.JSX.Element | null {
   const { bot, draft, busy } = settings
   const pools = useModelPoolsStore((state) => state.pools)
+  const cooldowns = useModelPoolsStore((state) => state.cooldowns)
   const slug = bot?.slug
   const connectorsConfig = useBotConnectorsStore((state) =>
     slug ? state.configs[slug] : undefined
@@ -124,6 +136,14 @@ export function BotSettingsHomeList({
     () => (draft ? routeDisplayName(draft.engineBinding.poolId, pools) : ''),
     [draft, pools]
   )
+
+  const agentPoolExhausted = useMemo(() => {
+    const poolId = draft?.engineBinding.poolId
+    if (!isKnownCustomPool(poolId, pools)) return false
+    const pool = pools.find((item) => item.id === poolId)
+    if (!pool || pool.entries.length === 0) return false
+    return annotatePoolSlots(pool, cooldowns, Date.now()).every((slot) => !slot.available)
+  }, [draft, pools, cooldowns])
 
   const parsedMemoryCount = useMemo(
     () => (settings.memory.trim() ? parseMemoryMarkdown(settings.memory).length : 0),
@@ -189,6 +209,15 @@ export function BotSettingsHomeList({
           icon={<BotIcon size={14} aria-hidden="true" />}
           label="智能体 & 模型"
           summary={agentSummary}
+          summaryDot={
+            agentPoolExhausted
+              ? {
+                  className: 'bg-destructive',
+                  title: '该路由池当前无可用槽位',
+                  testId: 'bot-settings-agent-exhausted-dot'
+                }
+              : undefined
+          }
           testId="bot-settings-row-agent"
           onClick={() => onNavigate('agent')}
         />

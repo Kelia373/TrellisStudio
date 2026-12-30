@@ -5,6 +5,7 @@ import {
   Info,
   Keyboard,
   KeyRound,
+  Layers,
   Network,
   Plug,
   ShieldCheck,
@@ -52,7 +53,7 @@ const APP_PREF_CATEGORIES: SettingsCategory[] = [
     group: 'Agents',
     label: '路由池',
     description: '自定义模型路由池、优先级槽位、切前确认与全局共享冷却。',
-    icon: <Network size={RAIL_ICON_SIZE} />
+    icon: <Layers size={RAIL_ICON_SIZE} />
   },
   {
     id: 'ai-agents',

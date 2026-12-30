@@ -25,7 +25,7 @@ const customPool: ModelPool = {
       agentId: 'claude',
       modelId: 'claude-sonnet-4',
       enabled: true,
-      requireConfirm: false
+      requireConfirm: true
     }
   ],
   retryPolicy: { transientRetries: 1, backoffMs: 750, cooldownSecs: 300 }
@@ -57,7 +57,7 @@ afterEach(() => {
 })
 
 describe('BotRoutingPicker naming law', () => {
-  it('shows 自动路由 for the default binding and never a vendor or model name in the trigger', async () => {
+  it('shows 自动路由 in CreateBotDialog mode and never exposes vendor/model names or BotModelPicker', () => {
     const onChange = vi.fn()
     render(
       <BotRoutingPicker
@@ -66,10 +66,12 @@ describe('BotRoutingPicker naming law', () => {
         onChange={onChange}
       />
     )
+    const picker = screen.getByTestId('bot-routing-picker')
     const trigger = screen.getByTestId('bot-routing-select')
     expect(trigger).toHaveTextContent('自动路由')
-    expect(trigger).not.toHaveTextContent('Claude')
-    expect(trigger).not.toHaveTextContent('claude-sonnet-4')
+    expect(picker).not.toHaveTextContent('Claude')
+    expect(picker).not.toHaveTextContent('claude-sonnet-4')
+    expect(screen.queryByTestId('bot-routing-auto-defaults')).toBeNull()
   })
 
   it('selects a custom pool by its user name only and exposes the manage link', async () => {
@@ -93,7 +95,7 @@ describe('BotRoutingPicker naming law', () => {
     })
   })
 
-  it('shows the read-only priority list with live health in Bot settings', () => {
+  it('shows the read-only priority list with live health and exhausted notice in Bot settings', () => {
     useModelPoolsStore.setState({
       cooldowns: {
         'agent-claude': { accountKey: 'agent-claude', status: 'paused', updatedAt: 1 }
@@ -107,5 +109,7 @@ describe('BotRoutingPicker naming law', () => {
     )
     expect(screen.getByTestId('bot-routing-pool-summary')).toBeInTheDocument()
     expect(screen.getByTestId('bot-routing-slot-0')).toHaveTextContent('已暂停')
+    expect(screen.getByTestId('bot-routing-slot-0')).toHaveTextContent('需确认')
+    expect(screen.getByTestId('bot-routing-pool-exhausted-notice')).toBeInTheDocument()
   })
 })

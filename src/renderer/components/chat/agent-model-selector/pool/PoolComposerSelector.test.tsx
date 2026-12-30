@@ -178,6 +178,7 @@ beforeEach(() => {
   mocks.leavePoolTemporarily.mockResolvedValue({ ok: true, sessionId: 's1', switchedBody: false })
   mocks.togglePoolAccountPaused.mockResolvedValue(undefined)
   mocks.confirmPendingPoolSwitch.mockResolvedValue(true)
+  mocks.clearPoolCooldownsAndRetry.mockResolvedValue(true)
 })
 
 afterEach(() => {
@@ -236,7 +237,36 @@ describe('PoolComposerSelector', () => {
     expect(await screen.findByTestId('pool-models-outside')).toBeInTheDocument()
   })
 
-  it('auto route shows all available accounts/models and collapses outside list', async () => {
+  it('shows POOL_EXHAUSTED diagnostic block inside the custom pool panel with dual escape actions', async () => {
+    seedSession('pool_1')
+    useModelPoolsStore.setState({
+      cooldowns: {
+        'agent-open': {
+          accountKey: 'agent-open',
+          status: 'cooldown',
+          untilTs: Date.now() + 90_000,
+          updatedAt: 1
+        },
+        'agent-codex': { accountKey: 'agent-codex', status: 'paused', updatedAt: 1 }
+      }
+    })
+    render(<PoolComposerSelector sessionId="s1" />)
+    const trigger = screen.getByTestId('agent-model-selector-trigger')
+    expect(trigger).toHaveTextContent('路由池不可用')
+
+    fireEvent.click(trigger)
+    const diag = await screen.findByTestId('pool-panel-exhausted')
+    expect(diag).toHaveTextContent('暂无可用槽位')
+    expect(diag).toHaveTextContent('1 个冷却中，1 个已暂停')
+
+    fireEvent.click(screen.getByTestId('pool-panel-exhausted-outside'))
+    expect(await screen.findByTestId('pool-models-outside')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('pool-panel-exhausted-retry'))
+    await waitFor(() => expect(mocks.clearPoolCooldownsAndRetry).toHaveBeenCalledWith('s1'))
+  })
+
+  it('auto route shows all available accounts/models without a status dot', async () => {
     seedSession(null)
     render(<PoolComposerSelector sessionId="s1" />)
     fireEvent.click(screen.getByTestId('agent-model-selector-trigger'))
@@ -252,20 +282,29 @@ describe('PoolComposerSelector', () => {
     )
   })
 
-  it('renders the inline requireConfirm bar and routes confirm/cancel actions', async () => {
+  it('renders the inline requireConfirm bar with role=region, left cancel / right confirm, and routes actions', async () => {
     seedSession('pool_1')
     useSessionBindingsStore.setState({
       pendingConfirms: {
         s1: {
           sessionId: 's1',
-          fromLabel: '主力通道',
+          fromLabel: 'Model A',
           slot: pool.entries[1],
           reason: 'Quota exhausted'
         }
       }
     })
     render(<PoolConfirmBar sessionId="s1" />)
-    expect(screen.getByTestId('pool-confirm-bar')).toHaveTextContent('确认切换到')
+    const bar = screen.getByTestId('pool-confirm-bar')
+    expect(bar).toHaveAttribute('role', 'region')
+    expect(bar).toHaveAttribute('aria-live', 'assertive')
+    expect(bar).toHaveTextContent('准备切至兜底槽位')
+
+    // Left secondary (取消), right primary (确认切换并继续)
+    const buttons = bar.querySelectorAll('button')
+    expect(buttons[0]).toHaveTextContent('取消')
+    expect(buttons[1]).toHaveTextContent('确认切换并继续')
+
     fireEvent.click(screen.getByTestId('pool-confirm-accept'))
     await waitFor(() => expect(mocks.confirmPendingPoolSwitch).toHaveBeenCalledWith('s1'))
     fireEvent.click(screen.getByTestId('pool-confirm-cancel'))
