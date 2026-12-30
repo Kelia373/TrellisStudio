@@ -18,6 +18,7 @@ import {
   isTextLike,
   MAX_EMBED_BYTES,
   MAX_IMAGE_BYTES,
+  MAX_TEMP_LINK_BYTES,
   type PendingAttachment,
   uint8ToBase64
 } from './chat-attachments'
@@ -26,8 +27,35 @@ function attachmentId(): string {
   return `att-${randomUUID()}`
 }
 
+/** MIME for a browser File: trust a specific declared type, else guess by name. */
+function fileMimeType(file: File): string {
+  const declared = file.type?.trim()
+  if (declared && declared !== 'application/octet-stream') return declared
+  return guessMimeType(file.name)
+}
+
+/** Native/OEM drag payloads that already carry an absolute path (no temp copy). */
+function localPathForFile(file: File): string | undefined {
+  const candidate = (file as File & { path?: unknown }).path
+  return typeof candidate === 'string' && candidate.trim().length > 0 ? candidate : undefined
+}
+
+function fileRefFromPath(path: string, name?: string): PendingAttachment {
+  const displayName = basename(name?.trim() || path)
+  return {
+    kind: 'file-ref',
+    id: attachmentId(),
+    name: displayName,
+    mimeType: guessMimeType(displayName || path),
+    path
+  }
+}
+
 /** Read a browser image File into an inline base64 `image` attachment. */
-function readImageAsAttachment(file: File): Promise<PendingAttachment> {
+function readImageAsAttachment(
+  file: File,
+  mimeType = file.type || 'image/png'
+): Promise<PendingAttachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
@@ -42,8 +70,8 @@ function readImageAsAttachment(file: File): Promise<PendingAttachment> {
         kind: 'image',
         id: attachmentId(),
         name: file.name || 'image',
-        mimeType: file.type || 'image/png',
-        previewUrl: dataUrl,
+        mimeType,
+        previewUrl: `data:${mimeType};base64,${base64}`,
         base64
       })
     }
@@ -53,7 +81,10 @@ function readImageAsAttachment(file: File): Promise<PendingAttachment> {
 }
 
 /** Read a browser text File into an inline embedded-resource attachment. */
-function readTextAsAttachment(file: File): Promise<PendingAttachment> {
+function readTextAsAttachment(
+  file: File,
+  mimeType = file.type || guessMimeType(file.name)
+): Promise<PendingAttachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
@@ -61,7 +92,7 @@ function readTextAsAttachment(file: File): Promise<PendingAttachment> {
         kind: 'file-embed',
         id: attachmentId(),
         name: file.name || 'file',
-        mimeType: file.type || guessMimeType(file.name),
+        mimeType,
         text: String(reader.result ?? ''),
         size: file.size
       })
@@ -119,26 +150,27 @@ function base64ToBytes(b64: string): Uint8Array {
 }
 
 /**
- * Persist image bytes to a temp file and attach them as a path `resource_link`.
- * Used when the agent can read files by path but does NOT accept inline image
- * blocks (no `image` prompt capability) — e.g. pasting a screenshot for an
- * agent that opens the file with its own Read tool.
+ * Persist file bytes to an app-owned temp file and attach them as a path
+ * `resource_link`. Used when the agent can read files by path but the browser
+ * File carries no local path (pasted screenshots, drag/paste of PDFs/office
+ * documents/archives/audio/video, large text the embed channel rejects).
  */
-async function writeImageBytesToTempLink(
+async function writeBytesToTempLink(
   bytes: Uint8Array,
   name: string,
   mimeType: string
 ): Promise<PendingAttachment> {
-  const safe = (name || 'pasted-image.png').replace(/[^\w.-]+/g, '_')
+  const fallbackName = isImageMime(mimeType) ? 'pasted-image.png' : 'file'
+  const safe = (name || fallbackName).replace(/[^\w.-]+/g, '_')
   if (!isTauriContext()) {
     // Web has no temp path. Callers must only reach here when imageCapable
     // (inline) — otherwise guard upstream and toast.
-    throw new Error('Temp-link image attach is desktop-only; require imageCapable on web')
+    throw new Error('Temp-link attach is desktop-only; require a local path on web')
   }
   const path = await writeBytesToTempFile(bytes, safe)
   // Skip the data-URL preview when the temp file is too large to thumbnail so
-  // the card falls back to an image icon instead of holding a giant base64 URL
-  // in memory. The file-ref itself is still created — the agent reads by path.
+  // the card falls back to an icon instead of holding a giant base64 URL in
+  // memory. The file-ref itself is still created — the agent reads by path.
   const tooLargeToPreview = bytes.byteLength > MAX_IMAGE_BYTES
   const previewUrl =
     isImageMime(mimeType) && !tooLargeToPreview
@@ -155,10 +187,10 @@ async function writeImageBytesToTempLink(
   }
 }
 
-/** Read a browser image File's bytes into a temp-file `resource_link`. */
-async function fileToTempLink(file: File): Promise<PendingAttachment> {
+/** Read a browser File's bytes into a temp-file `resource_link`. */
+async function fileToTempLink(file: File, mimeType: string): Promise<PendingAttachment> {
   const bytes = new Uint8Array(await file.arrayBuffer())
-  return writeImageBytesToTempLink(bytes, file.name || 'image.png', file.type || 'image/png')
+  return writeBytesToTempLink(bytes, file.name || 'file', mimeType)
 }
 
 /**
@@ -209,11 +241,12 @@ async function readClipboardImageAttachment(): Promise<Extract<
  * screenshots surface only as an image item, so retain that fallback.
  */
 export function dataTransferFiles(data: DataTransfer): File[] {
-  const files = Array.from(data.files)
+  const files = data.files ? Array.from(data.files) : []
+  const items = data.items ? Array.from(data.items) : []
   const candidates =
     files.length > 0
       ? files
-      : Array.from(data.items)
+      : items
           .filter((it) => it.kind === 'file')
           .map((it) => it.getAsFile())
           .filter((f): f is File => f != null)
@@ -226,10 +259,47 @@ export function dataTransferFiles(data: DataTransfer): File[] {
   })
 }
 
+/**
+ * Local absolute paths carried by in-app file drags (Project Explorer uses the
+ * pane DnD `application/json` payload `{ type: 'file', filePath }`). These
+ * attach as `resource_link` directly — no temp-file copy.
+ */
+export function dataTransferFilePaths(data: DataTransfer): string[] {
+  let raw = ''
+  try {
+    raw = typeof data.getData === 'function' ? data.getData('application/json') : ''
+  } catch {
+    return []
+  }
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    const out: string[] = []
+    const visit = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item)
+        return
+      }
+      if (!value || typeof value !== 'object') return
+      const payload = value as Record<string, unknown>
+      if (payload.type === 'file' && typeof payload.filePath === 'string') {
+        const filePath = payload.filePath.trim()
+        if (filePath) out.push(filePath)
+      }
+    }
+    visit(parsed)
+    return out
+  } catch {
+    return []
+  }
+}
+
 export interface ComposerAttachments {
   attachments: PendingAttachment[]
   /** Browser channel (drag/paste): File objects with no path. */
   addFiles: (files: FileList | File[]) => Promise<void>
+  /** Local-path channel (Project Explorer/native drag): real filesystem paths. */
+  addPaths: (paths: readonly string[]) => Promise<void>
   /** Picker channel (OS file dialog): real filesystem paths. */
   pickFiles: (options?: BrowserPickOptions) => Promise<void>
   /** Paste handler for the composer — images from clipboard, incl. screenshots.
@@ -278,6 +348,15 @@ export function useComposerAttachments(opts: {
     }
   }, [])
 
+  const addPaths = useCallback(async (paths: readonly string[]) => {
+    const next: PendingAttachment[] = []
+    for (const rawPath of paths) {
+      const path = rawPath.trim()
+      if (path) next.push(fileRefFromPath(path))
+    }
+    if (next.length > 0) setAttachments((prev) => [...prev, ...next])
+  }, [])
+
   const addFiles = useCallback(
     async (files: FileList | File[]) => {
       const arr = Array.from(files)
@@ -285,10 +364,17 @@ export function useComposerAttachments(opts: {
       const reads: Promise<PendingAttachment>[] = []
       let tooLarge = 0
       let needEmbed = 0
-      let unsupported = 0
+      let needDesktop = 0
       let needImageCap = 0
       for (const f of arr) {
-        if (isImageMime(f.type)) {
+        const localPath = localPathForFile(f)
+        if (localPath) {
+          // Native drag payloads with a real path attach in place (no temp copy).
+          reads.push(Promise.resolve(fileRefFromPath(localPath, f.name)))
+          continue
+        }
+        const mimeType = fileMimeType(f)
+        if (isImageMime(mimeType)) {
           // Images always attach: inline base64 when the agent accepts images,
           // otherwise a temp-file resource_link the agent can read by path.
           // The size cap only guards the inline base64 path — a temp-link
@@ -296,19 +382,27 @@ export function useComposerAttachments(opts: {
           // preview) instead of being rejected.
           if (imageCapable) {
             if (f.size > MAX_IMAGE_BYTES) tooLarge++
-            else reads.push(readImageAsAttachment(f))
+            else reads.push(readImageAsAttachment(f, mimeType))
           } else if (!isTauriContext()) {
             // Web has no temp path — inline without imageCapable is unusable.
             needImageCap++
           } else {
-            reads.push(fileToTempLink(f))
+            reads.push(fileToTempLink(f, mimeType))
           }
-        } else if (isTextLike(f.name, f.type)) {
+        } else if (isTextLike(f.name, mimeType)) {
           if (!embedCapable) needEmbed++
-          else if (f.size > MAX_EMBED_BYTES) tooLarge++
-          else reads.push(readTextAsAttachment(f))
+          else if (f.size <= MAX_EMBED_BYTES) reads.push(readTextAsAttachment(f, mimeType))
+          else if (isTauriContext()) reads.push(fileToTempLink(f, mimeType))
+          else tooLarge++
+        } else if (!isTauriContext()) {
+          // Web drag/paste has File bytes only — no local path for a resource_link.
+          needDesktop++
+        } else if (f.size > MAX_TEMP_LINK_BYTES) {
+          tooLarge++
         } else {
-          unsupported++
+          // PDF, Office, archives, audio/video and other binaries: persist to an
+          // app-owned temp file linked by path (cleaned up when the session closes).
+          reads.push(fileToTempLink(f, mimeType))
         }
       }
       if (reads.length > 0) {
@@ -323,7 +417,10 @@ export function useComposerAttachments(opts: {
       if (needEmbed > 0)
         toast.error("This agent can't embed files — use the attach button to link by path")
       if (needImageCap > 0) toast.error("This agent can't accept images in the browser")
-      if (unsupported > 0) toast.error('Unsupported file type (text or image only)')
+      if (needDesktop > 0)
+        toast.error(
+          'Attaching PDFs and other files is available in the desktop app; in the browser, drag or paste text and images only'
+        )
     },
     [imageCapable, embedCapable]
   )
@@ -352,7 +449,6 @@ export function useComposerAttachments(opts: {
       }
       if (!paths) return
       const next: PendingAttachment[] = []
-      let unsupported = 0
       let readFell = 0
       for (const path of paths) {
         const name = basename(path)
@@ -370,15 +466,14 @@ export function useComposerAttachments(opts: {
             const previewUrl = await readThumbnail(path, mimeType)
             next.push({ kind: 'file-ref', id: attachmentId(), name, mimeType, path, previewUrl })
           }
-        } else if (isTextLike(name)) {
-          next.push({ kind: 'file-ref', id: attachmentId(), name, mimeType, path })
         } else {
-          unsupported++
+          // Non-image files (PDF, Office, archives, audio/video, text…) link
+          // directly by their real path as an ACP resource_link.
+          next.push({ kind: 'file-ref', id: attachmentId(), name, mimeType, path })
         }
       }
       if (next.length > 0) setAttachments((prev) => [...prev, ...next])
       if (readFell > 0) toast.error('Could not read image inline — linked by path instead')
-      if (unsupported > 0) toast.error('Unsupported file type (text or image only)')
     },
     [disabled, imageCapable, addFiles]
   )
@@ -420,7 +515,7 @@ export function useComposerAttachments(opts: {
         // No size cap here — the agent reads by path; the preview is skipped
         // inside writeImageBytesToTempLink when the file is too large.
         try {
-          const link = await writeImageBytesToTempLink(
+          const link = await writeBytesToTempLink(
             base64ToBytes(att.base64),
             'pasted-image.png',
             'image/png'
@@ -464,6 +559,7 @@ export function useComposerAttachments(opts: {
   return {
     attachments,
     addFiles,
+    addPaths,
     pickFiles,
     handlePaste,
     removeAttachment,

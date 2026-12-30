@@ -553,6 +553,8 @@ export const ZH_CN_CHAT: Record<string, string> = {
   'Failed to start the chat': '无法启动对话',
   'File too large': '文件过大',
   'Image too large (max 10 MB)': '图片过大（最大 10 MB）',
+  'Attaching PDFs and other files is available in the desktop app; in the browser, drag or paste text and images only':
+    '在桌面应用中可附加 PDF 及其他文件；浏览器端仅支持拖入或粘贴文本和图片',
   'Unsupported file type (text or image only)': '不支持的文件类型（仅支持文本或图片）',
   "This agent can't accept images in the browser": '此智能体在浏览器中不支持接收图片',
   "This agent can't embed files — use the attach button to link by path":

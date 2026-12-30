@@ -1,6 +1,6 @@
 {
  "sources": {
-  "src/renderer/components/chat/chat-attachments.ts": "73c209ccc477fe3277aa4947c4a87c8480ba2e8a",
+  "src/renderer/components/chat/chat-attachments.ts": "411f00155dd5212d2b09712304aeb2c412341a85",
   "src/renderer/components/chat/composer-send-blocks.ts": "ec37c39eef905bc2ed89c1ae680768c77fbd0736",
   "src/renderer/components/chat/use-chat-composer.ts": "226ecb26b4174328a8a9aa91b1c8db2591e466cd",
   "src/renderer/lib/composer/doc-to-prompt.ts": "f22f214ce51b3f005417d03be45b796ef08c57c6",

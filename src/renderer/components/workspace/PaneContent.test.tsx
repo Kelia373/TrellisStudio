@@ -113,11 +113,18 @@ vi.mock('@/hooks/use-mobile-web-shell', () => ({
 
 // Mutable so the drop-abort test can flip isDragging mid-render.
 const { paneDndStateRef } = vi.hoisted(() => ({
-  paneDndStateRef: { isDragging: false }
+  paneDndStateRef: {
+    isDragging: false,
+    dragPayload: null as { type: 'file'; filePath: string } | null
+  }
 }))
 
 vi.mock('@/hooks/use-pane-dnd', () => ({
-  usePaneDnd: () => ({ isDragging: paneDndStateRef.isDragging, previewTarget: null })
+  usePaneDnd: () => ({
+    isDragging: paneDndStateRef.isDragging,
+    previewTarget: null,
+    dragPayload: paneDndStateRef.dragPayload
+  })
 }))
 
 // Spec I/O matrix — "Edge drop / aborted" row: the shared framer-motion mock
@@ -260,6 +267,7 @@ describe('PaneContent — chunk-load failure error path (CAP-6 Patch 4)', () => 
 describe('PaneContent — drop-abort overlay exit', () => {
   beforeEach(() => {
     paneDndStateRef.isDragging = false
+    paneDndStateRef.dragPayload = null
     resetFramerMotionTestState()
     editorMock.mockImplementation(({ filePath }: { filePath: string }) => (
       <div data-testid="editor-stub" data-filepath={filePath}>
@@ -271,6 +279,25 @@ describe('PaneContent — drop-abort overlay exit', () => {
   afterEach(() => {
     editorMock.mockReset()
     paneDndStateRef.isDragging = false
+    paneDndStateRef.dragPayload = null
+  })
+
+  it('suppresses the pane drop overlay for Explorer file drags over a chat pane', () => {
+    paneDndStateRef.isDragging = true
+    paneDndStateRef.dragPayload = { type: 'file', filePath: '/project/report.pdf' }
+    const chatPane: LeafNode = {
+      type: 'leaf',
+      id: 'pane-1',
+      activeTabId: 'tab-chat-1',
+      tabs: [{ type: 'agent-chat', id: 'tab-chat-1', sessionId: 'session-1' }]
+    }
+
+    const { rerender } = render(<PaneContent pane={chatPane} />)
+    expect(screen.queryByTestId('dropzone-overlay')).not.toBeInTheDocument()
+
+    // Other file drags (e.g. onto an editor pane) keep the split/open overlay.
+    rerender(<PaneContent pane={editorPane} />)
+    expect(screen.getByTestId('dropzone-overlay')).toBeInTheDocument()
   })
 
   it('keeps the overlay inside AnimatePresence when isDragging flips off without a drop', () => {
