@@ -139,6 +139,7 @@ import {
   persistSession,
   rebaseSeqCounter,
   rebaseUntitledCounter,
+  reclaimAgentIfUnused,
   rejectBugReportCollector,
   rejectCommitMessageCollector,
   rejectTerminalAssistCollector,
@@ -1949,6 +1950,20 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       } else if (category === 'auth') {
         // Allow a manual Sign-in + retry to re-authenticate (P3).
         authenticatedAgents.delete(agentId)
+      }
+      // A failed durable quick draft must also be removed from host history.
+      if (
+        opts?.ephemeral &&
+        category !== 'transport' &&
+        category !== 'auth' &&
+        category !== 'multi-auth'
+      ) {
+        // A failed ephemeral/warm session leaves no session on this process:
+        // stop it now when it has no other live work instead of leaving an
+        // orphan spawn for the next prepare to route around.
+        await reclaimAgentIfUnused(get, set, agentId, {
+          reason: 'ephemeral session creation failed'
+        })
       }
       throw err
     }

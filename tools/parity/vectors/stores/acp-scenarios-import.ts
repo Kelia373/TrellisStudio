@@ -57,7 +57,7 @@ export const importScenarios: Scenario[] = [
   {
     name: 'list_importable_sessions_replaces_an_agent_on_an_old_launch',
     context: {
-      agentReplies: [spawned('agent-8'), page([]), spawned('agent-9'), page(['a'])]
+      agentReplies: [spawned('agent-8'), page([]), null, spawned('agent-9'), page(['a'])]
     },
     initial: { agentConfigs: [CLAUDE] },
     steps: [list(), ev('renewAgentCredentials', 'claude', ''), list()]

@@ -123,13 +123,13 @@ export function useAcpAgents(): void {
       const configId = entry.config.id
       if (bootPrewarmDoneRef.current) {
         prewarmTimer = setTimeout(
-          () => void prewarmAgent(configId, cwd),
+          () => void prewarmAgent(configId, cwd, activeProjectId),
           PROJECT_SWITCH_PREWARM_DEBOUNCE_MS
         )
         return
       }
       bootPrewarmDoneRef.current = true
-      void prewarmAgent(configId, cwd)
+      void prewarmAgent(configId, cwd, activeProjectId)
     })()
     return () => {
       cancelled = true

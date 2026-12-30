@@ -33,7 +33,12 @@ export function prewarmBotSilently(
     const cwd = bot.folderPath.trim()
     if (!configId || !cwd) return
     if (typeof state.prewarmAgent === 'function') {
-      void Promise.resolve(state.prewarmAgent(configId, cwd)).catch(report)
+      void Promise.resolve(
+        state.prewarmAgent(configId, cwd, undefined, {
+          slug: bot.slug,
+          extraArgs: bot.extraArgs
+        })
+      ).catch(report)
       return
     }
     if (typeof state.prepareChat === 'function') {
