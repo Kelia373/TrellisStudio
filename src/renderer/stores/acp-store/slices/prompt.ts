@@ -46,6 +46,11 @@ import { isAntigravityAccountRestarting } from '@/stores/antigravity-account-res
 import { isCodexAccountRestarting } from '@/stores/codex-account-restart'
 import { useComuControlStore } from '@/stores/comu-control-store'
 import {
+  cancelTransientRetry,
+  clearRoutingTurnOnSuccess,
+  rememberRoutingTurn
+} from '../../pool-retry-state'
+import {
   appendQueuedPrompt,
   isAgentDeadError,
   isPromptTurnInProgressError,
@@ -1090,7 +1095,7 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
   suppressQueueFlush: {},
   promptCommandStates: {},
 
-  sendPrompt: (sessionId, text) => {
+  sendPrompt: (sessionId, text, options) => {
     if (isCodexAccountRestarting(sessionId)) {
       return Promise.reject(new Error('This chat is switching Codex accounts'))
     }
@@ -1099,6 +1104,7 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
     }
     const older = rejectOlderChat(get, sessionId)
     if (older) return older
+    rememberRoutingTurn(sessionId, options?.routingTurnId)
     // Staged switch-on-send (CAP-1/CAP-4): an armed switch intercepts the
     // NEXT send — the composer's text becomes the pending draft carried into
     // the handoff instead of a normal turn on the old agent.
@@ -1132,6 +1138,7 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
     }
     const older = rejectOlderChat(get, sessionId)
     if (older) return older
+    rememberRoutingTurn(sessionId, options?.routingTurnId)
     // Staged switch-on-send (CAP-1/CAP-4): the composer already built the
     // wire/display pair — route them straight into the armed switch rather
     // than re-deriving the pending draft from the wire text.
@@ -1156,6 +1163,7 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
   },
 
   cancelPrompt: async (sessionId) => {
+    cancelTransientRetry(sessionId)
     const session = get().sessions[sessionId]
     // A pending-reconcile command can remain after degraded recovery cleared
     // activeTurn: Stop/abandon must still reach it so it cannot wedge forever.
@@ -2071,6 +2079,9 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
     if (resolvedTurnId) {
       clearStagedPrompt(e.sessionId, resolvedTurnId, e.agentId)
       clearPromptReconcileForTurn(e.sessionId, resolvedTurnId)
+    }
+    if (e.stopReason !== 'error' && e.stopReason !== 'timeout' && e.stopReason !== 'crashed') {
+      clearRoutingTurnOnSuccess(e.sessionId)
     }
     scheduleTurnEnd(set, e.sessionId, e.stopReason, get().sessions[e.sessionId]?.openTurnId ?? null)
   }

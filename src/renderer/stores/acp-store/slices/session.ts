@@ -56,6 +56,7 @@ import {
   useWorkspaceStore
 } from '@/stores/workspace-store'
 import { pendingRestartVersionsAfterSpawn } from '../../agent-update-orchestration'
+import { cancelTransientRetry } from '../../pool-retry-state'
 import { dropPromptQueueForSession, moveQueuedPrompts } from '../../prompt-queue-orchestration'
 import { readReuseScope } from '../chat-reuse-scope'
 import { pruneRestoredChatTabs } from '../chat-tab-prune'
@@ -1834,6 +1835,8 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           ...(opts?.botSlug ? { botSlug: opts.botSlug } : {}),
           ...(opts?.botHome ? { botHome: true } : {}),
           ...(opts?.botHomeTxn ? { botHomeTxn: opts.botHomeTxn } : {}),
+          ...(opts?.accountKey ? { accountKey: opts.accountKey } : {}),
+          ...(opts?.modelId ? { modelId: opts.modelId } : {}),
           additionalDirectories: additionalWorkspaceRoots(
             Boolean(
               get().agents[agentId]?.capabilities?.sessionCapabilities?.additionalDirectories
@@ -1984,6 +1987,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
   },
 
   closeSession: async (sessionId) => {
+    cancelTransientRetry(sessionId)
     invalidateSessionReopen(sessionId)
     const session = get().sessions[sessionId]
     if (session && session.status !== 'closed') {
@@ -2455,6 +2459,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     // can start in the window before it (gh-1741).
     pendingHistoryDeletes.set(id, (pendingHistoryDeletes.get(id) ?? 0) + 1)
     try {
+      cancelTransientRetry(id)
       invalidateSessionReopen(id)
       unconfirmedPromptStager.clearForSessionId(id)
       forgetHostReports(id)

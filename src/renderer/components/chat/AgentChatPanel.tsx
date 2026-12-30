@@ -36,7 +36,11 @@ import { extractSkillNames } from '@/lib/skill-tokens'
 import { getProjectRootPath } from '@/lib/worktree-context'
 import { prepareChatKey, useAcpSession, useAcpStore, usePromptQueue } from '@/stores/acp-store'
 import type { OptionValues } from '@/stores/acp-store/composer-options'
-import { configIdForAgentId, isResumeFailureError } from '@/stores/acp-store/helpers'
+import {
+  configIdForAgentId,
+  isResumeFailureError,
+  isSwitchRejectionError
+} from '@/stores/acp-store/helpers'
 import { isLaunchPlaceholderSessionId } from '@/stores/acp-store/live-turn'
 import { useConsentCardHost } from '@/stores/browser-consent-card-store'
 import { useIsConsentStripHosting } from '@/stores/browser-consent-strip-store'
@@ -883,6 +887,10 @@ export function AgentChatPanel({
       resumeStoppedChat()
       return
     }
+    // A rejected agent/model switch must never fall through to resending the
+    // previous finished user turn: that is what trapped Bot chats in a resend
+    // loop. The rejection banner carries its own error.
+    if (isSwitchRejectionError(session?.lastError)) return
     if (!lastUserBlocks || !canRetryLastUserTurn) return
     // Reading a mentioned conversation is async: any Retry before the pending
     // one sends (even a crash relaunch) would send the turn twice.
@@ -1175,12 +1183,15 @@ export function AgentChatPanel({
   // Failed launches keep the Retry affordance even without a user prompt in
   // the transcript (the retry relaunches without re-sending).
   const isFailedLaunch = session.status === 'error' && Boolean(session.launchConfigId)
-  const canOfferRetry = (canRetryLastUserTurn || isFailedLaunch) && !liveTurnBusy
+  const switchRejection = isSwitchRejectionError(session.lastError)
+  const canOfferRetry =
+    (canRetryLastUserTurn || isFailedLaunch) && !liveTurnBusy && !switchRejection
   // The error notice's "Resume chat" for a stopped chat whose resume failed
   // reopens without re-sending, so it needs no user turn in the transcript.
   const isClosedResumeFailure =
     isClosed && !discoveredReopenContext && isResumeFailureError(session.lastError)
-  const canOfferNoticeRetry = (canOfferRetry || isClosedResumeFailure) && !liveTurnBusy
+  const canOfferNoticeRetry =
+    (canOfferRetry || isClosedResumeFailure) && !liveTurnBusy && !switchRejection
   const retryDiscoveredReopen = discoveredReopenContext
     ? () => {
         void openDiscoveredSession(
@@ -1219,7 +1230,13 @@ export function AgentChatPanel({
   const errorNotice = (
     <ChatErrorNotice
       message={atUsageLimit ? null : activeError}
-      title={isClosed ? 'This chat stopped.' : undefined}
+      title={
+        isClosed
+          ? 'This chat stopped.'
+          : switchRejection
+            ? 'Could not switch the model or agent.'
+            : undefined
+      }
       code={session.lastErrorCode}
       data={session.lastErrorData}
       onRetry={canOfferNoticeRetry ? handleRetry : undefined}

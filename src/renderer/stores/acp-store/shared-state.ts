@@ -583,7 +583,8 @@ function spawnSignature(
   env: Record<string, string>,
   configId: string,
   projectId: string,
-  accountEpoch = 0
+  accountEpoch = 0,
+  accountKey = ''
 ): string {
   const epoch = credentialEpochs.get(credentialEpochKey(configId, projectId)) ?? 0
   return JSON.stringify([
@@ -593,7 +594,8 @@ function spawnSignature(
     env,
     config.allowTerminal,
     epoch,
-    accountEpoch
+    accountEpoch,
+    accountKey
   ])
 }
 
@@ -997,6 +999,8 @@ export type EnsureLiveAgentOptions = {
   sessionId?: string
   /** What the caller puts on the agent; omit for helpers (commit message, prewarm) that may share one. */
   holder?: AgentHolder
+  /** Explicit routing-slot account key for the spawned process. */
+  accountKey?: string
 }
 
 /**
@@ -1026,7 +1030,8 @@ function currentLaunch(
   configId: string,
   cwd: string,
   projectId?: string | null,
-  sessionId?: string
+  sessionId?: string,
+  accountKey?: string | null
 ): {
   config: AcpState['agentConfigs'][number]
   project: Pick<Project, 'id' | 'envVars'> | null
@@ -1058,7 +1063,8 @@ function currentLaunch(
       env,
       launchId,
       resolvedProjectId,
-      launchId === registryConfigId(COMMAND_CODE_AGENT_ID) ? commandCodeAccountListEpoch() : 0
+      launchId === registryConfigId(COMMAND_CODE_AGENT_ID) ? commandCodeAccountListEpoch() : 0,
+      accountKey?.trim() ?? ''
     )
   }
 }
@@ -1111,12 +1117,25 @@ export function ensureLiveAgent(
 ): Promise<AgentId | null> {
   const trimmedCwd = cwd.trim()
   if (trimmedCwd.length === 0) return Promise.resolve(null)
-  const launch = currentLaunch(get(), configId, trimmedCwd, options.projectId, options.sessionId)
+  const launch = currentLaunch(
+    get(),
+    configId,
+    trimmedCwd,
+    options.projectId,
+    options.sessionId,
+    options.accountKey
+  )
   if (!launch) return Promise.resolve(null)
   const { config, project, projectId, reuseKey, env, signature } = launch
   const currentAgentId = get().configToLiveAgent[reuseKey]
   const currentSignature = currentAgentId ? liveAgentSignatures.get(currentAgentId) : undefined
-  const staleLaunch = currentSignature !== undefined && currentSignature !== signature
+  // An explicit account key picks the process credentials/overlay: an agent
+  // with no recorded launch signature (adopted) cannot prove it runs on that
+  // account, so it is treated as stale and a fresh process is spawned.
+  const staleLaunch =
+    currentSignature !== undefined
+      ? currentSignature !== signature
+      : Boolean(options.accountKey?.trim())
   if (
     currentAgentId &&
     (staleLaunch || heldAgainst(agentHolder(get(), currentAgentId), options.holder))
@@ -1213,18 +1232,22 @@ export function ensureLiveAgent(
           message: `Spawning ${config.name} with the env of project ${project.id} (${project.envVars.length} var(s))`
         })
       }
-      const agentId = await get().spawnAgent(
-        {
-          configId: config.id,
-          name: config.name,
-          command: config.command,
-          args: config.args,
-          env,
-          allowTerminal: config.allowTerminal
-        },
-        projectId || undefined,
-        options.sessionId
-      )
+      const spawnConfig = {
+        configId: config.id,
+        name: config.name,
+        command: config.command,
+        args: config.args,
+        env,
+        allowTerminal: config.allowTerminal
+      }
+      const agentId = options.accountKey?.trim()
+        ? await get().spawnAgent(
+            spawnConfig,
+            projectId || undefined,
+            options.sessionId,
+            options.accountKey
+          )
+        : await get().spawnAgent(spawnConfig, projectId || undefined, options.sessionId)
       definiteSpawnRejections.delete(reuseKey)
       if (get().agentConfigs.some((c) => c.id === config.id)) {
         liveAgentSignatures.set(agentId, signature)

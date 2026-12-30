@@ -745,7 +745,8 @@ export interface AcpState {
   spawnAgent: (
     config: Parameters<typeof acpApi.spawnAgent>[0],
     projectId?: string | null,
-    sessionId?: string | null
+    sessionId?: string | null,
+    accountKey?: string | null
   ) => Promise<AgentId>
   killAgent: (agentId: AgentId) => Promise<void>
   /**
@@ -809,6 +810,10 @@ export interface AcpState {
       botHome?: boolean
       /** Home-chat launch transaction id (renderer placeholder id). */
       botHomeTxn?: string
+      /** Explicit routing-slot account key for a hot-switched session. */
+      accountKey?: string
+      /** Target model for a hot-switched session. */
+      modelId?: string
       /** Defer publishing the real index row until the placeholder is replaced. */
       deferIndexPublish?: boolean
     }
@@ -1166,7 +1171,11 @@ export interface AcpState {
   disconnectMcpOAuth: (projectId: string, id: string) => Promise<void>
 
   // Actions — conversation
-  sendPrompt: (sessionId: SessionId, text: string) => Promise<void>
+  sendPrompt: (
+    sessionId: SessionId,
+    text: string,
+    options?: { routingTurnId?: string }
+  ) => Promise<void>
   /** Send a prompt turn carrying structured content blocks (text + image/resource).
    *
    * `blocks` is the wire payload dispatched to the agent. `options.displayBlocks`
@@ -1177,7 +1186,12 @@ export interface AcpState {
   sendPromptBlocks: (
     sessionId: SessionId,
     blocks: ContentBlock[],
-    options?: { skipUserAppend?: boolean; displayBlocks?: ContentBlock[] }
+    options?: {
+      skipUserAppend?: boolean
+      displayBlocks?: ContentBlock[]
+      /** Logical routing turn id preserved across an automatic retry. */
+      routingTurnId?: string
+    }
   ) => Promise<void>
   cancelPrompt: (sessionId: SessionId) => Promise<void>
   /**
@@ -1237,6 +1251,14 @@ export interface AcpState {
        * chat's own Claude Account (a Claude chat continuing in a new session).
        */
       accountChatId?: SessionId
+      /** Explicit routing-slot account key for the new process/session. */
+      accountKey?: string
+      /** Target model applied strictly before remap/handoff. */
+      modelId?: string
+      /** Target thinking level applied strictly before remap/handoff. */
+      thinkingLevel?: string
+      /** Allow a same-config switch to create a fresh session/process. */
+      requireNewSession?: boolean
     }
   ) => Promise<SessionId | null>
 

@@ -1,4 +1,5 @@
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
+import { useAcpStore } from '@/stores/acp-store'
 import { agentChatTabId, findPaneContainingTab, useWorkspaceStore } from '@/stores/workspace-store'
 import { ChatStoppedNotice } from './ChatStoppedNotice'
 import { ClaudeSignInAction } from './claude-account/ClaudeSignInAction'
@@ -22,7 +23,12 @@ export function StoppedChatDock({
   retryResume,
   onResume
 }: {
-  session: { id: string; projectId: string }
+  session: {
+    id: string
+    projectId: string
+    botSlug?: string
+    botHome?: boolean
+  }
   codexSignedOut: boolean
   activeError: string | null
   /** Set when the stop was a failed resume: the action retries it. */
@@ -45,12 +51,21 @@ export function StoppedChatDock({
       onNewChat={
         codexSignedOut
           ? undefined
-          : () =>
+          : () => {
+              const live = useAcpStore.getState()
+              const entry = live.sessionIndex.find((item) => item.id === session.id)
+              const botSlug =
+                session.botSlug ?? live.sessions[session.id]?.botSlug ?? entry?.botSlug
+              const botHome =
+                session.botHome ?? live.sessions[session.id]?.botHome ?? entry?.botHome
               void openNewChat({
                 paneId: chatPaneId(session.id),
                 projectId: session.projectId,
+                ...(botSlug ? { botSlug } : {}),
+                ...(botHome ? { botHome: true } : {}),
                 reason: 'stopped-chat'
               })
+            }
       }
       extraAction={codexSignedOut ? undefined : <ClaudeSignInAction sessionId={session.id} />}
     />

@@ -39,6 +39,36 @@ fn list_orders_by_updated_and_snapshot_keys_by_account() {
 }
 
 #[test]
+fn late_auto_cooldown_never_overwrites_manual_pause_and_cooldown_resume_keeps_pause() {
+    let store = ProviderCooldownStore::open_in_memory().unwrap();
+    let paused = store.pause("acct-pause", Some("manual"), 1_000).unwrap();
+    assert_eq!(paused.status, CooldownStatus::Paused);
+
+    // A late 429 from an in-flight turn must not replace Paused with Cooldown.
+    let late = store
+        .record_limit("acct-pause", "late 429", 2_000, 1_500)
+        .unwrap();
+    assert_eq!(late.status, CooldownStatus::Paused);
+    assert_eq!(late.reason.as_deref(), Some("manual"));
+    assert_eq!(store.get("acct-pause").unwrap().unwrap().status, CooldownStatus::Paused);
+
+    // Even well past the late cooldown expiry, the account stays paused.
+    assert!(!store.is_available("acct-pause", 9_999_999).unwrap());
+    assert!(!store.is_available("acct-pause", 2_001).unwrap());
+
+    // Clearing cooldowns (pool recovery) never touches a manual pause.
+    let after = store.resume_cooldown("acct-pause", 3_000).unwrap();
+    assert_eq!(after.status, CooldownStatus::Paused);
+    assert!(!store.is_available("acct-pause", 9_999_999).unwrap());
+
+    // An automatic cooldown can be cleared by resume_cooldown.
+    store.record_limit("acct-cool", "429", 5_000, 1_000).unwrap();
+    let cleared = store.resume_cooldown("acct-cool", 2_000).unwrap();
+    assert_eq!(cleared.status, CooldownStatus::Active);
+    assert!(store.is_available("acct-cool", 2_000).unwrap());
+}
+
+#[test]
 fn expired_cooldown_is_ignored_and_rejected_empty_key() {
     let store = ProviderCooldownStore::open_in_memory().unwrap();
     store.record_limit("a", "quota", 100, 50).unwrap();

@@ -6,16 +6,14 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 use crate::acp::account_availability::{self, AccountAvailabilitySnapshot};
 use crate::acp::AcpManager;
 use crate::remote::SharedLiveData;
 use crate::routing::{
-    classify_failure, failure, model_pools, provider_cooldown, session_bindings,
-    CreateModelPoolRequest, FailureClass, FailurePlan, ModelPool, ModelPoolSlot, ModelPools,
-    ProviderCooldown, ProviderCooldownStore, RoutingError, SessionActiveBinding, SessionBindings,
-    UpdateModelPoolRequest, AUTO_POOL_ID,
+    failure, handle_record_failure, model_pools, provider_cooldown, session_bindings,
+    CreateModelPoolRequest, FailureClass, ModelPool, ModelPoolSlot, ModelPools, ProviderCooldown,
+    ProviderCooldownStore, RecordFailureOutcome, RecordFailureRequest, RoutingError,
+    SessionActiveBinding, SessionBindings, UpdateModelPoolRequest,
 };
 use crate::secrets::SecretService;
 use crate::web::sink::WsRelaySink;
@@ -160,33 +158,9 @@ pub async fn routing_resolve_slot(
         .map_err(|error| error.wire())
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordFailureRequest {
-    #[serde(default)]
-    pub pool_id: Option<String>,
-    #[serde(default)]
-    pub current_account_key: Option<String>,
-    #[serde(default)]
-    pub message: String,
-    #[serde(default)]
-    pub code: Option<String>,
-    #[serde(default)]
-    pub retried: bool,
-    /// Pre-classified class, used by callers that already read a provider code.
-    #[serde(default)]
-    pub class: Option<FailureClass>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordFailureOutcome {
-    pub class: FailureClass,
-    pub plan: FailurePlan,
-}
-
 /// Classify a turn failure, record a quota cooldown when needed, and answer
-/// the circuit-breaker plan.
+/// the circuit-breaker plan. The request/outcome DTOs are shared with the web
+/// transport (no duplicate contract).
 #[tauri::command]
 pub async fn routing_record_failure(
     data: tauri::State<'_, SharedLiveData>,
@@ -194,15 +168,6 @@ pub async fn routing_record_failure(
     relay: tauri::State<'_, std::sync::Arc<WsRelaySink>>,
     request: RecordFailureRequest,
 ) -> Result<RecordFailureOutcome, String> {
-    let pool_id = request
-        .pool_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .unwrap_or(AUTO_POOL_ID);
-    let class = request
-        .class
-        .unwrap_or_else(|| classify_failure(&request.message, request.code.as_deref()));
     let now = provider_cooldown::now_ms();
     let pools = ModelPools::new(app_data(&data));
     let cooldown = ProviderCooldownStore::open(app_data(&data)).map_err(|error| error.wire())?;
@@ -213,21 +178,12 @@ pub async fn routing_record_failure(
         Some(app_data(&data)),
     )
     .await;
-    let plan = failure::record_and_plan_with_accounts(
-        &pools,
-        &cooldown,
-        pool_id,
-        request.current_account_key.as_deref(),
-        class,
-        now,
-        request.retried,
-        Some(&accounts),
-    )
-    .map_err(|error| error.wire())?;
-    if class == FailureClass::QuotaExhausted && request.current_account_key.is_some() {
+    let outcome = handle_record_failure(&request, &pools, &cooldown, now, Some(&accounts))
+        .map_err(|error| error.wire())?;
+    if outcome.class == FailureClass::QuotaExhausted && request.current_account_key.is_some() {
         watch::publish_provider_cooldown_changed(relay.as_ref());
     }
-    Ok(RecordFailureOutcome { class, plan })
+    Ok(outcome)
 }
 
 #[tauri::command]

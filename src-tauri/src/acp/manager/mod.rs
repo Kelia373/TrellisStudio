@@ -253,6 +253,44 @@ pub struct SessionCreationContext {
     pub ref_id: Option<String>,
     /// Millisecond timestamp; non-null means read-only archived.
     pub archived_at: Option<u64>,
+    /// Explicit routing-slot account key for this session's bot process
+    /// (`provider:<id>`, `claude:<id>`, `codex:<id>`, ...). When set, the
+    /// compiled bot package's engine binding is overridden for this session so
+    /// the host spawns the correct provider/agent process and credentials.
+    pub account_key: Option<String>,
+    /// Target model for this session (slot model on a hot switch).
+    pub model_id: Option<String>,
+}
+
+/// Apply a routing-slot target to a compiled bot package (cloned for this
+/// session only). Provider API accounts run through the bot's provider
+/// channel; OAuth/ACP accounts pin that account on the ACP body.
+pub(crate) fn apply_bot_binding_override(
+    bot: &mut crate::bots::SessionPackage,
+    account_key: &str,
+    agent_config_id: &str,
+    model_id: Option<&str>,
+) {
+    let key = account_key.trim();
+    if key.is_empty() {
+        return;
+    }
+    bot.engine_binding.account_id = Some(key.to_string());
+    if let Some(provider_id) = key.strip_prefix("provider:").map(str::trim) {
+        if !provider_id.is_empty() {
+            bot.engine_binding.kind = crate::bots::EngineKind::OpenCodeApi;
+            bot.engine_binding.provider_id = Some(provider_id.to_string());
+        }
+    } else {
+        if bot.engine_binding.kind == crate::bots::EngineKind::OpenCodeApi {
+            bot.engine_binding.kind = crate::bots::EngineKind::Acp;
+            bot.engine_binding.provider_id = None;
+        }
+        bot.engine_binding.agent_id = Some(agent_config_id.to_string());
+    }
+    if let Some(model) = model_id.map(str::trim).filter(|model| !model.is_empty()) {
+        bot.engine_binding.model = Some(model.to_string());
+    }
 }
 
 /// Where an orchestrated child session renders: every id the child's route
@@ -1965,8 +2003,14 @@ impl AcpManager {
         agent_id: &AgentId,
         cwd: String,
         mcp_servers: Vec<McpServer>,
-        context: SessionCreationContext,
+        mut context: SessionCreationContext,
     ) -> Result<NewSessionOutcome, String> {
+        if let (Some(bot), Some(account_key)) = (
+            context.bot.as_mut(),
+            context.account_key.as_deref(),
+        ) {
+            apply_bot_binding_override(bot, account_key, &agent_id.0, context.model_id.as_deref());
+        }
         // A bot bound to the OpenCode channel runs on a host-started process:
         // its overlay env is process-level, so the chat must land on that
         // process, not on whichever agent the client named.

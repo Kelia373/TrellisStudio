@@ -1636,8 +1636,17 @@ export class WsAcpTransport implements AcpTransport {
     config: AgentConfig,
     options?: CommandCallOptions,
     projectId?: string | null,
-    sessionId?: string | null
+    sessionId?: string | null,
+    accountKey?: string | null
   ): Promise<SpawnAgentResult> {
+    if (accountKey) {
+      return this.request<SpawnAgentResult>(
+        'spawn_agent',
+        { config, projectId: projectId ?? null, sessionId: sessionId ?? null, accountKey },
+        undefined,
+        options
+      )
+    }
     return this.request<SpawnAgentResult>(
       'spawn_agent',
       { config, projectId: projectId ?? null, sessionId: sessionId ?? null },
@@ -1720,6 +1729,10 @@ export class WsAcpTransport implements AcpTransport {
       botHome?: boolean
       /** Home-chat launch transaction id (renderer placeholder id). */
       botHomeTxn?: string
+      /** Explicit routing-slot account key for a hot-switched session. */
+      accountKey?: string
+      /** Target model for a hot-switched session. */
+      modelId?: string
     } & CommandCallOptions
   ): Promise<NewSessionOutcome> {
     // Web/remote: the host stamps `session.projectId` once — the explicit
@@ -1742,7 +1755,9 @@ export class WsAcpTransport implements AcpTransport {
           : {}),
         ...(options?.botSlug ? { botSlug: options.botSlug } : {}),
         ...(options?.botHome ? { botHome: true } : {}),
-        ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {})
+        ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {}),
+        ...(options?.accountKey ? { accountKey: options.accountKey } : {}),
+        ...(options?.modelId ? { modelId: options.modelId } : {})
       },
       undefined,
       options

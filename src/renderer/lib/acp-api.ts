@@ -1275,16 +1275,17 @@ export async function acpFetchRegistrySnapshot(
 export async function acpSpawnAgent(
   config: AgentConfig,
   projectId?: string | null,
-  sessionId?: string | null
+  sessionId?: string | null,
+  accountKey?: string | null
 ): Promise<SpawnAgentResult> {
   const run = await ledgered(
     'spawn_agent',
     // args/env are digested (env can hold credentials): a changed launch is a
     // different spawn, and no raw value reaches the journal or engine state.
-    `${config.configId ?? ''}|${config.name}|${config.command}|${projectId ?? ''}|${sessionId ?? ''}|${keyDigest(
+    `${config.configId ?? ''}|${config.name}|${config.command}|${projectId ?? ''}|${sessionId ?? ''}|${accountKey ?? ''}|${keyDigest(
       JSON.stringify([config.args, config.env, config.allowTerminal ?? false])
     )}`,
-    (call) => getAcpTransport().spawnAgent(config, call, projectId, sessionId)
+    (call) => getAcpTransport().spawnAgent(config, call, projectId, sessionId, accountKey)
   )
   return run.result
 }
@@ -1327,6 +1328,10 @@ export async function acpNewSession(
     botHome?: boolean
     /** Home-chat launch transaction id (renderer placeholder id). */
     botHomeTxn?: string
+    /** Explicit routing-slot account key for a hot-switched session. */
+    accountKey?: string
+    /** Target model for a hot-switched session. */
+    modelId?: string
   }
 ): Promise<NewSessionOutcome> {
   // The key names every field that distinguishes one create from another (the
@@ -1346,6 +1351,8 @@ export async function acpNewSession(
     options?.botSlug ?? '',
     options?.botHome ? 'home' : '',
     options?.botHomeTxn ?? '',
+    options?.accountKey ?? '',
+    options?.modelId ?? '',
     // Content-derived parts (MCP servers can carry env / headers): digest only,
     // so a different server set or extra roots is a different create.
     keyDigest(JSON.stringify([mcpServers ?? null, options?.additionalDirectories ?? []]))

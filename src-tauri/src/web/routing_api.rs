@@ -12,14 +12,14 @@ use axum::{
     extract::{ConnectInfo, State},
     Json,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::acp::account_availability::{self, AccountAvailabilitySnapshot};
+pub use crate::routing::failure::{RecordFailureOutcome as RecordFailureResponse, RecordFailureRequest};
 use crate::routing::{
-    classify_failure, failure, model_pools, provider_cooldown, CreateModelPoolRequest,
-    FailureClass, FailurePlan, ModelPool, ModelPoolSlot, ModelPools, ProviderCooldown,
-    ProviderCooldownStore, SessionActiveBinding, SessionBindings, UpdateModelPoolRequest,
-    AUTO_POOL_ID,
+    failure, handle_record_failure, model_pools, provider_cooldown, CreateModelPoolRequest,
+    FailureClass, ModelPool, ModelPoolSlot, ModelPools, ProviderCooldown, ProviderCooldownStore,
+    SessionActiveBinding, SessionBindings, UpdateModelPoolRequest,
 };
 use crate::secrets::SecretService;
 use crate::web::fs_api::{check_local_only, IpcBody};
@@ -316,30 +316,6 @@ pub async fn resolve_slot(
     }
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordFailureRequest {
-    #[serde(default)]
-    pub pool_id: Option<String>,
-    #[serde(default)]
-    pub current_account_key: Option<String>,
-    #[serde(default)]
-    pub message: String,
-    #[serde(default)]
-    pub code: Option<String>,
-    #[serde(default)]
-    pub retried: bool,
-    #[serde(default)]
-    pub class: Option<FailureClass>,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordFailureResponse {
-    pub class: FailureClass,
-    pub plan: FailurePlan,
-}
-
 pub async fn record_failure(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -361,15 +337,6 @@ pub async fn record_failure(
         Ok(request) => request,
         Err(error) => return refused(error),
     };
-    let pool_id = request
-        .pool_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .unwrap_or(AUTO_POOL_ID);
-    let class = request
-        .class
-        .unwrap_or_else(|| classify_failure(&request.message, request.code.as_deref()));
     let now = provider_cooldown::now_ms();
     let pools = ModelPools::new(dir);
     let store = match ProviderCooldownStore::open(dir) {
@@ -377,21 +344,17 @@ pub async fn record_failure(
         Err(error) => return refused(routing_err(error)),
     };
     let accounts = host_account_availability(&state).await;
-    match failure::record_and_plan_with_accounts(
-        &pools,
-        &store,
-        pool_id,
-        request.current_account_key.as_deref(),
-        class,
-        now,
-        request.retried,
-        Some(&accounts),
-    ) {
-        Ok(plan) => {
-            if class == FailureClass::QuotaExhausted && request.current_account_key.is_some() {
+    match handle_record_failure(&request, &pools, &store, now, Some(&accounts)) {
+        Ok(outcome) => {
+            if outcome.class == FailureClass::QuotaExhausted
+                && request.current_account_key.is_some()
+            {
                 crate::web::watch::publish_provider_cooldown_changed(state.relay.as_ref());
             }
-            Json(IpcBody::ok(RecordFailureResponse { class, plan }))
+            Json(IpcBody::ok(RecordFailureResponse {
+                class: outcome.class,
+                plan: outcome.plan,
+            }))
         }
         Err(error) => refused(routing_err(error)),
     }

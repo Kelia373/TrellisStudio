@@ -593,6 +593,18 @@ export function plainLastError(message: string | null): LastErrorFields {
   return { lastError: message, lastErrorCode: null, lastErrorData: undefined }
 }
 
+/** Prefix of the `lastError` a rejected model/agent switch writes. */
+export const SWITCH_REJECTION_PREFIX = 'Could not switch agent: '
+
+/**
+ * Whether `lastError` is a rejected agent/model switch (not a failed user
+ * turn). A switch rejection must never offer "retry the last turn" / resend
+ * the previous user prompt.
+ */
+export function isSwitchRejectionError(lastError: string | null | undefined): boolean {
+  return typeof lastError === 'string' && lastError.startsWith(SWITCH_REJECTION_PREFIX)
+}
+
 /** Prefix of the `lastError` a failed history load/resume writes. */
 export const RESUME_FAILED_PREFIX = 'Resume failed: '
 

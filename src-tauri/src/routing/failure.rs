@@ -2,13 +2,47 @@
 //! breaker decision (Item 222).
 
 use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use super::model_pools::{ModelPool, ModelPoolSlot, AUTO_POOL_ID};
+use super::model_pools::{ModelPool, ModelPoolRetryPolicy, ModelPoolSlot, AUTO_POOL_ID};
 use super::provider_cooldown::ProviderCooldown;
 use super::RoutingError;
 use crate::acp::account_availability::AccountAvailabilitySnapshot;
+
+/// Logical-turn transient retry budget (turn id -> retries already used).
+/// The host is the single owner of the retry budget: renderer callers send
+/// the logical turn id with every failure report and simply follow the plan.
+static TRANSIENT_RETRIES_USED: LazyLock<Mutex<HashMap<String, u32>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Forget the retry budget for one logical turn (cancel/delete or a finished
+/// turn).
+pub fn reset_turn_retry_budget(turn_id: &str) {
+    if let Ok(mut map) = TRANSIENT_RETRIES_USED.lock() {
+        map.remove(turn_id);
+    }
+}
+
+/// Test-only: clear every logical turn's retry budget.
+pub fn reset_all_turn_retry_budgets() {
+    if let Ok(mut map) = TRANSIENT_RETRIES_USED.lock() {
+        map.clear();
+    }
+}
+
+fn take_transient_retry_budget(turn_id: &str, limit: u32) -> bool {
+    let Ok(mut map) = TRANSIENT_RETRIES_USED.lock() else {
+        return false;
+    };
+    let entry = map.entry(turn_id.to_string()).or_insert(0);
+    if *entry >= limit {
+        return false;
+    }
+    *entry += 1;
+    true
+}
 
 /// How a turn failure should be treated by the circuit breaker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -37,7 +71,7 @@ pub fn classify_failure(message: &str, code: Option<&str>) -> FailureClass {
         return FailureClass::Fatal;
     }
 
-    const QUOTA_WORDS: [&str; 18] = [
+    const QUOTA_WORDS: [&str; 21] = [
         "429",
         "too many requests",
         "rate limit",
@@ -54,21 +88,26 @@ pub fn classify_failure(message: &str, code: Option<&str>) -> FailureClass {
         "billing",
         "套餐",
         "额度",
+        "配额",
         "周池",
         "上限",
+        "余额不足",
+        "限流",
     ];
     if QUOTA_WORDS.iter().any(|word| lower.contains(word)) {
         return FailureClass::QuotaExhausted;
     }
 
-    const TRANSIENT_WORDS: [&str; 16] = [
+    const TRANSIENT_WORDS: [&str; 18] = [
         "timeout",
         "timed out",
         "temporarily unavailable",
         "overloaded",
+        "overload",
         "connection reset",
         "connection refused",
         "connection closed",
+        "connection error",
         "network",
         "econnreset",
         "econnrefused",
@@ -229,7 +268,7 @@ pub fn resolve_effective_slot<'a>(
 
 /// What the circuit breaker wants the caller to do after a failure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", tag = "action")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "action")]
 pub enum FailurePlan {
     /// Back off and retry the same channel once.
     RetrySame { backoff_ms: u64, reason: String },
@@ -258,22 +297,32 @@ pub enum FailurePlan {
     ReportOnly { cooled_account_key: Option<String> },
 }
 
+/// Retry policy for a pool (`auto` or a deleted pool uses the built-in
+/// default policy).
+#[must_use]
+fn retry_policy_for(pool: Option<&ModelPool>) -> ModelPoolRetryPolicy {
+    pool.map_or_else(ModelPoolRetryPolicy::default, |pool| {
+        pool.retry_policy.clone()
+    })
+}
+
 /// Decide what to do after a failure.
 ///
 /// `current_account_key` is the account that failed (used to skip the current
-/// slot even before its cooldown row is written). `retried` says whether the
-/// same-channel transient retry was already spent. `pool` is `None` for the
-/// `auto` pool or a deleted pool: `auto` never auto-switches.
+/// slot even before its cooldown row is written). `retries_used` is how many
+/// same-channel transient retries this logical turn already consumed; the
+/// pool's `retry_policy.transient_retries` is the exact budget. `pool` is
+/// `None` for the `auto` pool or a deleted pool: `auto` never auto-switches.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
-pub fn plan_after_failure_with_accounts(
+pub fn plan_after_failure_with_budget(
     pool_id: &str,
     pool: Option<&ModelPool>,
     current_account_key: Option<&str>,
     class: FailureClass,
     cooldown: &HashMap<String, ProviderCooldown>,
     now_ms: i64,
-    retried: bool,
+    retries_used: u32,
     accounts: Option<&AccountAvailabilitySnapshot>,
 ) -> FailurePlan {
     match class {
@@ -281,12 +330,15 @@ pub fn plan_after_failure_with_accounts(
             cooled_account_key: None,
         },
         FailureClass::Transient => {
-            if !retried {
-                let backoff_ms = pool.map_or(750, |pool| pool.retry_policy.backoff_ms);
+            let policy = retry_policy_for(pool);
+            if retries_used < policy.transient_retries {
                 FailurePlan::RetrySame {
-                    backoff_ms,
-                    reason: "Temporary network or server error; retrying the same channel once"
-                        .to_string(),
+                    backoff_ms: policy.backoff_ms,
+                    reason: format!(
+                        "Temporary network or server error; retrying the same channel (attempt {}/{})",
+                        retries_used + 1,
+                        policy.transient_retries
+                    ),
                 }
             } else {
                 FailurePlan::ReportOnly {
@@ -335,6 +387,33 @@ pub fn plan_after_failure_with_accounts(
     }
 }
 
+/// Legacy boolean wrapper: `retried == false` means zero retries consumed,
+/// `retried == true` means one retry consumed. Honors the pool's configured
+/// `transient_retries` budget.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn plan_after_failure_with_accounts(
+    pool_id: &str,
+    pool: Option<&ModelPool>,
+    current_account_key: Option<&str>,
+    class: FailureClass,
+    cooldown: &HashMap<String, ProviderCooldown>,
+    now_ms: i64,
+    retried: bool,
+    accounts: Option<&AccountAvailabilitySnapshot>,
+) -> FailurePlan {
+    plan_after_failure_with_budget(
+        pool_id,
+        pool,
+        current_account_key,
+        class,
+        cooldown,
+        now_ms,
+        u32::from(retried),
+        accounts,
+    )
+}
+
 /// Decide what to do after a failure, without account availability filtering
 /// (legacy callers / unit tests).
 #[must_use]
@@ -367,15 +446,17 @@ pub fn cooldown_until(pool: Option<&ModelPool>, now_ms: i64) -> i64 {
 }
 
 /// Record a quota failure in the store and plan the next move, using the
-/// account availability snapshot for the next-slot decision.
+/// account availability snapshot for the next-slot decision and the logical
+/// `turn_id` to enforce the pool's `transient_retries` budget.
 #[allow(clippy::too_many_arguments)]
-pub fn record_and_plan_with_accounts(
+pub fn record_and_plan_for_turn(
     pools: &super::model_pools::ModelPools,
     cooldown_store: &super::provider_cooldown::ProviderCooldownStore,
     pool_id: &str,
     current_account_key: Option<&str>,
     class: FailureClass,
     now_ms: i64,
+    turn_id: Option<&str>,
     retried: bool,
     accounts: Option<&AccountAvailabilitySnapshot>,
 ) -> Result<FailurePlan, RoutingError> {
@@ -395,16 +476,56 @@ pub fn record_and_plan_with_accounts(
         }
     }
     let snapshot = cooldown_store.snapshot()?;
-    Ok(plan_after_failure_with_accounts(
+    let retries_used = match (
+        class,
+        turn_id.map(str::trim).filter(|id| !id.is_empty()),
+    ) {
+        (FailureClass::Transient, Some(turn)) => {
+            let limit = retry_policy_for(pool.as_ref()).transient_retries;
+            if take_transient_retry_budget(turn, limit) {
+                0
+            } else {
+                limit
+            }
+        }
+        _ => u32::from(retried),
+    };
+    Ok(plan_after_failure_with_budget(
         pool_id,
         pool.as_ref(),
         current_account_key,
         class,
         &snapshot,
         now_ms,
-        retried,
+        retries_used,
         accounts,
     ))
+}
+
+/// Record a quota failure in the store and plan the next move, using the
+/// account availability snapshot for the next-slot decision.
+#[allow(clippy::too_many_arguments)]
+pub fn record_and_plan_with_accounts(
+    pools: &super::model_pools::ModelPools,
+    cooldown_store: &super::provider_cooldown::ProviderCooldownStore,
+    pool_id: &str,
+    current_account_key: Option<&str>,
+    class: FailureClass,
+    now_ms: i64,
+    retried: bool,
+    accounts: Option<&AccountAvailabilitySnapshot>,
+) -> Result<FailurePlan, RoutingError> {
+    record_and_plan_for_turn(
+        pools,
+        cooldown_store,
+        pool_id,
+        current_account_key,
+        class,
+        now_ms,
+        None,
+        retried,
+        accounts,
+    )
 }
 
 /// Record a quota failure in the store and plan the next move.
@@ -427,6 +548,74 @@ pub fn record_and_plan(
         retried,
         None,
     )
+}
+
+/// Shared business DTO for recording a turn failure over every transport
+/// (Tauri IPC and `/routing/record-failure`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordFailureRequest {
+    #[serde(default)]
+    pub pool_id: Option<String>,
+    #[serde(default)]
+    pub current_account_key: Option<String>,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub retried: bool,
+    /// Pre-classified class, used by callers that already read a provider code.
+    #[serde(default)]
+    pub class: Option<FailureClass>,
+    /// Logical turn id; the host tracks the transient retry budget per turn.
+    #[serde(default)]
+    pub turn_id: Option<String>,
+}
+
+/// Shared business DTO returned by every failure-report transport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordFailureOutcome {
+    pub class: FailureClass,
+    pub plan: FailurePlan,
+}
+
+/// Classify, record any quota cooldown, enforce the logical turn's transient
+/// retry budget, and answer the circuit-breaker plan.
+pub fn handle_record_failure(
+    request: &RecordFailureRequest,
+    pools: &super::model_pools::ModelPools,
+    cooldown_store: &super::provider_cooldown::ProviderCooldownStore,
+    now_ms: i64,
+    accounts: Option<&AccountAvailabilitySnapshot>,
+) -> Result<RecordFailureOutcome, RoutingError> {
+    let pool_id = request
+        .pool_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(AUTO_POOL_ID);
+    let class = request
+        .class
+        .unwrap_or_else(|| classify_failure(&request.message, request.code.as_deref()));
+    if class != FailureClass::Transient {
+        if let Some(turn) = request.turn_id.as_deref().map(str::trim) {
+            reset_turn_retry_budget(turn);
+        }
+    }
+    let plan = record_and_plan_for_turn(
+        pools,
+        cooldown_store,
+        pool_id,
+        request.current_account_key.as_deref(),
+        class,
+        now_ms,
+        request.turn_id.as_deref(),
+        request.retried,
+        accounts,
+    )?;
+    Ok(RecordFailureOutcome { class, plan })
 }
 
 #[cfg(test)]

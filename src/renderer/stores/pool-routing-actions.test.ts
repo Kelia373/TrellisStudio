@@ -45,6 +45,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 import {
   _resetPoolRetryStateForTests,
+  cancelPoolRetry,
   handlePoolTurnFailure,
   hotSwitchSession
 } from './pool-routing-actions'
@@ -242,6 +243,75 @@ describe('pool-routing-actions circuit breaker', () => {
       poolId: 'pool_1'
     })
     expect(useSessionBindingsStore.getState().exhausted.s1?.message).toContain('POOL_EXHAUSTED')
+  })
+
+  it('retries transient failures with the original blocks/attachments and stops on cancel', async () => {
+    vi.useFakeTimers()
+    try {
+      const sendPromptBlocks = vi.fn(async () => {})
+      const blocks = [
+        { type: 'text', text: 'look at this' },
+        { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' }
+      ]
+      useAcpStore.setState((state) => ({
+        sessions: {
+          ...state.sessions,
+          s1: { ...state.sessions.s1, latestPromptTurnId: 'turn-1' }
+        },
+        messages: {
+          s1: [
+            {
+              id: 'turn:turn-1',
+              role: 'user',
+              blocks,
+              streaming: false,
+              timestamp: 1
+            }
+          ]
+        },
+        sendPromptBlocks: sendPromptBlocks as never
+      }))
+      planResponse({ action: 'retrySame', backoffMs: 750, reason: 'temporary' })
+      await handlePoolTurnFailure('s1', { message: 'HTTP 503', turnId: 'turn-1' })
+      expect(api.recordRoutingFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ turnId: 'turn-1' })
+      )
+      expect(sendPromptBlocks).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(750)
+      expect(sendPromptBlocks).toHaveBeenCalledWith(
+        's1',
+        blocks,
+        expect.objectContaining({ displayBlocks: blocks, routingTurnId: 'turn-1' })
+      )
+
+      // A pending retry is cancelled immediately and never fires afterwards.
+      sendPromptBlocks.mockClear()
+      _resetPoolRetryStateForTests()
+      useAcpStore.setState((state) => ({
+        sessions: {
+          ...state.sessions,
+          s1: { ...state.sessions.s1, latestPromptTurnId: 'turn-2' }
+        }
+      }))
+      planResponse({ action: 'retrySame', backoffMs: 750, reason: 'temporary' })
+      await handlePoolTurnFailure('s1', { message: 'HTTP 503', turnId: 'turn-2' })
+      cancelPoolRetry('s1')
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(sendPromptBlocks).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not switch or retry locally when the host routing service is unavailable', async () => {
+    api.recordRoutingFailure.mockResolvedValue({ ok: false, message: 'host offline' })
+    const result = await handlePoolTurnFailure('s1', { message: 'HTTP 429 quota' })
+    expect(result).toBeNull()
+    expect(pickModel).not.toHaveBeenCalled()
+    expect(useSessionBindingsStore.getState().bindings.s1).toMatchObject({
+      accountId: 'a',
+      modelId: 'm1'
+    })
   })
 
   it('uses switchAgent with a structured breakpoint anchor when the body changes', async () => {

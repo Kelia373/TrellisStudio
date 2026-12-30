@@ -598,11 +598,13 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
 
   pendingRestartVersions: {},
 
-  spawnAgent: async (config, projectId, sessionId) => {
+  spawnAgent: async (config, projectId, sessionId, accountKey) => {
     const tempKey = config.name
     set((s) => ({ agentStatus: { ...s.agentStatus, [tempKey]: 'spawning' } }))
     try {
-      const result = await acpApi.spawnAgent(config, projectId, sessionId)
+      const result = accountKey
+        ? await acpApi.spawnAgent(config, projectId, sessionId, accountKey)
+        : await acpApi.spawnAgent(config, projectId, sessionId)
       const agentId = result.agentId
       set((s) => {
         // Drop the transient name-keyed `spawning` marker now that we have the
@@ -1027,32 +1029,27 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
     ) {
       persistSession(get(), e.sessionId, (entries) => set({ sessionIndex: entries }))
     }
-    // Item 222 circuit breaker: classify provider failures for routed sessions
-    // (quota cooldown + auto-switch / confirm gate, transient one-shot retry).
-    // Loaded lazily so the store slice never introduces a module cycle.
+    // Item #239 circuit breaker: the host (`routing::failure`) owns failure
+    // classification, the per-logical-turn retry budget, cooldowns and the
+    // switch plan. No local regex pre-filter here: every failed turn is
+    // reported with its logical turn id and the host decides whether routing
+    // reacts (the handler is a no-op for unbound sessions).
     if (e.sessionId) {
       const sessionId = e.sessionId
       const code = detail.providerCode ?? null
       const message = e.message ?? ''
-      const maybeRoutable =
-        code === 'provider_quota_exceeded' ||
-        code === 'provider_session_limit' ||
-        /(429|quota|rate limit|usage limit|too many requests|timeout|timed out|network|5\d\d)/i.test(
-          message
+      const turnId = get().sessions[sessionId]?.latestPromptTurnId ?? null
+      void import('@/stores/pool-routing-actions')
+        .then(({ handlePoolTurnFailure }) =>
+          handlePoolTurnFailure(sessionId, { message, code, turnId })
         )
-      if (maybeRoutable) {
-        void import('@/stores/pool-routing-actions')
-          .then(({ handlePoolTurnFailure }) =>
-            handlePoolTurnFailure(sessionId, { message, code, retried: false })
-          )
-          .catch((error) => {
-            void logFrontendError({
-              level: 'warn',
-              source: 'acp._onAgentError.poolRouting',
-              message: `Pool routing failure handler failed for ${sessionId}: ${String(error)}`
-            })
+        .catch((error) => {
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp._onAgentError.poolRouting',
+            message: `Pool routing failure handler failed for ${sessionId}: ${String(error)}`
           })
-      }
+        })
     }
   },
 

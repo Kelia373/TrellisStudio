@@ -259,7 +259,10 @@ export function PoolComposerSelector({
     if (switching) return
     setSwitching(`toggle:${accountKey}`)
     try {
-      await togglePoolAccountPaused(accountKey, pause)
+      const ok = await togglePoolAccountPaused(accountKey, pause)
+      // The store surfaces the real error toast; never claim success when the
+      // host refused the pause/resume.
+      if (ok === false) return
       toast.info(pause ? `已全局暂停「${accountLabel}」` : `已全局恢复「${accountLabel}」`, {
         duration: 4000,
         action: {

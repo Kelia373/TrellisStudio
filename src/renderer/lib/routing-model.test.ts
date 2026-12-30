@@ -3,9 +3,7 @@ import type { ModelPool, ModelPoolSlot, ProviderCooldown } from '@/lib/model-poo
 import {
   annotatePoolSlots,
   buildBreakpointAnchor,
-  classifyFailure,
   effectivePoolId,
-  planAfterFailure,
   resolveEffectiveSlot,
   routeDisplayName
 } from '@/lib/routing-model'
@@ -75,104 +73,6 @@ describe('routing-model naming and pool resolution', () => {
 
   it('never resolves a fixed slot for the auto pool', () => {
     expect(resolveEffectiveSlot({ ...pool, id: 'auto' }, {}, 0)).toBeNull()
-  })
-
-  it('classifies quota, transient 5xx/network and fatal errors', () => {
-    expect(classifyFailure('HTTP 429 Too Many Requests')).toBe('quota_exhausted')
-    expect(classifyFailure('weekly pool limit reached')).toBe('quota_exhausted')
-    expect(classifyFailure('whatever', 'provider_quota_exceeded')).toBe('quota_exhausted')
-    expect(classifyFailure('HTTP 503 Service Unavailable')).toBe('transient')
-    expect(classifyFailure('request timed out')).toBe('transient')
-    expect(classifyFailure('invalid model id')).toBe('fatal')
-  })
-})
-
-describe('circuit breaker planning', () => {
-  it('auto-switches to the next available slot on quota exhaustion', () => {
-    const openPool: ModelPool = {
-      ...pool,
-      entries: pool.entries.map((entry) => ({ ...entry, requireConfirm: false }))
-    }
-    const plan = planAfterFailure({
-      poolId: 'pool_1',
-      pool: openPool,
-      currentAccountKey: 'a',
-      failureClass: 'quota_exhausted',
-      cooldowns: {},
-      nowMs: 1_000
-    })
-    expect(plan).toMatchObject({ action: 'switch', slot: { id: 's2' } })
-  })
-
-  it('asks for confirmation when the next slot has requireConfirm', () => {
-    const plan = planAfterFailure({
-      poolId: 'pool_1',
-      pool,
-      currentAccountKey: 'a',
-      failureClass: 'quota_exhausted',
-      cooldowns: { b: cooldown('b', 'paused') },
-      nowMs: 1_000
-    })
-    // s2 is paused -> skips to s3 (no requireConfirm) -> auto switch.
-    expect(plan).toMatchObject({ action: 'switch', slot: { id: 's3' } })
-
-    const gated = planAfterFailure({
-      poolId: 'pool_1',
-      pool: { ...pool, entries: pool.entries.slice(0, 2) },
-      currentAccountKey: 'a',
-      failureClass: 'quota_exhausted',
-      cooldowns: {},
-      nowMs: 1_000
-    })
-    expect(gated).toMatchObject({ action: 'confirmSwitch', slot: { id: 's2' } })
-  })
-
-  it('reports exhausted for the auto pool and for fully blocked custom pools', () => {
-    const auto = planAfterFailure({
-      poolId: 'auto',
-      pool: null,
-      currentAccountKey: 'a',
-      failureClass: 'quota_exhausted',
-      cooldowns: {},
-      nowMs: 1_000
-    })
-    expect(auto).toMatchObject({ action: 'exhausted', poolId: 'auto' })
-
-    const blocked = planAfterFailure({
-      poolId: 'pool_1',
-      pool,
-      currentAccountKey: 'a',
-      failureClass: 'quota_exhausted',
-      cooldowns: {
-        b: cooldown('b', 'paused'),
-        c: cooldown('c', 'cooldown', 99_999)
-      },
-      nowMs: 1_000
-    })
-    expect(blocked).toMatchObject({ action: 'exhausted', poolId: 'pool_1' })
-  })
-
-  it('retries transient failures once on the same channel, then reports only', () => {
-    const first = planAfterFailure({
-      poolId: 'pool_1',
-      pool,
-      currentAccountKey: 'a',
-      failureClass: 'transient',
-      cooldowns: {},
-      nowMs: 1_000,
-      retried: false
-    })
-    expect(first).toMatchObject({ action: 'retrySame', backoffMs: 500 })
-    const second = planAfterFailure({
-      poolId: 'pool_1',
-      pool,
-      currentAccountKey: 'a',
-      failureClass: 'transient',
-      cooldowns: {},
-      nowMs: 1_000,
-      retried: true
-    })
-    expect(second).toMatchObject({ action: 'reportOnly' })
   })
 })
 

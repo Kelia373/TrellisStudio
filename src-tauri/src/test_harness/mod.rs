@@ -882,3 +882,6 @@ mod account_availability_tests;
 
 #[path = "home_tests.rs"]
 mod home_tests;
+
+#[path = "hotswitch_tests.rs"]
+mod hotswitch_tests;

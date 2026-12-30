@@ -72,8 +72,8 @@ interface ModelPoolsState {
     retryPolicy: ModelPoolRetryPolicy
   }) => Promise<RoutingOutcome<ModelPool>>
   removePool: (poolId: string) => Promise<RoutingOutcome<boolean>>
-  pauseAccount: (accountKey: string, reason?: string) => Promise<void>
-  resumeAccount: (accountKey: string) => Promise<void>
+  pauseAccount: (accountKey: string, reason?: string) => Promise<RoutingOutcome<ProviderCooldown>>
+  resumeAccount: (accountKey: string) => Promise<RoutingOutcome<ProviderCooldown>>
   recordFailure: (input: RecordFailureInput) => Promise<RoutingOutcome<RecordFailureResult>>
   applyCooldown: (row: ProviderCooldown) => void
 }
@@ -175,18 +175,20 @@ export const useModelPoolsStore = create<ModelPoolsState>((set, get) => ({
     const outcome = await pauseProviderCooldown(accountKey, reason)
     if (!outcome.ok || !outcome.data) {
       toast.error('Could not pause the account', { description: outcome.message })
-      return
+      return outcome
     }
     get().applyCooldown(outcome.data)
+    return outcome
   },
 
   resumeAccount: async (accountKey) => {
     const outcome = await resumeProviderCooldown(accountKey)
     if (!outcome.ok || !outcome.data) {
       toast.error('Could not resume the account', { description: outcome.message })
-      return
+      return outcome
     }
     get().applyCooldown(outcome.data)
+    return outcome
   },
 
   recordFailure: async (input) => {

@@ -175,7 +175,9 @@ impl ProviderCooldownStore {
             .collect())
     }
 
-    /// Upsert a row.
+    /// Upsert a row, honoring the state priority: a manual `Paused` state can
+    /// never be overwritten by an automatic `Cooldown` write (a late 429 from
+    /// an in-flight turn must not silently unpause the account).
     pub fn set_status(
         &self,
         account_key: &str,
@@ -188,12 +190,19 @@ impl ProviderCooldownStore {
         if key.is_empty() {
             return Err(RoutingError::invalid_input("accountKey is required"));
         }
+        if status == CooldownStatus::Cooldown {
+            if let Some(existing) = self.get(key)? {
+                if existing.status == CooldownStatus::Paused {
+                    return Ok(existing);
+                }
+            }
+        }
+        let db = self.conn()?;
         let (reason, until_ts) = match status {
             CooldownStatus::Active => (None, None),
             CooldownStatus::Paused => (reason.map(str::to_string), None),
             CooldownStatus::Cooldown => (reason.map(str::to_string), until_ts),
         };
-        let db = self.conn()?;
         db.execute(
             "INSERT INTO provider_cooldown (account_key, status, reason, until_ts, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5) \
@@ -250,6 +259,27 @@ impl ProviderCooldownStore {
     /// Clear a cooldown or pause immediately ("立即恢复").
     pub fn resume(&self, account_key: &str, now: i64) -> Result<ProviderCooldown, RoutingError> {
         self.set_status(account_key, CooldownStatus::Active, None, None, now)
+    }
+
+    /// Clear an automatic cooldown only. A manually paused account stays
+    /// paused: pool recovery must never undo the operator's pause.
+    pub fn resume_cooldown(
+        &self,
+        account_key: &str,
+        now: i64,
+    ) -> Result<ProviderCooldown, RoutingError> {
+        let key = account_key.trim();
+        if key.is_empty() {
+            return Err(RoutingError::invalid_input("accountKey is required"));
+        }
+        match self.get(key)? {
+            Some(existing) if existing.status == CooldownStatus::Paused => Ok(existing),
+            Some(existing) if existing.status == CooldownStatus::Cooldown => {
+                self.set_status(key, CooldownStatus::Active, None, None, now)
+            }
+            Some(existing) => Ok(existing),
+            None => self.set_status(key, CooldownStatus::Active, None, None, now),
+        }
     }
 
     /// True when the account is routable at `now_ms`.

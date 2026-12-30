@@ -87,8 +87,11 @@ export interface RecordFailureInput {
   currentAccountKey?: string | null
   message: string
   code?: string | null
+  /** Legacy boolean; the host's logical turn budget is authoritative. */
   retried?: boolean
   class?: FailureClass | null
+  /** Logical turn id; the host tracks transient_retries per turn. */
+  turnId?: string | null
 }
 
 export interface RecordFailureResult {
