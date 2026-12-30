@@ -424,6 +424,7 @@ export function SettingsLayout({
                     <button
                       type="button"
                       data-category-button
+                      data-testid={`settings-category-${category.id}`}
                       aria-current={isActive ? 'page' : undefined}
                       onClick={() => selectPage(category.id)}
                       onKeyDown={(e) => handleCategoryKeyDown(e, index)}

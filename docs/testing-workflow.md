@@ -11,7 +11,7 @@
 | **1. 重复实现 / 两头维护状态** | 先拆小型重构单合并为单一事实来源，再继续业务开发 | 靠在文档堆规则、或叠加 E2E 绕过平行实现打补丁 |
 | **2. 跨模块状态联动 / 进程与会话生命周期 / 冷却与调度规则** | 下沉至 **Rust 无头集成测试**（真实 `:memory:` SQLite + 真实 Rust Service/状态机 + 确定性 Fake ACP/LLM） | 拿 Playwright E2E 或人工点击去测后端进程数、孤儿回收、底层冷却逻辑 |
 | **3. 多面板联动渲染 / 前端状态同步** | **前端多组件集成测试**（Vitest + Testing Library，挂载真实关联面板与 Store，复用真实事件结构）或极简主干 E2E | 只测单组件局部 state 并把关联 Store/事件总线全部 Mock 掉 |
-| **4. 界面主干连通性与发版信心** | `tests/e2e/` 仅维护 **3–4 条按产品主干组织的稳定 Playwright 路径**（真实 `troupe-server` + Fake ACP + 稳定 `data-testid`）；发版前仅跑 **1 次极简真实 API 对话冒烟** | 每修一个 Bug 就拼一条新 E2E，或让 Agent 每次手动模拟截图点击巡检 |
+| **4. 界面主干连通性与发版信心** | `tests/e2e/` 仅维护 **3–4 条按产品主干组织的稳定 Playwright 路径**（真实 `troupe-server` + Fake ACP + 稳定 `data-testid`）；发版前仅跑 **1 次极简真实 API 对话冒烟**（执行口径见 [`docs/RELEASING.md`「发版前真实 API 冒烟检查」](RELEASING.md#发版前真实-api-冒烟检查)） | 每修一个 Bug 就拼一条新 E2E，或让 Agent 每次手动模拟截图点击巡检 |
 
 ---
 

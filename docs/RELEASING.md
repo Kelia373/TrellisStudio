@@ -28,6 +28,14 @@
 3. 跑齐并等待必需检查：`bun run typecheck`、`bun run test`、Rust `cargo clippy --all-targets -- -D warnings` / `cargo test` / Windows smoke、Rune 检查、`Store vectors are current`、secret scan、PR metadata 等。
 4. 请「架构Bot」/主人完成合并前审查，确认后再合并；**不要提前打 tag**。仓库 `main` 有线性历史要求，使用仓库策略允许的合并方式（通常 Squash and merge），不要直接向 `main` 提交。
 
+## 发版前真实 API 冒烟检查
+
+发版 PR 合并前只执行下面 **1 步** 极简真实 API 冒烟，彻底取消全流程人工/Agent 点工巡检（不再逐页截图、逐项点击或模拟整套用户旅程）：
+
+1. 在已配置好真实 API 的开发环境运行 `bun run dev`，打开任意项目并新建一个会话，发送 1 条普通消息（例如「用一句话确认路由连通」）。使用当前默认路由或 Bot 绑定的路由池槽位，确认消息正常上屏、模型流式回复并完成本轮、没有鉴权或路由报错。
+
+通过标准只有这一条：**真实模型在 1 轮基本对话中正常回复**，即视为发版前路由与 API 连通性通过。把执行时间与结果简述记录在发版 PR 即可，无需额外点验清单或截图巡检。若这一步失败，先停手排查 API/路由配置，修复后再合并发版 PR 或打 tag。
+
 ## 3. 合并 `main` 后打 tag
 
 只有发版 PR 已合并进 `main` 后才能打 tag：

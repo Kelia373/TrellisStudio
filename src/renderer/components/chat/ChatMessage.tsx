@@ -214,7 +214,12 @@ function UserMessageText({ text }: { text: string }): React.JSX.Element {
 function FileCard({ block, id }: { block: ContentBlock; id: string }): React.JSX.Element {
   const data = useMemo(() => blockToAttachmentData(block, id), [block, id])
   return (
-    <Attachment data={data} title={blockDisplayName(block)}>
+    <Attachment
+      data={data}
+      title={blockDisplayName(block)}
+      data-testid="message-attachment"
+      data-filename={data.filename}
+    >
       <AttachmentPreview />
     </Attachment>
   )

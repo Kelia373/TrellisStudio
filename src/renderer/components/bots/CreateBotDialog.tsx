@@ -181,7 +181,10 @@ export function CreateBotDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-[680px]">
+      <DialogContent
+        className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-[680px]"
+        data-testid="create-bot-dialog"
+      >
         <DialogHeader>
           <DialogTitle>New bot</DialogTitle>
           <DialogDescription>
@@ -209,6 +212,7 @@ export function CreateBotDialog({
                   role="tab"
                   aria-selected={active}
                   disabled={busy}
+                  data-testid={`create-bot-mode-${option.id}`}
                   onClick={() => handleModeChange(option.id)}
                   className={cn(
                     'flex h-8 items-center justify-center rounded-md px-2 text-xs font-medium transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-60',
@@ -255,6 +259,7 @@ export function CreateBotDialog({
                 className="h-9"
                 disabled={busy}
                 autoFocus={mode === 'blank'}
+                data-testid="create-bot-name"
               />
             </div>
           </div>
@@ -316,7 +321,13 @@ export function CreateBotDialog({
           <Button type="button" size="sm" variant="outline" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button type="button" size="sm" disabled={busy} onClick={() => void handleCreate()}>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy}
+            data-testid="create-bot-submit"
+            onClick={() => void handleCreate()}
+          >
             {busy ? 'Saving…' : 'Create bot'}
           </Button>
         </DialogFooter>

@@ -656,6 +656,7 @@ export function ModelPoolsSettings(): React.JSX.Element {
 
       {/* Built-in 自动路由 */}
       <SettingsGroup
+        data-testid="pool-card-auto"
         title="自动路由"
         meta={
           <span className="rounded-sm bg-foreground/[0.06] px-1.5 py-0.5 text-2xs text-muted-foreground">

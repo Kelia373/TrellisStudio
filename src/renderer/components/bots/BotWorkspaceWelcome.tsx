@@ -12,7 +12,10 @@
 import { useEffect, useState } from 'react'
 import { AgentLauncher } from '@/components/agents/AgentLauncher'
 import { BotAvatar } from '@/components/bots/BotAvatar'
+import { BotStarterPromptCard } from '@/components/bots/BotStarterPromptCard'
+import { useBotTemplates } from '@/hooks/use-bot-templates'
 import { chatsOfBot } from '@/lib/bot-chats'
+import { findBotTemplate } from '@/lib/bot-templates'
 import { BOT_FILE_TARGETS, readBotFile } from '@/lib/bots-api'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
@@ -61,6 +64,10 @@ export function BotWorkspaceWelcome({
   const draftHome = useBotWorkspaceStore((state) => state.draftHomeByBot[botSlug] === true)
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const [excerpt, setExcerpt] = useState<string | null>(null)
+  const templateId = bot?.templateId ?? null
+  const { templates } = useBotTemplates(Boolean(templateId))
+  const starterTemplate = findBotTemplate(templateId, templates)
+  const [seed, setSeed] = useState<{ text: string; nonce: number } | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -118,8 +125,16 @@ export function BotWorkspaceWelcome({
             <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
               {excerpt ?? 'A bot keeps its own instructions, memory and skills.'}
             </p>
+            {starterTemplate ? (
+              <BotStarterPromptCard
+                template={starterTemplate}
+                onPick={(prompt) => setSeed({ text: prompt, nonce: Date.now() })}
+              />
+            ) : null}
           </div>
         }
+        seedText={seed?.text}
+        seedNonce={seed?.nonce}
       />
     </div>
   )
