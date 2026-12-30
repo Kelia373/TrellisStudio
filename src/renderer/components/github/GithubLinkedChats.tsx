@@ -132,7 +132,7 @@ function LinkedChatStatus({ state }: { state: ProjectChatLiveState }): React.JSX
           Needs you
         </span>
       )
-    case 'done':
+    case 'unread':
       return (
         <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
           <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />

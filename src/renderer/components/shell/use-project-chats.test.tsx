@@ -110,10 +110,16 @@ describe('isOpenChatCard', () => {
 })
 
 describe('chat live state', () => {
-  it('ranks needs-you over running over done', () => {
+  it('ranks error over needs-you over running over unread over closed over idle', () => {
+    expect(
+      liveStateOf({ error: true, needsAttention: true, turnBusy: true, unread: true, closed: true })
+    ).toBe('error')
     expect(liveStateOf({ needsAttention: true, turnBusy: true, unread: true })).toBe('needs-you')
     expect(liveStateOf({ needsAttention: false, turnBusy: true, unread: true })).toBe('running')
-    expect(liveStateOf({ needsAttention: false, turnBusy: false, unread: true })).toBe('done')
+    expect(liveStateOf({ needsAttention: false, turnBusy: false, unread: true })).toBe('unread')
+    expect(
+      liveStateOf({ needsAttention: false, turnBusy: false, unread: false, closed: true })
+    ).toBe('closed')
     expect(liveStateOf({ needsAttention: false, turnBusy: false, unread: false })).toBe('idle')
   })
 

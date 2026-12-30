@@ -11,9 +11,9 @@ import {
   useState
 } from 'react'
 import { toast } from 'sonner'
-import { MoreHorizontal, Search } from '@/components/icons'
+import { MoreHorizontal } from '@/components/icons'
 import { Button } from '@/components/ui/button'
-import { BAND_FOCUS_CLASS, INNER_FIELD_FOCUS_CLASS } from '@/components/ui/panel-styles'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import { flattenConfigOptionValues } from '../chat-input-bar-config'
@@ -28,15 +28,14 @@ import {
   useFavoritesStore
 } from './favorite-models'
 import { PanelAgentSetup, usePanelAgentSetup } from './PanelAgentSetup'
-import { type ChoiceSection, moveFocus, OptionRow, OptionSwitchRow } from './SelectorOptionRows'
-import type { SelectorPanelProps } from './SelectorPanel'
+import { moveFocus } from './SelectorOptionRows'
 import {
   AgentRow,
   BusyBlock,
-  ContextSummary,
   Hint,
   InstallState,
   ListMessage,
+  SelectorSearchBand,
   StatusActions,
   TabGlyph
 } from './SelectorRows'
@@ -49,12 +48,11 @@ import {
   type CatalogModel,
   entryDisableReason,
   favoriteRowName,
-  type ModelCatalog,
-  splitContextOption
+  type ModelCatalog
 } from './selector-model'
+import type { SelectorPanelProps } from './selector-panel-props'
 import { PICKER_LABEL } from './selector-tokens'
-import { editSections, restSections } from './session-option-sections'
-import { useRejectedOptionValues } from './use-option-values'
+import { editSections } from './session-option-sections'
 import { type FavoriteHit, useSelectorPanelState } from './use-selector-panel-state'
 
 const LIST_ROW = '[data-selector-row]'
@@ -145,66 +143,9 @@ function revealChosenRow(list: HTMLElement): void {
 }
 
 /**
- * The footer's session option rows: the agent's options other than the
- * active model's own, which always open from its Edit.
- */
-function SessionOptions({
-  sections,
-  disabled,
-  touch
-}: {
-  sections: ChoiceSection[]
-  disabled: boolean
-  touch: boolean
-}): React.JSX.Element | null {
-  const ref = useRef<HTMLFieldSetElement>(null)
-  if (sections.length === 0) return null
-  return (
-    <fieldset
-      ref={ref}
-      aria-label="Session options"
-      data-testid="selector-options"
-      onKeyDown={(event) => {
-        moveFocus(event, ref.current, '[data-option-row]')
-      }}
-      className={cn(
-        'flex min-w-0 flex-col border-t-[0.5px] border-border',
-        touch ? 'px-3 py-1.5' : 'p-1'
-      )}
-    >
-      {sections.map((section) =>
-        section.kind === 'toggle' ? (
-          <OptionSwitchRow
-            key={section.id}
-            id={section.id}
-            label={section.label}
-            icon={section.icon}
-            checked={section.checked}
-            disabled={disabled}
-            touch={touch}
-            onToggle={section.onToggle}
-          />
-        ) : (
-          <OptionRow
-            key={section.id}
-            id={section.id}
-            label={section.label}
-            value={section.value}
-            choices={section.choices}
-            disabled={disabled}
-            touch={touch}
-            onSelect={section.onPick}
-          />
-        )
-      )}
-    </fieldset>
-  )
-}
-
-/**
- * Model picker v2: the same state as `SelectorPanel` (one hook) in a denser
- * layout. Glyph tabs with an underline, a Favorites section, 28px rows, and
- * an Edit flyout on the active model for Thinking, Context and Fast mode.
+ * Model picker v2: the single selector skeleton for Bot settings, Bot chats
+ * and project chats. Glyph tabs with an underline, a Favorites section, 28px
+ * rows, and an Edit flyout on the active model for Thinking.
  * Visual direction after volt (MIT, github.com/LeulAria/volt), on Trellis
  * tokens.
  */
@@ -232,13 +173,7 @@ export function SelectorPanelV2(props: SelectorPanelV2Props): React.JSX.Element 
   const favoritesLabelId = useId()
   const moreLabelId = useId()
 
-  const { isRejected, trySet } = useRejectedOptionValues(
-    effectiveId,
-    props.genericOptions,
-    props.onSetConfig
-  )
-  const { context, rest } = splitContextOption(props.genericOptions)
-  const edit = editSections(props, context, isRejected, trySet)
+  const edit = editSections(props)
   // The Edit flyout hangs off the active model's row. With no such row on
   // screen (no model list, or a value outside it) the model is pinned under
   // the Context row with its own Edit, so Thinking, Context and Fast mode
@@ -689,44 +624,26 @@ export function SelectorPanelV2(props: SelectorPanelV2Props): React.JSX.Element 
   }
 
   const pad = touch ? 'px-3' : 'px-1'
-  const otherHint = state.otherHintTab
-    ? `Choose a model to set Thinking and Fast mode for ${state.otherHintTab.name}.`
-    : null
 
   return (
-    <div
-      ref={rootRef}
-      data-testid="agent-model-selector-panel"
-      data-variant="v2"
-      data-agent-rail={agentRail}
-      // Left rail: the 300px list plus the 40px rail and its 1px hairline.
-      className={cn(
-        'flex min-h-0 flex-col',
-        !touch && (agentRail === 'left' ? 'w-[341px]' : 'w-75')
-      )}
-    >
+    <TooltipProvider delayDuration={0}>
       <div
+        ref={rootRef}
+        data-testid="agent-model-selector-panel"
+        data-variant="v2"
+        data-agent-rail={agentRail}
+        // Left rail: the 300px list plus the 40px rail and its 1px hairline.
         className={cn(
-          'flex items-center gap-2 border-b-[0.5px] border-border transition-colors duration-150 ease-out',
-          BAND_FOCUS_CLASS,
-          // With the rail, the 14px icon sits on the rail's centre line (20px in);
-          // on touch px-5 already centres the 16px icon on the 56px rail.
-          touch ? 'h-12 px-5' : cn('h-9 pr-3', agentRail === 'left' ? 'pl-3.25' : 'pl-3')
+          'flex min-h-0 flex-col',
+          !touch && (agentRail === 'left' ? 'w-[341px]' : 'w-75')
         )}
       >
-        <Search
-          size={touch ? 16 : 14}
-          aria-hidden="true"
-          className="shrink-0 text-muted-foreground"
-        />
-        <input
-          ref={searchRef}
-          // biome-ignore lint/a11y/noAutofocus: the selector opens to search, like a command list
-          autoFocus={!touch}
+        <SelectorSearchBand
+          inputRef={searchRef}
           value={query}
-          onChange={(event) => {
+          onChange={(value) => {
             setup.leave()
-            state.setQuery(event.target.value)
+            state.setQuery(value)
           }}
           onKeyDown={onSearchKeyDown}
           onFocus={() => {
@@ -734,99 +651,82 @@ export function SelectorPanelV2(props: SelectorPanelV2Props): React.JSX.Element 
             setSearchFocused(true)
           }}
           onBlur={() => setSearchFocused(false)}
-          placeholder="Search models…"
-          aria-label="Search models and agents"
-          className={cn(
-            `min-w-0 flex-1 bg-transparent text-foreground placeholder:text-muted-foreground ${INNER_FIELD_FOCUS_CLASS}`,
-            touch ? 'text-base' : 'text-xs'
-          )}
-        />
-        {view.kind === 'search' ? (
-          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{view.count}</span>
-        ) : null}
-        <span
-          role="status"
-          aria-live="polite"
-          data-testid="selector-search-announce"
-          className="sr-only"
-        >
-          {highlightName ? `Enter picks ${highlightName}` : ''}
-        </span>
-      </div>
-      {showTabs && agentRail === 'top' ? tabStrip('horizontal') : null}
-      <div className="flex min-h-0">
-        {showTabs && agentRail === 'left' ? tabStrip('vertical') : null}
-        <motion.div
-          ref={attachList}
-          key={setup.tab ? `setup\0${setup.tab.configId}` : state.listKey}
-          role={showTabs ? 'tabpanel' : undefined}
-          aria-label={showTabs ? (showingMore ? 'More agents' : viewTab?.name) : undefined}
-          data-testid="selector-list"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={quick(reduced)}
-          onKeyDown={onListKeyDown}
-          // Focus moved on to another row: no pick to return to.
-          onFocus={(event) => {
-            if ((event.target as HTMLElement).dataset.rowKey !== pickedRow.current) {
-              pickedRow.current = null
-            }
-          }}
-          className={cn(
-            AGENT_TRACK_CLASS.listMaxHeight,
-            // Rows truncate inside it; overflow-x-hidden only backs that up.
-            'min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain',
-            pad,
-            'py-1'
-          )}
-        >
-          {body}
-        </motion.div>
-      </div>
-      {!searching && state.contextUsage ? (
-        <>
-          <div className="h-[0.5px] bg-border" />
-          <ContextSummary usage={state.contextUsage} touch={touch} />
-        </>
-      ) : null}
-      {state.ownFooter && !activeShown && edit.length > 0 ? (
-        <div data-testid="selector-pinned-model" className={cn('flex min-w-0 flex-col pb-1', pad)}>
-          <SectionLabel>Current model</SectionLabel>
-          {/* Already the picked model: no star, and a pick does nothing. */}
-          <DenseModelRow
-            name={pinnedName}
-            tooltip={effectiveId === sw.currentConfigId ? capabilities || undefined : undefined}
-            selected
-            glyph={pinnedTab ? <TabGlyph tab={pinnedTab} /> : null}
-            agentId={effectiveId}
-            edit={edit}
-            inFavorites={false}
-            rowKey={rowKeyOf(effectiveId, modelValue ?? '')}
-            highlighted={rowKeyOf(effectiveId, modelValue ?? '') === highlightKey}
-            disabled={disabled}
-            touch={touch}
-            reduced={reduced}
-            onPick={() => undefined}
-          />
-        </div>
-      ) : null}
-      {state.ownFooter ? (
-        <SessionOptions
-          sections={restSections(rest, isRejected, trySet)}
-          disabled={disabled}
           touch={touch}
+          autoFocus={!touch}
+          className={agentRail === 'left' && !touch ? 'pl-3.25' : undefined}
+          end={
+            <>
+              {view.kind === 'search' ? (
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                  {view.count}
+                </span>
+              ) : null}
+              <span
+                role="status"
+                aria-live="polite"
+                data-testid="selector-search-announce"
+                className="sr-only"
+              >
+                {highlightName ? `Enter picks ${highlightName}` : ''}
+              </span>
+            </>
+          }
         />
-      ) : null}
-      {otherHint ? (
-        <p
-          className={cn(
-            'flex items-center border-t-[0.5px] border-border text-xs text-muted-foreground',
-            touch ? 'min-h-12 px-5' : 'min-h-9 px-3'
-          )}
-        >
-          {otherHint}
-        </p>
-      ) : null}
-    </div>
+        {showTabs && agentRail === 'top' ? tabStrip('horizontal') : null}
+        <div className="flex min-h-0">
+          {showTabs && agentRail === 'left' ? tabStrip('vertical') : null}
+          <motion.div
+            ref={attachList}
+            key={setup.tab ? `setup\0${setup.tab.configId}` : state.listKey}
+            role={showTabs ? 'tabpanel' : undefined}
+            aria-label={showTabs ? (showingMore ? 'More agents' : viewTab?.name) : undefined}
+            data-testid="selector-list"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={quick(reduced)}
+            onKeyDown={onListKeyDown}
+            // Focus moved on to another row: no pick to return to.
+            onFocus={(event) => {
+              if ((event.target as HTMLElement).dataset.rowKey !== pickedRow.current) {
+                pickedRow.current = null
+              }
+            }}
+            className={cn(
+              AGENT_TRACK_CLASS.listMaxHeight,
+              // Rows truncate inside it; overflow-x-hidden only backs that up.
+              'min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain',
+              pad,
+              'py-1'
+            )}
+          >
+            {body}
+          </motion.div>
+        </div>
+        {state.ownFooter && !activeShown && edit.length > 0 ? (
+          <div
+            data-testid="selector-pinned-model"
+            className={cn('flex min-w-0 flex-col pb-1', pad)}
+          >
+            <SectionLabel>Current model</SectionLabel>
+            {/* Already the picked model: no star, and a pick does nothing. */}
+            <DenseModelRow
+              name={pinnedName}
+              tooltip={effectiveId === sw.currentConfigId ? capabilities || undefined : undefined}
+              selected
+              glyph={pinnedTab ? <TabGlyph tab={pinnedTab} /> : null}
+              agentId={effectiveId}
+              edit={edit}
+              inFavorites={false}
+              rowKey={rowKeyOf(effectiveId, modelValue ?? '')}
+              highlighted={rowKeyOf(effectiveId, modelValue ?? '') === highlightKey}
+              disabled={disabled}
+              touch={touch}
+              reduced={reduced}
+              onPick={() => undefined}
+            />
+          </div>
+        ) : null}
+      </div>
+    </TooltipProvider>
   )
 }

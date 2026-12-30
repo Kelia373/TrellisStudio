@@ -9,9 +9,10 @@
 
 import { useMemo } from 'react'
 import {
-  flattenConfigOptionValues,
-  THOUGHT_LEVEL_CATEGORY
-} from '@/components/chat/chat-input-bar-config'
+  catalogFromSessionState,
+  thinkingOptionOf
+} from '@/components/chat/agent-model-selector/selector-model'
+import { flattenConfigOptionValues } from '@/components/chat/chat-input-bar-config'
 import { useAccountAvailability } from '@/hooks/use-account-availability'
 import {
   type AccountAvailability,
@@ -55,36 +56,29 @@ function dedupeModels(items: PoolModelChoice[]): PoolModelChoice[] {
   return out
 }
 
-function catalogForAgent(
+/**
+ * Project one cached agent options entry through the single shared model
+ * catalog module (`catalogFromSessionState` + `thinkingOptionOf`).
+ */
+function poolChoicesFromCache(
   cache: ReturnType<typeof useAcpStore.getState>['agentOptionsCache'][string] | undefined
 ): { models: PoolModelChoice[]; thinkingLevels: string[]; defaultThinking?: string } {
-  const models: PoolModelChoice[] = []
-  const thinkingLevels: string[] = []
-  let defaultThinking: string | undefined
-  if (!cache) return { models, thinkingLevels }
-  for (const model of cache.models?.availableModels ?? []) {
-    models.push({ id: model.modelId, label: model.name || model.modelId })
+  if (!cache) return { models: [], thinkingLevels: [] }
+  const catalog = catalogFromSessionState(cache.models, cache.configOptions)
+  const models = dedupeModels(
+    (catalog?.options ?? []).map((model) => ({ id: model.value, label: model.name }))
+  )
+  const thought = thinkingOptionOf(cache.configOptions)
+  const thinkingLevels = thought
+    ? flattenConfigOptionValues(thought).map((value) => String(value.value))
+    : []
+  const defaultThinking =
+    thought && typeof thought.currentValue === 'string' ? thought.currentValue : undefined
+  return {
+    models,
+    thinkingLevels: [...new Set(thinkingLevels)],
+    ...(defaultThinking ? { defaultThinking } : {})
   }
-  for (const option of cache.configOptions ?? []) {
-    if (option.category === 'model') {
-      for (const value of flattenConfigOptionValues(option)) {
-        models.push({ id: String(value.value), label: value.name || String(value.value) })
-      }
-      if (typeof option.currentValue === 'string') {
-        models.push({ id: option.currentValue, label: option.currentValue })
-      }
-    }
-    if (option.category === THOUGHT_LEVEL_CATEGORY || option.id === THOUGHT_LEVEL_CATEGORY) {
-      for (const value of flattenConfigOptionValues(option)) {
-        const id = String(value.value)
-        if (!thinkingLevels.includes(id)) thinkingLevels.push(id)
-      }
-      if (typeof option.currentValue === 'string') {
-        defaultThinking = option.currentValue
-      }
-    }
-  }
-  return { models: dedupeModels(models), thinkingLevels, defaultThinking }
 }
 
 type AgentConfigLike = {
@@ -118,7 +112,7 @@ function accountChoice(
 ): PoolAccountChoice {
   const config = configForAccount(agentConfigs, account)
   const catalog = config
-    ? catalogForAgent(agentOptionsCache?.[config.id])
+    ? poolChoicesFromCache(agentOptionsCache?.[config.id])
     : { models: [], thinkingLevels: [] }
   const models =
     account.provider === 'api' && account.models.length > 0
@@ -154,7 +148,7 @@ function legacyChoices(
   const openCode = agentConfigs.find((config) => isOpenCodeConfig(config)) ?? null
   const choices: PoolAccountChoice[] = []
   for (const config of agentConfigs) {
-    const catalog = catalogForAgent(agentOptionsCache?.[config.id])
+    const catalog = poolChoicesFromCache(agentOptionsCache?.[config.id])
     choices.push({
       key: `${ACCOUNT_KEY_PREFIX.agent}${config.id}`,
       label: config.name || config.id,

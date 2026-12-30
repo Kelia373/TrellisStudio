@@ -91,13 +91,25 @@ export function SlotEditorDialog({
       ...prev,
       accountId: next.key,
       agentId: next.agentId,
-      modelId: next.models[0]?.id ?? prev.modelId,
+      // Never carry the previous account's model into an account that does
+      // not offer it (notably an account with no models at all).
+      modelId: next.models[0]?.id ?? '',
       thinkingLevel: next.defaultThinking ?? null
     }))
   }
 
+  const modelMatchesAccount =
+    Boolean(draft.modelId.trim()) && models.some((model) => model.id === draft.modelId)
+  const thinkingMatchesAccount =
+    !draft.thinkingLevel ||
+    thinkingLevels.length === 0 ||
+    thinkingLevels.includes(draft.thinkingLevel)
   const canSave =
-    Boolean(draft.accountId.trim()) && Boolean(draft.modelId.trim()) && !unavailableReason && !busy
+    Boolean(draft.accountId.trim()) &&
+    modelMatchesAccount &&
+    thinkingMatchesAccount &&
+    !unavailableReason &&
+    !busy
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>

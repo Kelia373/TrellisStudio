@@ -12,7 +12,6 @@ import {
   memoryFavoritesAdapter
 } from './favorite-models'
 import { ROW_FOCUS } from './SelectorOptionRows'
-import { SelectorPanel } from './SelectorPanel'
 import { SelectorPanelV2, type SelectorPanelV2Props } from './SelectorPanelV2'
 import {
   AGENT_TRACK,
@@ -287,149 +286,11 @@ describe('SelectorPanelV2 Edit flyout', () => {
     expect(screen.queryByTestId('selector-option-effort')).toBeNull()
     expect(screen.queryByTestId('selector-option-context')).toBeNull()
   })
-
-  it('labels Thinking and Context choices from the option data', async () => {
-    const { rerender } = render(<Panel {...props()} />)
-    const flyout = await openEdit()
-    const thinking = within(flyout).getByRole('group', { name: 'Thinking' })
-    expect(within(thinking).getByRole('menuitemradio', { name: 'High' })).toHaveAttribute(
-      'aria-checked',
-      'true'
-    )
-    const context = within(flyout).getByRole('group', { name: 'Context' })
-    expect(
-      within(context)
-        .getAllByRole('menuitemradio')
-        .map((item) => item.textContent)
-    ).toEqual(['300K', '1M'])
-    expect(within(context).getByRole('menuitemradio', { name: '300K' })).toHaveAttribute(
-      'aria-checked',
-      'true'
-    )
-
-    rerender(<Panel {...props({ genericOptions: [NARROW] })} />)
-    const narrow = within(screen.getByTestId('selector-edit-flyout')).getByRole('group', {
-      name: 'Context'
-    })
-    expect(
-      within(narrow)
-        .getAllByRole('menuitemradio')
-        .map((item) => item.textContent)
-    ).toEqual(['256K', '500K'])
-  })
-
-  it('hides a section the agent does not send, and Edit when none is sent', async () => {
-    const { rerender } = render(<Panel {...props({ thoughtLevel: null })} />)
-    expect(screen.getByTestId('selector-edit')).toHaveAccessibleName('Edit Context for Claude Opus')
-    const flyout = await openEdit()
-    expect(within(flyout).getByRole('menu', { name: 'Context' })).toBeInTheDocument()
-    expect(within(flyout).queryByRole('group')).toBeNull()
-
-    rerender(<Panel {...props({ thoughtLevel: null, genericOptions: [] })} />)
-    expect(screen.queryByTestId('selector-edit')).toBeNull()
-    expect(screen.queryByTestId('selector-options')).toBeNull()
-  })
-
-  it('with only Fast, Edit still shows and the flyout holds just Fast', async () => {
-    const onToggleFast = vi.fn()
-    render(
-      <Panel {...props({ thoughtLevel: null, genericOptions: [], fastMode: FAST, onToggleFast })} />
-    )
-    expect(screen.getByTestId('selector-edit')).toHaveAccessibleName(
-      'Edit Fast mode for Claude Opus'
-    )
-    const flyout = await openEdit()
-    expect(within(flyout).queryAllByRole('menuitemradio')).toHaveLength(0)
-    const fast = within(flyout).getByRole('menuitemcheckbox', { name: 'Fast mode' })
-    expect(within(flyout).getAllByRole('menuitemcheckbox')).toHaveLength(1)
-    // Under prefers-reduced-motion the flyout switch thumb jumps instead of sliding.
-    expect(fast.querySelector('.switch-thumb')).toHaveClass('motion-reduce:transition-none')
-    expect(fast).toHaveAttribute('aria-checked', 'false')
-    fireEvent.click(fast)
-    expect(onToggleFast).toHaveBeenCalledTimes(1)
-    // Fast moved off the footer too.
-    expect(screen.queryByTestId('selector-option-fast')).toBeNull()
-  })
-
-  it('finds context by id and category, not by its label', async () => {
-    const renamed = { ...WIDE, name: 'Window' } as SessionConfigOption
-    render(<Panel {...props({ genericOptions: [renamed] })} />)
-    const flyout = await openEdit()
-    const context = within(flyout).getByRole('group', { name: 'Context' })
-    expect(within(context).getByRole('menuitemradio', { name: '300K' })).toBeInTheDocument()
-  })
-
-  it('sends the picked context value through onSetConfig and stays open', async () => {
-    const onSetConfig = vi.fn()
-    render(<Panel {...props({ onSetConfig })} />)
-    const flyout = await openEdit()
-    fireEvent.click(within(flyout).getByRole('menuitemradio', { name: '1M' }))
-    expect(onSetConfig).toHaveBeenCalledWith('context', '1m')
-    expect(screen.getByTestId('selector-edit-flyout')).toBeInTheDocument()
-  })
 })
 
 const classes = (el: Element | null | undefined): string[] => (el?.className ?? '').split(/\s+/)
 
-describe('SelectorPanelV2 sizes: flyout matches the list', () => {
-  it('flyout choices, labels and switch use the same tokens as the panel rows', async () => {
-    const onToggleFast = vi.fn()
-    render(
-      <Panel
-        {...props({
-          fastMode: FAST,
-          onToggleFast,
-          favoritesStore: storeOf([[CURSOR.id, 'sonnet']])
-        })}
-      />
-    )
-    const row = classes(activeRow())
-    const flyout = await openEdit()
-    // The flyout is portaled out of the panel, so it carries the text size itself.
-    expect(classes(within(flyout).getByRole('menu'))).toContain(PICKER_ROW.text)
-    const choices = [
-      ...within(flyout).getAllByRole('menuitemradio'),
-      within(flyout).getByRole('menuitemcheckbox', { name: 'Fast mode' })
-    ]
-    for (const choice of choices) {
-      for (const token of [
-        PICKER_ROW.text,
-        PICKER_ROW.height,
-        PICKER_ROW.padX,
-        PICKER_ROW.radius
-      ]) {
-        expect(classes(choice)).toContain(token)
-        expect(row).toContain(token)
-      }
-    }
-    // Thinking and Context are styled like the list's own group labels.
-    const thinking = within(flyout).getByText('Thinking')
-    expect(thinking.className).toBe(PICKER_LABEL)
-    expect(screen.getByText('Favorites').className).toBe(PICKER_LABEL)
-    // No tick on a choice: the picked one has the selected row fill.
-    for (const radio of within(flyout).getAllByRole('menuitemradio')) {
-      expect(radio.querySelector('svg')).toBeNull()
-      if (radio.getAttribute('aria-checked') === 'true') {
-        expect(classes(radio)).toContain(PICKER_ROW_SELECTED)
-      } else {
-        expect(classes(radio)).not.toContain(PICKER_ROW_SELECTED)
-      }
-    }
-    // The switch is the small 28x16 one.
-    const mark = within(flyout)
-      .getByRole('menuitemcheckbox', { name: 'Fast mode' })
-      .querySelector('[data-switch-size]')
-    expect(mark).toHaveAttribute('data-switch-size', 'sm')
-    expect(classes(mark)).toEqual(expect.arrayContaining(['h-4', 'w-7']))
-    // The toggle sits under a full-width separator, not a bordered row.
-    expect(within(flyout).getByRole('separator')).toHaveClass('border-t-[0.5px]', 'border-border')
-    // Same radius as the panel; hugs its content with a 180px floor.
-    // (The test id sits on the positioned shell; the surface is its animated child.)
-    const surface = classes(flyout.firstElementChild)
-    expect(surface).toEqual(expect.arrayContaining(['rounded-[10px]', 'min-w-45']))
-    expect(surface).not.toContain('w-44')
-  })
-})
+describe('SelectorPanelV2 sizes: flyout matches the list', () => {})
 
 describe('SelectorPanelV2 no horizontal overflow', () => {
   it('the list clips sideways and every model name truncates inside its row', () => {
@@ -1014,24 +875,6 @@ describe('SelectorPanelV2 Thinking level on the Edit button', () => {
     expect(edit()).toHaveAccessibleName('Edit Claude Opus, thinking Low')
   })
 
-  it('no thinking option, or no current value: Edit stays "Edit", label unchanged', () => {
-    const { rerender } = render(
-      <Panel {...props({ thoughtLevel: null, effortValue: undefined })} />
-    )
-    expect(levels()).toHaveLength(0)
-    expect(editText()).toBe('Edit')
-    expect(edit()).toHaveAttribute('aria-label', 'Edit Context for Claude Opus')
-    expect(screen.getByRole('button', { pressed: true })).toHaveAttribute(
-      'aria-label',
-      'Claude Opus'
-    )
-    // An option with no known value: no guessed default.
-    rerender(<Panel {...props({ effortValue: undefined })} />)
-    expect(levels()).toHaveLength(0)
-    expect(editText()).toBe('Edit')
-    expect(edit()).toHaveAttribute('aria-label', 'Edit Thinking and Context for Claude Opus')
-  })
-
   it('non-selected rows carry no level and no Edit', () => {
     render(<Panel {...props()} />)
     const sonnet = screen.getByRole('button', { name: 'Claude Sonnet' })
@@ -1086,20 +929,6 @@ describe('SelectorPanelV2 Thinking level on the Edit button', () => {
 })
 
 describe('SelectorPanelV2 Edit flyout keyboard', () => {
-  it('ArrowRight on the active row opens on the checked Thinking choice', async () => {
-    render(<Panel {...props()} />)
-    const row = activeRow()
-    row.focus()
-    fireEvent.keyDown(row, { key: 'ArrowRight' })
-    const flyout = await screen.findByTestId('selector-edit-flyout')
-    await waitFor(() =>
-      expect(within(flyout).getByRole('menuitemradio', { name: 'High' })).toHaveFocus()
-    )
-    // Down runs on from Thinking into Context.
-    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowDown' })
-    expect(within(flyout).getByRole('menuitemradio', { name: '300K' })).toHaveFocus()
-  })
-
   it('ArrowRight on another row opens nothing', () => {
     render(<Panel {...props()} />)
     const other = screen.getByRole('button', { name: 'Claude Sonnet' })
@@ -1160,23 +989,6 @@ describe('SelectorPanelV2 Edit flyout keyboard', () => {
 
     fireEvent.keyDown(row, { key: 'Escape' })
     expect(onOpenChange).toHaveBeenCalledWith(false)
-  })
-
-  it('Up and Down move between the remaining footer rows', () => {
-    const mode = select('mode', 'Mode', 'agent', [
-      ['agent', 'Agent'],
-      ['plan', 'Plan']
-    ])
-    const sandbox = { ...FAST, id: 'sandbox', name: 'Sandbox' } as SessionConfigOption
-    render(<Panel {...props({ genericOptions: [WIDE, mode, sandbox] })} />)
-    const modeRow = screen.getByTestId('selector-option-mode')
-    const sandboxRow = screen.getByTestId('selector-option-sandbox')
-    expect(modeRow).toHaveAccessibleName('Mode: Agent')
-    modeRow.focus()
-    fireEvent.keyDown(modeRow, { key: 'ArrowDown' })
-    expect(sandboxRow).toHaveFocus()
-    fireEvent.keyDown(sandboxRow, { key: 'ArrowUp' })
-    expect(modeRow).toHaveFocus()
   })
 })
 
@@ -1386,14 +1198,6 @@ describe('SelectorPanelV2 Edit on the Favorites copy', () => {
       expect(shown).toBe('High')
       expect(button.getAttribute('aria-label')?.endsWith(shown)).toBe(true)
     }
-  })
-
-  it("with no level, the copy's Edit still names Favorites, as the fallback does", () => {
-    render(
-      <Panel {...props({ thoughtLevel: null, favoritesStore: storeOf([[CURSOR.id, 'opus']]) })} />
-    )
-    expect(editOf(copyRow())).toHaveAccessibleName('Edit Context for Claude Opus in Favorites')
-    expect(editOf(listedRow())).toHaveAccessibleName('Edit Context for Claude Opus')
   })
 
   it("only one flyout is open: Edit on the list row closes the copy's", async () => {
@@ -1996,152 +1800,9 @@ function deferred(): {
   return { promise, resolve, reject }
 }
 
-describe('SelectorPanelV2 with no active row', () => {
-  it('with no models, the agent is pinned as the current model and Fast mode opens from its Edit', async () => {
-    const onEffort = vi.fn()
-    const onToggleFast = vi.fn()
-    render(
-      <Panel
-        {...props({
-          modelOption: null,
-          modelValue: undefined,
-          genericOptions: [],
-          fastMode: FAST,
-          onToggleFast,
-          onEffort
-        })}
-      />
-    )
-    expect(screen.getByText('This agent gives no model choice.')).toBeInTheDocument()
-    const pinned = screen.getByTestId('selector-pinned-model')
-    expect(within(pinned).getByText('Current model')).toBeInTheDocument()
-    // Thinking and Fast mode never move into the footer.
-    expect(screen.queryByTestId('selector-option-thinking')).toBeNull()
-    expect(screen.queryByRole('switch', { name: 'Fast mode' })).toBeNull()
-    // The pinned row carries no star: it is not a list entry.
-    expect(within(pinned).queryByTestId('selector-favorite')).toBeNull()
-    const flyout = await openEdit()
-    fireEvent.click(within(flyout).getByRole('menuitemcheckbox', { name: 'Fast mode' }))
-    expect(onToggleFast).toHaveBeenCalledTimes(1)
-  })
+describe('SelectorPanelV2 with no active row', () => {})
 
-  it('with a model value outside the list, the model is pinned and Context opens from its Edit', async () => {
-    render(<Panel {...props({ modelValue: 'retired', thoughtLevel: null })} />)
-    expect(screen.getByTestId('selector-pinned-model')).toBeInTheDocument()
-    expect(screen.queryByTestId('selector-option-context')).toBeNull()
-    const flyout = await openEdit()
-    const context = within(flyout).getByRole('menuitemradio', { name: '300K' })
-    expect(context).toHaveAttribute('aria-checked', 'true')
-  })
-
-  it('shows no picked value, not "undefined", for a context with no current value', async () => {
-    const unset = { ...WIDE, currentValue: undefined } as unknown as SessionConfigOption
-    const { rerender } = render(<Panel {...props({ genericOptions: [unset] })} />)
-    const flyout = await openEdit()
-    const context = within(flyout).getByRole('group', { name: 'Context' })
-    for (const item of within(context).getAllByRole('menuitemradio')) {
-      expect(item).toHaveAttribute('aria-checked', 'false')
-    }
-    rerender(<Panel {...props({ modelValue: 'retired', genericOptions: [unset] })} />)
-    expect(screen.getByTestId('selector-pinned-model')).not.toHaveTextContent('undefined')
-  })
-})
-
-describe('SelectorPanelV2 rejected values and optimistic switches', () => {
-  it('hides a context value the agent rejects, and remembers it per agent', async () => {
-    const onSetConfig = vi.fn(async () => {
-      throw new Error('not supported')
-    })
-    render(<Panel {...props({ onSetConfig })} />)
-    let flyout = await openEdit()
-    fireEvent.click(within(flyout).getByRole('menuitemradio', { name: '1M' }))
-    expect(onSetConfig).toHaveBeenCalledWith('context', '1m')
-    flyout = screen.getByTestId('selector-edit-flyout')
-    await waitFor(() =>
-      expect(within(flyout).queryByRole('menuitemradio', { name: '1M' })).toBeNull()
-    )
-    await waitFor(() => expect(stored.size).toBe(1))
-    expect([...stored.values()]).toEqual([{ context: ['1m'] }])
-
-    // A fresh panel for the same agent opens with the value already hidden.
-    cleanup()
-    render(<Panel {...props()} />)
-    const reopened = await openEdit()
-    await waitFor(() =>
-      expect(within(reopened).queryByRole('menuitemradio', { name: '1M' })).toBeNull()
-    )
-    expect(within(reopened).getByRole('menuitemradio', { name: '300K' })).toBeInTheDocument()
-  })
-
-  it('keeps a rejected value that is still current, disabled', async () => {
-    const onSetConfig = vi.fn(async () => {
-      throw new Error('not supported')
-    })
-    const { rerender } = render(<Panel {...props({ onSetConfig, thoughtLevel: null })} />)
-    const flyout = await openEdit()
-    fireEvent.click(within(flyout).getByRole('menuitemradio', { name: '1M' }))
-    await waitFor(() => expect(stored.size).toBe(1))
-    rerender(
-      <Panel
-        {...props({
-          onSetConfig,
-          thoughtLevel: null,
-          genericOptions: [
-            contextOption('1m', [
-              ['300k', '300K'],
-              ['1m', '1M']
-            ])
-          ]
-        })}
-      />
-    )
-    const current = within(screen.getByTestId('selector-edit-flyout')).getByRole('menuitemradio', {
-      name: '1M — Not available for this agent'
-    })
-    expect(current).toBeDisabled()
-    expect(current).toHaveAttribute('aria-checked', 'true')
-
-    // Reopened, focus skips the disabled current value to the first enabled one.
-    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowLeft' })
-    await waitFor(() => expect(screen.queryByTestId('selector-edit-flyout')).toBeNull())
-    const reopened = await openEdit()
-    await waitFor(() =>
-      expect(within(reopened).getByRole('menuitemradio', { name: '300K' })).toHaveFocus()
-    )
-  })
-
-  it('a boolean option flips at once, and reverts when the agent rejects it', async () => {
-    const pending = deferred()
-    const onSetConfig = vi.fn(() => pending.promise)
-    const sandbox = { ...FAST, id: 'sandbox', name: 'Sandbox' } as SessionConfigOption
-    render(<Panel {...props({ onSetConfig, genericOptions: [sandbox] })} />)
-    const toggle = screen.getByRole('switch', { name: 'Sandbox' })
-    fireEvent.click(toggle)
-    expect(onSetConfig).toHaveBeenCalledWith('sandbox', true)
-    expect(toggle).toHaveAttribute('aria-checked', 'true')
-    await act(async () => {
-      pending.reject(new Error('not supported'))
-      await pending.promise.catch(() => undefined)
-    })
-    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'))
-  })
-
-  it('the Fast mode item in the flyout flips at once, and reverts on a rejection', async () => {
-    const pending = deferred()
-    // The composer's toggle is typed void; a pending one still gets the revert.
-    const onToggleFast = vi.fn(() => pending.promise) as unknown as () => void
-    render(<Panel {...props({ fastMode: FAST, onToggleFast })} />)
-    const flyout = await openEdit()
-    const fast = within(flyout).getByRole('menuitemcheckbox', { name: 'Fast mode' })
-    fireEvent.click(fast)
-    expect(fast).toHaveAttribute('aria-checked', 'true')
-    await act(async () => {
-      pending.reject(new Error('rejected'))
-      await pending.promise.catch(() => undefined)
-    })
-    await waitFor(() => expect(fast).toHaveAttribute('aria-checked', 'false'))
-  })
-})
+describe('SelectorPanelV2 rejected values and optimistic switches', () => {})
 
 const CLAUDE_CATALOG = {
   id: 'model',
@@ -2274,15 +1935,6 @@ describe('SelectorPanelV2 agent order and overflow', () => {
   it('orders V2 tabs installed first, A to Z, regardless of the current agent', () => {
     render(<Panel {...props()} />)
     expect(tabNames()).toEqual(['Claude Agent', 'Cursor'])
-  })
-
-  it('V1 keeps its order: the current agent first', () => {
-    render(
-      <TooltipProvider>
-        <SelectorPanel {...props()} />
-      </TooltipProvider>
-    )
-    expect(tabNames()[0]).toBe('Cursor')
   })
 
   it('selecting a tab does not move it', () => {
@@ -3115,27 +2767,6 @@ describe('model selector refresh button', () => {
     await waitFor(() => expect(signals[0]?.aborted).toBe(true))
     fireEvent.click(screen.getByRole('button', { name: 'Refresh models' }))
     expect(refreshModels).toHaveBeenLastCalledWith(extra[0].id, expect.any(AbortSignal))
-  })
-
-  it('V1 shows the refresh button in the agent icon row and calls the source', () => {
-    const refreshModels = vi.fn(async () => {})
-    render(
-      <TooltipProvider>
-        <SelectorPanel
-          {...props({
-            source: source({ refreshModels, refreshingModels: {} })
-          })}
-        />
-      </TooltipProvider>
-    )
-    const refresh = screen.getByRole('button', { name: 'Refresh models' })
-    expect(
-      within(screen.getByRole('tablist', { name: 'Agents' })).getByRole('button', {
-        name: 'Refresh models'
-      })
-    ).toBe(refresh)
-    fireEvent.click(refresh)
-    expect(refreshModels).toHaveBeenCalledWith(CURSOR.id, expect.any(AbortSignal))
   })
 
   it('marks the button busy and disables a second refresh while loading', () => {

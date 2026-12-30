@@ -687,4 +687,38 @@ describe('Item 234 account availability integration', () => {
       accountId: 'claude:default'
     })
   })
+
+  it('clears the previous modelId and blocks save when SlotEditor switches to an account with no models', async () => {
+    const full = apiProvider('apip-full', 'Full API', {
+      models: ['qwen-max'],
+      defaultModel: 'qwen-max'
+    })
+    const empty = apiProvider('apip-empty', 'Empty API', {
+      models: [],
+      defaultModel: null
+    })
+    host.providers = [full, empty]
+    host.snapshot = snapshot([apiAccount(full), apiAccount(empty)])
+    render(<ModelPoolsSettings />)
+    await waitFor(() =>
+      expect(screen.getByTestId('pool-auto-available-count')).toHaveTextContent('当前可用 2 个账户')
+    )
+    openNewSlotDialog()
+    await screen.findByTestId('slot-editor-dialog')
+
+    // Starts on the first usable account with its default model.
+    expect(screen.getByTestId('slot-dialog-model')).toHaveTextContent('qwen-max')
+    expect(screen.getByTestId('slot-dialog-save')).toBeEnabled()
+
+    // Switch to the no-model account: the old model must clear immediately
+    // and saving a stale/mismatched model must stay blocked.
+    const options = await selectOptionsOf('slot-dialog-account')
+    expect(options.join(' ')).toContain('Full API')
+    expect(options.join(' ')).toContain('Empty API')
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Empty API/ }))
+
+    await waitFor(() => expect(screen.queryByText('qwen-max')).not.toBeInTheDocument())
+    expect(screen.getByTestId('slot-dialog-model')).toBeDisabled()
+    expect(screen.getByTestId('slot-dialog-save')).toBeDisabled()
+  })
 })

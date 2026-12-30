@@ -12,7 +12,6 @@ import {
   type SaveState,
   setupPhase
 } from '../../../../src/renderer/components/chat/agent-model-selector/provider-setup'
-import { effortGrid } from '../../../../src/renderer/components/chat/agent-model-selector/SelectorFooter'
 import {
   type AgentTab,
   agentGroup,
@@ -26,6 +25,7 @@ import {
   catalogFromPersisted,
   catalogFromSessionState,
   editButtonAccessibleName,
+  effortGrid,
   entryDisableReason,
   favoriteRowName,
   groupAgentTabs,
@@ -65,9 +65,8 @@ import type { Scenario, StoreRecorder, VectorEvent } from '../record'
 
 /**
  * Pure functions of the composer's agent and model selector: `selector-model.ts`,
- * `favorite-models.ts`, `provider-setup.ts`, `chat-input-bar-config.ts`, and
- * `SelectorFooter.tsx`. `tests/selector.rs` replays every step against
- * `model::selector`.
+ * `favorite-models.ts`, `provider-setup.ts`, and `chat-input-bar-config.ts`.
+ * `tests/selector.rs` replays every step against `model::selector`.
  */
 export const selectorRecorder: StoreRecorder = {
   store: 'selector',
@@ -75,8 +74,7 @@ export const selectorRecorder: StoreRecorder = {
     'src/renderer/components/chat/agent-model-selector/selector-model.ts',
     'src/renderer/components/chat/agent-model-selector/favorite-models.ts',
     'src/renderer/components/chat/agent-model-selector/provider-setup.ts',
-    'src/renderer/components/chat/chat-input-bar-config.ts',
-    'src/renderer/components/chat/agent-model-selector/SelectorFooter.tsx'
+    'src/renderer/components/chat/chat-input-bar-config.ts'
   ],
   reset() {},
   seed() {},

@@ -439,16 +439,8 @@ export const SECTIONS: CanvasSection[] = [
             Preview: R.StatusRailStates
           },
           {
-            id: 'chat.model-selector.v1',
-            name: 'Model selector v1 (current)',
-            source: `${PICKER}/SelectorPanel.tsx`,
-            width: 720,
-            height: 520,
-            Preview: M.ModelSelectorV1
-          },
-          {
             id: 'chat.model-selector.v2',
-            name: 'Model selector v2 (flag)',
+            name: 'Model selector (shared skeleton)',
             source: `${PICKER}/SelectorPanelV2.tsx`,
             width: 1120,
             height: 680,
@@ -456,7 +448,7 @@ export const SECTIONS: CanvasSection[] = [
           },
           {
             id: 'chat.model-selector.v2-rail',
-            name: 'Model selector v2 rail (flag)',
+            name: 'Model selector rail',
             source: `${PICKER}/SelectorPanelV2.tsx`,
             width: 1200,
             height: 680,
@@ -464,7 +456,7 @@ export const SECTIONS: CanvasSection[] = [
           },
           {
             id: 'chat.model-selector.v2-many-agents',
-            name: 'Model selector v2, 14 agents (flag)',
+            name: 'Model selector, 14 agents',
             source: `${PICKER}/SelectorPanelV2.tsx`,
             width: 1200,
             height: 680,
@@ -472,7 +464,7 @@ export const SECTIONS: CanvasSection[] = [
           },
           {
             id: 'chat.model-selector.v2-composer',
-            name: 'Model selector v2 in the chat composer (flag)',
+            name: 'Model selector in the chat composer',
             source: `${PICKER}/AgentModelSelector.tsx`,
             width: 820,
             height: 600,

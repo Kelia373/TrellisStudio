@@ -21,7 +21,6 @@ import {
   useFavoriteModels,
   useFavoritesStore
 } from '../favorite-models'
-import type { SelectorPanelProps } from '../SelectorPanel'
 import {
   BusyBlock,
   Hint,
@@ -37,11 +36,10 @@ import {
   favoriteRowName,
   isInstalledTab,
   type ModelCatalog,
-  rowAccessibleName,
-  splitContextOption
+  rowAccessibleName
 } from '../selector-model'
-import { editSections, restSections } from '../session-option-sections'
-import { useRejectedOptionValues } from '../use-option-values'
+import type { SelectorPanelProps } from '../selector-panel-props'
+import { editSections } from '../session-option-sections'
 import { type FavoriteHit, useSelectorPanelState } from '../use-selector-panel-state'
 import { installRouteKey, PROVIDERS_ROUTE_KEY, ProviderList } from './MobileProviderList'
 import { ProviderSetupScreen, setupRouteKey } from './MobileProviderSetup'
@@ -125,17 +123,7 @@ export function MobileModelSheet(props: MobileModelSheetProps): React.JSX.Elemen
   })
   const { view, effectiveId, tabOf, nameOf } = state
   const nav = useSheetStack<SheetRoute>(props.overlayId, props.open, routeKey)
-  const { isRejected, trySet } = useRejectedOptionValues(
-    effectiveId,
-    props.genericOptions,
-    props.onSetConfig
-  )
-  const { context, rest } = splitContextOption(props.genericOptions)
-  const options = sheetOptions(
-    editSections(props, context, isRejected, trySet),
-    restSections(rest, isRejected, trySet),
-    props.mode
-  )
+  const options = sheetOptions(editSections(props), [], props.mode)
   const top = nav.top
   const openOption =
     top?.kind === 'option' ? options.find((option) => option.id === top.id) : undefined
@@ -496,11 +484,6 @@ export function MobileModelSheet(props: MobileModelSheetProps): React.JSX.Elemen
           />
         ) : null}
         {list}
-        {state.otherHintTab ? (
-          <p className="px-3 text-xs text-muted-foreground">
-            {`Choose a model to set the options for ${state.otherHintTab.name}.`}
-          </p>
-        ) : null}
         {state.searching ? null : (
           <UsageCard
             sessionId={props.sessionId}

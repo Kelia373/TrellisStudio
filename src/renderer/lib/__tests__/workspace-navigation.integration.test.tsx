@@ -114,8 +114,10 @@ vi.mock('@/components/agents/AgentLauncher', () => ({
 import { launchChat } from '@/components/agents/launcher/launch-chat'
 import { RestartMainChatDialog } from '@/components/bots/RestartMainChatDialog'
 import { ChatRoute } from '@/components/ChatRoute'
+import { RailProjectChats } from '@/components/shell/rail/RailProjectChats'
 import { BotsSection } from '@/components/sidebar/BotsSection'
 import { ProjectItem } from '@/components/sidebar/project-item'
+import { RailProjectItem } from '@/components/sidebar/rail-project-item'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ProjectTreeHost, useMountedProjectIds } from '@/components/workspace/ProjectTreeHost'
 import { useEditorPersistence } from '@/hooks/use-editor-persistence'
@@ -126,6 +128,7 @@ import type { BotGroup } from '@/lib/bot-groups-api'
 import { effectiveBotChatEntries, useBotHomeTxnStore } from '@/lib/bot-home-txn'
 import type { BotView } from '@/lib/bots-api'
 import { openAgentChatInOwnProject } from '@/lib/open-agent-chat'
+import { mockSessionIndexEntry } from '@/lib/test-utils/acp'
 import { botToVirtualProject, parseWorkspaceTarget } from '@/lib/workspace-target'
 import {
   _resetEphemeralSessionIdsForTesting,
@@ -138,6 +141,7 @@ import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
 import { useProjectStore } from '@/stores/project-store'
+import { useShellLayoutStore } from '@/stores/shell-layout-store'
 import { findPaneById, getAllLeafPanes, useWorkspaceStore } from '@/stores/workspace-store'
 import type { Project } from '@/types/project'
 
@@ -1174,6 +1178,163 @@ describe('workspace navigation integration (real stores, real UI)', () => {
     expect(screen.getByTestId('chat-panel-left-chat')).toHaveAttribute('data-chat-visible', 'true')
     focusSpy.mockRestore()
     visibilitySpy.mockRestore()
+  })
+
+  it('Item #240: project/Bot avatar or name restores the workspace; the separate chevron only folds the chat list; a chat row opens exactly that chat', async () => {
+    const PROJECT_A_CHAT = {
+      ...mockSessionIndexEntry({
+        id: 'proj-chat-a',
+        title: 'Project Chat A',
+        projectId: PROJECT_A.id,
+        cwd: PROJECT_A.path,
+        status: 'active',
+        lastActivityAt: 2
+      })
+    }
+    const BOT_HOME = mockSessionIndexEntry({
+      id: 'bot-home-a',
+      title: 'Arch home',
+      botSlug: 'arch',
+      botHome: true,
+      lastActivityAt: 3
+    })
+    const BOT_CHAT = mockSessionIndexEntry({
+      id: 'bot-chat-a',
+      title: 'Secondary Bot Chat',
+      botSlug: 'arch',
+      lastActivityAt: 2
+    })
+    useProjectStore.setState({
+      projects: [PROJECT_A, PROJECT_B],
+      activeProjectId: PROJECT_B.id,
+      isLoaded: true
+    })
+    useWorkspaceStore.setState({
+      activeProjectId: PROJECT_B.id,
+      parkedTrees: {},
+      root: { type: 'leaf', id: 'pane-b', tabs: [], activeTabId: null },
+      activePaneId: 'pane-b',
+      fullscreenPaneId: null,
+      agentLauncherPaneId: null,
+      agentBrowserPaneId: null
+    })
+    useBotWorkspaceStore.setState({ bots: [BOT_A], loaded: true })
+    useShellLayoutStore.setState({ status: 'ready' })
+    h.listBots.mockResolvedValue({ ok: true, data: [BOT_A] })
+    useAcpStore.setState({
+      sessionIndex: [PROJECT_A_CHAT, BOT_HOME, BOT_CHAT]
+    })
+
+    function UnifiedRowsHarness(): JSX.Element {
+      const { switchTo } = useProjectSwitch('item240-rows')
+      useEditorPersistence(useProjectStore((state) => state.activeProjectId))
+      const activeId = useWorkspaceStore((state) => state.activeProjectId)
+      return (
+        <TooltipProvider>
+          <div data-testid="project-sidebar">
+            <RailProjectItem
+              project={PROJECT_A}
+              isActive={activeId === PROJECT_A.id}
+              isEditing={false}
+              editName=""
+              status={{ live: null, attentionCount: 0, crashed: false }}
+              onOpenNeedsYou={() => {}}
+              onClick={() => switchTo(PROJECT_A.id)}
+              onNewChat={() => {}}
+              onContextMenu={() => {}}
+              onEditNameChange={() => {}}
+              onSaveRename={() => {}}
+              onCancelRename={() => {}}
+              onSettingsClick={() => {}}
+            />
+            <RailProjectChats project={PROJECT_A} isOpenProject={activeId === PROJECT_A.id} />
+            <RailProjectItem
+              project={PROJECT_B}
+              isActive={activeId === PROJECT_B.id}
+              isEditing={false}
+              editName=""
+              status={{ live: null, attentionCount: 0, crashed: false }}
+              onOpenNeedsYou={() => {}}
+              onClick={() => switchTo(PROJECT_B.id)}
+              onNewChat={() => {}}
+              onContextMenu={() => {}}
+              onEditNameChange={() => {}}
+              onSaveRename={() => {}}
+              onCancelRename={() => {}}
+              onSettingsClick={() => {}}
+            />
+          </div>
+          <div data-testid="bot-sidebar">
+            <BotsSection />
+          </div>
+        </TooltipProvider>
+      )
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <UnifiedRowsHarness />
+      </MemoryRouter>
+    )
+
+    // Project row: icon/name restores workspace A.
+    const projectAButton = await screen.findByRole('button', { name: /Project: Project A/ })
+    fireEvent.click(projectAButton)
+    await waitFor(() => expect(visibleWorkspaceId()).toBe(PROJECT_A.id))
+    // Project chevron toggles the chat list only and never changes the workspace.
+    const projectToggle = screen.getByRole('button', { name: 'Hide chats in Project A' })
+    expect(projectToggle).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(projectToggle)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Show chats in Project A' })).toHaveAttribute(
+        'aria-expanded',
+        'false'
+      )
+    )
+    expect(visibleWorkspaceId()).toBe(PROJECT_A.id)
+    fireEvent.click(screen.getByRole('button', { name: 'Show chats in Project A' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Hide chats in Project A' })).toHaveAttribute(
+        'aria-expanded',
+        'true'
+      )
+    )
+    expect(visibleWorkspaceId()).toBe(PROJECT_A.id)
+
+    // Clicking a specific project chat opens that exact chat.
+    fireEvent.click(await screen.findByRole('button', { name: /^Project Chat A/ }))
+    await waitFor(() => {
+      const tabs = getAllLeafPanes(useWorkspaceStore.getState().root).flatMap((leaf) => leaf.tabs)
+      expect(tabs.some((tab) => tab.id === 'chat-proj-chat-a')).toBe(true)
+    })
+
+    // Bot row: avatar/name restores the Bot workspace (first entry opens main chat).
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Arch Bot' }))
+    await waitFor(() => expect(visibleWorkspaceId()).toBe('bot:arch'))
+    await waitFor(() => {
+      const tabs = getAllLeafPanes(useWorkspaceStore.getState().root).flatMap((leaf) => leaf.tabs)
+      expect(tabs.some((tab) => tab.id === 'chat-bot-home-a')).toBe(true)
+    })
+    // Bot chevron folds/expands only; workspace stays unchanged.
+    fireEvent.click(screen.getByRole('button', { name: 'Hide chats of Arch Bot' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Show chats of Arch Bot' })).toHaveAttribute(
+        'aria-expanded',
+        'false'
+      )
+    )
+    expect(visibleWorkspaceId()).toBe('bot:arch')
+    fireEvent.click(screen.getByRole('button', { name: 'Show chats of Arch Bot' }))
+    expect(await screen.findByText('Secondary Bot Chat')).toBeInTheDocument()
+    expect(visibleWorkspaceId()).toBe('bot:arch')
+    // Specific Bot chat opens precisely that session.
+    fireEvent.click(screen.getByRole('button', { name: 'Secondary Bot Chat' }))
+    await waitFor(() => {
+      const state = useWorkspaceStore.getState()
+      const tabs = getAllLeafPanes(state.root).flatMap((leaf) => leaf.tabs)
+      expect(tabs.some((tab) => tab.id === 'chat-bot-chat-a')).toBe(true)
+      expect(state.root.type === 'leaf' ? state.root.activeTabId : null).toBe('chat-bot-chat-a')
+    })
   })
 
   it('Scenario 4: rapid Project -> Bot -> Group -> Project switches drop stale hydrations', async () => {

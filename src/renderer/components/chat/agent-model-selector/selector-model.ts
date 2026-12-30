@@ -8,14 +8,25 @@ import {
   registryAgentIdFromConfigs,
   sameAgentId
 } from '@/lib/agents/agent-aliases'
+import { apiProviderEffectiveAgentId } from '@/lib/agents/provider-agent-sync'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
+import { isApiProviderSchedulable } from '@/lib/api-provider-compat'
+import type { ApiProviderView } from '@/lib/api-providers'
+import { isOpenCodeConfig } from '@/lib/bot-model-binding'
 import {
   flattenConfigOptionValues,
   isBinaryOnOffOption,
   isFastModeEnabled,
+  MODEL_CATEGORY,
+  sessionModelSnapshot,
   THOUGHT_LEVEL_CATEGORY
 } from '../chat-input-bar-config'
 import { type FavoriteKey, favoriteKey } from './favorite-models'
+
+export {
+  type SessionModelSnapshot,
+  sessionModelSnapshot
+} from '../chat-input-bar-config'
 
 /** Tabs shown in the agent track before the rest go behind "More". */
 export const MAX_VISIBLE_AGENT_TABS = 4
@@ -209,6 +220,231 @@ export function catalogFromSessionState(
   return null
 }
 
+/**
+ * The configured base config id behind a bot's derived config key
+ * (`<base>::bot:<slug>`), so a session running on a derived OpenCode config
+ * still highlights the OpenCode tab and resolves its catalog.
+ */
+export function baseAgentConfigId(configId: string | null | undefined): string | null {
+  if (!configId) return null
+  const trimmed = configId.trim()
+  if (!trimmed) return null
+  return trimmed.replace(/::bot:[^:]+$/, '')
+}
+
+/**
+ * Resolve a requested model id against the ids an agent or its saved catalog
+ * advertises. Exact ids win; otherwise a single provider-prefixed/unprefixed
+ * suffix match is accepted (`apip-x/gpt-5` ↔ `gpt-5`). Two competing prefixed
+ * ids stay ambiguous (returns null) rather than switching to the wrong model.
+ */
+export function matchModelId(
+  candidates: readonly (string | null | undefined)[],
+  wanted: string | null | undefined
+): string | null {
+  const target = wanted?.trim()
+  if (!target) return null
+  const unique = [...new Set(candidates.filter((id): id is string => Boolean(id?.trim())))]
+  if (unique.includes(target)) return target
+  if (target.includes('/')) {
+    const bare = unique.filter((id) => !id.includes('/') && target.endsWith(`/${id}`))
+    return bare.length === 1 ? bare[0] : null
+  }
+  const prefixed = unique.filter((id) => id.includes('/') && id.endsWith(`/${target}`))
+  return prefixed.length === 1 ? prefixed[0] : null
+}
+
+/** Current reasoning-effort option state of a session or options snapshot. */
+export interface SessionThinkingSnapshot {
+  optionId: string | null
+  current: string | null
+  options: { value: string; name: string }[]
+}
+
+export function thinkingOptionOf(
+  options: readonly SessionConfigOption[] | null | undefined
+): SessionConfigOption | null {
+  return (
+    options?.find(
+      (option) => option.category === THOUGHT_LEVEL_CATEGORY || option.id === THOUGHT_LEVEL_CATEGORY
+    ) ?? null
+  )
+}
+
+export function sessionThinkingSnapshot(
+  session:
+    | {
+        configOptions?: readonly SessionConfigOption[] | null
+      }
+    | null
+    | undefined
+): SessionThinkingSnapshot {
+  const option = thinkingOptionOf(session?.configOptions)
+  if (!option) return { optionId: null, current: null, options: [] }
+  return {
+    optionId: option.id,
+    current: typeof option.currentValue === 'string' ? option.currentValue : null,
+    options: flattenConfigOptionValues(option).map((item) => ({
+      value: String(item.value),
+      name: item.name || String(item.value)
+    }))
+  }
+}
+
+type OpenCodeProvider = Pick<
+  ApiProviderView,
+  'id' | 'name' | 'models' | 'enabled' | 'hasApiKey' | 'agentId' | 'effectiveAgentId'
+>
+
+/** True when the provider runs on the OpenCode agent body. */
+function providerRunsOpenCode(provider: OpenCodeProvider): boolean {
+  if (!isApiProviderSchedulable(provider)) return false
+  const agentId = apiProviderEffectiveAgentId(provider)
+  return sameAgentId(agentId, 'opencode') || canonicalAgentId(agentId) === 'opencode'
+}
+
+/**
+ * Catalog options the user enabled for API providers bound to OpenCode, in
+ * provider order. Only schedulable (enabled + key saved) providers count, and
+ * only the models saved on the provider record (the user's chosen subset).
+ */
+export function enabledProviderCatalogOptions(
+  providers: readonly OpenCodeProvider[]
+): CatalogModel[] {
+  const seen = new Set<string>()
+  const out: CatalogModel[] = []
+  for (const provider of providers) {
+    if (!providerRunsOpenCode(provider)) continue
+    for (const raw of provider.models ?? []) {
+      const model = raw.trim()
+      if (!model) continue
+      const value = model.includes('/') ? model : `${provider.id}/${model}`
+      if (seen.has(value)) continue
+      seen.add(value)
+      out.push({
+        value,
+        name: model.includes('/') ? model.slice(model.indexOf('/') + 1) : model,
+        description: provider.name?.trim() || provider.id
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * The single catalog projection for an agent. For OpenCode, the list is
+ * strictly the subset of enabled API-provider models: cached raw lists never
+ * leak unchecked MiniMax/Bailian models into the picker. Other agents keep
+ * their cached catalog unchanged.
+ */
+export function resolveAgentCatalog(
+  cached: ModelCatalog | null,
+  config: {
+    id?: string | null
+    name?: string
+    templateId?: string | null
+    command?: string | null
+  } | null,
+  providers: readonly OpenCodeProvider[]
+): ModelCatalog | null {
+  if (
+    !config ||
+    !isOpenCodeConfig({
+      id: config.id ?? '',
+      name: config.name ?? '',
+      templateId: config.templateId,
+      command: config.command
+    }) ||
+    providers.length === 0
+  ) {
+    return cached
+  }
+  const enabled = enabledProviderCatalogOptions(providers)
+  const enabledIds = enabled.map((option) => option.value)
+  const cachedMatch = (model: CatalogModel): CatalogModel | null => {
+    const matched = matchModelId(enabledIds, model.value)
+    if (!matched) return null
+    if (model.value === matched) return model
+    return { ...model, value: matched }
+  }
+  const options: CatalogModel[] = []
+  const seen = new Set<string>()
+  for (const providerOption of enabled) {
+    const fromCache = cached?.options
+      .map(cachedMatch)
+      .find((model): model is CatalogModel => model?.value === providerOption.value)
+    const chosen = fromCache ?? providerOption
+    if (seen.has(chosen.value)) continue
+    seen.add(chosen.value)
+    options.push(chosen)
+  }
+  for (const model of cached?.options ?? []) {
+    const matched = cachedMatch(model)
+    if (!matched || seen.has(matched.value)) continue
+    seen.add(matched.value)
+    options.push(matched)
+  }
+  return {
+    id: cached?.id ?? MODEL_CATEGORY,
+    source: cached?.source ?? 'models',
+    options,
+    currentValue: cached?.currentValue ?? null
+  }
+}
+
+/**
+ * Build the `SessionConfigOption` shape `AgentModelSelector` expects from a
+ * resolved catalog. Shared by Bot settings and chat so both entries list the
+ * same models, current selection and empty state.
+ */
+export function modelOptionFromCatalog(
+  catalog: ModelCatalog | null,
+  selectedModelId?: string | null
+): { option: SessionConfigOption | null; source: 'config' | 'models' | null } {
+  if (!catalog) return { option: null, source: null }
+  const options = catalog.options.map((item) => ({
+    value: item.value,
+    name: item.name,
+    description: item.description ?? null
+  }))
+  const selected = selectedModelId?.trim() || null
+  const currentValue = selected ?? catalog.currentValue ?? options[0]?.value ?? ''
+  return {
+    source: catalog.source,
+    option: {
+      id: catalog.id || MODEL_CATEGORY,
+      name: 'Model',
+      type: 'select',
+      category: MODEL_CATEGORY,
+      currentValue,
+      options
+    }
+  }
+}
+
+/** Effort levels that fit one row; more wrap into two rows. */
+const MAX_EFFORT_ROW = 4
+
+function gcd(a: number, b: number): number {
+  return b === 0 ? a : gcd(b, a % b)
+}
+
+/**
+ * Grid for an effort switcher: one row up to 4 levels, else two rows (the
+ * first row gets the extra level). Each row fills the full width, so 5 levels
+ * are 3 + 2 on a 6-column grid.
+ */
+export function effortGrid(count: number): { columns: number; spans: number[] } {
+  if (count <= MAX_EFFORT_ROW) return { columns: count, spans: Array(count).fill(1) }
+  const first = Math.ceil(count / 2)
+  const second = count - first
+  const columns = (first * second) / gcd(first, second)
+  return {
+    columns,
+    spans: Array.from({ length: count }, (_, i) => (i < first ? columns / first : columns / second))
+  }
+}
+
 /** The session options a saved model list stands for: its models, model and effort option. */
 export function optionsFromPersisted(saved: PersistedModelCatalog): {
   models: SessionModelState | null
@@ -283,21 +519,28 @@ export function agentTabViewId(tab: AgentTab, currentConfigId: string | null): s
   return tab.configId
 }
 
-/** True when this tab is the agent named by `configId`, including a legacy alias. */
+/** True when this tab is the agent named by `configId`, including a legacy alias or bot-derived key. */
 export function agentTabSelected(tab: AgentTab, configId: string | null): boolean {
   if (!configId) return false
+  const baseConfigId = baseAgentConfigId(configId) ?? configId
   if (tab.configId === configId || tab.config?.id === configId) return true
+  if (baseConfigId !== configId) {
+    if (tab.configId === baseConfigId || tab.config?.id === baseConfigId) return true
+    if (sameAgentId(tab.configId, baseConfigId)) return true
+    if (tab.config != null && sameAgentId(tab.config.id, baseConfigId)) return true
+  }
   if (sameAgentId(tab.configId, configId)) return true
   if (tab.config != null && sameAgentId(tab.config.id, configId)) return true
   // A registry tab's bare row id serves a legacy chat id. A custom tab that
   // reused that bare id stays a different agent.
   const registryId = registryAgentIdFromConfigs(tab.config?.id, tab.configId)
+  const wantedId = isLegacyAgentId(configId) ? configId : baseConfigId
   return (
     tab.entry != null &&
     registryId != null &&
-    isLegacyAgentId(configId) &&
-    registryId === canonicalAgentId(configId) &&
-    tab.entry.id === canonicalAgentId(configId)
+    isLegacyAgentId(wantedId) &&
+    registryId === canonicalAgentId(wantedId) &&
+    tab.entry.id === canonicalAgentId(wantedId)
   )
 }
 

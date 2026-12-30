@@ -145,20 +145,12 @@ export function useBotsSection(): UseBotsSectionResult {
 
   const selectBot = useCallback(
     (bot: BotView) => {
-      // Clicking the already-active bot row must not steal focus from its
-      // current tab; only enter the workspace (and open its main chat) when
-      // coming from another workspace.
-      if (activeBotSlug !== bot.slug) {
-        enterBotWorkspace(bot, { openMainChat: true })
-      }
-      setFolded((current) => {
-        if (!current.has(bot.slug)) return current
-        const next = new Set(current)
-        next.delete(bot.slug)
-        return next
-      })
+      // Avatar/name activation restores the Bot workspace. Existing open tabs
+      // are preserved; a first entry into an empty workspace defaults to the
+      // main chat. Expand/collapse belongs exclusively to the chevron button.
+      enterBotWorkspace(bot, { openMainChat: true })
     },
-    [activeBotSlug, enterBotWorkspace]
+    [enterBotWorkspace]
   )
 
   const restartMainChat = useCallback(

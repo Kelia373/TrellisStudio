@@ -6,8 +6,10 @@ import {
   type AgentTab,
   agentGroup,
   agentInRowName,
+  agentTabSelected,
   agentTabViewId,
   agentTrackCapacity,
+  baseAgentConfigId,
   buildAgentTabs,
   capabilitySummary,
   catalogFromPersisted,
@@ -17,8 +19,10 @@ import {
   favoriteFor,
   groupAgentTabs,
   isContextOption,
+  matchModelId,
   modelMatches,
   orderAgentTabs,
+  resolveAgentCatalog,
   resolveFavorites,
   rowAccessibleName,
   rowHasDescription,
@@ -879,5 +883,71 @@ describe('snapshotMatches', () => {
 
   it('matches while the live options have not loaded', () => {
     expect(snapshotMatches({ effort: 'high', fast: 'true' }, {})).toBe(true)
+  })
+})
+
+describe('Item #240 model catalog and identity helpers', () => {
+  it('matchModelId resolves exact and unique prefixed/bare ids and rejects ambiguity', () => {
+    expect(matchModelId(['a/x', 'b/y'], 'a/x')).toBe('a/x')
+    expect(matchModelId(['a/x', 'b/y'], 'x')).toBe('a/x')
+    expect(matchModelId(['a/x', 'b/y'], 'b/y')).toBe('b/y')
+    expect(matchModelId(['a/x', 'b/x'], 'x')).toBeNull()
+  })
+
+  it('a derived Bot config key maps to its base config and selects that agent tab', () => {
+    const base = config('acp-registry:opencode', 'OpenCode')
+    const tab: AgentTab = {
+      configId: base.id,
+      name: base.name,
+      config: base,
+      entry: null
+    }
+    expect(baseAgentConfigId('acp-registry:opencode::bot:dev')).toBe('acp-registry:opencode')
+    expect(agentTabSelected(tab, 'acp-registry:opencode::bot:dev')).toBe(true)
+  })
+
+  it('OpenCode catalog keeps only models enabled on schedulable API providers', () => {
+    const openCode = { id: 'acp-registry:opencode', templateId: 'opencode', name: 'OpenCode' }
+    const catalog = {
+      id: 'model',
+      source: 'config' as const,
+      options: [
+        { value: 'bailian/qwen-max', name: 'Qwen Max' },
+        { value: 'bailian/qwen-plus', name: 'Qwen Plus' },
+        { value: 'minimax/MiniMax-M2', name: 'MiniMax M2' }
+      ],
+      currentValue: 'bailian/qwen-max'
+    }
+    const providers = [
+      {
+        id: 'bailian',
+        name: 'Bailian',
+        models: ['qwen-max'],
+        enabled: true,
+        hasApiKey: true,
+        agentId: 'opencode',
+        effectiveAgentId: 'opencode'
+      },
+      {
+        id: 'minimax',
+        name: 'MiniMax',
+        models: ['MiniMax-M2'],
+        enabled: false,
+        hasApiKey: true,
+        agentId: 'opencode',
+        effectiveAgentId: 'opencode'
+      }
+    ] as never
+    expect(resolveAgentCatalog(catalog, openCode, providers)?.options.map((m) => m.value)).toEqual([
+      'bailian/qwen-max'
+    ])
+    // Non-OpenCode agents keep their catalog unchanged.
+    expect(
+      resolveAgentCatalog(
+        catalog,
+        { id: 'acp-registry:claude-acp', templateId: 'claude-acp', name: 'Claude' },
+        providers
+      )
+    ).toBe(catalog)
   })
 })

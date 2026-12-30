@@ -36,13 +36,19 @@ function renderItem(props: Partial<ProjectItemProps> = {}) {
 }
 
 describe('ProjectItem chat list chevron', () => {
-  it('swaps the icon for a chevron on hover or focus and names what it does', () => {
+  it('keeps the project icon and renders a separate standalone chevron', () => {
     renderItem()
     const toggle = screen.getByRole('button', { name: 'Hide chats in Alpha' })
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(toggle).toHaveAttribute('aria-controls', 'rail-chats-p1')
-    expect(toggle).toHaveClass('invisible', 'group-hover:visible', 'group-focus-within:visible')
-    expect(toggle.querySelector('svg')).toHaveClass('rotate-90', 'motion-reduce:transition-none')
+    // The icon is never swapped for the collapse control.
+    const row = screen.getByTestId('project-item-p1').querySelector('[data-project-row]')
+    const iconColumn = row?.querySelector('[data-rail-icon-column]')
+    expect(iconColumn).toBeTruthy()
+    expect(iconColumn?.querySelector('button')).toBeNull()
+    expect(toggle).not.toBe(iconColumn)
+    expect(toggle).not.toHaveClass('invisible')
+    expect(toggle.querySelector('svg')).toBeTruthy()
   })
 
   it('toggles without opening the project', () => {
@@ -52,12 +58,14 @@ describe('ProjectItem chat list chevron', () => {
     expect(onClick).not.toHaveBeenCalled()
   })
 
-  it('reads "Show chats" while the list is collapsed', () => {
-    renderItem({ chatsExpanded: false })
+  it('reads "Show chats" while the list is collapsed and activates the project independently', () => {
+    const { onClick, onToggleChats } = renderItem({ chatsExpanded: false })
     const toggle = screen.getByRole('button', { name: 'Show chats in Alpha' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(toggle.querySelector('svg')).not.toHaveClass('rotate-90')
     expect(toggle).not.toHaveAttribute('aria-controls')
+    fireEvent.click(screen.getByRole('button', { name: 'Project: Alpha (active)' }))
+    expect(onClick).toHaveBeenCalledTimes(1)
+    expect(onToggleChats).not.toHaveBeenCalled()
   })
 
   it('has no chevron without a chat list', () => {

@@ -25,7 +25,6 @@ import {
   type PermissionTierId,
   resolvePermissionSelection
 } from '@/lib/agents/permission-tiers'
-import { isModelPickerV2Enabled } from '@/lib/model-picker-flag'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
 import type { OptionValues } from '@/stores/acp-store/composer-options'
@@ -50,9 +49,8 @@ export interface PhoneSelectorControls {
   claudeProjectId?: string | null
 }
 
-import type { SelectorPanelProps } from './SelectorPanel'
-import { SelectorPanel } from './SelectorPanel'
 import { SelectorPanelV2, type SelectorPanelV2Props } from './SelectorPanelV2'
+import type { SelectorPanelProps } from './selector-panel-props'
 import { type SelectorSource, useSessionSelectorSource } from './selector-source'
 import { filterActivatedAgentEntries, useActivatedAgents } from './use-activated-agents'
 import { useCurrentAgentConfigId } from './use-agent-switch'
@@ -456,8 +454,7 @@ export function AgentModelSelector({
     ? `→ ${modelName ?? agent.armedName}`
     : (modelName ?? statusText ?? (agent.present ? agent.name : (effortName ?? 'Fast')))
 
-  // View-only v2 behind an opt-in flag (default off); same props and source.
-  const Panel = v2PanelProps || isModelPickerV2Enabled() ? SelectorPanelV2 : SelectorPanel
+  // The single shared panel skeleton for Bot settings, Bot chats and projects.
   const panelProps: SelectorPanelProps = {
     source,
     touch: isMobile,
@@ -485,7 +482,7 @@ export function AgentModelSelector({
     escapeRef
   }
 
-  const panel = <Panel {...v2PanelProps} key={generation} {...panelProps} />
+  const panel = <SelectorPanelV2 {...v2PanelProps} key={generation} {...panelProps} />
 
   const trigger = (
     <ComposerPill

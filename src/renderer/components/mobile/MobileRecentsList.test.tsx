@@ -300,9 +300,7 @@ describe('MobileRecentsList merged list', () => {
 
     expect(screen.getByRole('button', { name: /^Busy chat, Running/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Done chat, New activity/ })).toBeInTheDocument()
-    expect(
-      screen.getByRole('button', { name: /^Failed chat, Failed, Needs you/ })
-    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Failed chat, Failed, Error/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Idle chat(, created .*)?$/ })).toBeInTheDocument()
   })
 

@@ -125,7 +125,6 @@ function renderSelector(props: Partial<Parameters<typeof AgentModelSelector>[0]>
 }
 
 beforeEach(() => {
-  localStorage.setItem('termul.modelPickerV2', '0')
   state.activation = {
     // Accounts have not resolved yet (loaded: false), but the active-account
     // sets already identify the activated agents. Gemini CLI is not among them.

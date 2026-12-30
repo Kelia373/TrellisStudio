@@ -6,6 +6,7 @@
 
 import type { BugReportSubmitRequest } from '@shared/types/bug-report.types'
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
+import { matchModelId } from '@/components/chat/agent-model-selector/selector-model'
 import { runningBackgroundCommands } from '@/components/chat/background-commands'
 import {
   flattenConfigOptionValues,
@@ -1563,27 +1564,7 @@ function appendUnseenConfigValues(
   return options === option.options ? option : { ...option, options }
 }
 
-/**
- * Resolve a requested model id against the ids an agent or its saved catalog
- * advertises. Exact ids win; otherwise a single provider-prefixed/unprefixed
- * suffix match is accepted (`apip-x/gpt-5` ↔ `gpt-5`). Two competing prefixed
- * ids stay ambiguous (returns null) rather than switching to the wrong model.
- */
-export function matchModelId(
-  candidates: readonly (string | null | undefined)[],
-  wanted: string | null | undefined
-): string | null {
-  const target = wanted?.trim()
-  if (!target) return null
-  const unique = [...new Set(candidates.filter((id): id is string => Boolean(id?.trim())))]
-  if (unique.includes(target)) return target
-  if (target.includes('/')) {
-    const bare = unique.filter((id) => !id.includes('/') && target.endsWith(`/${id}`))
-    return bare.length === 1 ? bare[0] : null
-  }
-  const prefixed = unique.filter((id) => id.includes('/') && id.endsWith(`/${target}`))
-  return prefixed.length === 1 ? prefixed[0] : null
-}
+export { matchModelId } from '@/components/chat/agent-model-selector/selector-model'
 
 /** Model ids an options/config-option snapshot advertises. */
 export function advertisedModelIds(input: {
