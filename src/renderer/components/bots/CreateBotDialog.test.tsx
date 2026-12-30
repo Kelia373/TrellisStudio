@@ -285,6 +285,18 @@ describe('CreateBotDialog', () => {
     expect(api.writeBotFile).not.toHaveBeenCalled()
   })
 
+  it('opens directly on the blank flow when the New bot entry chose blank', () => {
+    render(<CreateBotDialog open initialMode="blank" onClose={vi.fn()} onCreated={vi.fn()} />)
+
+    expect(screen.getByRole('tab', { name: 'Blank bot' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'From template' })).toHaveAttribute(
+      'aria-selected',
+      'false'
+    )
+    expect(screen.queryByTestId('bot-template-picker')).toBeNull()
+    expect(screen.getByLabelText('Who is it, and what does it do? (optional)')).toBeInTheDocument()
+  })
+
   it('switches back to a blank bot, clearing template prefill and dropping templateId', async () => {
     render(<CreateBotDialog open onClose={vi.fn()} onCreated={vi.fn()} />)
 

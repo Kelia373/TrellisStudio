@@ -49,14 +49,16 @@ import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
 import { useAppLanguage } from '@/stores/app-settings-store'
 
+export type CreateBotDialogMode = 'template' | 'blank'
+
 export interface CreateBotDialogProps {
   open: boolean
   onClose: () => void
   /** Called with the newly created bot once saved (and optional SOUL.md written). */
   onCreated: (bot: BotView) => void
+  /** Which creation flow opens first: template picker or blank bot. */
+  initialMode?: CreateBotDialogMode
 }
-
-type CreationMode = 'template' | 'blank'
 
 function initialAvatar(): string {
   return encodeBotAvatar(defaultBotAvatar(randomAvatarSeed()))
@@ -65,12 +67,17 @@ function initialAvatar(): string {
 export function CreateBotDialog({
   open,
   onClose,
-  onCreated
+  onCreated,
+  initialMode = 'template'
 }: CreateBotDialogProps): React.JSX.Element {
   const defaultAgentId = useAcpStore((state) => state.agentConfigs[0]?.id ?? null)
   const language = useAppLanguage()
-  const { templates, loading: templatesLoading, failed: templatesFailed } = useBotTemplates(open)
-  const [mode, setMode] = useState<CreationMode>('template')
+  const [mode, setMode] = useState<CreateBotDialogMode>(initialMode)
+  const {
+    templates,
+    loading: templatesLoading,
+    failed: templatesFailed
+  } = useBotTemplates(open && mode === 'template')
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [avatar, setAvatar] = useState<string>(initialAvatar)
@@ -86,7 +93,7 @@ export function CreateBotDialog({
 
   useEffect(() => {
     if (!open) return
-    setMode('template')
+    setMode(initialMode)
     setSelectedTemplateId(null)
     setName('')
     setAvatar(initialAvatar())
@@ -98,7 +105,7 @@ export function CreateBotDialog({
     })
     setPermissionBias('same-as-chat')
     setSoulContent('')
-  }, [open])
+  }, [open, initialMode])
 
   const selectedTemplate: BotTemplate | undefined =
     mode === 'template'
@@ -113,7 +120,7 @@ export function CreateBotDialog({
     setSoulContent(template.soulMd)
   }
 
-  const handleModeChange = (next: CreationMode): void => {
+  const handleModeChange = (next: CreateBotDialogMode): void => {
     if (next === mode || busy) return
     setMode(next)
     setSelectedTemplateId(null)

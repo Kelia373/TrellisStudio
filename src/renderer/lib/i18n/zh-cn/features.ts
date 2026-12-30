@@ -98,6 +98,7 @@ export const ZH_CN_FEATURES: Record<string, string> = {
     '会话可以以 bot 的身份运行。SOUL.md 是唯一说明它如何工作的页面。',
   '1 bot': '1 个 bot',
   'New bot': '新建 bot',
+  'Create from template': '从模板创建',
   'Edit bot': '编辑 bot',
   'Name, engine, memory and permissions': '名称、引擎、记忆与权限',
   'Delete bot': '删除 bot',
