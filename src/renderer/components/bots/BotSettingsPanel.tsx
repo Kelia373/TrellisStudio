@@ -16,6 +16,7 @@ import { ChevronLeft } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { FOCUS_RING_CLASS, SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
 import { isBotSettingsPage } from '@/lib/bot-settings-pages'
+import { resetBotSettingsPanelToRoot } from '@/lib/bot-settings-panel'
 import { cn } from '@/lib/utils'
 import { BotSettingsHomeList } from '@/pages/bot-settings/BotSettingsHomeList'
 import {
@@ -57,8 +58,8 @@ export function BotSettingsPanel({
   )
 
   const handleBackToRoot = useCallback(() => {
-    setDrillView(workspaceId, 'root')
-  }, [setDrillView, workspaceId])
+    resetBotSettingsPanelToRoot(workspaceId)
+  }, [workspaceId])
 
   const settings = useBotSettings({
     scopeKey: workspaceId,

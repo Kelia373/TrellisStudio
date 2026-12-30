@@ -2,8 +2,17 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as appSettingsHooks from '@/hooks/use-app-settings'
 import { mockAcpSession } from '@/lib/test-utils/acp'
+import {
+  resetBotSettingsDrillForTests,
+  useBotSettingsDrillStore
+} from '@/pages/bot-settings/bot-settings-drill-store'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotGroupsStore } from '@/stores/bot-groups-store'
+import {
+  emptyBotSettingsDraftScope,
+  resetBotSettingsDraftsForTests,
+  useBotSettingsDraftStore
+} from '@/stores/bot-settings-draft-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useGitStatusStore } from '@/stores/git-status-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -75,6 +84,8 @@ beforeEach(() => {
   tauriRef.current = true
   macRef.current = false
   resetShellLayoutStoreForTests()
+  resetBotSettingsDrillForTests()
+  resetBotSettingsDraftsForTests()
   useShellLayoutStore.setState({ status: 'ready' })
   useGitStatusStore.setState({ statuses: {}, refreshWorkingCopy } as never)
   useAcpStore.setState({ sessions: {}, sessionIndex: [] })
@@ -240,6 +251,103 @@ describe('ShellToolStrip', () => {
     expect(layout().sidePanelVisibleByProject['bot:arch']).toBe(true)
     expect(layout().sidePanelVisibleByProject['bot:ui']).toBe(true)
     expect(layout().sidePanelVisible).toBe(false)
+  })
+
+  describe('Bot Settings root reset (item 220)', () => {
+    const botProject = {
+      id: 'bot:arch',
+      name: '架构Bot',
+      path: 'C:/data/bots/arch',
+      isGitRepo: false
+    } as Project
+
+    it('returns to the Bot Settings root when switching from another tab', () => {
+      useShellLayoutStore.setState({
+        sidePanelVisibleByProject: { 'bot:arch': true },
+        lastColumnTabByProject: { 'bot:arch': 'home' },
+        botSettingsPageByProject: { 'bot:arch': 'tools' }
+      })
+      useBotSettingsDrillStore.setState({ viewByWorkspace: { 'bot:arch': 'tools' } })
+      renderStrip({ activeProject: botProject })
+
+      fireEvent.click(button('Settings'))
+
+      expect(layout().lastColumnTabByProject['bot:arch']).toBe('settings')
+      expect(layout().sidePanelVisibleByProject['bot:arch']).toBe(true)
+      expect(layout().botSettingsPageByProject['bot:arch']).toBeUndefined()
+      expect(useBotSettingsDrillStore.getState().viewByWorkspace['bot:arch']).toBe('root')
+    })
+
+    it('returns to the Bot Settings root when reopening a hidden panel', () => {
+      useShellLayoutStore.setState({
+        sidePanelVisibleByProject: { 'bot:arch': false },
+        lastColumnTabByProject: { 'bot:arch': 'settings' },
+        botSettingsPageByProject: { 'bot:arch': 'soul' }
+      })
+      useBotSettingsDrillStore.setState({ viewByWorkspace: { 'bot:arch': 'soul' } })
+      renderStrip({ activeProject: botProject })
+
+      fireEvent.click(button('Settings'))
+
+      expect(layout().lastColumnTabByProject['bot:arch']).toBe('settings')
+      expect(layout().sidePanelVisibleByProject['bot:arch']).toBe(true)
+      expect(layout().botSettingsPageByProject['bot:arch']).toBeUndefined()
+      expect(useBotSettingsDrillStore.getState().viewByWorkspace['bot:arch']).toBe('root')
+    })
+
+    it('returns a visible settings subpage to root without closing the panel', () => {
+      useShellLayoutStore.setState({
+        sidePanelVisibleByProject: { 'bot:arch': true },
+        lastColumnTabByProject: { 'bot:arch': 'settings' },
+        botSettingsPageByProject: { 'bot:arch': 'tools' }
+      })
+      useBotSettingsDrillStore.setState({ viewByWorkspace: { 'bot:arch': 'tools' } })
+      renderStrip({ activeProject: botProject })
+
+      fireEvent.click(button('Settings'))
+
+      expect(layout().sidePanelVisibleByProject['bot:arch']).toBe(true)
+      expect(layout().lastColumnTabByProject['bot:arch']).toBe('settings')
+      expect(layout().botSettingsPageByProject['bot:arch']).toBeUndefined()
+      expect(useBotSettingsDrillStore.getState().viewByWorkspace['bot:arch']).toBe('root')
+      expect(button('Settings')).toHaveClass('keycap')
+    })
+
+    it('collapses the panel when Settings is already at root', () => {
+      useShellLayoutStore.setState({
+        sidePanelVisibleByProject: { 'bot:arch': true },
+        lastColumnTabByProject: { 'bot:arch': 'settings' }
+      })
+      useBotSettingsDrillStore.setState({ viewByWorkspace: { 'bot:arch': 'root' } })
+      renderStrip({ activeProject: botProject })
+
+      fireEvent.click(button('Settings'))
+
+      expect(layout().sidePanelVisibleByProject['bot:arch']).toBe(false)
+      expect(useBotSettingsDrillStore.getState().viewByWorkspace['bot:arch']).toBe('root')
+      expect(button('Settings')).not.toHaveClass('keycap')
+    })
+
+    it('keeps unsaved drafts when the strip returns Settings to root', () => {
+      const dirtyScope = {
+        ...emptyBotSettingsDraftScope('arch', null),
+        hasManifestChanges: true,
+        soulDirty: true
+      }
+      useShellLayoutStore.setState({
+        sidePanelVisibleByProject: { 'bot:arch': true },
+        lastColumnTabByProject: { 'bot:arch': 'settings' },
+        botSettingsPageByProject: { 'bot:arch': 'soul' }
+      })
+      useBotSettingsDrillStore.setState({ viewByWorkspace: { 'bot:arch': 'soul' } })
+      useBotSettingsDraftStore.setState({ scopes: { 'bot:arch': dirtyScope } })
+      renderStrip({ activeProject: botProject })
+
+      fireEvent.click(button('Settings'))
+
+      expect(useBotSettingsDrillStore.getState().viewByWorkspace['bot:arch']).toBe('root')
+      expect(useBotSettingsDraftStore.getState().scopes['bot:arch']).toEqual(dirtyScope)
+    })
   })
 
   it('logs the panel toggle under the Shell source', () => {

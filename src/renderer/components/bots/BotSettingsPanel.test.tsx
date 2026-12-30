@@ -87,9 +87,15 @@ vi.mock('sonner', () => ({
 
 import { BotSettingsPanel } from '@/components/bots/BotSettingsPanel'
 import { resetFallbackMemoryChangelogForTests } from '@/pages/bot-settings/bot-memory-adapter'
-import { resetBotSettingsDrillForTests } from '@/pages/bot-settings/bot-settings-drill-store'
+import {
+  resetBotSettingsDrillForTests,
+  useBotSettingsDrillStore
+} from '@/pages/bot-settings/bot-settings-drill-store'
 import { resetBotConnectorsStoreForTests } from '@/stores/bot-connectors-store'
-import { resetBotSettingsDraftsForTests } from '@/stores/bot-settings-draft-store'
+import {
+  resetBotSettingsDraftsForTests,
+  useBotSettingsDraftStore
+} from '@/stores/bot-settings-draft-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
 
@@ -434,6 +440,43 @@ describe('BotSettingsPanel (Orca drill-down sidebar)', () => {
     expect(((await screen.findByLabelText('显示名称')) as HTMLInputElement).value).toBe(
       '架构Bot 已改'
     )
+  })
+
+  it('returns to root without letting an old persisted page revive after back', async () => {
+    useShellLayoutStore.setState({ botSettingsPageByProject: { 'bot:dev': 'tools' } })
+    const view = renderPanel('bot:dev', 'dev')
+    expect(await screen.findByTestId('bot-settings-subpage-tools')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('bot-settings-back'))
+
+    expect(await screen.findByTestId('bot-settings-home-list')).toBeInTheDocument()
+    expect(useShellLayoutStore.getState().botSettingsPageByProject['bot:dev']).toBeUndefined()
+    expect(useBotSettingsDrillStore.getState().viewByWorkspace['bot:dev']).toBe('root')
+    view.unmount()
+
+    // Simulate a fresh in-memory drill store: only the old persisted page could revive.
+    resetBotSettingsDrillForTests()
+    renderPanel('bot:dev', 'dev')
+    expect(await screen.findByTestId('bot-settings-home-list')).toBeInTheDocument()
+  })
+
+  it('keeps the unsaved-changes footer and draft after returning to root', async () => {
+    renderPanel('bot:dev', 'dev')
+    fireEvent.click(await screen.findByTestId('bot-settings-row-general'))
+    const nameInput = (await screen.findByLabelText('显示名称')) as HTMLInputElement
+    await waitFor(() => expect(nameInput.value).toBe('开发Bot'))
+    fireEvent.change(nameInput, { target: { value: '开发Bot 根页草稿' } })
+    expect(await screen.findByTestId('bot-settings-footer')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('bot-settings-back'))
+
+    expect(await screen.findByTestId('bot-settings-home-list')).toBeInTheDocument()
+    expect(screen.getByTestId('bot-settings-footer')).toBeInTheDocument()
+    expect(screen.getByText('有未保存的更改')).toBeInTheDocument()
+    expect(useBotSettingsDrillStore.getState().viewByWorkspace['bot:dev']).toBe('root')
+    const scope = useBotSettingsDraftStore.getState().scopes['bot:dev']
+    expect(scope?.draft?.name).toBe('开发Bot 根页草稿')
+    expect(scope?.hasManifestChanges).toBe(true)
   })
 
   it('ignores a late Bot file load from the workspace that was left', async () => {

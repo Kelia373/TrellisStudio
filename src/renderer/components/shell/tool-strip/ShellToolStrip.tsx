@@ -22,6 +22,7 @@ import { useTopRowPlatform } from '@/components/shell/top-row-context'
 import { useShortcutLabel } from '@/components/shell/use-shortcut-label'
 import { CountBadge, NeutralCountBadge } from '@/components/ui/count-badge'
 import { needsYouCount } from '@/lib/bot-items-api'
+import { resetBotSettingsPanelToRoot, resolveBotSettingsPanelView } from '@/lib/bot-settings-panel'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { useWorkspaceContext } from '@/lib/workspace-context-store'
 import { parseWorkspaceTarget, resolveWorkspaceCapabilities } from '@/lib/workspace-target'
@@ -167,9 +168,14 @@ export function ShellToolStrip({
     panelVisible && (sshOpen ? view === 'explorer' : selected === view)
 
   const handleView = (view: ShellLastColumnTab): void => {
-    const hide = viewOpen(view)
+    const open = viewOpen(view)
+    // A visible Settings subpage returns to the level-1 root instead of closing.
+    const settingsSubpageOpen =
+      view === 'settings' && open && resolveBotSettingsPanelView(projectId) !== 'root'
+    const hide = open && !settingsSubpageOpen
     const layout = useShellLayoutStore.getState()
     if (!hide && !sshOpen) layout.setLastColumnTab(projectId, view)
+    if (view === 'settings' && !hide) resetBotSettingsPanelToRoot(projectId)
     if (hide || !panelVisible) {
       layout.setSidePanelVisible(!hide, projectId || undefined)
     }
