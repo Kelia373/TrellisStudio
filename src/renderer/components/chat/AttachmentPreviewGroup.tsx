@@ -95,7 +95,11 @@ export function AttachmentPreviewGroup({
         onRemove={removeFromViewer}
         removeDisabled={removeDisabled}
       />
-      <Attachments variant="inline" className={cn('overflow-y-visible px-3 pb-1 pt-3', className)}>
+      <Attachments
+        variant="inline"
+        data-testid="composer-attachments"
+        className={cn('overflow-y-visible px-3 pb-1 pt-3', className)}
+      >
         <AnimatePresence initial={false}>
           {attachments.map((a) => {
             const data = pendingToAttachmentData(a)
@@ -110,6 +114,8 @@ export function AttachmentPreviewGroup({
               <motion.div
                 key={a.id}
                 className="shrink-0 snap-start"
+                data-testid="composer-attachment"
+                data-filename={a.name}
                 initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
                 animate={reduced ? { opacity: 1 } : { opacity: 1, y: 0 }}
                 exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}

@@ -5,13 +5,13 @@ name: E2E
 # so it covers spawn, prompt streaming, permissions, elicitations, crash
 # recovery and reconnect without a network LLM or credentials.
 #
-# It runs the ACP lifecycle specs (agent-survival, crash-recovery, elicitation,
-# switch-responsiveness, web-reopen-live-turn-tool-cards) and the automation
-# canvas specs (automation-canvas-edit, automation-run-overlay) on a pull
-# request that changes the chat transport, the ACP store or the server routes it
-# drives, on every push to `main`, and daily for every other change. Dispatch it
-# by hand with a `specs` input to run other specs. The mobile
-# layout specs fail on CI today and stay out of the default list (issue #1343).
+# PR gate: the four product-trunk specs (routing pool, bots/templates, chat
+# model switch + attachments, workspace/sidebar layout) are the default CI
+# gate, keeping PR runtime short. Push to `main`, the daily schedule and a
+# manual dispatch run the full regression list (product trunk + specialist ACP
+# lifecycle, composer, subagent and automation specs). Dispatch it by hand with
+# a `specs` input to run other specs. The mobile layout specs fail on CI today
+# and stay out of the default list (issue #1343).
 
 on:
   pull_request:
@@ -37,7 +37,7 @@ on:
     inputs:
       specs:
         description: 'Playwright file filters, space separated. ".spec" runs every spec.'
-        default: 'agent-survival crash-recovery elicitation switch-responsiveness web-reopen-live-turn-tool-cards composer-at-menu'
+        default: 'product-trunk-routing-pool product-trunk-bots-templates product-trunk-chat-attachments product-trunk-workspace-layout'
         type: string
 
 permissions:
@@ -113,7 +113,9 @@ jobs:
 
       - name: Run e2e suite
         env:
-          E2E_SPECS: ${{ inputs.specs || 'agent-survival crash-recovery elicitation switch-responsiveness web-reopen-live-turn-tool-cards composer-at-menu subagent-history automation-canvas-edit automation-run-overlay' }}
+          # Pull requests gate on the four product-trunk paths only; main,
+          # schedule and dispatch run the broader specialist suite as well.
+          E2E_SPECS: ${{ inputs.specs || (github.event_name == 'pull_request' && 'product-trunk-routing-pool product-trunk-bots-templates product-trunk-chat-attachments product-trunk-workspace-layout' || 'product-trunk-routing-pool product-trunk-bots-templates product-trunk-chat-attachments product-trunk-workspace-layout agent-survival crash-recovery elicitation switch-responsiveness web-reopen-live-turn-tool-cards composer-at-menu subagent-history automation-canvas-edit automation-run-overlay') }}
           # These seven tests fail on dev for reasons outside the harness. In four of
           # them a project switch opens the Project Settings dialog, which then
           # covers the New chat button. The other three fail or flake on chat tab and

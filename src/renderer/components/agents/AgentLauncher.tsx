@@ -183,6 +183,10 @@ interface AgentLauncherProps {
   className?: string
   /** Custom hero content (a Bot workspace shows the bot's avatar, name and SOUL). */
   hero?: ReactNode
+  /** External hero action (starter prompt) hoisted into the composer. */
+  seedText?: string
+  /** Bump to apply `seedText` again even when the text is unchanged. */
+  seedNonce?: number
 }
 
 /**
@@ -192,12 +196,19 @@ interface AgentLauncherProps {
  * live ChatInputBar card, and when dismissed without a launch it fades in
  * place. No session exists until Send.
  */
-export function AgentLauncher({ target, className, hero }: AgentLauncherProps): React.JSX.Element {
+export function AgentLauncher({
+  target,
+  className,
+  hero,
+  seedText,
+  seedNonce
+}: AgentLauncherProps): React.JSX.Element {
   // Project, folder, pane and chat surface of this launcher, resolved once.
   const place = useLauncherPlace(target)
   const { paneId } = place
   const botLauncher = place.bot
   const [prompt, setPrompt] = useState('')
+  const lastSeedNonceRef = useRef<number | undefined>(seedNonce)
   /** The bot this launch runs as; empty means a plain chat. */
   const [botSlug, setBotSlug] = useState('')
   const [bots, setBots] = useState<BotView[]>([])
@@ -649,6 +660,13 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   const launchDraftHydratedRef = useRef(false)
   const launchDraftValueRef = useRef(prompt)
   launchDraftValueRef.current = prompt
+  useEffect(() => {
+    if (seedNonce === undefined || seedNonce === lastSeedNonceRef.current) return
+    lastSeedNonceRef.current = seedNonce
+    const next = seedText ?? ''
+    launchDraftValueRef.current = next
+    setPrompt(next)
+  }, [seedNonce, seedText])
   const previousLaunchDraftKeyRef = useRef(launchDraftKey)
   useEffect(() => {
     const previousKey = previousLaunchDraftKeyRef.current

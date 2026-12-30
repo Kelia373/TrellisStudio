@@ -1,9 +1,34 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
   launcher: null as Record<string, unknown> | null,
-  readBotFile: vi.fn()
+  readBotFile: vi.fn(),
+  templates: [
+    {
+      id: 'architect',
+      category: 'engineering',
+      name: { en: 'Architect', zh: '架构与调度官' },
+      subtitle: { en: 'Scope, delegate, and gate delivery', zh: '需求拆解与派单把关' },
+      summary: { en: 'Turns fuzzy requests into clear tasks.', zh: '把模糊需求拆成清晰任务。' },
+      modelTierHint: { en: 'Flagship reasoning', zh: '旗舰推理' },
+      defaultPermissionBias: 'ask',
+      collaboration: {
+        upstream: { en: 'Owner', zh: '负责人' },
+        downstream: { en: 'Builders', zh: '执行方' }
+      },
+      avatar: { style: 'bottts', seed: 'orbit' },
+      soulMd: '# Role\n\nYou are the Architect.\n',
+      starterPrompt: {
+        en: 'Map this project first: read AGENTS.md and the directory layout.',
+        zh: '先帮我梳理这个项目：阅读 AGENTS.md 和目录结构。'
+      }
+    }
+  ]
+}))
+
+vi.mock('@/hooks/use-bot-templates', () => ({
+  useBotTemplates: () => ({ templates: h.templates, loading: false, failed: false })
 }))
 
 vi.mock('@/components/agents/AgentLauncher', () => ({
@@ -172,6 +197,25 @@ describe('BotWorkspaceWelcome', () => {
 
     cleanup()
     expect(useBotWorkspaceStore.getState().draftHomeByBot.arch).toBeUndefined()
+  })
+
+  it('shows the template starter prompt in the empty Bot workspace and seeds the launcher composer on click', async () => {
+    useBotWorkspaceStore.setState({
+      bots: [{ ...BOT, templateId: 'architect' }],
+      loaded: true,
+      busySlug: null,
+      draftHomeByBot: {}
+    })
+    render(<BotWorkspaceWelcome botSlug="arch" paneId="pane-1" />)
+    expect(await screen.findByTestId('agent-launcher')).toBeInTheDocument()
+    const starter = await screen.findByTestId('bot-starter-prompt')
+    expect(starter).toHaveTextContent('AGENTS.md')
+    fireEvent.click(starter)
+    const props = h.launcher as { seedText?: string; seedNonce?: number }
+    expect(props.seedText).toContain('AGENTS.md')
+    expect(typeof props.seedNonce).toBe('number')
+    cleanup()
+    useBotWorkspaceStore.setState({ bots: [BOT], loaded: true, busySlug: null, draftHomeByBot: {} })
   })
 
   it('restarting the main chat inherits the latest saved Bot model and reasoning effort', async () => {
