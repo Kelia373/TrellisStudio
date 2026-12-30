@@ -1,16 +1,17 @@
 /**
- * Streamlined "New bot" dialog.
+ * "New bot" dialog.
  *
- * Keeps creation crisp and jargon-free: clickable DiceBear Thumbs avatar,
- * name, the shared chat model/agent picker (`BotModelPicker`), permission
- * level, and an optional freeform description written straight to `SOUL.md`
- * right after the bot directory is created.
+ * Two ways in, one form: start from a built-in template (grouped by category
+ * in `CreateBotTemplatePicker`) or start blank. Picking a template prefills
+ * the editable name, avatar, permission tier and `SOUL.md`; the routing/model
+ * binding keeps the dialog's existing default and is never pinned to a vendor.
  */
 
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { BotAvatarPicker } from '@/components/bots/BotAvatarPicker'
 import { BotModelPicker } from '@/components/bots/BotModelPicker'
+import { CreateBotTemplatePicker } from '@/components/bots/CreateBotTemplatePicker'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -22,6 +23,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import {
   Select,
   SelectContent,
@@ -30,8 +32,10 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { useBotTemplates } from '@/hooks/use-bot-templates'
 import { defaultBotAvatar, encodeBotAvatar, randomAvatarSeed } from '@/lib/bot-avatar'
 import { prewarmBotSilently } from '@/lib/bot-prewarm'
+import { type BotTemplate, localizedTemplateText, templateAvatar } from '@/lib/bot-templates'
 import {
   BOT_FILE_TARGETS,
   type BotView,
@@ -41,13 +45,19 @@ import {
   saveBot,
   writeBotFile
 } from '@/lib/bots-api'
+import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
+import { useAppLanguage } from '@/stores/app-settings-store'
+
+export type CreateBotDialogMode = 'template' | 'blank'
 
 export interface CreateBotDialogProps {
   open: boolean
   onClose: () => void
   /** Called with the newly created bot once saved (and optional SOUL.md written). */
   onCreated: (bot: BotView) => void
+  /** Which creation flow opens first: template picker or blank bot. */
+  initialMode?: CreateBotDialogMode
 }
 
 function initialAvatar(): string {
@@ -57,9 +67,18 @@ function initialAvatar(): string {
 export function CreateBotDialog({
   open,
   onClose,
-  onCreated
+  onCreated,
+  initialMode = 'template'
 }: CreateBotDialogProps): React.JSX.Element {
   const defaultAgentId = useAcpStore((state) => state.agentConfigs[0]?.id ?? null)
+  const language = useAppLanguage()
+  const [mode, setMode] = useState<CreateBotDialogMode>(initialMode)
+  const {
+    templates,
+    loading: templatesLoading,
+    failed: templatesFailed
+  } = useBotTemplates(open && mode === 'template')
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [avatar, setAvatar] = useState<string>(initialAvatar)
   const [engineBinding, setEngineBinding] = useState<EngineBinding>({
@@ -69,11 +88,13 @@ export function CreateBotDialog({
     model: null
   })
   const [permissionBias, setPermissionBias] = useState<PermissionBias>('same-as-chat')
-  const [soulIntro, setSoulIntro] = useState('')
+  const [soulContent, setSoulContent] = useState('')
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
     if (!open) return
+    setMode(initialMode)
+    setSelectedTemplateId(null)
     setName('')
     setAvatar(initialAvatar())
     setEngineBinding({
@@ -83,8 +104,31 @@ export function CreateBotDialog({
       model: null
     })
     setPermissionBias('same-as-chat')
-    setSoulIntro('')
-  }, [open])
+    setSoulContent('')
+  }, [open, initialMode])
+
+  const selectedTemplate: BotTemplate | undefined =
+    mode === 'template'
+      ? templates.find((template) => template.id === selectedTemplateId)
+      : undefined
+
+  const handleSelectTemplate = (template: BotTemplate): void => {
+    setSelectedTemplateId(template.id)
+    setName(localizedTemplateText(template.name, language))
+    setAvatar(templateAvatar(template))
+    setPermissionBias(template.defaultPermissionBias)
+    setSoulContent(template.soulMd)
+  }
+
+  const handleModeChange = (next: CreateBotDialogMode): void => {
+    if (next === mode || busy) return
+    setMode(next)
+    setSelectedTemplateId(null)
+    setName('')
+    setAvatar(initialAvatar())
+    setPermissionBias('same-as-chat')
+    setSoulContent('')
+  }
 
   const handleCreate = async (): Promise<void> => {
     const trimmed = name.trim()
@@ -106,6 +150,7 @@ export function CreateBotDialog({
       permissionBias,
       enabled: true,
       extraArgs: [],
+      templateId: selectedTemplate?.id ?? null,
       defaultWorkingDir: null
     })
     if (!outcome.ok || !outcome.data) {
@@ -117,8 +162,12 @@ export function CreateBotDialog({
     // Warm the new bot's agent in the background immediately; the optional
     // SOUL.md write and dialog close never wait for it.
     prewarmBotSilently(created, 'CreateBotDialog.prewarm')
-    const trimmedSoul = soulIntro.trim()
-    if (trimmedSoul) {
+    const trimmedSoul = soulContent.trim()
+    // The host already wrote a template's SOUL.md on create; only overwrite
+    // when the user edited it (or when a blank bot got a description).
+    const templateSoul = selectedTemplate?.soulMd.trim() ?? ''
+    const soulChanged = trimmedSoul.length > 0 && trimmedSoul !== templateSoul
+    if (soulChanged) {
       const wrote = await writeBotFile(created.slug, BOT_FILE_TARGETS.soul, `${trimmedSoul}\n`)
       if (!wrote.ok) {
         toast.error('Could not save SOUL.md', { description: wrote.message })
@@ -132,7 +181,7 @@ export function CreateBotDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-[680px]">
         <DialogHeader>
           <DialogTitle>New bot</DialogTitle>
           <DialogDescription>
@@ -141,6 +190,51 @@ export function CreateBotDialog({
         </DialogHeader>
 
         <div className="flex flex-col gap-4">
+          <div
+            role="tablist"
+            aria-label="Creation mode"
+            className="grid grid-cols-2 gap-0.5 rounded-lg border border-border bg-muted/60 p-0.5"
+          >
+            {(
+              [
+                { id: 'template', label: 'From template' },
+                { id: 'blank', label: 'Blank bot' }
+              ] as const
+            ).map((option) => {
+              const active = mode === option.id
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  disabled={busy}
+                  onClick={() => handleModeChange(option.id)}
+                  className={cn(
+                    'flex h-8 items-center justify-center rounded-md px-2 text-xs font-medium transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-60',
+                    FOCUS_RING_CLASS,
+                    active
+                      ? 'bg-card text-foreground shadow-2xs ring-1 ring-foreground/[0.08]'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {option.label}
+                </button>
+              )
+            })}
+          </div>
+
+          {mode === 'template' ? (
+            <CreateBotTemplatePicker
+              templates={templates}
+              selectedId={selectedTemplateId}
+              loading={templatesLoading}
+              failed={templatesFailed}
+              disabled={busy}
+              onSelect={handleSelectTemplate}
+            />
+          ) : null}
+
           <div className="flex items-end gap-3">
             <BotAvatarPicker
               value={avatar}
@@ -160,7 +254,7 @@ export function CreateBotDialog({
                 placeholder="e.g. Release notes"
                 className="h-9"
                 disabled={busy}
-                autoFocus
+                autoFocus={mode === 'blank'}
               />
             </div>
           </div>
@@ -199,15 +293,19 @@ export function CreateBotDialog({
 
           <div className="space-y-1.5">
             <Label htmlFor="create-bot-soul" className="text-xs">
-              Who is it, and what does it do? (optional)
+              {selectedTemplate ? 'SOUL.md' : 'Who is it, and what does it do? (optional)'}
             </Label>
             <Textarea
               id="create-bot-soul"
-              value={soulIntro}
-              onChange={(event) => setSoulIntro(event.target.value)}
-              placeholder="Describe its role, tone and boundaries. Written to SOUL.md on create."
-              rows={4}
-              className="text-sm"
+              value={soulContent}
+              onChange={(event) => setSoulContent(event.target.value)}
+              placeholder={
+                selectedTemplate
+                  ? 'Edit the template instructions before creating.'
+                  : 'Describe its role, tone and boundaries. Written to SOUL.md on create.'
+              }
+              rows={selectedTemplate ? 8 : 4}
+              className={cn('text-sm', selectedTemplate && 'font-mono text-xs leading-relaxed')}
               disabled={busy}
             />
           </div>

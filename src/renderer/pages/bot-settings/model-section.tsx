@@ -1,5 +1,5 @@
 import { BotModelPicker } from '@/components/bots/BotModelPicker'
-import { Check, MessageSquare, ShieldCheck, Zap } from '@/components/icons'
+import { Check, FileEdit, MessageSquare, ShieldCheck, Zap } from '@/components/icons'
 import { SettingsGroup } from '@/components/settings/SettingsGroup'
 import { SettingsSection } from '@/components/settings/SettingsLayout'
 import { SettingsRow } from '@/components/settings/SettingsRow'
@@ -22,7 +22,7 @@ const PERMISSION_OPTIONS: readonly {
   value: PermissionBias
   label: string
   hint: string
-  icon: 'chat' | 'ask' | 'full'
+  icon: 'chat' | 'ask' | 'edits' | 'full'
 }[] = [
   {
     value: 'same-as-chat',
@@ -37,6 +37,12 @@ const PERMISSION_OPTIONS: readonly {
     icon: 'ask'
   },
   {
+    value: 'accept-edits',
+    label: '接受编辑',
+    hint: '自动放行文件编辑，执行命令与高风险操作仍需确认。',
+    icon: 'edits'
+  },
+  {
     value: 'full-access',
     label: '完全访问',
     hint: '自动放行文件编辑与命令执行，适合全权委托任务。',
@@ -44,8 +50,13 @@ const PERMISSION_OPTIONS: readonly {
   }
 ]
 
-function PermissionOptionIcon({ icon }: { icon: 'chat' | 'ask' | 'full' }): React.JSX.Element {
+function PermissionOptionIcon({
+  icon
+}: {
+  icon: 'chat' | 'ask' | 'edits' | 'full'
+}): React.JSX.Element {
   if (icon === 'ask') return <ShieldCheck size={15} aria-hidden="true" />
+  if (icon === 'edits') return <FileEdit size={15} aria-hidden="true" />
   if (icon === 'full') return <Zap size={15} aria-hidden="true" />
   return <MessageSquare size={15} aria-hidden="true" />
 }

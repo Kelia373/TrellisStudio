@@ -36,6 +36,7 @@ type BotSettingsController = ReturnType<typeof useBotSettings>
 const PERMISSION_LABELS: Record<PermissionBias, string> = {
   'same-as-chat': '与聊天相同',
   ask: '请求批准',
+  'accept-edits': '接受编辑',
   'full-access': '完全访问'
 }
 

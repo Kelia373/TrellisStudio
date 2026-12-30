@@ -1,7 +1,46 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { api, clipboard, store, workspace, rail, botItemsApi } = vi.hoisted(() => ({
+const { api, clipboard, store, workspace, rail, botItemsApi, templateMocks } = vi.hoisted(() => ({
+  templateMocks: {
+    templates: [
+      {
+        id: 'architect',
+        category: 'engineering',
+        name: { en: 'Architect', zh: '架构与调度官' },
+        subtitle: { en: 'Scope, delegate, and gate delivery', zh: '需求拆解与派单把关' },
+        summary: { en: 'Turns fuzzy requests into clear tasks.', zh: '把模糊需求拆成清晰任务。' },
+        modelTierHint: { en: 'Flagship reasoning', zh: '旗舰推理' },
+        defaultPermissionBias: 'ask',
+        collaboration: {
+          upstream: { en: 'Owner', zh: '负责人' },
+          downstream: { en: 'Builders', zh: '执行方' }
+        },
+        avatar: { style: 'bottts', seed: 'orbit' },
+        soulMd: '# Role\n\nYou are the Architect.\n',
+        starterPrompt: { en: 'Map this project first.', zh: '先帮我梳理这个项目。' }
+      },
+      {
+        id: 'tech-writer',
+        category: 'general',
+        name: { en: 'Tech Writer', zh: '文档与更新文案' },
+        subtitle: { en: 'Docs grounded in real changes', zh: '基于真实变更写文档' },
+        summary: { en: 'Writes release notes from real commits.', zh: '基于真实提交写发版说明。' },
+        modelTierHint: { en: 'Documentation writing', zh: '文档写作' },
+        defaultPermissionBias: 'accept-edits',
+        collaboration: {
+          upstream: { en: 'Real commits', zh: '真实提交' },
+          downstream: { en: 'Requester', zh: '请求人' }
+        },
+        avatar: { style: 'pixel-art', seed: 'cosmos' },
+        soulMd: '# Role\n\nYou are the Tech Writer.\n',
+        starterPrompt: {
+          en: 'Draft release notes from recent commits.',
+          zh: '根据最近的提交记录起草更新说明。'
+        }
+      }
+    ]
+  },
   api: {
     listBots: vi.fn(),
     openBotFolder: vi.fn(),
@@ -98,6 +137,14 @@ function reorder(before: string[], after: string[]): void {
 vi.mock('@/lib/bots-api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/bots-api')>('@/lib/bots-api')
   return { ...actual, ...api }
+})
+vi.mock('@/lib/bot-templates', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/bot-templates')>('@/lib/bot-templates')
+  return {
+    ...actual,
+    loadBotTemplates: vi.fn(async () => templateMocks.templates),
+    cachedBotTemplates: () => null
+  }
 })
 vi.mock('@/lib/bot-items-api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/bot-items-api')>('@/lib/bot-items-api')
@@ -835,7 +882,7 @@ describe('BotsSection', () => {
     expect(await screen.findByRole('heading', { name: 'New bot group' })).toBeInTheDocument()
   })
 
-  it('opens the existing New bot dialog from the single plus menu', async () => {
+  it('keeps New bot opening the blank creation form unchanged', async () => {
     render(
       <TooltipProvider>
         <BotsSection />
@@ -848,7 +895,33 @@ describe('BotsSection', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'New bot' }))
 
     expect(await screen.findByRole('heading', { name: 'New bot' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Blank bot' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByTestId('bot-template-picker')).toBeNull()
+    expect(screen.getByLabelText('Who is it, and what does it do? (optional)')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'New bot group' })).toBeNull()
+  })
+
+  it('opens the categorized template picker from the Create from template menu item', async () => {
+    render(
+      <TooltipProvider>
+        <BotsSection />
+      </TooltipProvider>
+    )
+
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'New bot or group' }), {
+      key: 'Enter'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Create from template' }))
+
+    expect(await screen.findByRole('heading', { name: 'New bot' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'From template' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(await screen.findByRole('region', { name: 'Engineering' })).toHaveTextContent(
+      'Architect'
+    )
+    expect(screen.getByRole('region', { name: 'General' })).toHaveTextContent('Tech Writer')
   })
 
   it('supports manual/recent/name sort modes, drag-and-drop manual ordering persistence, and hiding paused bots', async () => {

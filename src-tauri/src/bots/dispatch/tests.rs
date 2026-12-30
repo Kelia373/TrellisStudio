@@ -27,6 +27,7 @@ fn save_bot(bots: &Bots, slug: &str, enabled: bool) {
         skill_names: Vec::new(),
         permission_bias: Default::default(),
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
         enabled,
     })
@@ -48,6 +49,7 @@ fn set_bot_enabled(root: &std::path::Path, slug: &str, enabled: bool) {
             skill_names: Vec::new(),
             permission_bias: Default::default(),
             extra_args: Vec::new(),
+            template_id: None,
             default_working_dir: None,
             enabled,
         })

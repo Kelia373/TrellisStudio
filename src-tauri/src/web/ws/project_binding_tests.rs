@@ -435,6 +435,7 @@ async fn create_session_refuses_a_paused_bot_with_bot_paused() {
         permission_bias: Default::default(),
         enabled: true,
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
     })
     .unwrap();
@@ -452,6 +453,7 @@ async fn create_session_refuses_a_paused_bot_with_bot_paused() {
         permission_bias: Default::default(),
         enabled: false,
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
     })
     .unwrap();
@@ -492,6 +494,7 @@ async fn a_bound_bot_resolves_before_the_agent_is_contacted() {
         permission_bias: Default::default(),
         enabled: true,
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
     })
     .unwrap();
@@ -532,6 +535,7 @@ async fn a_bot_chat_with_no_workspace_falls_back_to_the_bots_own_folder() {
         permission_bias: Default::default(),
         enabled: true,
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
     };
     body.name = "Dev".into();
@@ -579,6 +583,7 @@ async fn a_bot_workspace_is_accepted_although_it_is_not_a_project() {
         permission_bias: Default::default(),
         enabled: true,
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
     })
     .unwrap();
@@ -647,6 +652,7 @@ async fn a_bot_workspace_may_not_climb_out_with_a_parent_component() {
         permission_bias: Default::default(),
         enabled: true,
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
     })
     .unwrap();

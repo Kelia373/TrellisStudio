@@ -1,7 +1,7 @@
 import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu'
 import { LayoutGroup, Reorder } from 'framer-motion'
 import { useCallback, useMemo, useState } from 'react'
-import { CreateBotDialog } from '@/components/bots/CreateBotDialog'
+import { CreateBotDialog, type CreateBotDialogMode } from '@/components/bots/CreateBotDialog'
 import { GroupFormDialog } from '@/components/bots/GroupFormDialog'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Plus, Search, SlidersHorizontal } from '@/components/icons'
@@ -255,6 +255,7 @@ export function BotsSection({ layout }: BotsSectionProps = {}): React.JSX.Elemen
     id: string
     title: string
   } | null>(null)
+  const [createInitialMode, setCreateInitialMode] = useState<CreateBotDialogMode>('blank')
 
   const itemsBySlug = useBotItemsStore((state) => state.itemsBySlug)
   const messagesBySession = useAcpStore((state) => state.messages)
@@ -571,8 +572,23 @@ export function BotsSection({ layout }: BotsSectionProps = {}): React.JSX.Elemen
           </DropdownMenuTrigger>
         </RailTooltip>
         <DropdownMenuContent align="end" className="w-44">
-          <DropdownMenuItem data-testid="bots-new-bot" onSelect={() => setCreateOpen(true)}>
+          <DropdownMenuItem
+            data-testid="bots-new-bot"
+            onSelect={() => {
+              setCreateInitialMode('blank')
+              setCreateOpen(true)
+            }}
+          >
             New bot
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            data-testid="bots-new-from-template"
+            onSelect={() => {
+              setCreateInitialMode('template')
+              setCreateOpen(true)
+            }}
+          >
+            Create from template
           </DropdownMenuItem>
           <DropdownMenuItem
             data-testid="bots-new-group"
@@ -662,6 +678,7 @@ export function BotsSection({ layout }: BotsSectionProps = {}): React.JSX.Elemen
 
       <CreateBotDialog
         open={createOpen}
+        initialMode={createInitialMode}
         onClose={() => setCreateOpen(false)}
         onCreated={section.createdBot}
       />

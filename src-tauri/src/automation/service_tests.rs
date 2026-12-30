@@ -523,6 +523,7 @@ async fn a_paused_bot_blocks_manual_and_scheduled_automation_runs() {
         skill_names: Vec::new(),
         permission_bias: Default::default(),
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
         enabled,
     };

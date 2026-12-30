@@ -15,6 +15,7 @@ fn save_bot(bots: &Bots, _slug: &str, name: &str) {
         skill_names: Vec::new(),
         permission_bias: Default::default(),
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
         enabled: true,
     })

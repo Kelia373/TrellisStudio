@@ -20,6 +20,7 @@ fn bot_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
         skill_names: Vec::new(),
         permission_bias: Default::default(),
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
         enabled: true,
     })
@@ -1188,6 +1189,7 @@ fn live_preamble_lists_active_items_and_flags_stale_in_progress() {
         skill_names: Vec::new(),
         permission_bias: Default::default(),
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
         enabled: true,
     })
@@ -1627,6 +1629,7 @@ fn handed_off_child_records_upstream_and_stays_out_of_owner_needs_you_list() {
         skill_names: Vec::new(),
         permission_bias: Default::default(),
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
         enabled: true,
     };
@@ -1710,6 +1713,7 @@ fn peer_reply_receipt_records_readable_bot_name_on_item_timeline() {
         skill_names: Vec::new(),
         permission_bias: Default::default(),
         extra_args: Vec::new(),
+        template_id: None,
         default_working_dir: None,
         enabled: true,
     };
