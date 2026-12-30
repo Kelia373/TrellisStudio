@@ -224,7 +224,10 @@ describe('bot-workspace-store', () => {
 
     const stop = startStartupBotPrewarm()
     await vi.waitFor(() => expect(prewarmMock).toHaveBeenCalledTimes(1))
-    expect(prewarmMock).toHaveBeenCalledWith('agent-1', BOT_B.folderPath)
+    expect(prewarmMock).toHaveBeenCalledWith('agent-1', BOT_B.folderPath, undefined, {
+      slug: BOT_B.slug,
+      extraArgs: BOT_B.extraArgs
+    })
     expect(toast.error).not.toHaveBeenCalled()
     stop()
   })
@@ -673,7 +676,9 @@ describe('bot-workspace-store', () => {
     expect(prewarmMock).not.toHaveBeenCalled()
 
     resolveOpen()
-    await vi.waitFor(() => expect(prewarmMock).toHaveBeenCalledWith('agent-1', BOT_A.folderPath))
+    await vi.waitFor(() =>
+      expect(prewarmMock).toHaveBeenCalledWith('agent-1', BOT_A.folderPath, undefined)
+    )
     expect(toast.error).not.toHaveBeenCalled()
   })
 

@@ -614,6 +614,31 @@ describe('warm session pool', () => {
     expect(useAcpStore.getState().preparedSessions[keyA]).toBeUndefined()
   })
 
+  it('retargetWarmPool stops the drained warm process when no session remains on it', async () => {
+    await seedConnectedAgent('cfg-a', 'agent-a')
+    await seedConnectedAgent('cfg-b', 'agent-b')
+    const sessionIds = ['sess-a', 'sess-b']
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === 'acp_new_session') {
+        return { sessionId: sessionIds.shift() ?? 'sess-extra' }
+      }
+      return undefined
+    })
+    useAcpStore.getState().prepareChat('cfg-a', '/work', undefined, 'p1')
+    const keyA = prepareChatKey('cfg-a', '/work', undefined)
+    await vi.waitFor(() => expect(useAcpStore.getState().preparedSessions[keyA]).toBe('sess-a'))
+
+    useAcpStore.getState().retargetWarmPool('cfg-b', '/work', 'p1')
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('acp_kill_agent', { agentId: 'agent-a' })
+    })
+    const state = useAcpStore.getState()
+    expect(state.preparedSessions[keyA]).toBeUndefined()
+    expect(state.configToLiveAgent[agentReuseKey('cfg-a', '/work', 'p1')]).toBeUndefined()
+    expect(state.configToLiveAgent[agentReuseKey('cfg-b', '/work', 'p1')]).toBe('agent-b')
+  })
+
   it('retargetWarmPool keeps pooled sessions for other cwds (project switch-back)', async () => {
     await seedConnectedAgent('cfg-a', 'agent-a', '/work/proj-1')
     await seedConnectedAgent('cfg-a', 'agent-a', '/work/proj-2', 'p2')

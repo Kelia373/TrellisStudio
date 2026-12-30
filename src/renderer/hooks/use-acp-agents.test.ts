@@ -152,7 +152,7 @@ describe('useAcpAgents', () => {
     renderHook(() => useAcpAgents())
 
     await waitFor(() => {
-      expect(mockPrewarmAgent).toHaveBeenCalledWith('acp-registry:gemini', '/work/proj-1')
+      expect(mockPrewarmAgent).toHaveBeenCalledWith('acp-registry:gemini', '/work/proj-1', 'proj-1')
     })
     expect(mockPrewarmAgent).toHaveBeenCalledTimes(1)
     expect(mockSetSelectedAgentConfigId).toHaveBeenCalledWith('acp-registry:gemini')
@@ -175,7 +175,11 @@ describe('useAcpAgents', () => {
     renderHook(() => useAcpAgents())
 
     await waitFor(() => {
-      expect(mockPrewarmAgent).toHaveBeenCalledWith(defaultAgent?.configId, '/work/proj-1')
+      expect(mockPrewarmAgent).toHaveBeenCalledWith(
+        defaultAgent?.configId,
+        '/work/proj-1',
+        'proj-1'
+      )
     })
     expect(mockSaveAgentConfig).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -239,7 +243,11 @@ describe('useAcpAgents', () => {
     rerender()
 
     await waitFor(() => {
-      expect(mockPrewarmAgent).toHaveBeenCalledWith(expect.any(String), '/work/proj-late')
+      expect(mockPrewarmAgent).toHaveBeenCalledWith(
+        expect.any(String),
+        '/work/proj-late',
+        'proj-late'
+      )
     })
   })
 
@@ -274,9 +282,9 @@ describe('useAcpAgents', () => {
     persistResolvers[1]()
 
     await waitFor(() => {
-      expect(mockPrewarmAgent).toHaveBeenCalledWith(expect.any(String), '/work/proj-2')
+      expect(mockPrewarmAgent).toHaveBeenCalledWith(expect.any(String), '/work/proj-2', 'proj-2')
     })
-    expect(mockPrewarmAgent).not.toHaveBeenCalledWith(expect.any(String), '/work/proj-1')
+    expect(mockPrewarmAgent).not.toHaveBeenCalledWith(expect.any(String), '/work/proj-1', 'proj-1')
   })
 
   // ---- Issue #840: web never prewarms on page load --------------------------
@@ -379,7 +387,8 @@ describe('useAcpAgents', () => {
     await waitFor(() => {
       expect(mockPrewarmAgent).toHaveBeenCalledWith(
         expect.stringContaining('codex'),
-        '/work/proj-1'
+        '/work/proj-1',
+        'proj-1'
       )
     })
     expect(mockSaveAgentConfig).toHaveBeenCalled()

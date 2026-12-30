@@ -477,11 +477,12 @@ impl State {
         error: HostError,
         fx: &mut Vec<Effect>,
     ) {
-        let Some(call) = self.book.creates.creates.get(&create) else {
+        let Some(call) = self.book.creates.creates.get(&create).cloned() else {
             return;
         };
         let agent_id = call.agent_id.clone();
-        match setup_category(&error, None) {
+        let category = setup_category(&error, None);
+        match category {
             SetupCategory::Transport => {
                 // `evictAgentForTransport`: forget the sign-in, then kill.
                 let book = &mut self.book;
@@ -499,6 +500,21 @@ impl State {
                 self.book.authenticated_agents.remove(&agent_id);
             }
             _ => {}
+        }
+        if call.options.ephemeral
+            && !matches!(
+                category,
+                SetupCategory::Transport | SetupCategory::Auth | SetupCategory::MultiAuth
+            )
+        {
+            // A failed warm/ephemeral session leaves no session on the process:
+            // stop it when it has no other live work.
+            self.reclaim_agent_if_unused(
+                &agent_id,
+                "ephemeral session creation failed",
+                false,
+                fx,
+            );
         }
         self.reject_create(create, &error, fx);
     }

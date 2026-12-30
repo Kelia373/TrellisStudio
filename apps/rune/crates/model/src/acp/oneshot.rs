@@ -36,10 +36,13 @@ const BUSY: &str = super::prompt::BUSY_ERROR;
 pub enum Disposer {
     OneShot(OneShotId),
     /// `reapOrphanPreparedSession`; `then_stop` is an agent on an outdated
-    /// launch, stopped once the session is gone.
+    /// launch, stopped once the session is gone. `after_delete` runs once the
+    /// orphan session's history delete has finished (or immediately when there
+    /// is no delete to wait for).
     Reap {
         session_id: String,
         then_stop: Option<String>,
+        after_delete: Option<super::warm::ReapAfter>,
     },
 }
 

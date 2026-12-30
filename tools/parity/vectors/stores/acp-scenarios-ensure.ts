@@ -102,7 +102,7 @@ export const ensureScenarios: Scenario[] = [
   },
   {
     name: 'prewarm_detaches_an_agent_spawned_before_new_credentials',
-    context: { projects: [WORK], agentReplies: [spawned('agent-9'), spawned('agent-10')] },
+    context: { projects: [WORK], agentReplies: [spawned('agent-9'), null, spawned('agent-10')] },
     initial: { agentConfigs: [CLAUDE] },
     steps: [
       prewarm(),

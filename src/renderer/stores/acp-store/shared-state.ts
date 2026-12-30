@@ -400,6 +400,109 @@ export function releaseWarmAgent(agentId: AgentId): void {
   else pendingWarmAgents.delete(agentId)
 }
 
+/**
+ * Whether `agentId` still has live work that must keep its process alive:
+ * a pending chat/warm hand-off, a live (non-closed) session, or an in-flight
+ * history open. `dropPreparedWarm` treats un-promoted prepared warm slots as
+ * abandoned so a detached warm-only process can be reclaimed.
+ */
+export function agentHasLiveWork(
+  state: AcpState,
+  agentId: AgentId,
+  options: { dropPreparedWarm?: boolean } = {}
+): boolean {
+  if (pendingChatAgents.has(agentId) || (pendingWarmAgents.get(agentId) ?? 0) > 0) return true
+  const preparedIds = new Set(Object.values(state.preparedSessions ?? {}))
+  const sessions = Object.values(state.sessions ?? {})
+  if (
+    sessions.some((session) => {
+      if (session.agentId !== agentId || session.status === 'closed') return false
+      if (
+        options.dropPreparedWarm &&
+        ephemeralSessionIds.has(session.id) &&
+        preparedIds.has(session.id)
+      ) {
+        return false
+      }
+      return true
+    })
+  ) {
+    return true
+  }
+  const opening = state.openingHistoryIds ?? {}
+  return Object.entries(opening).some(([sessionId, busy]) => {
+    if (!busy) return false
+    return state.sessions?.[sessionId]?.agentId === agentId
+  })
+}
+
+/**
+ * Kill an agent process that has no remaining live work, clearing its reuse
+ * mapping and any prepared warm slots first so no orphan can be reused. Used
+ * on failed/cancelled warm prepares, detached idle processes, and abandoned
+ * warm sessions. Best-effort: a failed host kill is logged and swallowed.
+ */
+export async function reclaimAgentIfUnused(
+  get: () => AcpState,
+  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void,
+  agentId: AgentId,
+  options: {
+    reason: string
+    dropPreparedWarm?: boolean
+  }
+): Promise<boolean> {
+  if (agentHasLiveWork(get(), agentId, { dropPreparedWarm: options.dropPreparedWarm })) {
+    return false
+  }
+  const state = get()
+  const droppedWarmIds = new Set<SessionId>()
+  for (const sessionId of Object.values(state.preparedSessions ?? {})) {
+    const session = state.sessions?.[sessionId]
+    if (session?.agentId === agentId && ephemeralSessionIds.has(sessionId)) {
+      droppedWarmIds.add(sessionId)
+    }
+  }
+  set((s) => {
+    const configToLiveAgent = { ...s.configToLiveAgent }
+    let changed = false
+    for (const key of Object.keys(configToLiveAgent)) {
+      if (configToLiveAgent[key] === agentId) {
+        delete configToLiveAgent[key]
+        changed = true
+      }
+    }
+    let preparedSessions = s.preparedSessions
+    const preparedChanges = Object.entries(s.preparedSessions ?? {}).filter(([, sessionId]) => {
+      const session = s.sessions?.[sessionId]
+      return session?.agentId === agentId || droppedWarmIds.has(sessionId)
+    })
+    if (preparedChanges.length > 0) {
+      preparedSessions = { ...s.preparedSessions }
+      for (const [key] of preparedChanges) delete preparedSessions[key]
+      changed = true
+    }
+    if (!changed) return {}
+    return { configToLiveAgent, preparedSessions }
+  })
+  for (const sessionId of droppedWarmIds) ephemeralSessionIds.delete(sessionId)
+  liveAgentSignatures.delete(agentId)
+  void logFrontendError({
+    level: 'info',
+    source: 'acp-store.reclaimAgent',
+    message: `Stopping unused agent ${agentId} (${options.reason})`
+  })
+  try {
+    await get().killAgent(agentId)
+  } catch (err) {
+    void logFrontendError({
+      level: 'warn',
+      source: 'acp-store.reclaimAgent',
+      message: `Could not stop unused agent ${agentId} (${options.reason}): ${err instanceof Error ? err.message : String(err)}`
+    })
+  }
+  return true
+}
+
 function agentHolder(state: AcpState, agentId: AgentId): AgentHolder | null {
   const chats = Object.values(state.sessions).filter(
     (session) => session.agentId === agentId && !ephemeralSessionIds.has(session.id)
@@ -1009,24 +1112,36 @@ export function ensureLiveAgent(
     (staleLaunch || heldAgainst(agentHolder(get(), currentAgentId), options.holder))
   ) {
     // One Agent process per Agent chat, and none started with an outdated
-    // launch. Keep this process for whatever it still serves (a chat, a warm
-    // session, or an ephemeral session such as a commit message whose
-    // session/new may not be in `sessions` yet; the host's idle reaper stops
-    // it once quiet) and reserve the canonical key for the next chat.
+    // launch. Keep this process only while it still serves a chat or live
+    // work; an idle warm-only process is stopped outright instead of being
+    // left behind under a detached key.
+    const reason = staleLaunch
+      ? 'its launch (env or account) no longer matches the project'
+      : 'the next Agent chat gets its own process'
+    const reclaimable = !agentHasLiveWork(get(), currentAgentId, { dropPreparedWarm: true })
     set((s) => {
       if (s.configToLiveAgent[reuseKey] !== currentAgentId) return {}
       const configToLiveAgent = { ...s.configToLiveAgent }
       delete configToLiveAgent[reuseKey]
-      configToLiveAgent[detachedReuseKey(reuseKey, currentAgentId)] = currentAgentId
+      if (!reclaimable) {
+        configToLiveAgent[detachedReuseKey(reuseKey, currentAgentId)] = currentAgentId
+      }
       return { configToLiveAgent }
     })
-    void logFrontendError({
-      level: 'info',
-      source: 'acp-store.ensureLiveAgent',
-      message: staleLaunch
-        ? `Detached agent ${currentAgentId}: its launch (env or Claude account) no longer matches the project`
-        : `Detached agent ${currentAgentId} so the next Agent chat gets its own process`
-    })
+    if (reclaimable) {
+      void reclaimAgentIfUnused(get, set, currentAgentId, {
+        reason: `detached: ${reason}`,
+        dropPreparedWarm: true
+      })
+    } else {
+      void logFrontendError({
+        level: 'info',
+        source: 'acp-store.ensureLiveAgent',
+        message: staleLaunch
+          ? `Detached agent ${currentAgentId}: its launch (env or Claude account) no longer matches the project`
+          : `Detached agent ${currentAgentId} so the next Agent chat gets its own process`
+      })
+    }
   }
 
   const existing = get().configToLiveAgent[reuseKey]

@@ -124,6 +124,7 @@ impl State {
         fx.push(Effect::DeleteSessionTempFiles {
             session_id: session_id.to_owned(),
         });
+        self.flush_reap_after(session_id, fx);
     }
 
     /// The answer to a close or delete command; `failure` is the error's
@@ -158,10 +159,13 @@ impl State {
             }
             Effect::DeleteSessionPayload { session_id } => match failure {
                 None => self.finish_delete(&session_id, fx),
-                Some(_) => fx.push(Effect::warn(
-                    "acp.deleteHistorySession",
-                    "failed to delete session history".into(),
-                )),
+                Some(_) => {
+                    fx.push(Effect::warn(
+                        "acp.deleteHistorySession",
+                        "failed to delete session history".into(),
+                    ));
+                    self.flush_reap_after(&session_id, fx);
+                }
             },
             _ => {}
         }

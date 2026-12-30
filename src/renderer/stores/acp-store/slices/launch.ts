@@ -52,6 +52,7 @@ import {
   inFlightPromotions,
   nextSeq,
   persistSession,
+  reclaimAgentIfUnused,
   releaseWarmAgent,
   runsCurrentLaunch
 } from '../shared-state'
@@ -325,25 +326,6 @@ function preparedLaunchIsCurrent(state: AcpState, key: string, sessionId: Sessio
   )
 }
 
-/**
- * Stop an agent spawned on an outdated launch once its warm session is gone,
- * unless it still serves a session. Otherwise it idles on the old Claude
- * account until the host reaps it.
- */
-function stopIdleOutdatedAgent(get: () => AcpState, agentId: AgentId): void {
-  const state = get()
-  if (!state.agentStatus[agentId]) return
-  if (Object.values(state.sessions).some((s) => s.agentId === agentId && s.status !== 'closed')) {
-    return
-  }
-  void logFrontendError({
-    level: 'info',
-    source: 'acp-store.prepareChat',
-    message: `Stopping agent ${agentId}: it started with an outdated launch and serves no session`
-  })
-  void state.killAgent(agentId).catch(() => undefined)
-}
-
 function reconcilePreparedSlot(
   key: string,
   get: () => AcpState,
@@ -353,11 +335,12 @@ function reconcilePreparedSlot(
   if (!sessionId) return null
   const live = isLivePreparedSession(get(), sessionId)
   if (live && preparedLaunchIsCurrent(get(), key, sessionId)) return sessionId
+  const staleAgentId = get().sessions[sessionId]?.agentId
   void logFrontendError({
     level: 'info',
     source: 'acp.preparedSlot.stale',
     message: live
-      ? `Dropped warm session ${sessionId}: its agent ${get().sessions[sessionId]?.agentId} started with an outdated launch (env, Claude account or MCP servers)`
+      ? `Dropped warm session ${sessionId}: its agent ${staleAgentId} started with an outdated launch (env, Claude account or MCP servers)`
       : `Dropped stale prepared slot ${sessionId} (session ${get().sessions[sessionId]?.status ?? 'missing'})`
   })
   set((s) => ({
@@ -428,14 +411,17 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
   preparingChatKeys: {},
   prepareChatErrors: {},
 
-  cancelPreparedChat: (key) => {
+  cancelPreparedChat: (key, options) => {
     // A prepared session was created via `createSession` — a live backend
     // session that is backend-EPHEMERAL since story 8 (nothing persisted).
     // When the user abandons it (dialog closed / inputs changed) we must tear
     // it down, not just drop the lookup entry.
     const sessionId = get().preparedSessions[key]
+    const session = sessionId ? get().sessions[sessionId] : undefined
+    const agentId = session?.agentId
     cancelPreparedChatEntry(key, set)
-    if (sessionId && get().sessions[sessionId]?.kind === 'quick') {
+    const quick = session?.kind === 'quick'
+    if (sessionId && quick) {
       // Deleting a quick chat stops the agent that owns it. Detach that warm
       // process before the async delete so the next quick prepare spawns fresh
       // instead of racing a process that is about to be stopped.
@@ -445,7 +431,14 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     if (!sessionId) return
     // If the user already navigated to this session, don't reap it.
     if (get().activeSessionId === sessionId) return
-    reapOrphanPreparedSession(get, set, sessionId)
+    const shouldReclaim = options?.reclaim === true || quick
+    void reapOrphanPreparedSession(get, set, sessionId)
+      .catch(() => undefined)
+      .then(() =>
+        shouldReclaim && agentId
+          ? reclaimAgentIfUnused(get, set, agentId, { reason: 'warm prepare cancelled' })
+          : undefined
+      )
   },
 
   prepareChat: (configId, cwd, mcpServers, projectId, opts) => {
@@ -460,8 +453,17 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       // creation, so a mismatch has to be prepared again).
       const existing = get().preparedSessions[key]
       if (existing && Boolean(get().sessions[existing]?.botHome) !== (opts?.botHome === true)) {
+        const existingAgentId = get().sessions[existing]?.agentId
         cancelPreparedChatEntry(key, set)
-        void reapOrphanPreparedSession(get, set, existing).catch(() => undefined)
+        void reapOrphanPreparedSession(get, set, existing)
+          .catch(() => undefined)
+          .then(() =>
+            existingAgentId
+              ? reclaimAgentIfUnused(get, set, existingAgentId, {
+                  reason: 'warm session bot-home mismatch'
+                })
+              : undefined
+          )
       }
     }
     if (reconcilePreparedSlot(key, get, set) || inFlightPrepared.has(key)) return
@@ -488,6 +490,10 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     inFlightPrepared.set(key, task)
     let outdated = false
     let heldAgentId: AgentId | null = null
+    // Interactive auth failures keep the live agent so the launcher can offer
+    // its advertised sign-in methods; every other failed warm prepare releases
+    // and stops an agent that has no remaining live work.
+    let keepAgentForSignIn = false
 
     void (async (): Promise<void> => {
       let effectiveConfigId = configId
@@ -505,6 +511,11 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         })
         heldAgentId = agentId
         if (inFlightPrepared.get(key) !== task) {
+          if (agentId) {
+            await reclaimAgentIfUnused(get, set, agentId, {
+              reason: 'warm prepare superseded before session creation'
+            })
+          }
           settle(null)
           return
         }
@@ -556,7 +567,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           forgetRegistryMcpServers(sessionId)
           // A durable quick draft must also be removed from host history.
           if (quick) {
-            void reapOrphanPreparedSession(get, set, sessionId)
+            await reapOrphanPreparedSession(get, set, sessionId).catch(() => undefined)
             settle(null)
             return
           }
@@ -575,12 +586,12 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         // Task-identity guard: cancel deletes the map entry; a newer prepare
         // replaces it. Either way the stale task must not write results.
         if (inFlightPrepared.get(key) !== task) {
-          reapOrphanPreparedSession(get, set, sessionId)
+          await reapOrphanPreparedSession(get, set, sessionId).catch(() => undefined)
           settle(null)
           return
         }
         if (prepareChatKey(configId, trimmedCwd, mcpServers, opts?.botSlug) !== key) {
-          reapOrphanPreparedSession(get, set, sessionId)
+          await reapOrphanPreparedSession(get, set, sessionId).catch(() => undefined)
           settle(null)
           return
         }
@@ -592,9 +603,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             source: 'acp-store.prepareChat',
             message: `Warm session ${sessionId} on agent ${agentId} started with an outdated launch; preparing it again`
           })
-          void reapOrphanPreparedSession(get, set, sessionId)
-            .catch(() => undefined)
-            .then(() => stopIdleOutdatedAgent(get, agentId))
+          await reapOrphanPreparedSession(get, set, sessionId).catch(() => undefined)
           outdated = true
           settle(null)
           return
@@ -627,6 +636,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           // Classify from the RAW error (P4) so the launcher can render a
           // category-specific label/action; `detail` carries the friendly text.
           const classified = classifySetupError(err, config)
+          keepAgentForSignIn =
+            classified.category === 'multi-auth' || classified.category === 'auth'
           set((s) => ({
             prepareChatErrors: { ...s.prepareChatErrors, [key]: classified }
           }))
@@ -639,6 +650,11 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         settle(null)
       } finally {
         if (heldAgentId) releaseWarmAgent(heldAgentId)
+        if (heldAgentId && !keepAgentForSignIn) {
+          await reclaimAgentIfUnused(get, set, heldAgentId, {
+            reason: 'warm prepare failed or was abandoned'
+          })
+        }
         // Only this task may clear preparing / in-flight state.
         if (inFlightPrepared.get(key) === task) {
           inFlightPrepared.delete(key)

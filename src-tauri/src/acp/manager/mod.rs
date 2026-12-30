@@ -1947,6 +1947,7 @@ impl AcpManager {
                 (mcp_servers, None)
             };
 
+        let context_ephemeral = context.ephemeral;
         let outcome = async {
             // Inject OAuth Bearer tokens into HTTP/SSE MCP server configs so
             // authenticated servers (e.g., Mobbin) work in agent sessions.
@@ -2021,6 +2022,22 @@ impl AcpManager {
                 // the provisional id can't be reused by a later session.
                 if let Some(token) = plan_token {
                     self.host_plan_server.unregister_by_token(&token);
+                }
+                // An interactive sign-in reply needs the live agent so the
+                // renderer can advertise its methods and authenticate. Every
+                // other failed session creation (a failed warm prepare or a
+                // failed first chat) leaves an idle process behind, so stop it
+                // when no other session remains.
+                if !error_keeps_agent_for_sign_in(&e) {
+                    self.reclaim_agent_if_sessionless(
+                        &actual_agent_id,
+                        if context_ephemeral {
+                            "ephemeral session creation failed"
+                        } else {
+                            "session creation failed"
+                        },
+                    )
+                    .await;
                 }
                 Err(e)
             }
@@ -2422,8 +2439,18 @@ impl AcpManager {
     ) -> Result<(), String> {
         // The client treats the chat as closed whatever the agent answers.
         self.forget_launch_recipe(&session_id.0, Some(agent_id));
-        self.close_session_keeping_recipe(agent_id, session_id)
+        let was_ephemeral = self
+            .is_ephemeral_session(agent_id, session_id.clone())
             .await
+            .unwrap_or(false);
+        let result = self
+            .close_session_keeping_recipe(agent_id, session_id)
+            .await;
+        if result.is_ok() && was_ephemeral {
+            self.reclaim_agent_if_sessionless(agent_id, "un-promoted ephemeral session closed")
+                .await;
+        }
+        result
     }
 
     /// [`close_session`](Self::close_session) for a host move of the chat to
@@ -2461,7 +2488,10 @@ impl AcpManager {
             session_id,
             reply,
         })
-        .await
+        .await?;
+        self.reclaim_agent_if_sessionless(agent_id, "un-promoted ephemeral session disposed")
+            .await;
+        Ok(())
     }
 
     pub async fn is_ephemeral_session(
@@ -2493,6 +2523,36 @@ impl AcpManager {
             reply,
         })
         .await
+    }
+
+    /// Stop an agent that has no live session left. An idle process left by a
+    /// failed warm prepare, an abandoned ephemeral close, or a renderer reload
+    /// is an orphan: the host owns the process lifetime and reclaims it. A
+    /// failed ownership query leaves the agent alone for the next check.
+    async fn reclaim_agent_if_sessionless(&self, agent_id: &AgentId, reason: &str) -> bool {
+        if !self.agents.lock().contains_key(agent_id) {
+            return false;
+        }
+        let remaining = match self.agent_session_ids(agent_id).await {
+            Ok(ids) => ids,
+            Err(error) => {
+                log::debug!(
+                    "[acp] session listing for agent {agent_id} failed before reclaim ({reason}): {error}"
+                );
+                return false;
+            }
+        };
+        if !remaining.is_empty() {
+            return false;
+        }
+        log::info!(
+            "[acp] stopping agent {agent_id}: {reason} and no session remains"
+        );
+        if let Err(error) = self.kill(agent_id).await {
+            log::warn!("[acp] could not stop sessionless agent {agent_id} ({reason}): {error}");
+            return false;
+        }
+        true
     }
 
     /// List sessions on the given agent. Gated on the agent's
@@ -3147,6 +3207,7 @@ impl AcpManager {
         // The bot's overlay lives exactly as long as its process.
         self.forget_bot_overlay(agent_id);
         self.forget_provider_agent(agent_id);
+        self.launches.lock().remove(agent_id);
         // Orchestrated runs whose parent agent is this one stop with it in
         // the driver teardown (`settle_orphaned_runs`), which every exit runs.
         //
@@ -3811,6 +3872,16 @@ impl AcpManager {
             None => Ok(()),
         }
     }
+}
+
+/// Whether a failed session creation is an interactive sign-in reply: the
+/// renderer still needs the live agent to advertise and run its auth methods,
+/// so the host keeps the process until the user signs in or stops it.
+fn error_keeps_agent_for_sign_in(error: &str) -> bool {
+    error.starts_with(ACP_AUTH_REQUIRED_PREFIX)
+        || error.starts_with("ACP_CLAUDE_ACCOUNT_SIGNED_OUT")
+        || error.starts_with("ACP_CODEX_ACCOUNT_SIGNED_OUT")
+        || error.starts_with("ACP_ANTIGRAVITY_ACCOUNT_SIGNED_OUT")
 }
 
 /// Map the engine's stop outcome onto the wire type `stop_subagent` answers
