@@ -6,8 +6,12 @@ const GLYPH_FONT = '500 62px ui-monospace, SFMono-Regular, Menlo, Consolas, mono
 /** The field is soft, and the ASCII pass samples it once per cell. */
 const SCENE_SCALE = 0.25
 const MAX_PIXELS = 2_400_000
-/** About 30 fps: the glow moves slowly, so more frames only cost battery. */
-const FRAME_MS = 1000 / 30
+/**
+ * Low frame budget: the glow moves slowly, so a 15 fps timer
+ * (never a display-rate requestAnimationFrame spin) is plenty and keeps the
+ * GPU idle most of the time.
+ */
+export const ASCII_GLOW_FRAME_MS = 1000 / 15
 
 /** WebGPU is missing or has no adapter here: an expected outcome, not a fault. */
 export class WebGpuUnavailableError extends Error {}
@@ -178,7 +182,8 @@ export async function createAsciiGlow(
     entries: [{ binding: 0, resource: { buffer: uniforms } }]
   })
   const sceneSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
-  const glyphView = uploadGlyphAtlas(device).createView()
+  const glyphTexture = uploadGlyphAtlas(device)
+  const glyphView = glyphTexture.createView()
   const glyphSampler = device.createSampler({
     magFilter: 'linear',
     minFilter: 'linear',
@@ -218,9 +223,10 @@ export async function createAsciiGlow(
   let cssWidth = canvas.clientWidth
   let cssHeight = canvas.clientHeight
   let onScreen = true
+  let windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true
   let elapsed = 0
-  let frame = 0
-  let previous: number | null = null
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let lastDrawAt: number | null = null
   const stillness = window.matchMedia('(prefers-reduced-motion: reduce)')
 
   function draw(): void {
@@ -280,30 +286,50 @@ export async function createAsciiGlow(
   }
 
   const canDraw = (): boolean =>
-    !disposed && !document.hidden && onScreen && cssWidth > 0 && cssHeight > 0
+    !disposed && !document.hidden && windowFocused && onScreen && cssWidth > 0 && cssHeight > 0
 
-  function tick(now: number): void {
-    frame = 0
-    if (!canDraw()) {
-      previous = null
-      return
+  function clearTimer(): void {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
     }
-    if (previous !== null && now - previous < FRAME_MS) {
-      frame = requestAnimationFrame(tick)
-      return
-    }
-    elapsed += previous === null ? 0 : Math.min((now - previous) / 1000, 0.1)
-    previous = now
-    draw()
-    if (!stillness.matches) frame = requestAnimationFrame(tick)
-    else previous = null
   }
 
+  /**
+   * Schedule one low-rate frame on a timer. No requestAnimationFrame loop:
+   * the previous tick re-armed rAF every display refresh just to skip frames,
+   * which kept WebView2 spinning at 60/120 Hz while the glow was visible.
+   */
+  function schedule(delayMs?: number): void {
+    clearTimer()
+    if (!canDraw()) return
+    const sinceLast = lastDrawAt === null ? null : performance.now() - lastDrawAt
+    const wait = delayMs ?? (sinceLast === null ? 0 : Math.max(0, ASCII_GLOW_FRAME_MS - sinceLast))
+    timer = setTimeout(step, wait)
+  }
+
+  function step(): void {
+    timer = null
+    if (!canDraw()) {
+      lastDrawAt = null
+      return
+    }
+    const now = performance.now()
+    elapsed += lastDrawAt === null ? 0 : Math.min((now - lastDrawAt) / 1000, 0.1)
+    lastDrawAt = now
+    draw()
+    if (stillness.matches) {
+      lastDrawAt = null
+      return
+    }
+    schedule(ASCII_GLOW_FRAME_MS)
+  }
+
+  /** Stop or restart drawing after visibility/focus/layout/reduced-motion changes. */
   function refresh(): void {
-    cancelAnimationFrame(frame)
-    frame = 0
-    previous = null
-    if (canDraw()) frame = requestAnimationFrame(tick)
+    clearTimer()
+    lastDrawAt = null
+    schedule()
   }
 
   const resize = new ResizeObserver(([entry]) => {
@@ -316,21 +342,38 @@ export async function createAsciiGlow(
     onScreen = entry.isIntersecting
     refresh()
   })
+  const onBlur = (): void => {
+    windowFocused = false
+    refresh()
+  }
+  const onFocus = (): void => {
+    windowFocused = true
+    refresh()
+  }
   resize.observe(canvas)
   visibility.observe(canvas)
   document.addEventListener('visibilitychange', refresh)
+  window.addEventListener('blur', onBlur)
+  window.addEventListener('focus', onFocus)
   stillness.addEventListener('change', refresh)
 
   function destroy(): void {
     if (disposed) return
     disposed = true
-    cancelAnimationFrame(frame)
+    clearTimer()
     resize.disconnect()
     visibility.disconnect()
     document.removeEventListener('visibilitychange', refresh)
+    window.removeEventListener('blur', onBlur)
+    window.removeEventListener('focus', onFocus)
     stillness.removeEventListener('change', refresh)
     signal.removeEventListener('abort', destroy)
     context.unconfigure()
+    scene?.destroy()
+    scene = null
+    asciiBindGroup = null
+    glyphTexture.destroy()
+    uniforms.destroy()
     device.destroy()
   }
   signal.addEventListener('abort', destroy, { once: true })

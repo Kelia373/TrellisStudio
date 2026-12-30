@@ -897,6 +897,19 @@ export function unpinSessionPayload(id: string): void {
   evictInactivePayloads()
 }
 
+/**
+ * Drop every renderer-memory payload cache entry for a session whose
+ * transcript was evicted (closed tab, delete, prune). Disk/host history is
+ * untouched, so reopening lazily reads it again. Also releases the plan-fence
+ * auxiliary map for that session.
+ */
+export function releaseSessionPayloadCache(id: string): void {
+  payloadCache.delete(id)
+  pinnedPayloads.delete(id)
+  planFences.delete(id)
+  evictInactivePayloads()
+}
+
 export function getCachedSessionPayload(id: string): SessionPayload | undefined {
   const payload = payloadCache.get(id)
   if (payload) touchPayload(id, payload)

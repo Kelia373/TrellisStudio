@@ -120,12 +120,26 @@ export function useVisibilityState(): void {
       }, HIDDEN_BUFFER_TRUNCATION_DELAY)
     }
 
+    let currentVisibility = true
+    const windowHasFocus = (): boolean =>
+      typeof document.hasFocus === 'function' ? document.hasFocus() : true
+    let windowFocused = windowHasFocus()
+    const syncInactiveFlag = (): void => {
+      const inactive = !currentVisibility || !windowFocused
+      if (inactive) document.documentElement.dataset.appInactive = 'true'
+      else document.documentElement.removeAttribute('data-app-inactive')
+    }
+
     const applyVisibility = (isVisible: boolean): void => {
       if (lastAppliedVisibilityRef.current === isVisible) {
+        currentVisibility = isVisible
+        syncInactiveFlag()
         return
       }
 
       lastAppliedVisibilityRef.current = isVisible
+      currentVisibility = isVisible
+      syncInactiveFlag()
       if (import.meta.env.DEV) {
         console.debug('[Visibility] App visibility changed:', isVisible)
       }
@@ -157,6 +171,7 @@ export function useVisibilityState(): void {
     }
 
     const handleVisibilityChange = (): void => {
+      windowFocused = windowHasFocus()
       void syncVisibilityState()
     }
 
@@ -178,10 +193,27 @@ export function useVisibilityState(): void {
     }
 
     document.addEventListener('visibilitychange', handleVisibilityChange)
+    // WebView2 can keep CSS animations running for an unfocused app window,
+    // even though document.visibilityState still says "visible". Mirror window
+    // focus into the same flag so the stylesheet can pause every animation.
+    const handleFocus = (): void => {
+      windowFocused = true
+      syncInactiveFlag()
+    }
+    const handleBlur = (): void => {
+      windowFocused = false
+      syncInactiveFlag()
+    }
+    window.addEventListener('focus', handleFocus)
+    window.addEventListener('blur', handleBlur)
+    syncInactiveFlag()
 
     return () => {
       clearHiddenMaintenance()
       document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('focus', handleFocus)
+      window.removeEventListener('blur', handleBlur)
+      document.documentElement.removeAttribute('data-app-inactive')
       cleanupTauriListener(focusChangeUnlisten)
     }
   }, [])

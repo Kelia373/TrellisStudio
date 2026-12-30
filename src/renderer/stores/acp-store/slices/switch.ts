@@ -713,6 +713,8 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
   // the durable record is the timeline authority) instead of appending a
   // duplicate separator.
   _onAgentSwitch: (e, eventSeq) => {
+    // Ordering boundary: land buffered text before the switch splice runs.
+    flushCoalescedSync()
     if (isHistoryCoveredEvent(e.sessionId, eventSeq)) return
     set((s) => {
       if (!acceptsSessionTranscriptEvents(s.sessions[e.sessionId])) return {}

@@ -13,6 +13,7 @@ import { applyTerminalStream, type TerminalStreamFields } from '@/components/cha
 import { isTerminalToolStatus, type TurnTelemetrySnapshot } from '@/components/chat/turn-telemetry'
 import type {
   ContentBlock,
+  MessageChunkEvent,
   SessionId,
   SessionInfoUpdateEvent,
   SessionMode,
@@ -24,10 +25,10 @@ import {
   getCachedSessionPayload,
   loadSessionPayload,
   markSessionPayloadPinned,
+  releaseSessionPayloadCache,
   reloadSessionPayloadFromHost,
   type SessionPayload,
-  setCachedSessionPayload,
-  unpinSessionPayload
+  setCachedSessionPayload
 } from '@/lib/acp-history-persistence'
 import { isBotWakeTurnId, isOrcaItemWakeText } from '@/lib/bot-item-wake'
 import { splitReadOnlyGuard } from '@/lib/github-handoff/read-only-guard'
@@ -61,6 +62,7 @@ import {
   writeOptionsCacheFromSession
 } from '../helpers'
 import { forgetHistoryHead, noteHistoryHead } from '../history-head'
+import { forgetHostReports } from '../host-session-reports'
 import { useAcpStore } from '../index'
 import { withRateLimit } from '../rate-limit'
 import { forgetRegistryMcpServers } from '../registry-mcp-fingerprints'
@@ -792,10 +794,11 @@ export function dropSessionTranscriptState(
 ): SessionTranscriptState {
   dropSessionBookkeeping(sessionId)
   forgetTurnTelemetry(sessionId)
+  forgetHostReports(sessionId)
   for (const call of state.toolCalls[sessionId] ?? []) {
     clampedToolCallIds.delete(clampLogKey(call.toolCallId))
   }
-  unpinSessionPayload(sessionId)
+  releaseSessionPayloadCache(sessionId)
   return {
     messages: dropRecordKey(state.messages, sessionId),
     toolCalls: dropRecordKey(state.toolCalls, sessionId),
@@ -824,6 +827,39 @@ interface CoalescedUpdate {
 let coalescedBuffer: CoalescedUpdate[] = []
 
 /**
+ * Hard caps on the ingestion buffer. A malformed/unknown session or a stuck
+ * producer must never be able to grow the pending queue without bound; hitting
+ * either cap flushes synchronously, preserving order while bounding memory.
+ */
+export const MAX_PENDING_CHUNK_BATCHES = 64
+export const MAX_COALESCED_UPDATES = 512
+
+interface PendingChunkBatch {
+  sessionId: SessionId
+  /** Session/agent/role/message identity: only identical consecutive runs merge. */
+  key: string
+  event: MessageChunkEvent
+  eventSeq: number | undefined
+  wakeAgent: boolean
+}
+
+/**
+ * Consecutive main-agent text chunks merged before they enter the coalesced
+ * update queue. A burst of 50 raw chunks targeting the same bubble becomes one
+ * pending batch and one store apply closure; a boundary event materializes and
+ * flushes it synchronously before the boundary is applied.
+ */
+let pendingChunkBatches: PendingChunkBatch[] = []
+
+function pendingChunkKey(e: MessageChunkEvent): string {
+  return `${e.sessionId}\u0000${e.agentId}\u0000${e.role}\u0000${e.messageId ?? ''}`
+}
+
+function hasPendingChunkBatch(tier: FlushTier): boolean {
+  return pendingChunkBatches.some((batch) => tierMatches(tier, batch.sessionId))
+}
+
+/**
  * Tiered flush clock (see `transcript-flush-clock.ts`): the watched session
  * flushes on rAF at most every ~30 ms, background sessions on a ~100 ms timer,
  * and a 250 ms timer backstop drains everything when rAF is suspended
@@ -834,7 +870,9 @@ let coalescedBuffer: CoalescedUpdate[] = []
 const coalesceClock = createFlushClock({
   isWatched: (sessionId) => isWatchedSession(sessionId),
   flush: (tier) => flushCoalescedTier(tier),
-  hasPending: (tier) => coalescedBuffer.some((update) => tierMatches(tier, update.sessionId))
+  hasPending: (tier) =>
+    hasPendingChunkBatch(tier) ||
+    coalescedBuffer.some((update) => tierMatches(tier, update.sessionId))
 })
 
 /**
@@ -860,9 +898,18 @@ function tierMatches(tier: FlushTier, sessionId: SessionId): boolean {
 // A chat switched to may hold updates armed on the background timer: re-arm
 // them on the frame clock so the newly shown chat catches up on the next frame.
 useChatActivityStore.subscribe((state, prev) => {
-  if (state.viewing === prev.viewing || coalescedBuffer.length === 0) return
+  if (
+    state.viewing === prev.viewing ||
+    (coalescedBuffer.length === 0 && pendingChunkBatches.length === 0)
+  )
+    return
   const noted = new Set<SessionId>()
   for (const { sessionId } of coalescedBuffer) {
+    if (noted.has(sessionId) || !state.viewing.includes(sessionId)) continue
+    noted.add(sessionId)
+    coalesceClock.note(sessionId)
+  }
+  for (const { sessionId } of pendingChunkBatches) {
     if (noted.has(sessionId) || !state.viewing.includes(sessionId)) continue
     noted.add(sessionId)
     coalesceClock.note(sessionId)
@@ -888,6 +935,63 @@ export function _resetBackfillForTesting(): void {
 }
 
 /**
+ * Move pending text-chunk batches of `tier` into the coalesced update queue,
+ * one apply per merged batch, in arrival order. The caller flushes immediately
+ * afterwards (clock tick or boundary flush), so each merged run commits once.
+ */
+function materializePendingChunkBatches(tier: FlushTier): void {
+  if (pendingChunkBatches.length === 0) return
+  const remaining: PendingChunkBatch[] = []
+  for (const batch of pendingChunkBatches) {
+    if (!tierMatches(tier, batch.sessionId)) {
+      remaining.push(batch)
+      continue
+    }
+    coalescedBuffer.push({
+      sessionId: batch.sessionId,
+      apply: buildChunkApply(batch.event, batch.eventSeq, batch.wakeAgent, true)
+    })
+  }
+  pendingChunkBatches = remaining
+}
+
+/**
+ * Buffer one main-agent text chunk, merging it into the previous pending batch
+ * when its session/agent/role/message identity matches. The batch is bounded
+ * and scheduled on the same tiered flush clock as the rest of streaming.
+ */
+function bufferTextChunk(
+  e: MessageChunkEvent,
+  eventSeq: number | undefined,
+  wakeAgent: boolean
+): void {
+  if (e.content.type !== 'text') return
+  const key = pendingChunkKey(e)
+  const last = pendingChunkBatches[pendingChunkBatches.length - 1]
+  if (last && last.key === key) {
+    const previousText = last.event.content.text ?? ''
+    const nextText = e.content.text ?? ''
+    last.event = {
+      ...last.event,
+      content: { ...last.event.content, text: previousText + nextText }
+    }
+    // Re-note the session: a tab switch between chunks must re-tier the batch
+    // from the background timer onto the watched frame clock.
+    coalesceClock.note(e.sessionId)
+    return
+  }
+  if (pendingChunkBatches.length >= MAX_PENDING_CHUNK_BATCHES) flushCoalescedSync()
+  pendingChunkBatches.push({
+    sessionId: e.sessionId,
+    key,
+    event: { ...e, content: { ...e.content } },
+    eventSeq,
+    wakeAgent
+  })
+  coalesceClock.note(e.sessionId)
+}
+
+/**
  * Drain the coalesced buffer and apply a single merged `set()`. Each buffered
  * update is applied sequentially against a working copy so the second event
  * sees the first event's result. Live windows (messages + tool calls) are
@@ -895,6 +999,7 @@ export function _resetBackfillForTesting(): void {
  * deltas are sealed into their blocks BEFORE the `set()` returns its patch.
  */
 function flushCoalescedTier(tier: FlushTier): void {
+  materializePendingChunkBatches(tier)
   const updates: CoalescedUpdate[] = []
   const remaining: CoalescedUpdate[] = []
   for (const update of coalescedBuffer) {
@@ -966,12 +1071,21 @@ export function _flushCoalescedForTesting(): void {
 export function _resetCoalesceForTesting(): void {
   coalesceClock.resetForTesting()
   coalescedBuffer = []
+  pendingChunkBatches = []
   textDeltaParts.clear()
 }
 
 /** Test-only: check whether a coalesce flush is pending. */
 export function _isCoalescePendingForTesting(): boolean {
-  return coalesceClock.isArmed() || coalescedBuffer.length > 0
+  return coalesceClock.isArmed() || coalescedBuffer.length > 0 || pendingChunkBatches.length > 0
+}
+
+/** Test-only: current ingestion queue sizes (bounded-buffer proof). */
+export function _pendingEventQueueSizesForTesting(): {
+  chunkBatches: number
+  coalescedUpdates: number
+} {
+  return { chunkBatches: pendingChunkBatches.length, coalescedUpdates: coalescedBuffer.length }
 }
 
 /** Test-only: clear the loading-older guard set. */
@@ -986,6 +1100,9 @@ export function _clampedToolCallIdsSizeForTesting(): number {
 
 /** Queue a streaming update for rAF-batched `set()`. */
 function coalesceSet(sessionId: SessionId, apply: (s: AcpState) => Partial<AcpState>): void {
+  // Bound the pending event queue: flush synchronously before crossing the cap
+  // rather than letting an unusual producer grow the WebView heap unbounded.
+  if (coalescedBuffer.length >= MAX_COALESCED_UPDATES) flushCoalescedSync()
   coalescedBuffer.push({ sessionId, apply })
   coalesceClock.note(sessionId)
 }
@@ -1054,6 +1171,166 @@ function planPatch(
     })
   }
   return { plans: change.plans }
+}
+
+function buildChunkApply(
+  e: MessageChunkEvent,
+  eventSeq: number | undefined,
+  wakeAgent: boolean,
+  useCoalesce: boolean
+): (s: AcpState) => Partial<AcpState> {
+  return (s: AcpState): Partial<AcpState> => {
+    const sess = s.sessions[e.sessionId]
+    // Drop chunks for unknown/closed sessions (no orphan state) —
+    // unless a session/load replay is in flight: the session stays 'closed'
+    // until the load IPC resolves, but its replayed chunks must land.
+    // Re-check ownership here: a coalesced chunk queued before an agent
+    // switch/reopen must not land in the replaced agent's transcript.
+    if (
+      !sess ||
+      (sess.agentId !== e.agentId && !wakeAgent) ||
+      (sess.status === 'closed' && !sess.replaying && !wakeAgent)
+    )
+      return {}
+    const role = e.role as MessageRole
+    // F-2 sibling: bound non-text block payloads (image/resource base64) at
+    // ingest — the host forwards blocks verbatim and unbounded.
+    const content = clampLiveContentBlock(e.content)
+    // Replayed user-role chunks (the agent re-streaming the accepted prompt
+    // on session/load) carry WIRE text kept RAW while streaming — the
+    // framing may split across several chunks, so a partial prefix must not
+    // be parsed. `finalizeStreaming` normalizes the completed user bubble
+    // once the stream ends. Agent/thought prose is never touched.
+    // Server-history mode: the fetched payload is the authoritative
+    // pre-reconnect transcript (CAP-3 replay contract) and replayed content
+    // is seq-deduped at the handler top, so a chunk that survives is
+    // genuinely new — the replay window must never replace the transcript
+    // (desktop keeps the replace: the agent's re-stream is its only history
+    // source) nor merge into a restored (never-streaming) bubble, so
+    // replayed content can never splice into it.
+    const serverReplayWindow = isServerHistoryMode() && Boolean(sess.replaying)
+    // In server-history mode restored bubbles are never streaming, so a
+    // replay-window chunk must not splice into an idle history reply. A
+    // live continuation of an OPEN turn restored mid-stream (attachLiveTurn
+    // sets openTurnId + replaying:'streaming') has already passed the
+    // handler-top seq dedupe and belongs to that turn's trailing bubble, so
+    // it merges like the desktop path instead of splitting into a second
+    // bubble (#98 CH-4).
+    const liveServerReplayContinuation = serverReplayWindow && Boolean(sess.openTurnId)
+    // First replayed chunk: the agent is re-streaming the full conversation,
+    // which supersedes the locally persisted mirror. Replace the transcript
+    // (avoids duplicating history) and let later chunks append after it.
+    // Stale tool calls from a previous live period are dropped too — the
+    // replay re-delivers the conversation's tool calls, and keeping the old
+    // list would render each of them twice.
+    if (sess.replaying === 'pending' && !isServerHistoryMode()) {
+      // A whitespace-only first chunk must not count as "real replay
+      // content" — replacing the mirror with it would blank the chat.
+      if (content.type === 'text' && !(content.text ?? '').trim().length) return {}
+      // User chunks stay in RAW wire form while streaming (the framing may
+      // split across chunks — normalizing a prefix would misparse it);
+      // `finalizeStreaming` normalizes the completed bubble once the stream
+      // ends.
+      const message: ChatMessage = {
+        id: newId('msg'),
+        role,
+        blocks: [content],
+        streaming: true,
+        timestamp: Date.now(),
+        seq: nextSeq(),
+        messageId: e.messageId
+      }
+      // spec-agent-switch-live-merged-transcript: a replay on a session
+      // carrying a live-spliced band re-streams only ITS OWN durable log —
+      // keep the projected pre-switch records across the replace or the
+      // merged view collapses to post-switch turns with an orphaned
+      // separator on `agentSwitches`.
+      const preservedSplicedMessages = (s.messages[e.sessionId] ?? []).filter((m) =>
+        m.id.startsWith(SWITCH_SPLICE_ID_PREFIX)
+      )
+      const preservedSplicedToolCalls = (s.toolCalls[e.sessionId] ?? []).filter((t) =>
+        t.toolCallId.startsWith(SWITCH_SPLICE_ID_PREFIX)
+      )
+      return {
+        messages: {
+          ...s.messages,
+          [e.sessionId]: [...preservedSplicedMessages, message]
+        },
+        toolCalls: { ...s.toolCalls, [e.sessionId]: preservedSplicedToolCalls },
+        // CAP-2: the replay mirror replaces the transcript — switches stay
+        // (same-session replay never re-authors markers; the host owns them
+        // and the watermark guard dedups live events).
+        sessions: {
+          ...s.sessions,
+          [e.sessionId]: { ...sess, replaying: 'streaming' }
+        }
+      }
+    }
+    const list = s.messages[e.sessionId] ?? []
+    const last = list[list.length - 1]
+    // Attach to the trailing assistant/user message for this turn (including
+    // chunks that arrive after streaming was finalized but IPC lagged) —
+    // UNLESS a tool call landed after that message. Coalescing across a tool
+    // boundary would fold a post-tool text run back into the pre-tool bubble,
+    // collapsing the real `text → tool → text` order into one position.
+    // spec-agent-switch-live-merged-transcript: a spliced record
+    // (`switch-splice:` id) is projected pre-switch history, never the live
+    // tail — a new-session chunk must open its own bubble below the switch
+    // separator instead of growing the last old transcript bubble.
+    const tools = s.toolCalls[e.sessionId] ?? []
+    const sameMessageId = Boolean(e.messageId && last?.messageId && last.messageId === e.messageId)
+    // A chunk that carries messageId belongs to that ACP message. Do not
+    // fold it into a tail that has no id, or a different id, via the
+    // streaming heuristic.
+    const idBlocksHeuristic = Boolean(e.messageId) && last?.messageId !== e.messageId
+    const heuristicMerge =
+      !idBlocksHeuristic &&
+      Boolean(last) &&
+      last?.role === role &&
+      !last?.id.startsWith(SWITCH_SPLICE_ID_PREFIX) &&
+      (last?.streaming ||
+        ((!serverReplayWindow || liveServerReplayContinuation) &&
+          hasActiveAssistantTail(list, role))) &&
+      !toolIntervened(tools, last!)
+    if (
+      last &&
+      last.role === role &&
+      !last.id.startsWith(SWITCH_SPLICE_ID_PREFIX) &&
+      !toolIntervened(tools, last) &&
+      (sameMessageId || heuristicMerge)
+    ) {
+      // `own` = coalesced path: appendBlocks amortizes the text merge per
+      // flush (copy-on-first-touch + buffered deltas sealed in
+      // flushCoalescedTier) instead of copying the full text per chunk. User
+      // runs keep the RAW wire text here too — `wireBlocksToDisplay` runs
+      // once in `finalizeStreaming` against the fully-joined text, so it
+      // never sees a partial framing (and the amortized delta buffer never
+      // races the normalization).
+      const merged = appendBlocks(last.blocks, content, useCoalesce)
+      const updated: ChatMessage = {
+        ...last,
+        blocks: merged,
+        streaming: true,
+        messageId: last.messageId ?? e.messageId
+      }
+      return { messages: { ...s.messages, [e.sessionId]: [...list.slice(0, -1), updated] } }
+    }
+    if (!mayStartChunkMessage(sess, list, role)) return {}
+    // Ignore an empty leading text chunk (avoids a flashing empty bubble).
+    if (content.type === 'text' && !(content.text ?? '').length) return {}
+    // Raw wire form while streaming — normalized at stream end (above).
+    const message: ChatMessage = {
+      id: newId('msg'),
+      role,
+      blocks: [content],
+      streaming: true,
+      timestamp: Date.now(),
+      seq: nextSeq(),
+      hostSeq: eventSeq,
+      messageId: e.messageId
+    }
+    return { messages: { ...s.messages, [e.sessionId]: [...list, message] } }
+  }
 }
 
 export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSliceState> = (
@@ -1241,6 +1518,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
   },
 
   _onUserPrompt: (e, eventSeq) => {
+    flushCoalescedSync()
     // Ownership guard: a late echo from an agent the chat no longer runs on
     // must not render into this session's transcript or arm its turn flags.
     // The one exception is a background bot wake for this same session: the
@@ -1433,7 +1711,11 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // per-token storm). Normal streaming is coalesced via rAF so ≤1 set()
     // fires per animation frame.
     const session = get().sessions[e.sessionId]
-    const useCoalesce = !session?.replaying
+    // Drop chunks for unknown/closed sessions immediately (no orphan state and
+    // no buffered apply for an event that could never render). A session/load
+    // replay keeps `replaying` truthy while status is closed and passes here.
+    if (!session || (session.status === 'closed' && !session.replaying && !wakeAgent)) return
+    const useCoalesce = !session.replaying
     const parentToolCallId = e.parentToolCallId
     if (parentToolCallId) {
       // Subagent text belongs to its dispatch card, which the open turn's
@@ -1445,8 +1727,11 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
         if (!sess || (sess.agentId !== e.agentId && !wakeAgent)) return {}
         return appendSubagentChunk(s, { ...e, parentToolCallId }, replaySeq)
       }
-      if (useCoalesce) coalesceSet(e.sessionId, applyChild)
-      else set(applyChild)
+      if (useCoalesce) {
+        // Keep arrival order: buffered main-agent text went first.
+        materializePendingChunkBatches('all')
+        coalesceSet(e.sessionId, applyChild)
+      } else set(applyChild)
       return
     }
     // CAP-3 replay contract: drop chunks the installed payload already covers.
@@ -1461,160 +1746,11 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
         set
       )
     }
-    const apply = (s: AcpState): Partial<AcpState> => {
-      const sess = s.sessions[e.sessionId]
-      // Drop chunks for unknown/closed sessions (no orphan state) —
-      // unless a session/load replay is in flight: the session stays 'closed'
-      // until the load IPC resolves, but its replayed chunks must land.
-      // Re-check ownership here: a coalesced chunk queued before an agent
-      // switch/reopen must not land in the replaced agent's transcript.
-      if (
-        !sess ||
-        (sess.agentId !== e.agentId && !wakeAgent) ||
-        (sess.status === 'closed' && !sess.replaying && !wakeAgent)
-      )
-        return {}
-      const role = e.role as MessageRole
-      // F-2 sibling: bound non-text block payloads (image/resource base64) at
-      // ingest — the host forwards blocks verbatim and unbounded.
-      const content = clampLiveContentBlock(e.content)
-      // Replayed user-role chunks (the agent re-streaming the accepted prompt
-      // on session/load) carry WIRE text kept RAW while streaming — the
-      // framing may split across several chunks, so a partial prefix must not
-      // be parsed. `finalizeStreaming` normalizes the completed user bubble
-      // once the stream ends. Agent/thought prose is never touched.
-      // Server-history mode: the fetched payload is the authoritative
-      // pre-reconnect transcript (CAP-3 replay contract) and replayed content
-      // is seq-deduped at the handler top, so a chunk that survives is
-      // genuinely new — the replay window must never replace the transcript
-      // (desktop keeps the replace: the agent's re-stream is its only history
-      // source) nor merge into a restored (never-streaming) bubble, so
-      // replayed content can never splice into it.
-      const serverReplayWindow = isServerHistoryMode() && Boolean(sess.replaying)
-      // In server-history mode restored bubbles are never streaming, so a
-      // replay-window chunk must not splice into an idle history reply. A
-      // live continuation of an OPEN turn restored mid-stream (attachLiveTurn
-      // sets openTurnId + replaying:'streaming') has already passed the
-      // handler-top seq dedupe and belongs to that turn's trailing bubble, so
-      // it merges like the desktop path instead of splitting into a second
-      // bubble (#98 CH-4).
-      const liveServerReplayContinuation = serverReplayWindow && Boolean(sess.openTurnId)
-      // First replayed chunk: the agent is re-streaming the full conversation,
-      // which supersedes the locally persisted mirror. Replace the transcript
-      // (avoids duplicating history) and let later chunks append after it.
-      // Stale tool calls from a previous live period are dropped too — the
-      // replay re-delivers the conversation's tool calls, and keeping the old
-      // list would render each of them twice.
-      if (sess.replaying === 'pending' && !isServerHistoryMode()) {
-        // A whitespace-only first chunk must not count as "real replay
-        // content" — replacing the mirror with it would blank the chat.
-        if (content.type === 'text' && !(content.text ?? '').trim().length) return {}
-        // User chunks stay in RAW wire form while streaming (the framing may
-        // split across chunks — normalizing a prefix would misparse it);
-        // `finalizeStreaming` normalizes the completed bubble once the stream
-        // ends.
-        const message: ChatMessage = {
-          id: newId('msg'),
-          role,
-          blocks: [content],
-          streaming: true,
-          timestamp: Date.now(),
-          seq: nextSeq(),
-          messageId: e.messageId
-        }
-        // spec-agent-switch-live-merged-transcript: a replay on a session
-        // carrying a live-spliced band re-streams only ITS OWN durable log —
-        // keep the projected pre-switch records across the replace or the
-        // merged view collapses to post-switch turns with an orphaned
-        // separator on `agentSwitches`.
-        const preservedSplicedMessages = (s.messages[e.sessionId] ?? []).filter((m) =>
-          m.id.startsWith(SWITCH_SPLICE_ID_PREFIX)
-        )
-        const preservedSplicedToolCalls = (s.toolCalls[e.sessionId] ?? []).filter((t) =>
-          t.toolCallId.startsWith(SWITCH_SPLICE_ID_PREFIX)
-        )
-        return {
-          messages: {
-            ...s.messages,
-            [e.sessionId]: [...preservedSplicedMessages, message]
-          },
-          toolCalls: { ...s.toolCalls, [e.sessionId]: preservedSplicedToolCalls },
-          // CAP-2: the replay mirror replaces the transcript — switches stay
-          // (same-session replay never re-authors markers; the host owns them
-          // and the watermark guard dedups live events).
-          sessions: {
-            ...s.sessions,
-            [e.sessionId]: { ...sess, replaying: 'streaming' }
-          }
-        }
-      }
-      const list = s.messages[e.sessionId] ?? []
-      const last = list[list.length - 1]
-      // Attach to the trailing assistant/user message for this turn (including
-      // chunks that arrive after streaming was finalized but IPC lagged) —
-      // UNLESS a tool call landed after that message. Coalescing across a tool
-      // boundary would fold a post-tool text run back into the pre-tool bubble,
-      // collapsing the real `text → tool → text` order into one position.
-      // spec-agent-switch-live-merged-transcript: a spliced record
-      // (`switch-splice:` id) is projected pre-switch history, never the live
-      // tail — a new-session chunk must open its own bubble below the switch
-      // separator instead of growing the last old transcript bubble.
-      const tools = s.toolCalls[e.sessionId] ?? []
-      const sameMessageId = Boolean(
-        e.messageId && last?.messageId && last.messageId === e.messageId
-      )
-      // A chunk that carries messageId belongs to that ACP message. Do not
-      // fold it into a tail that has no id, or a different id, via the
-      // streaming heuristic.
-      const idBlocksHeuristic = Boolean(e.messageId) && last?.messageId !== e.messageId
-      const heuristicMerge =
-        !idBlocksHeuristic &&
-        Boolean(last) &&
-        last?.role === role &&
-        !last?.id.startsWith(SWITCH_SPLICE_ID_PREFIX) &&
-        (last?.streaming ||
-          ((!serverReplayWindow || liveServerReplayContinuation) &&
-            hasActiveAssistantTail(list, role))) &&
-        !toolIntervened(tools, last!)
-      if (
-        last &&
-        last.role === role &&
-        !last.id.startsWith(SWITCH_SPLICE_ID_PREFIX) &&
-        !toolIntervened(tools, last) &&
-        (sameMessageId || heuristicMerge)
-      ) {
-        // `own` = coalesced path: appendBlocks amortizes the text merge per
-        // flush (copy-on-first-touch + buffered deltas sealed in
-        // flushCoalescedTier) instead of copying the full text per chunk. User
-        // runs keep the RAW wire text here too — `wireBlocksToDisplay` runs
-        // once in `finalizeStreaming` against the fully-joined text, so it
-        // never sees a partial framing (and the amortized delta buffer never
-        // races the normalization).
-        const merged = appendBlocks(last.blocks, content, useCoalesce)
-        const updated: ChatMessage = {
-          ...last,
-          blocks: merged,
-          streaming: true,
-          messageId: last.messageId ?? e.messageId
-        }
-        return { messages: { ...s.messages, [e.sessionId]: [...list.slice(0, -1), updated] } }
-      }
-      if (!mayStartChunkMessage(sess, list, role)) return {}
-      // Ignore an empty leading text chunk (avoids a flashing empty bubble).
-      if (content.type === 'text' && !(content.text ?? '').length) return {}
-      // Raw wire form while streaming — normalized at stream end (above).
-      const message: ChatMessage = {
-        id: newId('msg'),
-        role,
-        blocks: [content],
-        streaming: true,
-        timestamp: Date.now(),
-        seq: nextSeq(),
-        hostSeq: eventSeq,
-        messageId: e.messageId
-      }
-      return { messages: { ...s.messages, [e.sessionId]: [...list, message] } }
+    if (useCoalesce && e.content.type === 'text') {
+      bufferTextChunk(e, eventSeq, wakeAgent)
+      return
     }
+    const apply = buildChunkApply(e, eventSeq, wakeAgent, useCoalesce)
     if (useCoalesce) {
       coalesceSet(e.sessionId, apply)
     } else {
@@ -1623,6 +1759,8 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
   },
 
   _onToolCall: (e, eventSeq) => {
+    // Ordering boundary: land buffered text before the tool card is applied.
+    flushCoalescedSync()
     const hadCommit = commitMessageCollectors.has(e.sessionId)
     const hadAssist = terminalAssistCollectors.has(e.sessionId)
     const hadBugReport = bugReportCollectors.has(e.sessionId)
@@ -1725,6 +1863,8 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
   },
 
   _onToolCallUpdate: (e, eventSeq) => {
+    // Ordering boundary: land buffered text before the update is applied.
+    flushCoalescedSync()
     // CAP-3 replay contract: drop events the installed payload already covers
     // (the restored card already reflects the persisted update), unless the
     // open turn's attach replay re-delivers them in full.
