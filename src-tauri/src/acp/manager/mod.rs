@@ -107,10 +107,13 @@ use turn::*;
 use wire::*;
 
 pub(crate) use turn::PromptAcceptHook;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-harness"))]
 mod test_driver;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-harness"))]
+#[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use test_driver::{FakeAuth, FakeDriver, FakeTurn};
+#[cfg(any(test, feature = "test-harness"))]
+pub(crate) mod harness;
 #[cfg(test)]
 mod bot_delivery_tests;
 #[cfg(test)]
@@ -1046,6 +1049,13 @@ impl AcpManager {
         command_id: Option<String>,
         scope: SpawnScope,
     ) -> Result<SpawnOutcome, String> {
+        // Headless test harness: configs named `harness-agent:<id>` resolve to
+        // the already-registered in-process fake agent instead of launching a
+        // real subprocess. Compiled only for tests / the opt-in feature.
+        #[cfg(any(test, feature = "test-harness"))]
+        if let Some(result) = harness::intercept_spawn(self, &config) {
+            return result;
+        }
         let launch_config = config.clone();
         let (host_auth_ready, claude, codex, antigravity) = self
             .prepare_spawn_config(&mut config, scope.project_id.as_deref(), &scope.chat)

@@ -418,6 +418,17 @@ impl BotDispatch {
         )
     }
 
+    /// Headless test-harness constructor: explicit stores/driver with no
+    /// process-global relay or project registry dependency.
+    #[cfg(any(test, feature = "test-harness"))]
+    pub(crate) fn new_for_harness(
+        app_data: &std::path::Path,
+        config: DispatchConfig,
+        driver: Arc<dyn BotDriver>,
+    ) -> Result<Arc<Self>, MailError> {
+        Self::with_registry_store(app_data, config, driver, None, None, None)
+    }
+
     #[allow(dead_code)]
     fn with_registry(
         app_data: &std::path::Path,

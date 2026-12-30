@@ -15,6 +15,11 @@ pub mod brand_env;
 pub mod bots;
 // Model pools, shared provider cooldown and per-session active bindings.
 pub mod routing;
+// Reusable headless cross-feature integration test harness (Item 226A).
+// Compiled for in-crate tests and the opt-in `test-harness` feature only;
+// shipping binaries do not include it.
+#[cfg(any(test, feature = "test-harness"))]
+pub mod test_harness;
 mod browser_automation;
 #[cfg(unix)]
 mod browser_host;
