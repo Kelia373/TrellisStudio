@@ -11,6 +11,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Launcher mechanics suite: keep all catalogue agents selectable; account
 // activation filtering is covered by its own selector suite.
+vi.mock('@/lib/model-pools-api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/model-pools-api')>()
+  return {
+    ...actual,
+    resolveInitialRoute: vi.fn(async (binding: Record<string, unknown>) => ({
+      ok: true,
+      data: {
+        poolId: 'auto',
+        slotId: null,
+        accountKey: binding.accountId ?? null,
+        agentId: binding.agentId ?? null,
+        providerId: binding.providerId ?? null,
+        modelId: binding.model ?? null,
+        thinkingLevel: binding.thoughtLevel ?? null
+      }
+    }))
+  }
+})
+
 vi.mock('@/components/chat/agent-model-selector/use-activated-agents', () => ({
   useActivatedAgents: () => ({
     loaded: false,

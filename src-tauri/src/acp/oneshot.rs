@@ -18,7 +18,9 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use agent_client_protocol::schema::v1::{ContentBlock, McpServer, SessionModeState, StopReason, TextContent};
+use agent_client_protocol::schema::v1::{
+    ContentBlock, McpServer, SessionModeState, StopReason, TextContent,
+};
 use parking_lot::Mutex;
 
 use crate::acp::config::{AgentConfig, AgentId, SessionId};
@@ -132,13 +134,17 @@ impl OneShotSession {
             bot_session_kind,
             ref_id,
         } = request;
+        let account_key = bot
+            .as_ref()
+            .and_then(|package| package.engine_binding.account_id.clone());
         let agent_name = config.name.clone();
         let collector = Arc::new(ReplyCollector::default());
         let spawned = manager
-            .spawn_private(
+            .spawn_private_scoped(
                 config,
                 project_id.as_deref(),
                 &crate::acp::claude_agent::LaunchChat::None,
+                account_key.as_deref(),
                 vec![collector.clone()],
             )
             .await
@@ -176,6 +182,7 @@ impl OneShotSession {
                     bot_background,
                     bot_session_kind,
                     ref_id,
+                    account_key,
                     ..SessionCreationContext::default()
                 },
             )

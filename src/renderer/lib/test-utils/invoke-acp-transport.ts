@@ -395,10 +395,15 @@ export function createInvokeAcpTransport(): AcpTransport {
         { accountId, config },
         options
       ),
-    spawnAgent: (config, options, projectId, sessionId) =>
+    spawnAgent: (config, options, projectId, sessionId, accountKey) =>
       invokeCommand<SpawnAgentResult>(
         'acp_spawn_agent',
-        { config, projectId: projectId ?? null, sessionId: sessionId ?? null },
+        {
+          config,
+          projectId: projectId ?? null,
+          sessionId: sessionId ?? null,
+          ...(accountKey ? { accountKey } : {})
+        },
         options
       ),
     killAgent: async (agentId) => {
@@ -410,7 +415,14 @@ export function createInvokeAcpTransport(): AcpTransport {
     listAgentDetails: () => invoke<WsAgentSummary[]>('acp_list_agent_details'),
     newSession: (agentId, cwd, mcpServers, options) => {
       const bot = options as
-        | (typeof options & { botSlug?: string; botHome?: boolean; botHomeTxn?: string })
+        | (typeof options & {
+            botSlug?: string
+            botHome?: boolean
+            botHomeTxn?: string
+            accountKey?: string
+            modelId?: string
+            initialRoute?: unknown
+          })
         | undefined
       return invokeCommand<NewSessionOutcome>(
         'acp_new_session',
@@ -427,6 +439,9 @@ export function createInvokeAcpTransport(): AcpTransport {
           ...(bot?.botSlug ? { botSlug: bot.botSlug } : {}),
           ...(bot?.botHome ? { botHome: true } : {}),
           ...(bot?.botHomeTxn ? { botHomeTxn: bot.botHomeTxn } : {}),
+          ...(bot?.accountKey ? { accountKey: bot.accountKey } : {}),
+          ...(bot?.modelId ? { modelId: bot.modelId } : {}),
+          ...(bot?.initialRoute ? { initialRoute: bot.initialRoute } : {}),
           ...(options?.additionalDirectories?.length
             ? { additionalDirectories: options.additionalDirectories }
             : {})

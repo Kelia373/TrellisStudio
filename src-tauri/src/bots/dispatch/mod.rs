@@ -1645,7 +1645,43 @@ impl BotDispatch {
                 return;
             }
         };
+        let account_availability = self.driver.account_availability().await;
+        let mut route_override: Option<crate::routing::InitialRouteDecision> = None;
+        let mut route_attempts = 0usize;
         let mut session = reuse_session;
+        loop {
+        route_attempts += 1;
+        if route_attempts > 8 {
+            let reason = "route switch attempts exhausted".to_string();
+            if let Some(active) = session.take() {
+                self.driver.release(&active).await;
+            }
+            self.handle_job_failure(&payload, &target_bot, &reason, now);
+            self.finalize_job(slot_id, &entry.id, None, false, group_job, now);
+            self.kick_background();
+            return;
+        }
+        let decision = match self.dispatch_route_decision(
+            &bot,
+            session.as_ref(),
+            route_override.take(),
+            account_availability.as_ref(),
+            now,
+        ) {
+            Ok(decision) => decision,
+            Err(error) => {
+                let reason = error.to_string();
+                if let Some(active) = session.take() {
+                    self.driver.release(&active).await;
+                }
+                self.handle_job_failure(&payload, &target_bot, &reason, now);
+                self.finalize_job(slot_id, &entry.id, None, false, group_job, now);
+                self.kick_background();
+                return;
+            }
+        };
+        let mut attempt_bot = bot.clone();
+        decision.apply_to_bot_package(&mut attempt_bot);
         let reuse_matches = match (&session, &turn.target_session_id) {
             (Some(active), Some(target)) => active.session_id.0.as_str() == target.as_str(),
             (Some(active), None) => match turn.session_ref.as_deref() {
@@ -1663,7 +1699,7 @@ impl BotDispatch {
         }
         let mut session_not_found_retried = false;
         if session.is_none() {
-            let opened = match self.driver.open_task_session(&target_bot, &bot, &turn).await {
+            let opened = match self.driver.open_task_session(&target_bot, &attempt_bot, &turn).await {
                 Ok(opened) => Ok(opened),
                 Err(reason)
                     if mail_job
@@ -1678,12 +1714,22 @@ impl BotDispatch {
                     if let JobPayload::Mail(mail) = &payload {
                         turn = fresh_session_retry_turn(self.driver.as_ref(), &turn, mail);
                     }
-                    self.driver.open_task_session(&target_bot, &bot, &turn).await
+                    self.driver.open_task_session(&target_bot, &attempt_bot, &turn).await
                 }
                 Err(reason) => Err(reason),
             };
             match opened {
-                Ok(opened) => session = Some(opened),
+                Ok(opened) => {
+                    if let Err(error) = crate::routing::SessionBindings::new(&self.app_data)
+                        .set(&opened.session_id.0, decision.to_session_binding())
+                    {
+                        log::warn!(
+                            "[bot-dispatch] could not persist the routing binding for session {}: {error}",
+                            crate::logging::redact_session_id(&opened.session_id.0)
+                        );
+                    }
+                    session = Some(opened)
+                }
                 Err(reason) => {
                     self.handle_job_failure(&payload, &target_bot, &reason, now);
                     self.finalize_job(slot_id, &entry.id, None, false, group_job, now);
@@ -1710,15 +1756,40 @@ impl BotDispatch {
             }
         }
         if let JobPayload::Mail(mail) = &payload {
-            let transition = match self.mail.mark_delivered(&mail.id, &active.session_id.0, now) {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(
-                    "mail was no longer queued (zero-row conditional mark); refusing to deliver"
-                        .to_string(),
-                ),
-                Err(error) => Err(format!(
-                    "mail could not be marked delivered; refusing to deliver: {error}"
-                )),
+            let transition = if route_attempts == 1 {
+                match self.mail.mark_delivered(&mail.id, &active.session_id.0, now) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(
+                        "mail was no longer queued (zero-row conditional mark); refusing to deliver"
+                            .to_string(),
+                    ),
+                    Err(error) => Err(format!(
+                        "mail could not be marked delivered; refusing to deliver: {error}"
+                    )),
+                }
+            } else {
+                // A Switch retry continues the already-delivered mail on a new
+                // session: point the delivered record at the replacement.
+                match self.mail.get(&mail.id) {
+                    Ok(Some(current)) if current.status == MailStatus::Cancelled => {
+                        Err("mail was cancelled before the route switch delivered".to_string())
+                    }
+                    Ok(Some(_)) => {
+                        if let Err(error) = self.mail.update_delivered_session(
+                            &mail.id,
+                            &active.session_id.0,
+                            now_ms(),
+                        ) {
+                            log::warn!(
+                                "[bot-dispatch] could not point switched mail {} at its new session: {error}",
+                                mail.id
+                            );
+                        }
+                        Ok(())
+                    }
+                    Ok(None) => Err("mail disappeared before the route switch delivered".to_string()),
+                    Err(error) => Err(format!("mail could not be re-read after route switch: {error}")),
+                }
             };
             if let Err(reason) = transition {
                 log::warn!("[bot-dispatch] mail {} {reason}", mail.id);
@@ -1738,7 +1809,7 @@ impl BotDispatch {
             }
         }
         let mut stale_session_released = false;
-        let mut outcome = self.driver.deliver(&active, &bot, &turn).await;
+        let mut outcome = self.driver.deliver(&active, &attempt_bot, &turn).await;
         let cancelled_externally = match &payload {
             JobPayload::Mail(mail) => matches!(
                 self.mail.get(&mail.id),
@@ -1762,7 +1833,7 @@ impl BotDispatch {
             if let JobPayload::Mail(mail) = &payload {
                 turn = fresh_session_retry_turn(self.driver.as_ref(), &turn, mail);
             }
-            match self.driver.open_task_session(&target_bot, &bot, &turn).await {
+            match self.driver.open_task_session(&target_bot, &attempt_bot, &turn).await {
                 Ok(next) => {
                     if let Ok(mut state) = self.state.lock() {
                         if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == slot_id) {
@@ -1780,10 +1851,18 @@ impl BotDispatch {
                             );
                         }
                     }
+                    if let Err(error) = crate::routing::SessionBindings::new(&self.app_data)
+                        .set(&next.session_id.0, decision.to_session_binding())
+                    {
+                        log::warn!(
+                            "[bot-dispatch] could not persist the routing binding for replacement session {}: {error}",
+                            crate::logging::redact_session_id(&next.session_id.0)
+                        );
+                    }
                     active = next;
                     stale_session_released = false;
                     self.publish_session_started(&target_bot, &active.session_id.0);
-                    outcome = self.driver.deliver(&active, &bot, &turn).await;
+                    outcome = self.driver.deliver(&active, &attempt_bot, &turn).await;
                 }
                 Err(error) => {
                     outcome = TurnOutcome::Failed(error);
@@ -1799,20 +1878,21 @@ impl BotDispatch {
         if !completed && !cancelled_externally {
             let reason = failure_reason(&outcome);
             if let JobPayload::Mail(mail) = &payload {
-                // Item 222: an unattended task bound to a custom routing pool
-                // consults the shared circuit breaker first. A slot gated by
-                // `requireConfirm` parks the task as `needs_you` instead of
-                // silently switching to an expensive fallback.
-                let pool_id = bot.engine_binding.effective_pool_id();
+                // Item 222/238: an unattended task bound to a custom routing
+                // pool consults the shared circuit breaker first. A slot gated
+                // by `requireConfirm` parks the task as `needs_you`; an
+                // ordinary `Switch` plan is executed by actually re-routing
+                // the task onto the target slot with the real executed
+                // account tracked from the attempt, never a guessed default.
+                let pool_id = decision.pool_id.as_str();
                 if pool_id != crate::routing::AUTO_POOL_ID
                     && crate::routing::classify_failure(reason, None)
                         == crate::routing::FailureClass::QuotaExhausted
                 {
-                    let current_key = bot_default_account_key(&bot.engine_binding);
+                    let current_key = decision.account_key.clone();
                     if let Ok(cooldowns) =
                         crate::routing::ProviderCooldownStore::open(&self.app_data)
                     {
-                        let accounts = self.driver.account_availability().await;
                         let pools = crate::routing::ModelPools::new(&self.app_data);
                         match crate::routing::failure::record_and_plan_with_accounts(
                             &pools,
@@ -1822,7 +1902,7 @@ impl BotDispatch {
                             crate::routing::FailureClass::QuotaExhausted,
                             now,
                             false,
-                            accounts.as_ref(),
+                            account_availability.as_ref(),
                         ) {
                             Ok(crate::routing::FailurePlan::ConfirmSwitch { slot, .. }) => {
                                 if let Some(relay) = self.relay.as_deref() {
@@ -1834,6 +1914,32 @@ impl BotDispatch {
                                 self.publish_slugs(&[&mail.from_bot_slug, &mail.to_bot_slug]);
                                 self.kick_background();
                                 return;
+                            }
+                            Ok(crate::routing::FailurePlan::Switch { slot, .. }) => {
+                                if let Some(relay) = self.relay.as_deref() {
+                                    crate::web::watch::publish_provider_cooldown_changed(relay);
+                                }
+                                log::info!(
+                                    "[bot-dispatch] quota exhausted on the active account for mail {}; switching to slot {}",
+                                    mail.id,
+                                    slot.id
+                                );
+                                self.driver.release(&active).await;
+                                if let Ok(mut state) = self.state.lock() {
+                                    if let Some(slot_state) =
+                                        state.slots.iter_mut().find(|item| item.id == slot_id)
+                                    {
+                                        slot_state.session = None;
+                                    }
+                                }
+                                session = None;
+                                turn.target_session_id = None;
+                                turn.session_ref = None;
+                                turn.fresh_session = true;
+                                route_override = Some(
+                                    crate::routing::InitialRouteDecision::from_slot(pool_id, &slot),
+                                );
+                                continue;
                             }
                             Ok(_) => {
                                 if let Some(relay) = self.relay.as_deref() {
@@ -1921,6 +2027,57 @@ impl BotDispatch {
             JobPayload::Group { group_id, .. } => self.publish_group_changed(group_id),
         }
         self.kick_background();
+        return;
+        }
+    }
+
+    /// Resolve the routing decision consumed by one background dispatch
+    /// attempt: an explicit switch target wins; a reused session keeps its
+    /// own persisted binding; otherwise the same unified Rust decision as the
+    /// chat launch path resolves the bot's current routing.
+    fn dispatch_route_decision(
+        &self,
+        bot: &SessionPackage,
+        session: Option<&TaskSession>,
+        route_override: Option<crate::routing::InitialRouteDecision>,
+        accounts: Option<&crate::acp::account_availability::AccountAvailabilitySnapshot>,
+        now: i64,
+    ) -> Result<crate::routing::InitialRouteDecision, crate::routing::RoutingError> {
+        if let Some(decision) = route_override {
+            return Ok(decision);
+        }
+        if let Some(active) = session {
+            if let Some(binding) = crate::routing::SessionBindings::new(&self.app_data)
+                .get(&active.session_id.0)?
+            {
+                let account_key = binding.account_id.clone();
+                return Ok(crate::routing::InitialRouteDecision {
+                    pool_id: binding.effective_pool_id().to_string(),
+                    slot_id: None,
+                    provider_id: account_key
+                        .as_deref()
+                        .and_then(|key| key.strip_prefix("provider:"))
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string),
+                    account_key,
+                    agent_id: (!binding.agent_id.trim().is_empty())
+                        .then(|| binding.agent_id.trim().to_string()),
+                    model_id: binding.model_id,
+                    thinking_level: binding.thinking_level,
+                });
+            }
+        }
+        let pools = crate::routing::ModelPools::new(&self.app_data);
+        let cooldowns = crate::routing::ProviderCooldownStore::open(&self.app_data)?
+            .snapshot()?;
+        crate::routing::decide_initial_route(
+            &bot.engine_binding,
+            &pools,
+            &cooldowns,
+            now,
+            accounts,
+        )
     }
 
     fn session_workspace_matches(
@@ -3682,31 +3839,6 @@ fn select_action(
     StartAction::Start {
         slot_id,
         old_session,
-    }
-}
-
-/// The shared cooldown account key for a bot's default binding, matching the
-/// renderer's slot keys (`agent:<config>` / `provider:<id>`).
-fn bot_default_account_key(binding: &crate::bots::EngineBinding) -> Option<String> {
-    if let Some(account) = binding
-        .account_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return Some(account.to_string());
-    }
-    match binding.kind {
-        crate::bots::EngineKind::OpenCodeApi => binding
-            .provider_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .map(|id| format!("provider:{id}")),
-        crate::bots::EngineKind::Acp => binding
-            .agent_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .map(|id| format!("agent:{id}")),
     }
 }
 

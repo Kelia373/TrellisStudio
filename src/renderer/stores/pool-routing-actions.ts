@@ -138,7 +138,14 @@ export async function syncSessionBindingFromLive(sessionId: string): Promise<voi
         : {}),
     ...(base?.poolId ? { poolId: base.poolId } : {})
   }
-  await useSessionBindingsStore.getState().setBinding(sessionId, next)
+  const saved = await useSessionBindingsStore.getState().setBinding(sessionId, next)
+  if (!saved) {
+    void logFrontendError({
+      level: 'warn',
+      source: SOURCE,
+      message: `Could not persist the synced binding for session ${sessionId}`
+    })
+  }
 }
 
 async function applyModelAndThought(
@@ -359,7 +366,15 @@ export async function hotSwitchSession(
           { verify: false }
         )
       }
-      await useSessionBindingsStore.getState().setBinding(newSessionId, binding)
+      const persisted = await useSessionBindingsStore.getState().setBinding(newSessionId, binding)
+      if (!persisted) {
+        return {
+          ok: false,
+          sessionId: newSessionId,
+          switchedBody: true,
+          error: 'Could not persist the switched session binding'
+        }
+      }
       if (options.autoSwitched) useSessionBindingsStore.getState().markAutoSwitched(newSessionId)
       if (!options.silent) {
         toast.info('已跨智能体切换路由并继续会话')
@@ -371,7 +386,15 @@ export async function hotSwitchSession(
       modelId: targetModel,
       thinkingLevel: targetThinking
     })
-    await useSessionBindingsStore.getState().setBinding(sessionId, binding)
+    const persisted = await useSessionBindingsStore.getState().setBinding(sessionId, binding)
+    if (!persisted) {
+      return {
+        ok: false,
+        sessionId,
+        switchedBody: false,
+        error: 'Could not persist the switched session binding'
+      }
+    }
     if (options.autoSwitched) useSessionBindingsStore.getState().markAutoSwitched(sessionId)
     if (!options.silent) {
       toast.info('当前会话已热切到新的模型通道')

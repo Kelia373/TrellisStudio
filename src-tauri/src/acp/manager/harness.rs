@@ -161,6 +161,8 @@ struct HarnessAgentState {
     new_session_attempts: usize,
     closed_sessions: Vec<String>,
     disposed_sessions: Vec<String>,
+    full_access_calls: Vec<(String, bool)>,
+    mode_calls: Vec<(String, String)>,
     shut_down: bool,
 }
 
@@ -212,6 +214,18 @@ impl HarnessAgent {
     #[must_use]
     pub fn disposed_sessions(&self) -> Vec<String> {
         self.state.lock().disposed_sessions.clone()
+    }
+
+    /// Every host full-access toggle requested for this fake agent's sessions.
+    #[must_use]
+    pub fn full_access_calls(&self) -> Vec<(String, bool)> {
+        self.state.lock().full_access_calls.clone()
+    }
+
+    /// Every mode id requested for this fake agent's sessions.
+    #[must_use]
+    pub fn mode_calls(&self) -> Vec<(String, String)> {
+        self.state.lock().mode_calls.clone()
     }
 }
 
@@ -462,7 +476,9 @@ pub(crate) fn install_agent(
                     emit_session_closed(&sinks, &task_agent_id, &session_id);
                     let _ = reply.send(Ok(()));
                 }
-                AcpCommand::PromoteSession { session_id, reply, .. } => {
+                AcpCommand::PromoteSession {
+                    session_id, reply, ..
+                } => {
                     let mut inner = task_state.lock();
                     if inner.sessions.contains(&session_id.0) {
                         inner.ephemeral.remove(&session_id.0);
@@ -504,9 +520,29 @@ pub(crate) fn install_agent(
                 AcpCommand::WaitTurnIdle { reply, .. } => {
                     let _ = reply.send(Ok(()));
                 }
-                AcpCommand::SetMode { reply, .. }
-                | AcpCommand::SetSessionFullAccess { reply, .. }
-                | AcpCommand::SetModel { reply, .. }
+                AcpCommand::SetMode {
+                    session_id,
+                    mode_id,
+                    reply,
+                } => {
+                    task_state
+                        .lock()
+                        .mode_calls
+                        .push((session_id.0.clone(), mode_id));
+                    let _ = reply.send(Ok(()));
+                }
+                AcpCommand::SetSessionFullAccess {
+                    session_id,
+                    enabled,
+                    reply,
+                } => {
+                    task_state
+                        .lock()
+                        .full_access_calls
+                        .push((session_id.0.clone(), enabled));
+                    let _ = reply.send(Ok(()));
+                }
+                AcpCommand::SetModel { reply, .. }
                 | AcpCommand::RespondElicitation { reply, .. } => {
                     let _ = reply.send(Ok(()));
                 }

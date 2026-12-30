@@ -212,8 +212,11 @@ pub struct SaveBotRequest {
     pub skill_mode: SkillMode,
     #[serde(default)]
     pub skill_names: Vec<String>,
+    /// `None` means the caller omitted the field (apply the template default
+    /// on create). An explicit `Some(SameAsChat)` is a real user choice and
+    /// must never be overwritten by the template default.
     #[serde(default)]
-    pub permission_bias: PermissionBias,
+    pub permission_bias: Option<PermissionBias>,
     #[serde(default)]
     pub extra_args: Vec<String>,
     /// The built-in template to create this bot from. On create it seeds the
@@ -261,7 +264,7 @@ impl From<SaveBotRequest> for BotMeta {
             mcp_server_ids: request.mcp_server_ids,
             skill_mode: request.skill_mode,
             skill_names: request.skill_names,
-            permission_bias: request.permission_bias,
+            permission_bias: request.permission_bias.unwrap_or_default(),
             extra_args: request.extra_args,
             template_id: request.template_id,
             default_working_dir: request.default_working_dir,

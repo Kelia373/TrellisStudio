@@ -11,9 +11,10 @@ use crate::acp::AcpManager;
 use crate::remote::SharedLiveData;
 use crate::routing::{
     failure, handle_record_failure, model_pools, provider_cooldown, session_bindings,
-    CreateModelPoolRequest, FailureClass, ModelPool, ModelPoolSlot, ModelPools, ProviderCooldown,
-    ProviderCooldownStore, RecordFailureOutcome, RecordFailureRequest, RoutingError,
-    SessionActiveBinding, SessionBindings, UpdateModelPoolRequest,
+    CreateModelPoolRequest, FailureClass, InitialRouteDecision, ModelPool, ModelPoolSlot,
+    ModelPools, ProviderCooldown, ProviderCooldownStore, RecordFailureOutcome,
+    RecordFailureRequest, ResolveInitialRouteRequest, RoutingError, SessionActiveBinding,
+    SessionBindings, UpdateModelPoolRequest,
 };
 use crate::secrets::SecretService;
 use crate::web::sink::WsRelaySink;
@@ -156,6 +157,26 @@ pub async fn routing_resolve_slot(
     failure::resolve_effective_slot_with_accounts(&pool, &cooldown, now, Some(&accounts))
         .cloned()
         .map_err(|error| error.wire())
+}
+
+/// Unified initial-route decision (Item #238): resolves the complete launch
+/// binding for a new session from the shared pools, cooldown table and account
+/// availability snapshot. Same DTO and service as `POST /routing/resolve-initial`.
+#[tauri::command]
+pub async fn routing_resolve_initial(
+    data: tauri::State<'_, SharedLiveData>,
+    acp: tauri::State<'_, std::sync::Arc<AcpManager>>,
+    request: ResolveInitialRouteRequest,
+) -> Result<InitialRouteDecision, String> {
+    failure::decide_host_initial_route(
+        acp.as_ref(),
+        Some(data.store.as_ref()),
+        SecretService::global(),
+        app_data(&data),
+        &request.binding,
+    )
+    .await
+    .map_err(|error| error.wire())
 }
 
 /// Classify a turn failure, record a quota cooldown when needed, and answer

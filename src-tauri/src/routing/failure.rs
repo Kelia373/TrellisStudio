@@ -6,10 +6,14 @@ use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use super::model_pools::{ModelPool, ModelPoolRetryPolicy, ModelPoolSlot, AUTO_POOL_ID};
+use super::model_pools::{
+    ModelPool, ModelPoolRetryPolicy, ModelPoolSlot, ModelPools, AUTO_POOL_ID,
+};
 use super::provider_cooldown::ProviderCooldown;
+use super::session_bindings::SessionActiveBinding;
 use super::RoutingError;
 use crate::acp::account_availability::AccountAvailabilitySnapshot;
+use crate::bots::{EngineBinding, EngineKind};
 
 /// Logical-turn transient retry budget (turn id -> retries already used).
 /// The host is the single owner of the retry budget: renderer callers send
@@ -264,6 +268,203 @@ pub fn resolve_effective_slot<'a>(
     now_ms: i64,
 ) -> Result<&'a ModelPoolSlot, RoutingError> {
     resolve_effective_slot_with_accounts(pool, cooldown, now_ms, None)
+}
+
+/// The complete launch binding chosen by the unified initial-route decision.
+///
+/// Every initial session path (the user's main bot chat, a project-bound bot
+/// chat and background dispatch) consumes this one shape, so the slot that is
+/// selected, the account/model the engine receives and the binding persisted
+/// for the session can never drift apart.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InitialRouteDecision {
+    pub pool_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
+}
+
+impl InitialRouteDecision {
+    /// Build the decision for a specific custom-pool slot (for example the
+    /// target of a `FailurePlan::Switch`).
+    #[must_use]
+    pub fn from_slot(pool_id: &str, slot: &ModelPoolSlot) -> Self {
+        let account_key = Some(slot.account_key().to_string());
+        Self {
+            pool_id: pool_id.to_string(),
+            slot_id: Some(slot.id.clone()),
+            provider_id: account_key
+                .as_deref()
+                .and_then(|key| key.strip_prefix("provider:"))
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string),
+            account_key,
+            agent_id: Some(slot.agent_id.clone()),
+            model_id: Some(slot.model_id.clone()),
+            thinking_level: slot.thinking_level.clone(),
+        }
+    }
+
+    /// Project this decision onto the session's authoritative binding snapshot.
+    #[must_use]
+    pub fn to_session_binding(&self) -> SessionActiveBinding {
+        SessionActiveBinding {
+            account_id: self.account_key.clone(),
+            agent_id: self.agent_id.clone().unwrap_or_default(),
+            model_id: self.model_id.clone(),
+            thinking_level: self.thinking_level.clone(),
+            pool_id: (self.pool_id != AUTO_POOL_ID).then(|| self.pool_id.clone()),
+        }
+    }
+
+    /// Apply this decision to a compiled bot package (cloned for one session).
+    pub fn apply_to_bot_package(&self, bot: &mut crate::bots::SessionPackage) {
+        let binding = &mut bot.engine_binding;
+        if let Some(provider_id) = self
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            binding.kind = EngineKind::OpenCodeApi;
+            binding.provider_id = Some(provider_id.to_string());
+        } else {
+            binding.kind = EngineKind::Acp;
+            binding.provider_id = None;
+        }
+        binding.agent_id = self.agent_id.clone();
+        binding.account_id = self.account_key.clone();
+        binding.model = self.model_id.clone();
+        binding.thought_level = self.thinking_level.clone();
+        binding.pool_id = (self.pool_id != AUTO_POOL_ID).then(|| self.pool_id.clone());
+    }
+}
+
+fn provider_from_account_key(account_key: Option<&str>) -> Option<String> {
+    account_key
+        .map(str::trim)
+        .and_then(|key| key.strip_prefix("provider:"))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// Decide the complete launch binding for a new session from a bot's
+/// `EngineBinding` and the live routing/account state.
+///
+/// - custom pool: the first enabled, routable slot (cooldown + account
+///   availability) wins and supplies every launch field;
+/// - built-in `auto`: the bot's own binding is normalized into the same shape.
+pub fn decide_initial_route(
+    engine_binding: &EngineBinding,
+    pools: &ModelPools,
+    cooldown: &HashMap<String, ProviderCooldown>,
+    now_ms: i64,
+    accounts: Option<&AccountAvailabilitySnapshot>,
+) -> Result<InitialRouteDecision, RoutingError> {
+    let pool_id = engine_binding.effective_pool_id();
+    if pool_id == AUTO_POOL_ID {
+        let account_key = engine_binding
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                engine_binding
+                    .provider_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(|id| format!("provider:{id}"))
+            })
+            .or_else(|| {
+                engine_binding
+                    .agent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(|id| format!("agent:{id}"))
+            });
+        let provider_id = engine_binding
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .or_else(|| provider_from_account_key(account_key.as_deref()));
+        return Ok(InitialRouteDecision {
+            pool_id: AUTO_POOL_ID.to_string(),
+            slot_id: None,
+            account_key,
+            agent_id: engine_binding
+                .agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string),
+            provider_id,
+            model_id: engine_binding
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_string),
+            thinking_level: engine_binding
+                .thought_level
+                .as_deref()
+                .map(str::trim)
+                .filter(|level| !level.is_empty())
+                .map(str::to_string),
+        });
+    }
+    let pool = pools
+        .get(pool_id)?
+        .ok_or_else(|| RoutingError::not_found(format!("Unknown routing pool {pool_id:?}")))?;
+    let slot = resolve_effective_slot_with_accounts(&pool, cooldown, now_ms, accounts)?;
+    Ok(InitialRouteDecision::from_slot(&pool.id, slot))
+}
+
+/// Shared request DTO for the initial-route decision over every transport.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveInitialRouteRequest {
+    pub binding: EngineBinding,
+}
+
+/// Build the initial-route decision from the live host sources (real account
+/// availability snapshot + shared SQLite cooldown snapshot + real pools store).
+pub async fn decide_host_initial_route(
+    acp: &crate::acp::AcpManager,
+    store: Option<&crate::web::store::WebStore>,
+    vault: crate::secrets::SecretService,
+    app_data: &std::path::Path,
+    binding: &EngineBinding,
+) -> Result<InitialRouteDecision, RoutingError> {
+    let pools = ModelPools::new(app_data);
+    let cooldown = super::provider_cooldown::ProviderCooldownStore::open(app_data)
+        .and_then(|store| store.snapshot())?;
+    let accounts =
+        crate::acp::account_availability::snapshot_for_host(acp, store, vault, Some(app_data))
+            .await;
+    decide_initial_route(
+        binding,
+        &pools,
+        &cooldown,
+        super::provider_cooldown::now_ms(),
+        Some(&accounts),
+    )
 }
 
 /// What the circuit breaker wants the caller to do after a failure.

@@ -48,6 +48,7 @@ import { isTauriContext } from '@/lib/tauri-runtime'
 import { unconfirmedPromptStager } from '@/lib/unconfirmed-prompt-staging'
 import { useProjectStore } from '@/stores/project-store'
 import { followQuickLaunch } from '@/stores/quick-chat-store'
+import { useSessionBindingsStore } from '@/stores/session-bindings-store'
 import {
   agentChatTabId,
   findPaneContainingTab,
@@ -1837,6 +1838,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           ...(opts?.botHomeTxn ? { botHomeTxn: opts.botHomeTxn } : {}),
           ...(opts?.accountKey ? { accountKey: opts.accountKey } : {}),
           ...(opts?.modelId ? { modelId: opts.modelId } : {}),
+          ...(opts?.initialRoute ? { initialRoute: opts.initialRoute } : {}),
           additionalDirectories: additionalWorkspaceRoots(
             Boolean(
               get().agents[agentId]?.capabilities?.sessionCapabilities?.additionalDirectories
@@ -2528,6 +2530,9 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         // otherwise) so deleting a chat — e.g. an open failed launch — fully
         // discards it instead of leaving a locked-composer pane behind.
         useWorkspaceStore.getState().removeTab(agentChatTabId(id))
+        // The host deleted the session and its persisted routing binding in
+        // the same lifecycle; drop the renderer projection too.
+        useSessionBindingsStore.getState().clearBinding(id)
         // Reclaim any app-owned temp files staged for this session.
         void deleteSessionTempFiles(id)
       } catch {

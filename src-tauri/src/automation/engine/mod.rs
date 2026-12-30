@@ -32,8 +32,8 @@ use super::model::{
 };
 use super::secrets::Secrets;
 use super::store::{AutomationStore, ClaimOutcome, StoreResult};
-use executor::WalkResult;
 use crate::acp::AcpManager;
+use executor::WalkResult;
 
 pub const TICK: Duration = Duration::from_secs(30);
 const PRUNE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -239,9 +239,9 @@ impl Engine {
             Ok(_) => Err(BotReadyError::Paused(format!(
                 "bot {slug} is paused; resume it before running its automations"
             ))),
-            Err(crate::bots::BotError::NotFound(_)) => Err(BotReadyError::NotFound(format!(
-                "no bot named {slug}"
-            ))),
+            Err(crate::bots::BotError::NotFound(_)) => {
+                Err(BotReadyError::NotFound(format!("no bot named {slug}")))
+            }
             Err(error) => Err(BotReadyError::Io(error.to_string())),
         }
     }
@@ -445,7 +445,7 @@ impl Engine {
         });
     }
 
-    async fn load_bot_package(
+    pub(crate) async fn load_bot_package(
         &self,
         slug: &str,
         project_id: &str,
@@ -456,7 +456,7 @@ impl Engine {
         });
         let bots = crate::bots::Bots::new(&self.data_dir);
         let owned_slug = slug.to_owned();
-        tokio::task::spawn_blocking(move || {
+        let mut package = tokio::task::spawn_blocking(move || {
             bots.session_package_with_project(&owned_slug, root.as_deref())
         })
         .await
@@ -466,7 +466,20 @@ impl Engine {
                 BotReadyError::NotFound(format!("no bot named {slug}"))
             }
             other => BotReadyError::Io(other.to_string()),
-        })
+        })?;
+        // Project-bound bot (automation) first launch consumes the same unified
+        // Rust initial-route decision as chat launch and background dispatch.
+        let decision = crate::routing::decide_host_initial_route(
+            self.acp.as_ref(),
+            crate::web::store::global().as_deref(),
+            crate::secrets::SecretService::global(),
+            &self.data_dir,
+            &package.engine_binding,
+        )
+        .await
+        .map_err(|error| BotReadyError::Io(error.to_string()))?;
+        decision.apply_to_bot_package(&mut package);
+        Ok(package)
     }
 
     fn record_bot_limit_breach(&self, slug: &str, run: &Run, reason: &str) {
@@ -713,9 +726,7 @@ impl Engine {
                     .await
                     {
                         Ok(result) => result,
-                        Err(_) => {
-                            WalkResult::Settled(executor::Outcome::failed(TIMEOUT_REASON))
-                        }
+                        Err(_) => WalkResult::Settled(executor::Outcome::failed(TIMEOUT_REASON)),
                     }
                 } else {
                     executor::walk(&scope).await
@@ -728,9 +739,7 @@ impl Engine {
             }
             Err(reason) => WalkResult::Settled(executor::Outcome::failed(reason)),
         };
-        if let (Some(slug), WalkResult::Settled(outcome)) =
-            (budget.bot_slug.as_deref(), &result)
-        {
+        if let (Some(slug), WalkResult::Settled(outcome)) = (budget.bot_slug.as_deref(), &result) {
             if let Some(reason) = outcome.stop_reason.as_deref() {
                 if reason == MAX_TURNS_REASON
                     || reason.starts_with(MAX_TURNS_REASON)
@@ -756,15 +765,14 @@ impl Engine {
             WalkResult::Parked { wait_until } => {
                 // Decided under the lock `cancel_run` and `resume` take, so a
                 // cancel that landed while the walk was parking is honoured
-                // before any resume can claim the wait.
+                // before any resume can claim the wait. Record the approval
+                // item before dropping the active marker so observers waiting
+                // for "parked and not executing" also see the item.
                 let mut active = self.active.lock();
                 let cancelled = cancel.is_cancelled();
                 if cancelled {
                     self.cancel_parked(&run);
-                }
-                forget(&mut active, &run);
-                drop(active);
-                if !cancelled {
+                } else {
                     if let Some(slug) = budget.bot_slug.as_deref() {
                         if let Ok(steps) = self.store.get_steps(&run.id) {
                             if let Some(step) = steps.iter().find(|step| {
@@ -797,6 +805,8 @@ impl Engine {
                     }
                     self.arm_timer(wait_until);
                 }
+                forget(&mut active, &run);
+                drop(active);
             }
         }
         self.notify(&project_id, Some(&run.automation_id));

@@ -102,7 +102,17 @@ export function BotRoutingPicker({
       onChange({ ...value, poolId: AUTO_POOL_ID, accountId: null })
       return
     }
-    onChange({ ...value, poolId: nextId })
+    // A custom pool resolves every launch field from its slots: clear the old
+    // auto-route agent/model/provider defaults so they cannot leak into it.
+    onChange({
+      ...value,
+      poolId: nextId,
+      accountId: null,
+      agentId: null,
+      providerId: null,
+      model: null,
+      thoughtLevel: null
+    })
   }
 
   return (

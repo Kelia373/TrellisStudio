@@ -588,6 +588,13 @@ pub static ROUTES: &[ApiRoute] = &[
         .json::<crate::web::routing_api::ResolveSlotRequest>()
         .ipc::<crate::routing::ModelPoolSlot>(),
     ApiRoute::post(
+        "/routing/resolve-initial",
+        Tag::Host,
+        "Resolve the complete initial launch binding for a new bot session",
+    )
+    .json::<crate::routing::ResolveInitialRouteRequest>()
+    .ipc::<crate::routing::InitialRouteDecision>(),
+    ApiRoute::post(
         "/routing/record-failure",
         Tag::Host,
         "Classify a failure, record cooldown and plan the next route",

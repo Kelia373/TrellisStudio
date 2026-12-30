@@ -60,6 +60,40 @@ fn missing_pool_means_auto_and_empty_agent_is_rejected() {
 }
 
 #[test]
+fn concurrent_updates_to_different_sessions_do_not_overwrite_each_other() {
+    let dir = temp_dir("concurrent");
+    let store = SessionBindings::new(&dir);
+    let mut handles = Vec::new();
+    for index in 0..16 {
+        let store = store.clone();
+        handles.push(std::thread::spawn(move || {
+            store
+                .set(
+                    &format!("session-{index}"),
+                    SessionActiveBinding {
+                        account_id: Some(format!("acct-{index}")),
+                        agent_id: "opencode".into(),
+                        ..SessionActiveBinding::default()
+                    },
+                )
+                .unwrap();
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let all = SessionBindings::new(&dir).list().unwrap();
+    assert_eq!(all.len(), 16, "every concurrent write must survive");
+    for index in 0..16 {
+        assert_eq!(
+            all.get(&format!("session-{index}"))
+                .and_then(|binding| binding.account_id.as_deref()),
+            Some(format!("acct-{index}").as_str())
+        );
+    }
+}
+
+#[test]
 fn delete_removes_a_binding_and_reports_whether_it_existed() {
     let dir = temp_dir("delete");
     let store = SessionBindings::new(&dir);

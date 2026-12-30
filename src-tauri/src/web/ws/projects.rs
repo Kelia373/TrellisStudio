@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::web::project_registry::{
-    AddProject, ProjectCommandError, ProjectHost, UpdateProject, set_default_project,
+    set_default_project, AddProject, ProjectCommandError, ProjectHost, UpdateProject,
 };
+use std::path::Path;
 
 /// `create_session` → `AcpManager::new_session(agent_id, cwd, mcp_servers)`.
 /// Reply payload = the `NewSessionOutcome` (camelCase: sessionId/modes/models/configOptions).
@@ -52,6 +53,10 @@ pub(super) struct CreateSessionPayload {
     /// Target model for a hot-switched session.
     #[serde(default)]
     model_id: Option<String>,
+    /// Initial-route decision produced by the host's unified routing service
+    /// (`/routing/resolve-initial`) for this new bot session.
+    #[serde(default)]
+    initial_route: Option<crate::routing::InitialRouteDecision>,
 }
 
 /// The project id a new session is stamped with: the explicit registered id,
@@ -71,7 +76,7 @@ pub(super) fn resolve_session_project(
     }
 }
 
-pub(super) async fn handle_create_session(
+pub(crate) async fn handle_create_session(
     id: String,
     payload: &Value,
     acp: &Arc<AcpManager>,
@@ -142,9 +147,7 @@ pub(super) async fn handle_create_session(
                     );
                 }
                 Ok(view) => Some(view),
-                Err(error) => {
-                    return WsReply::err(id, WsErrorCode::Unsupported, error.to_string())
-                }
+                Err(error) => return WsReply::err(id, WsErrorCode::Unsupported, error.to_string()),
             },
             None => {
                 return WsReply::err(
@@ -245,16 +248,15 @@ pub(super) async fn handle_create_session(
         }
     };
     // Compile only once, after resolving the project that supplies shared skills.
-    let bot = if let (Some(service), Some(view)) = (bots, bot) {
+    let bot_binding = bot.as_ref().map(|view| view.meta.engine_binding.clone());
+    let app_data = bots.and_then(|service| service.root().parent().map(Path::to_path_buf));
+    let mut bot = if let (Some(service), Some(view)) = (bots, bot) {
         let project_root = if project_id == crate::acp::session_persistence::UNASSIGNED_PROJECT_ID {
             None
         } else {
-            registry
-                .canonical_root(&project_id)
-                .map(|path| {
-                    crate::path_validation::strip_verbatim_prefix(&path.to_string_lossy())
-                        .into_owned()
-                })
+            registry.canonical_root(&project_id).map(|path| {
+                crate::path_validation::strip_verbatim_prefix(&path.to_string_lossy()).into_owned()
+            })
         };
         let service = (*service).clone();
         let slug = view.meta.slug;
@@ -264,9 +266,7 @@ pub(super) async fn handle_create_session(
         .await
         {
             Ok(Ok(package)) => Some(package),
-            Ok(Err(error)) => {
-                return WsReply::err(id, WsErrorCode::Unsupported, error.to_string())
-            }
+            Ok(Err(error)) => return WsReply::err(id, WsErrorCode::Unsupported, error.to_string()),
             Err(error) => {
                 return WsReply::err(
                     id,
@@ -278,6 +278,103 @@ pub(super) async fn handle_create_session(
     } else {
         None
     };
+    // Unified initial-route decision (Item #238): every bot session start
+    // consumes the same Rust decision result. An explicit account key is a
+    // hot-switch target (already chosen) and keeps its supplied route; an
+    // initial launch either receives the host-resolved decision from the
+    // renderer or resolves it here from the live routing sources.
+    let route_decision = if let Some(binding) = bot_binding.as_ref() {
+        if parsed.account_key.is_none() {
+            let resolved = match parsed.initial_route.clone() {
+                Some(decision) => Ok(decision),
+                None => {
+                    crate::routing::decide_host_initial_route(
+                        acp.as_ref(),
+                        crate::web::store::global().as_deref(),
+                        crate::secrets::SecretService::global(),
+                        app_data.as_deref().unwrap_or_else(|| Path::new(".")),
+                        binding,
+                    )
+                    .await
+                }
+            };
+            match resolved {
+                Ok(decision) => Some(decision),
+                Err(error) => {
+                    if let Some((chat_id, _)) = &prepared_quick {
+                        let _ = crate::acp::quick_chat::remove_chat_dir(chat_id);
+                    }
+                    let code = if error.code == "POOL_EXHAUSTED" {
+                        "POOL_EXHAUSTED"
+                    } else {
+                        "ROUTING_INVALID_INPUT"
+                    };
+                    return WsReply::err_with_code(id, code, error.message);
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let (Some(decision), Some(package)) = (route_decision.as_ref(), bot.as_mut()) {
+        decision.apply_to_bot_package(package);
+    }
+    // A decision whose agent differs from the live agent the caller named must
+    // launch the target agent's config itself (for example a project-bound bot
+    // first launched from the host). When the frontend already spawned the
+    // target config with the slot's account key, the ids match and it is reused.
+    let mut session_agent_id = parsed.agent_id.clone();
+    if let Some(target_key) = route_decision
+        .as_ref()
+        .and_then(|decision| decision.agent_id.as_deref())
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    {
+        if target_key != session_agent_id.0 {
+            #[cfg(any(test, feature = "test-harness"))]
+            let launch_config = crate::test_harness::lookup_harness_launch_config(target_key);
+            #[cfg(not(any(test, feature = "test-harness")))]
+            let launch_config: Option<crate::acp::config::AgentConfig> = None;
+            let launch_config = launch_config.or_else(|| {
+                crate::acp::orchestrator::installed()
+                    .and_then(|engine| engine.launch_config(target_key))
+            });
+            let Some(config) = launch_config else {
+                if let Some((chat_id, _)) = &prepared_quick {
+                    let _ = crate::acp::quick_chat::remove_chat_dir(chat_id);
+                }
+                return WsReply::err(
+                    id,
+                    WsErrorCode::Unsupported,
+                    format!("agent {target_key} is not configured"),
+                );
+            };
+            match acp
+                .spawn_with_command_id(
+                    config,
+                    None,
+                    crate::acp::SpawnScope {
+                        project_id: Some(project_id.clone()),
+                        account_key: route_decision
+                            .as_ref()
+                            .and_then(|decision| decision.account_key.clone()),
+                        ..crate::acp::SpawnScope::default()
+                    },
+                )
+                .await
+            {
+                Ok(outcome) => session_agent_id = outcome.agent_id,
+                Err(error) => {
+                    if let Some((chat_id, _)) = &prepared_quick {
+                        let _ = crate::acp::quick_chat::remove_chat_dir(chat_id);
+                    }
+                    return WsReply::err(id, WsErrorCode::Unsupported, error);
+                }
+            }
+        }
+    }
     // A project being removed or archived takes no new sessions.
     if registry.is_removing(&project_id) {
         if let Some((chat_id, _)) = &prepared_quick {
@@ -297,7 +394,7 @@ pub(super) async fn handle_create_session(
     let was_active = registry.is_active(&project_id);
     match acp
         .new_session_with_context(
-            &parsed.agent_id,
+            &session_agent_id,
             cwd,
             parsed.mcp_servers,
             SessionCreationContext {
@@ -310,8 +407,16 @@ pub(super) async fn handle_create_session(
                 bot,
                 bot_home: parsed.bot_home,
                 bot_home_txn: parsed.bot_home_txn,
-                account_key: parsed.account_key,
-                model_id: parsed.model_id,
+                account_key: parsed.account_key.or_else(|| {
+                    route_decision
+                        .as_ref()
+                        .and_then(|decision| decision.account_key.clone())
+                }),
+                model_id: parsed.model_id.or_else(|| {
+                    route_decision
+                        .as_ref()
+                        .and_then(|decision| decision.model_id.clone())
+                }),
                 ..Default::default()
             },
         )
@@ -337,6 +442,21 @@ pub(super) async fn handle_create_session(
                     WsErrorCode::ProjectBusy,
                     format!("project '{project_id}' is being removed or archived"),
                 );
+            }
+            if let Some(decision) = route_decision.as_ref() {
+                let binding = decision.to_session_binding();
+                if let Some(dir) = app_data.as_deref() {
+                    if let Err(error) = crate::routing::SessionBindings::new(dir)
+                        .set(&outcome.session_id.0, binding)
+                    {
+                        warn!(
+                            target: "termul::web::ws",
+                            session_id = %crate::logging::redact_session_id(&outcome.session_id.0),
+                            code = %error.code,
+                            "create_session: could not persist the initial session binding"
+                        );
+                    }
+                }
             }
             ok_with_payload(id, &outcome)
         }

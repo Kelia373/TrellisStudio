@@ -1332,6 +1332,8 @@ export async function acpNewSession(
     accountKey?: string
     /** Target model for a hot-switched session. */
     modelId?: string
+    /** Host-resolved initial-route decision for a new bot session. */
+    initialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
   }
 ): Promise<NewSessionOutcome> {
   // The key names every field that distinguishes one create from another (the
@@ -1353,12 +1355,13 @@ export async function acpNewSession(
     options?.botHomeTxn ?? '',
     options?.accountKey ?? '',
     options?.modelId ?? '',
+    options?.initialRoute ? JSON.stringify(options.initialRoute) : '',
     // Content-derived parts (MCP servers can carry env / headers): digest only,
     // so a different server set or extra roots is a different create.
     keyDigest(JSON.stringify([mcpServers ?? null, options?.additionalDirectories ?? []]))
   ].join('|')
   const run = await ledgered('create_session', createKey, (call) =>
-    getAcpTransport().newSession(agentId, cwd, mcpServers, { ...options, ...call })
+    getAcpTransport().newSession(agentId, cwd, mcpServers, { ...options, ...call } as never)
   )
   const outcome = run.result
   // A resend answered by the host's entity lookup carries `{ sessionId }` only.

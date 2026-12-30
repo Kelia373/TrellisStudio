@@ -36,7 +36,7 @@ use crate::bots::items::{
     BotItems, CreateItemRequest, ItemAsk, ItemAuthorKind, ItemStatus, SetStatusRequest,
 };
 use crate::bots::mail::{MailMessageType, SendMailRequest};
-use crate::bots::{BotView, Bots, EngineBinding, EngineKind, SaveBotRequest, SessionPackage};
+use crate::bots::{BotView, Bots, EngineBinding, SaveBotRequest, SessionPackage};
 use crate::routing::{
     classify_failure, failure, resolve_effective_slot, CreateModelPoolRequest, FailurePlan,
     ModelPool, ModelPoolRetryPolicy, ModelPoolSlot, ModelPools, ProviderCooldown,
@@ -338,7 +338,7 @@ impl TestHarness {
             mcp_server_ids: Vec::new(),
             skill_mode: Default::default(),
             skill_names: Vec::new(),
-            permission_bias: Default::default(),
+            permission_bias: None,
             extra_args: Vec::new(),
             template_id,
             default_working_dir,
@@ -374,7 +374,7 @@ impl TestHarness {
                 mcp_server_ids: meta.mcp_server_ids.clone(),
                 skill_mode: meta.skill_mode,
                 skill_names: meta.skill_names.clone(),
-                permission_bias: meta.permission_bias,
+                permission_bias: Some(meta.permission_bias),
                 extra_args: meta.extra_args.clone(),
                 template_id: meta.template_id.clone(),
                 default_working_dir: meta.default_working_dir.clone(),
@@ -400,45 +400,37 @@ impl TestHarness {
             .map_err(|error| error.to_string())
     }
 
-    fn binding_from_slot(pool_id: &str, slot: &ModelPoolSlot) -> SessionActiveBinding {
-        SessionActiveBinding {
-            account_id: Some(slot.account_key().to_string()),
-            agent_id: slot.agent_id.clone(),
-            model_id: Some(slot.model_id.clone()),
-            thinking_level: slot.thinking_level.clone(),
-            pool_id: Some(pool_id.to_string()),
-        }
-    }
-
-    fn binding_from_engine_binding(binding: &EngineBinding) -> SessionActiveBinding {
-        SessionActiveBinding {
-            account_id: binding.account_id.clone(),
-            agent_id: binding.agent_id.clone().unwrap_or_default(),
-            model_id: binding.model.clone(),
-            thinking_level: binding.thought_level.clone(),
-            pool_id: (!binding.is_auto_pool()).then(|| binding.effective_pool_id().to_string()),
-        }
-    }
-
-    /// Resolve the effective slot/binding for a bot's current default binding.
+    /// Resolve the effective slot/binding through the unified initial-route
+    /// decision (same Rust service every launch and dispatch path consumes).
     pub fn resolve_bot_binding(
         &self,
         binding: &EngineBinding,
     ) -> Result<(SessionActiveBinding, Option<String>), RoutingError> {
-        if binding.is_auto_pool() {
-            return Ok((Self::binding_from_engine_binding(binding), None));
-        }
-        let pool_id = binding.effective_pool_id();
-        let pool = self
-            .pools
-            .get(pool_id)?
-            .ok_or_else(|| RoutingError::not_found(format!("Unknown routing pool {pool_id:?}")))?;
         let snapshot = self.cooldown_store()?.snapshot()?;
-        let slot = resolve_effective_slot(&pool, &snapshot, self.now_ms())?;
-        Ok((
-            Self::binding_from_slot(pool_id, slot),
-            Some(slot.id.clone()),
-        ))
+        let decision = crate::routing::decide_initial_route(
+            binding,
+            &self.pools,
+            &snapshot,
+            self.now_ms(),
+            None,
+        )?;
+        Ok((decision.to_session_binding(), decision.slot_id))
+    }
+
+    /// Resolve the unified decision itself (full launch binding fields).
+    pub fn decide_bot_route(
+        &self,
+        binding: &EngineBinding,
+        accounts: Option<&crate::acp::account_availability::AccountAvailabilitySnapshot>,
+    ) -> Result<crate::routing::InitialRouteDecision, RoutingError> {
+        let snapshot = self.cooldown_store()?.snapshot()?;
+        crate::routing::decide_initial_route(
+            binding,
+            &self.pools,
+            &snapshot,
+            self.now_ms(),
+            accounts,
+        )
     }
 
     /// Resolve the first routable slot of a custom pool at the harness clock.
@@ -449,28 +441,6 @@ impl TestHarness {
             .ok_or_else(|| RoutingError::not_found(format!("Unknown routing pool {pool_id:?}")))?;
         let snapshot = self.cooldown_store()?.snapshot()?;
         resolve_effective_slot(&pool, &snapshot, self.now_ms()).cloned()
-    }
-
-    fn package_with_binding(
-        package: &SessionPackage,
-        binding: &SessionActiveBinding,
-        pool_id: &str,
-    ) -> SessionPackage {
-        let mut package = package.clone();
-        package.engine_binding = EngineBinding {
-            kind: EngineKind::Acp,
-            agent_id: Some(binding.agent_id.clone()),
-            provider_id: None,
-            model: binding.model_id.clone(),
-            thought_level: binding.thinking_level.clone(),
-            pool_id: if pool_id == AUTO_POOL_ID {
-                None
-            } else {
-                Some(pool_id.to_string())
-            },
-            account_id: binding.account_id.clone(),
-        };
-        package
     }
 
     fn working_dir(package: &SessionPackage) -> Result<String, String> {
@@ -489,18 +459,18 @@ impl TestHarness {
     /// persisting that snapshot in `SessionBindings`.
     pub async fn start_chat_session(&self, bot_slug: &str) -> Result<ChatSession, String> {
         let view = self.bots.get(bot_slug).map_err(|error| error.to_string())?;
-        let (binding, _slot_id) = self
-            .resolve_bot_binding(&view.meta.engine_binding)
+        let decision = self
+            .decide_bot_route(&view.meta.engine_binding, None)
             .map_err(|error| error.to_string())?;
+        let binding = decision.to_session_binding();
         if binding.agent_id.trim().is_empty() {
             return Err("harness chat sessions require an installed ACP agent".to_string());
         }
-        let package = self
+        let mut package = self
             .bots
             .session_package(bot_slug)
             .map_err(|error| error.to_string())?;
-        let pool_id = view.meta.engine_binding.effective_pool_id().to_string();
-        let package = Self::package_with_binding(&package, &binding, &pool_id);
+        decision.apply_to_bot_package(&mut package);
         let cwd = Self::working_dir(&package)?;
         let expected_agent = AgentId(binding.agent_id.clone());
         let outcome = self
@@ -596,34 +566,14 @@ impl TestHarness {
 
         for attempt_index in 0..max_attempts {
             let now = self.now_ms();
-            let (binding, slot_id, account_key) = if pool_id == AUTO_POOL_ID {
-                let binding = Self::binding_from_engine_binding(&view.meta.engine_binding);
-                let account = binding.account_id.clone();
-                (binding, None, account)
-            } else {
-                let pool = self
-                    .pools
-                    .get(&pool_id)
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| {
-                        RoutingError::not_found(format!("Unknown routing pool {pool_id:?}"))
-                            .to_string()
-                    })?;
-                let snapshot = self
-                    .cooldown_store()
-                    .map_err(|error| error.to_string())?
-                    .snapshot()
+            let decision = self
+                .decide_bot_route(&view.meta.engine_binding, None)
                     .map_err(|error| error.to_string())?;
-                let slot = resolve_effective_slot(&pool, &snapshot, now)
-                    .map_err(|error| error.to_string())?;
-                (
-                    Self::binding_from_slot(&pool_id, slot),
-                    Some(slot.id.clone()),
-                    Some(slot.account_key().to_string()),
-                )
-            };
-
-            let package = Self::package_with_binding(&base_package, &binding, &pool_id);
+            let binding = decision.to_session_binding();
+            let slot_id = decision.slot_id.clone();
+            let account_key = decision.account_key.clone();
+            let mut package = base_package.clone();
+            decision.apply_to_bot_package(&mut package);
             let driver = AcpBotDriver::new(Arc::clone(&self.acp), self.data_dir.clone());
             let turn = TurnRequest {
                 job_id: format!("harness-job-{}", uuid::Uuid::new_v4()),
@@ -871,6 +821,10 @@ impl TestHarness {
         let _ = self.persistence.shutdown().await;
     }
 }
+
+#[cfg(test)]
+#[path = "item238_tests.rs"]
+mod item238_tests;
 
 #[cfg(test)]
 #[path = "journey_tests.rs"]

@@ -1733,6 +1733,8 @@ export class WsAcpTransport implements AcpTransport {
       accountKey?: string
       /** Target model for a hot-switched session. */
       modelId?: string
+      /** Host-resolved initial-route decision for a new bot session. */
+      initialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
     } & CommandCallOptions
   ): Promise<NewSessionOutcome> {
     // Web/remote: the host stamps `session.projectId` once — the explicit
@@ -1757,7 +1759,8 @@ export class WsAcpTransport implements AcpTransport {
         ...(options?.botHome ? { botHome: true } : {}),
         ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {}),
         ...(options?.accountKey ? { accountKey: options.accountKey } : {}),
-        ...(options?.modelId ? { modelId: options.modelId } : {})
+        ...(options?.modelId ? { modelId: options.modelId } : {}),
+        ...(options?.initialRoute ? { initialRoute: options.initialRoute } : {})
       },
       undefined,
       options

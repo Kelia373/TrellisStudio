@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -14,6 +15,16 @@ use super::RoutingError;
 
 /// File under the host app-data directory.
 pub const POOLS_FILE_NAME: &str = "model_pools.json";
+
+/// Process-wide serialization of read-modify-write cycles so two concurrent
+/// pool edits cannot overwrite each other.
+static POOLS_WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+fn pools_write_guard() -> MutexGuard<'static, ()> {
+    POOLS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 /// Built-in zero-config pool id.
 pub const AUTO_POOL_ID: &str = "auto";
 /// Built-in pool display name (naming law: no vendor or model names).
@@ -202,6 +213,7 @@ impl ModelPools {
 
     /// Add a custom pool, minting an id when absent.
     pub fn create(&self, request: CreateModelPoolRequest) -> Result<ModelPool, RoutingError> {
+        let _guard = pools_write_guard();
         let mut pools = self.read_custom()?;
         let id = request
             .id
@@ -239,6 +251,7 @@ impl ModelPools {
                 "`auto` is built in and cannot be edited",
             ));
         }
+        let _guard = pools_write_guard();
         let mut pools = self.read_custom()?;
         let index = pools
             .iter()
@@ -265,6 +278,7 @@ impl ModelPools {
                 "`auto` is built in and cannot be deleted",
             ));
         }
+        let _guard = pools_write_guard();
         let mut pools = self.read_custom()?;
         let before = pools.len();
         pools.retain(|pool| pool.id != id);

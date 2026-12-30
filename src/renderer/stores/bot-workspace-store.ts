@@ -20,21 +20,19 @@ function workspaceHasOpenTabs(workspace: { root: PaneNode; activePaneId: string 
  * The workspace actually on screen is `workspace-store.activeProjectId`:
  * `bot:<slug>` for a bot, a project id for a project. The active bot is
  * derived from it (`useActiveBotSlug`), so the Rail highlight and the pane tree
- * can never disagree. This store owns the bot list, the chat launch sequence
- * (main chat or new chat) and entering / leaving a bot workspace.
+ * can never disagree. This store owns the bot list, workspace entry/exit and
+ * chat selection; the launch sequence itself lives in the real launcher path
+ * (BotWorkspaceWelcome → AgentLauncher → launchChat), never a second copy here.
  */
 
 import { toast } from 'sonner'
 import { create } from 'zustand'
-import { engineBindingAvailability } from '@/lib/account-availability'
 import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
 import { filesystemApi } from '@/lib/api'
 import { agentForBot } from '@/lib/bot-agent'
 import { chatsOfBot } from '@/lib/bot-chats'
 import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import { effectiveBotChatEntries, useBotHomeTxnStore } from '@/lib/bot-home-txn'
-import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
-import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
 import { prewarmBotSilently } from '@/lib/bot-prewarm'
 import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import {
@@ -48,27 +46,14 @@ import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { navigateToChatSession, navigateToWorkspaceRoot } from '@/lib/router-navigate'
-import { resolveInitialSessionBinding } from '@/lib/session-active-binding'
 import { randomUUID } from '@/lib/uuid'
 import { botWorkspaceId, parseWorkspaceTarget, workspaceTargetId } from '@/lib/workspace-target'
 import { agentReuseKey } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotSettingsDraftStore } from '@/stores/bot-settings-draft-store'
-import { useModelPoolsStore } from '@/stores/model-pools-store'
-import { useQuotaStore } from '@/stores/quota-store'
-import { sessionBindingNow, useSessionBindingsStore } from '@/stores/session-bindings-store'
+import { sessionBindingNow } from '@/stores/session-bindings-store'
 import { agentChatTabId, findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
 import type { PaneNode } from '@/types/workspace.types'
-
-/** How long a bot chat may wait for its session before the UI gives up waiting. */
-export const BOT_CHAT_START_TIMEOUT_MS = 30_000
-
-class BotChatStartTimeout extends Error {
-  constructor() {
-    super('The agent did not answer in time')
-    this.name = 'BotChatStartTimeout'
-  }
-}
 
 const grantedBotFolders = new Set<string>()
 
@@ -255,12 +240,6 @@ interface BotWorkspaceState {
   exitBotWorkspace: () => void
   /** Drop a deleted bot's parked tree and leave it if it was active. */
   removeBotWorkspace: (slug: string) => void
-  /** Start a new chat (or main chat) inside `bot`'s isolated workspace tree. */
-  startBotChat: (
-    bot: BotView,
-    home: boolean,
-    options?: { newHome?: boolean }
-  ) => Promise<string | null>
   /** Open an existing chat session inside `bot`'s isolated workspace tree. */
   openBotChat: (bot: BotView, sessionId: string) => void
   /**
@@ -465,177 +444,6 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     } else {
       const state = acp.getState?.()
       if (state) Object.assign(state, patch(state))
-    }
-  },
-
-  startBotChat: async (bot, home, options) => {
-    const acp = useAcpStore.getState()
-    if (home && !options?.newHome) {
-      const existingHome = botChatsOfCurrent(bot.slug).home
-      if (existingHome) {
-        get().openBotChat(bot, existingHome.id)
-        return existingHome.id
-      }
-    }
-    if (get().busySlug === bot.slug) return null
-    const botPoolId = bot.engineBinding.poolId?.trim()
-    if (!useModelPoolsStore.getState().loaded && botPoolId && botPoolId !== 'auto') {
-      // Only a custom-pool bot needs the pool list before it can resolve its
-      // first slot; auto-route bots start synchronously as before.
-      await useModelPoolsStore.getState().refresh()
-    }
-    const availability = useQuotaStore.getState().availability
-    const accountAvailability = availability.loaded ? availability.snapshot : null
-    if (!availability.loaded) void useQuotaStore.getState().reloadAccountAvailability()
-    const bindingCheck = engineBindingAvailability(bot.engineBinding, accountAvailability)
-    if (!bindingCheck.available) {
-      toast.error('This bot’s saved agent is unavailable', {
-        description: bindingCheck.reason ?? 'Choose an available agent in Bot settings.'
-      })
-      return null
-    }
-    const pools = useModelPoolsStore.getState().pools
-    const cooldowns = useModelPoolsStore.getState().cooldowns
-    // Snapshot this new session's own active binding now. Later edits to the
-    // Bot's settings only affect newer sessions (Item 221).
-    const initialBinding = resolveInitialSessionBinding({
-      engineBinding: bot.engineBinding,
-      agentConfigs: acp.agentConfigs,
-      pools,
-      cooldowns,
-      nowMs: Date.now(),
-      lastSelectedAgentId: cachedLastSelectedAgentId(),
-      accountAvailability
-    })
-    const agentConfigId =
-      initialBinding.agentId ||
-      agentForBot(bot.engineBinding, acp.agentConfigs, cachedLastSelectedAgentId())
-    if (!agentConfigId) {
-      toast.error('Choose an agent for this bot first')
-      return null
-    }
-    get().enterBotWorkspace(bot)
-    set({ busySlug: bot.slug, busyKind: home ? 'home' : 'new' })
-
-    const applyBindingAndOpen = async (sessionId: string): Promise<void> => {
-      const live = useAcpStore.getState()
-      const configOptions = live.sessions[sessionId]?.configOptions ?? []
-      // Custom API providers are snapshotted on the session binding as
-      // `accountId: provider:<id>` with a bare model id. Re-attach the
-      // provider id so launch options carry the canonical `<provider>/<model>`
-      // id the agent advertises.
-      const accountId = initialBinding.accountId
-      const bindingProviderId =
-        accountId?.startsWith('provider:') && accountId.length > 'provider:'.length
-          ? accountId.slice('provider:'.length)
-          : bot.engineBinding.kind === 'opencode-api'
-            ? (bot.engineBinding.providerId ?? null)
-            : null
-      const pending = pendingOptionsForBinding(
-        {
-          kind: 'acp',
-          agentId: initialBinding.agentId,
-          providerId: bindingProviderId,
-          model: initialBinding.modelId ?? null,
-          thoughtLevel: initialBinding.thinkingLevel ?? null
-        },
-        configOptions
-      )
-      try {
-        await live.applyPendingLauncherOptions(sessionId, pending)
-      } catch (error) {
-        void logFrontendError({
-          level: 'warn',
-          source: 'BotWorkspaceStore.applyBotBinding',
-          message: `Could not apply the bot binding to ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
-        })
-      }
-      // Persist the session's own binding and publish it to the composer.
-      await useSessionBindingsStore
-        .getState()
-        .setBinding(sessionId, initialBinding)
-        .catch((error) => {
-          void logFrontendError({
-            level: 'warn',
-            source: 'BotWorkspaceStore.saveActiveBinding',
-            message: `Could not save the active binding for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
-          })
-        })
-      if (bot.permissionBias && bot.permissionBias !== 'same-as-chat') {
-        try {
-          const live = useAcpStore.getState()
-          await applyBotPermissionMode(
-            (id, modeId) => useAcpStore.getState().setMode(id, modeId),
-            sessionId,
-            bot.permissionBias,
-            live.sessions[sessionId]?.modes
-          )
-        } catch (error) {
-          void logFrontendError({
-            level: 'warn',
-            source: 'BotWorkspaceStore.applyBotPermission',
-            message: `Could not apply ${bot.permissionBias} permission mode to ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
-          })
-        }
-      }
-      if (useWorkspaceStore.getState().activeProjectId === botWorkspaceId(bot.slug)) {
-        useWorkspaceStore.getState().addAgentChatTab(sessionId)
-        navigateToChatSession(sessionId)
-      }
-      ensureHistoryLoaded(sessionId)
-    }
-
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const homeTxn = home ? useBotHomeTxnStore.getState().draftTxnByBot[bot.slug] : undefined
-    const started = acp.startChat(agentConfigId, bot.folderPath, undefined, '', {
-      botSlug: bot.slug,
-      botHome: home,
-      ...(homeTxn ? { botHomeTxn: homeTxn } : {})
-    })
-    // Late results of a timed-out start still open their chat rather than
-    // leaving an orphaned session nobody can reach.
-    const onLateStart = (): void => {
-      void started
-        .then(async (sessionId) => {
-          await applyBindingAndOpen(sessionId)
-        })
-        .catch(() => {})
-    }
-    try {
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new BotChatStartTimeout()), BOT_CHAT_START_TIMEOUT_MS)
-      })
-      const sessionId = await Promise.race([started, timeout])
-      if (timer) clearTimeout(timer)
-      if (home) get().clearBotDraftHome(bot.slug)
-      await applyBindingAndOpen(sessionId)
-      return sessionId
-    } catch (error) {
-      if (timer) clearTimeout(timer)
-      if (error instanceof BotChatStartTimeout) {
-        void logFrontendError({
-          level: 'warn',
-          source: 'BotWorkspaceStore.startBotChat',
-          message: `Starting a chat as ${bot.slug} timed out after ${BOT_CHAT_START_TIMEOUT_MS}ms`
-        })
-        toast.error('Starting the chat timed out', {
-          description:
-            'The agent did not answer in time. Check that it is installed and signed in, then try again.'
-        })
-        onLateStart()
-        return null
-      }
-      void logFrontendError({
-        level: 'error',
-        source: 'BotWorkspaceStore.startBotChat',
-        message: `Could not start a chat as ${bot.slug} (${String(error)})`
-      })
-      toast.error('Could not start the chat', {
-        description: error instanceof Error ? error.message : String(error)
-      })
-      return null
-    } finally {
-      if (get().busySlug === bot.slug) set({ busySlug: null, busyKind: null })
     }
   },
 

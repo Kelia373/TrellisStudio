@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,18 @@ use super::RoutingError;
 
 /// File under the host app-data directory.
 pub const SESSION_BINDINGS_FILE: &str = "session_active_bindings.json";
+
+/// Process-wide serialization of read-modify-write cycles. `SessionBindings`
+/// values are constructed per call, so the guard cannot live on the value: one
+/// shared lock keeps two concurrent `set`/`delete` calls from overwriting each
+/// other's read-modify-write.
+static BINDINGS_WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+fn bindings_write_guard() -> MutexGuard<'static, ()> {
+    BINDINGS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// The model channel a session is actually running on.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -80,6 +93,7 @@ impl SessionBindings {
         if id.is_empty() {
             return Err(RoutingError::invalid_input("sessionId is required"));
         }
+        let _guard = bindings_write_guard();
         let mut bindings = self.read()?;
         let mut binding = binding;
         binding.account_id = binding
@@ -108,8 +122,13 @@ impl SessionBindings {
     }
 
     pub fn delete(&self, session_id: &str) -> Result<bool, RoutingError> {
+        let id = session_id.trim();
+        if id.is_empty() {
+            return Ok(false);
+        }
+        let _guard = bindings_write_guard();
         let mut bindings = self.read()?;
-        if bindings.remove(session_id).is_none() {
+        if bindings.remove(id).is_none() {
             return Ok(false);
         }
         self.write(&bindings)?;
