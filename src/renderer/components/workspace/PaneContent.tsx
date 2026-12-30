@@ -130,7 +130,7 @@ export function PaneContent({
   const hasMultiplePanes = usePaneTree((tree) => getAllLeafPanes(tree.root).length > 1)
 
   const { setTerminalPtyId } = useTerminalActions()
-  const { isDragging, previewTarget } = usePaneDnd()
+  const { isDragging, previewTarget, dragPayload } = usePaneDnd()
   const isMobileWebShell = useMobileWebShell()
   const reducedMotion = useReducedMotion() ?? false
 
@@ -142,6 +142,11 @@ export function PaneContent({
   const visibleTabId = isActiveProject ? activeTab?.id : undefined
   const launcherCoversPane = agentLauncherPaneId === pane.id
   const visibleBrowserTabId = launcherCoversPane ? undefined : visibleTabId
+  // File drags from Explorer onto a chat surface belong to the composer drop
+  // zone (attach as resource_link), not the pane-split editor drop overlay.
+  const fileDragOnChatSurface =
+    dragPayload?.type === 'file' &&
+    (activeTab?.type === 'agent-chat' || (pane.tabs.length === 0 && isActiveProject))
   const activeTerminalIdInPane = activeTab?.type === 'terminal' ? activeTab.terminalId : null
   const panePreviewPosition =
     previewTarget?.paneId === pane.id && !isFullscreenPane ? previewTarget.position : null
@@ -654,7 +659,7 @@ export function PaneContent({
         {/* AnimatePresence lets the overlay's exit fade play on drop/dragend
             instead of vanishing the moment isDragging flips off. */}
         <AnimatePresence initial={false}>
-          {isDragging && !isFullscreenPane && (
+          {isDragging && !isFullscreenPane && !fileDragOnChatSurface && (
             <DropZoneOverlay key={`drop-zones-${pane.id}`} paneId={pane.id} />
           )}
         </AnimatePresence>
