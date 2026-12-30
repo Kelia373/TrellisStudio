@@ -156,7 +156,7 @@ import {
   prepareChatKey,
   useAcpStore
 } from '@/stores/acp-store'
-import { dropEphemeralSessionState } from './helpers'
+import { dropEphemeralSessionState, mergeSessionIndexEntries } from './helpers'
 import { _registryMcpFingerprintForTesting } from './registry-mcp-fingerprints'
 
 describe('warm session pool', () => {
@@ -873,8 +873,18 @@ describe('warm session pool', () => {
       expect(useAcpStore.getState().preparedSessions[key]).toBeUndefined()
       const index = useAcpStore.getState().sessionIndex
       expect(index.find((entry) => entry.id === 'sess-bot-warm')?.botHome).toBe(true)
-      expect(index.find((entry) => entry.id === 's-old-home')?.botHome).toBeUndefined()
-      expect(useAcpStore.getState().sessions['s-old-home']?.botHome).toBeUndefined()
+      // The host owns the committed home identity: the old home's demotion
+      // reaches the projection on the next host index merge, never by a local
+      // direct rewrite of the formal index.
+      const merged = mergeSessionIndexEntries(
+        index,
+        index.map((entry) =>
+          entry.id === 's-old-home' ? { ...entry, botHome: undefined } : entry
+        ),
+        new Set(['sess-bot-warm'])
+      )
+      expect(merged.find((entry) => entry.id === 's-old-home')?.botHome).toBeUndefined()
+      expect(merged.find((entry) => entry.id === 'sess-bot-warm')?.botHome).toBe(true)
     })
   })
 

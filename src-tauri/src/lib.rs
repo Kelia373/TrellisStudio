@@ -2657,6 +2657,7 @@ pub fn run() {
             commands::bots::bots_templates,
             commands::bots::bots_save,
             commands::bots::bots_delete,
+            commands::bots::bots_clear_home,
             commands::bots::bots_duplicate,
             commands::bots::bots_file_read,
             commands::bots::bots_file_write,

@@ -4265,7 +4265,7 @@ describe('AgentLauncher bot binding first frame', () => {
     )
   })
 
-  it('sends a home draft as a botHome session and demotes the previous home chat', async () => {
+  it('sends a home draft as a botHome session carrying the launch transaction (host owns demotion)', async () => {
     acpStateRef.current.agentConfigs = [ACP_CONFIG]
     acpStateRef.current.agentOptionsCache = {}
     acpStateRef.current.sessions = {
@@ -4293,12 +4293,13 @@ describe('AgentLauncher bot binding first frame', () => {
         expect.objectContaining({ botSlug: 'arch', botHome: true })
       )
     )
-    await waitFor(() =>
-      expect(
-        acpStateRef.current.sessionIndex.find((entry) => entry.id === 'chat-old-home')?.botHome
-      ).toBeUndefined()
-    )
-    expect(acpStateRef.current.sessions['chat-old-home']?.botHome).toBeUndefined()
+    // The renderer no longer rewrites the formal home index itself: the host
+    // persistence transaction demotes the previous home and the next host
+    // index merge applies that truth.
+    expect(
+      acpStateRef.current.sessionIndex.find((entry) => entry.id === 'chat-old-home')?.botHome
+    ).toBe(true)
+    expect(acpStateRef.current.sessions['chat-old-home']?.botHome).toBe(true)
   })
 
   it('does not invent the bound model on a cold options cache; keeps the agent and effort', () => {

@@ -86,6 +86,8 @@ pub(super) struct CloseSessionPayload {
 pub(super) struct PromoteSessionPayload {
     agent_id: crate::acp::AgentId,
     session_id: crate::acp::SessionId,
+    #[serde(default)]
+    bot_home_txn: Option<String>,
 }
 
 /// `promote_session` → `AcpManager::promote_session(agent_id, session_id)`.
@@ -116,7 +118,7 @@ pub(super) async fn handle_promote_session(
     };
     let session_id = parsed.session_id.clone();
     match acp
-        .promote_session(&parsed.agent_id, parsed.session_id)
+        .promote_session(&parsed.agent_id, parsed.session_id, parsed.bot_home_txn)
         .await
     {
         Ok(()) => {

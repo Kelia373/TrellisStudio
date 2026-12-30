@@ -129,7 +129,6 @@ import {
 import { dialogApi, persistenceApi } from '@/lib/api'
 import { registerSessionTempFiles } from '@/lib/attachment-temp-cleanup'
 import { agentForBot } from '@/lib/bot-agent'
-import { demoteOtherBotHomesInState } from '@/lib/bot-chats'
 import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
 import { type BotView, type EngineBinding, listBots } from '@/lib/bots-api'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
@@ -1249,7 +1248,8 @@ export function AgentLauncher({
     } else if (place.bot) {
       store.prepareChat(activeConfigId, prepareCwd, undefined, '', {
         botSlug: place.bot.slug,
-        botHome: place.bot.home
+        botHome: place.bot.home,
+        ...(place.bot.homeTxn ? { botHomeTxn: place.bot.homeTxn } : {})
       })
     } else {
       store.prepareChat(activeConfigId, prepareCwd, undefined, activeProjectId)
@@ -1589,11 +1589,7 @@ export function AgentLauncher({
         },
         ...(launchBotSlug ? { botSlug: launchBotSlug } : {}),
         ...(place.bot?.home ? { botHome: true } : {}),
-        onAdopt: (_from, to) => {
-          if (launchBotSlug && place.bot?.home) {
-            useAcpStore.setState((state) => demoteOtherBotHomesInState(state, launchBotSlug, to))
-          }
-        },
+        ...(place.bot?.home && place.bot.homeTxn ? { botHomeTxn: place.bot.homeTxn } : {}),
         ...(place.bot?.binding.thoughtLevel
           ? { botThoughtLevel: place.bot.binding.thoughtLevel }
           : {}),

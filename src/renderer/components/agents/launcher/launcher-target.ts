@@ -18,6 +18,8 @@ export interface LauncherTargetBot {
   folderPath: string
   /** True when the bot has no home chat yet, so this first send becomes it. */
   home: boolean
+  /** Pending home launch transaction id (placeholder/real correlation). */
+  homeTxn?: string
   binding: EngineBinding
   permissionBias: PermissionBias
 }
@@ -88,6 +90,7 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
   const botName = bot?.name
   const botFolderPath = bot?.folderPath
   const botHome = bot?.home
+  const botHomeTxn = bot?.homeTxn
   const botBinding = bot?.binding
   const botPermissionBias = bot?.permissionBias
   // The folders are read per render: a project's path can change while the
@@ -146,6 +149,7 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
           name: botName,
           folderPath: botFolderPath,
           home: botHome === true,
+          ...(botHome === true && botHomeTxn ? { homeTxn: botHomeTxn } : {}),
           binding: botBinding,
           permissionBias: botPermissionBias ?? 'same-as-chat'
         },
@@ -161,7 +165,8 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
           store.prepareChat(configId, botFolderPath, undefined, '', {
             silent: true,
             botSlug,
-            botHome: botHome === true
+            botHome: botHome === true,
+            ...(botHomeTxn ? { botHomeTxn } : {})
           })
         }
       }
@@ -200,6 +205,7 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
     botName,
     botFolderPath,
     botHome,
+    botHomeTxn,
     botBinding,
     botPermissionBias
   ])

@@ -321,7 +321,9 @@ describe('Home origin navigation under real coordinator/wiring', () => {
 
     await waitFor(() => expect(useProjectStore.getState().activeProjectId).toBe('p2'))
     await waitFor(() => expect(persistence.read).toHaveBeenCalledWith(editorStateKey('p2')))
-    expect(useWorkspaceStore.getState().activeProjectId).toBe('p1')
+    // Direct bot -> project B switch: the old project A tree is never flashed
+    // in between; the Bot tree stays visible until B's hydration commits.
+    expect(useWorkspaceStore.getState().activeProjectId).toBe(botWorkspaceId('arch'))
 
     // User switches to the group instead of waiting for the slow p2 hydration.
     act(() => {
@@ -337,7 +339,7 @@ describe('Home origin navigation under real coordinator/wiring', () => {
     act(() => {
       expect(leaveBotWorkspace()).toBe(true)
     })
-    expect(useWorkspaceStore.getState().activeProjectId).toBe('p1')
+    await waitFor(() => expect(useWorkspaceStore.getState().activeProjectId).toBe('p1'))
     expect(useProjectStore.getState().activeProjectId).toBe('p1')
     expect(useEditorStore.getState().openFiles.has('/repo/alpha/a.ts')).toBe(true)
 

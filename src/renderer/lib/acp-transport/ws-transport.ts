@@ -1718,6 +1718,8 @@ export class WsAcpTransport implements AcpTransport {
       botSlug?: string
       /** This chat is the bot's home chat. */
       botHome?: boolean
+      /** Home-chat launch transaction id (renderer placeholder id). */
+      botHomeTxn?: string
     } & CommandCallOptions
   ): Promise<NewSessionOutcome> {
     // Web/remote: the host stamps `session.projectId` once — the explicit
@@ -1739,7 +1741,8 @@ export class WsAcpTransport implements AcpTransport {
           ? { additionalDirectories: options.additionalDirectories }
           : {}),
         ...(options?.botSlug ? { botSlug: options.botSlug } : {}),
-        ...(options?.botHome ? { botHome: true } : {})
+        ...(options?.botHome ? { botHome: true } : {}),
+        ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {})
       },
       undefined,
       options
@@ -1773,9 +1776,18 @@ export class WsAcpTransport implements AcpTransport {
   async promoteSession(
     agentId: AgentId,
     sessionId: SessionId,
-    options?: CommandCallOptions
+    options?: CommandCallOptions & { botHomeTxn?: string }
   ): Promise<void> {
-    await this.request('promote_session', { agentId, sessionId }, undefined, options)
+    await this.request(
+      'promote_session',
+      {
+        agentId,
+        sessionId,
+        ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {})
+      },
+      undefined,
+      options
+    )
     // No lastSeq: the already-subscribed guard applies (a re-promote after a
     // reconnect must not force a duplicate live subscribe).
     //

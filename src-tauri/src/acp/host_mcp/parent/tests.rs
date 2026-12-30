@@ -732,6 +732,7 @@ fn bound_title_call_persists_and_broadcasts() {
             .register_session(crate::acp::SessionRegistration {
                 bot_slug: None,
                 bot_home: None,
+                bot_home_txn: None,
                 bot_session_kind: None,
                 ref_id: None,
                 archived_at: None,
@@ -795,6 +796,7 @@ fn second_title_call_same_session_is_success_noop() {
             .register_session(crate::acp::SessionRegistration {
                 bot_slug: None,
                 bot_home: None,
+                bot_home_txn: None,
                 bot_session_kind: None,
                 ref_id: None,
                 archived_at: None,
@@ -873,6 +875,7 @@ fn title_per_session_flag_survives_a_new_turn() {
             .register_session(crate::acp::SessionRegistration {
                 bot_slug: None,
                 bot_home: None,
+                bot_home_txn: None,
                 bot_session_kind: None,
                 ref_id: None,
                 archived_at: None,
@@ -1009,6 +1012,7 @@ async fn worktree_fixture() -> WorktreeFixture {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_home_txn: None,
             bot_session_kind: None,
             ref_id: None,
             archived_at: None,
@@ -1873,6 +1877,7 @@ fn read_chat_metadata(
     crate::acp::session_persistence::SessionMetadata {
         bot_slug: None,
         bot_home: None,
+        bot_home_txn: None,
         bot_session_kind: None,
         ref_id: None,
         archived_at: None,

@@ -1310,6 +1310,7 @@ async fn promote_session_registers_metadata_and_unmarks_ephemeral() {
         Some(&persistence),
         &AgentId::new(),
         &SessionId::new("sess-warm"),
+        None,
     )
     .await
     .unwrap();
@@ -1341,6 +1342,7 @@ async fn promote_session_unknown_session_errors_without_state_change() {
         Some(&persistence),
         &AgentId::new(),
         &SessionId::new("sess-never-created"),
+        None,
     )
     .await
     .unwrap_err();
@@ -1388,6 +1390,7 @@ async fn promote_session_durable_session_is_idempotent_ok() {
         Some(&persistence),
         &AgentId::new(),
         &SessionId::new("sess-durable"),
+        None,
     )
     .await
     .unwrap();
@@ -1397,6 +1400,7 @@ async fn promote_session_durable_session_is_idempotent_ok() {
         Some(&persistence),
         &AgentId::new(),
         &SessionId::new("sess-durable"),
+        None,
     )
     .await
     .unwrap();
@@ -1440,6 +1444,7 @@ async fn promote_session_persistence_failure_keeps_ephemeral() {
         Some(&persistence),
         &AgentId::new(),
         &SessionId::new("sess-warm"),
+        None,
     )
     .await
     .unwrap_err();
@@ -1464,7 +1469,13 @@ async fn promote_session_without_persistence_errors_and_stays_ephemeral() {
     let state = ephemeral_driver_state("sess-warm", &cwd);
 
     let error =
-        promote_session_in_driver(&state, None, &AgentId::new(), &SessionId::new("sess-warm"))
+        promote_session_in_driver(
+            &state,
+            None,
+            &AgentId::new(),
+            &SessionId::new("sess-warm"),
+            None,
+        )
             .await
             .unwrap_err();
     assert!(

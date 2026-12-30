@@ -12,6 +12,7 @@ fn metadata() -> SessionMetadata {
     SessionMetadata {
         bot_slug: None,
         bot_home: None,
+        bot_home_txn: None,
         bot_session_kind: None,
         ref_id: None,
         archived_at: None,
@@ -185,6 +186,7 @@ This chat has no messages."
     let unassigned = SessionMetadata {
         bot_slug: None,
         bot_home: None,
+        bot_home_txn: None,
         bot_session_kind: None,
         ref_id: None,
         archived_at: None,

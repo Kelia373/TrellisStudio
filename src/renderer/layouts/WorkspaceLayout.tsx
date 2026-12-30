@@ -34,8 +34,8 @@ import { WorkspaceLoadingScreen } from '@/layouts/workspace-layout/WorkspaceLoad
 import { WorkspaceMain } from '@/layouts/workspace-layout/WorkspaceMain'
 import { WorkspaceModals } from '@/layouts/workspace-layout/WorkspaceModals'
 import { acpApi } from '@/lib/acp-api'
-import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { startCanvasGateway } from '@/lib/canvas-gateway'
+import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { useWebAuthGate } from '@/lib/web-auth-gate'
 import { useWorkspaceContext } from '@/lib/workspace-context-store'
 import { isWorkspaceRoutePath } from '@/lib/workspace-route'
@@ -59,7 +59,11 @@ import {
 } from '@/stores/project-store'
 import { useSettingsModalStore, useSettingsModalView } from '@/stores/settings-modal-store'
 import { useTerminals } from '@/stores/terminal-store'
-import { useActiveTab, useWorkspaceStore } from '@/stores/workspace-store'
+import {
+  selectVisibleActiveChatSessionId,
+  useActiveTab,
+  useWorkspaceStore
+} from '@/stores/workspace-store'
 
 export default function WorkspaceLayout(): React.JSX.Element {
   const location = useLocation()
@@ -190,21 +194,13 @@ export default function WorkspaceLayout(): React.JSX.Element {
 
   const handleSelectProject = useCallback(
     (id: string) => {
-      // Leaving a bot workspace restores the project tree it was entered from.
-      const leftBot = leaveBotWorkspace()
+      // Selecting a project is just intent; the coordinator commits it. From a
+      // virtual Bot/group workspace it switches straight to the target project.
       selectProject(id)
-      // Clicking back to the project that was active before entering a Bot
-      // keeps `activeProjectId` unchanged, so restore its parked tree directly.
-      if (
-        leftBot &&
-        id === activeProjectId &&
-        useWorkspaceStore.getState().activeProjectId !== id
-      ) {
-        useWorkspaceStore.getState().activateProject(id)
-      }
+      void projectSwitch.request({ kind: 'pick', projectId: id })
       ssh.selectSSHProfile(null) // Leave the SSH workspace when switching to a project
     },
-    [activeProjectId, selectProject, ssh.selectSSHProfile]
+    [selectProject, ssh.selectSSHProfile]
   )
   const activeTab = useActiveTab()
   const isAgentLauncherOpen = useWorkspaceStore((s) => s.agentLauncherPaneId !== null)
@@ -277,13 +273,17 @@ export default function WorkspaceLayout(): React.JSX.Element {
 
   // Report the focused main-canvas chat to the host idle reaper: the focused
   // session's agent is never reaped, the previous focused agent keeps 2 hours,
-  // and every other idle agent keeps the default window. No live chat => null.
+  // and every other idle agent keeps the default window. No visible chat =>
+  // null. Uses the one shared visible-chat selector (overlay-aware).
+  const visibleFocusedSessionId = useWorkspaceStore((state) =>
+    selectVisibleActiveChatSessionId(state, isMobileWebShell)
+  )
   const focusedSessionId = useMemo(() => {
-    if (!isWorkspaceRoute || ssh.workspaceOpen || isAgentLauncherOpen) return null
-    if (activeTab?.type !== 'agent-chat') return null
-    if (isLaunchPlaceholderSessionId(activeTab.sessionId)) return null
-    return activeTab.sessionId
-  }, [isWorkspaceRoute, ssh.workspaceOpen, isAgentLauncherOpen, activeTab])
+    if (!isWorkspaceRoute || ssh.workspaceOpen) return null
+    if (!visibleFocusedSessionId) return null
+    if (isLaunchPlaceholderSessionId(visibleFocusedSessionId)) return null
+    return visibleFocusedSessionId
+  }, [isWorkspaceRoute, ssh.workspaceOpen, visibleFocusedSessionId])
   useEffect(() => {
     const report = acpApi.setFocusedSession?.(focusedSessionId)
     if (report) void report.catch(() => undefined)

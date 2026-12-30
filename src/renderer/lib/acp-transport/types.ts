@@ -606,6 +606,12 @@ export interface AcpTransport {
       additionalDirectories?: string[]
       /** `quick` asks the host to mint the folder. Omit cwd in that case. */
       kind?: 'quick'
+      /** Bot this chat runs as (additive). */
+      botSlug?: string
+      /** This chat is the bot's home chat (additive). */
+      botHome?: boolean
+      /** Home-chat launch transaction id (additive; correlates placeholder/real). */
+      botHomeTxn?: string
     } & CommandCallOptions
   ): Promise<NewSessionOutcome>
   loadSession(
@@ -652,7 +658,7 @@ export interface AcpTransport {
   promoteSession?(
     agentId: AgentId,
     sessionId: SessionId,
-    options?: CommandCallOptions
+    options?: CommandCallOptions & { botHomeTxn?: string }
   ): Promise<void>
   listSessions(
     agentId: AgentId,

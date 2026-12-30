@@ -331,6 +331,8 @@ export interface AcpSession {
   botSlug?: string
   /** True for that bot's home chat (the `botHome` launch option). */
   botHome?: boolean
+  /** Home-chat launch transaction id (renderer-only correlation). */
+  botHomeTxn?: string
   /** Lifecycle category of a bot-bound session; absent means ordinary chat. */
   botSessionKind?: BotSessionKind
   /** Related item/group/run reference, when layered under one. */
@@ -805,6 +807,10 @@ export interface AcpState {
       botSlug?: string
       /** This chat is the bot's home chat (its tree's first row). */
       botHome?: boolean
+      /** Home-chat launch transaction id (renderer placeholder id). */
+      botHomeTxn?: string
+      /** Defer publishing the real index row until the placeholder is replaced. */
+      deferIndexPublish?: boolean
     }
   ) => Promise<SessionId>
   closeSession: (sessionId: SessionId) => Promise<void>
@@ -850,7 +856,13 @@ export interface AcpState {
     cwd: string,
     mcpServers: McpServer[] | undefined,
     projectId: string,
-    opts?: { silent?: boolean; quick?: boolean; botSlug?: string; botHome?: boolean }
+    opts?: {
+      silent?: boolean
+      quick?: boolean
+      botSlug?: string
+      botHome?: boolean
+      botHomeTxn?: string
+    }
   ) => void
   /**
    * Re-fetch the current agent's model list with a fresh `session/new`
@@ -880,6 +892,8 @@ export interface AcpState {
       worktreeBranch?: string
       botSlug?: string
       botHome?: boolean
+      botHomeTxn?: string
+      deferIndexPublish?: boolean
     }
   ) => Promise<SessionId>
   /**
@@ -918,6 +932,7 @@ export interface AcpState {
     /** Bot-bound launch fields, carried so Retry stays a bot chat. */
     botSlug?: string
     botHome?: boolean
+    botHomeTxn?: string
     botThoughtLevel?: string
     botPermissionBias?: PermissionBias
   }) => SessionId
@@ -959,6 +974,8 @@ export interface AcpState {
     botSlug?: string
     /** This chat is the bot's home chat. */
     botHome?: boolean
+    /** Home-chat launch transaction id (renderer placeholder id). */
+    botHomeTxn?: string
     /** Reasoning effort (`thought_level` value) applied to the new session. */
     botThoughtLevel?: string
     /** Bot permission policy mapped onto the agent's modes after creation. */

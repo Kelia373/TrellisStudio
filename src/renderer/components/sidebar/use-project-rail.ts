@@ -1,8 +1,9 @@
 import { useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAgentChatProjectSignals } from '@/hooks/use-agent-chat-attention'
-import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
+import { isBotWorkspaceOnScreen } from '@/lib/bot-workspace-exit'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
+import { openProjectThen } from '@/lib/open-agent-chat'
 import { useAgentChatLifetimeStore } from '@/stores/agent-chat-lifetime-store'
 import { useProjectsWithActivity, useProjectsWithErrors } from '@/stores/terminal-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
@@ -62,8 +63,14 @@ export function useProjectRail({
       const sessionId = firstNeedsYouSessionId[projectId]
       if (sessionId && projectId === activeProjectId) {
         leaveQuickChatView('project-rail.needs-you')
-        // A project chat must open in the project's tree, not a bot one.
-        leaveBotWorkspace()
+        if (isBotWorkspaceOnScreen()) {
+          // A project chat must open in the project's tree, not a bot one. The
+          // coordinator switches straight to the project, then adds the tab.
+          void openProjectThen(projectId, () =>
+            useWorkspaceStore.getState().addAgentChatTab(sessionId)
+          )
+          return
+        }
         useWorkspaceStore.getState().addAgentChatTab(sessionId)
         return
       }

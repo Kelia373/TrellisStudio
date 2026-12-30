@@ -30,6 +30,7 @@ import {
   SIDEBAR_SCROLL_CLASS
 } from '@/components/ui/panel-styles'
 import { type BotChatEntry, chatLabel, chatsOfBot } from '@/lib/bot-chats'
+import { effectiveBotChatEntries, useBotHomeTxnStore } from '@/lib/bot-home-txn'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
@@ -62,7 +63,11 @@ export function BotChatsPanel({ botSlug }: { botSlug: string }): React.JSX.Eleme
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false)
 
   const bot = bots.find((item) => item.slug === botSlug)
-  const { home, chats } = useMemo(() => chatsOfBot(sessionIndex, botSlug), [sessionIndex, botSlug])
+  const pendingHomeReset = useBotHomeTxnStore((state) => state.pendingReset)
+  const { home, chats } = useMemo(() => {
+    void pendingHomeReset
+    return chatsOfBot(effectiveBotChatEntries(sessionIndex), botSlug)
+  }, [sessionIndex, botSlug, pendingHomeReset])
   const trimmedQuery = query.trim().toLowerCase()
 
   const liveStateOf = (sessionId: string): BotChatLiveState => {

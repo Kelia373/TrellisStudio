@@ -193,6 +193,12 @@ pub struct SessionMetadata {
     /// True for a bot's home chat: the row its tree lists first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_home: Option<bool>,
+    /// The home-chat launch transaction that registered this session (the
+    /// renderer's placeholder id). Host-internal correlation so a late reset
+    /// of the same transaction cannot demote the home it just committed.
+    /// Additive: old metadata loads with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_home_txn: Option<String>,
     /// Bot session lifecycle category; absent is treated as ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_session_kind: Option<BotSessionKind>,
@@ -390,6 +396,8 @@ pub struct SessionRegistration {
     pub bot_slug: Option<String>,
     /// Whether this session is that bot's home chat.
     pub bot_home: Option<bool>,
+    /// Home-chat launch transaction id (the renderer's placeholder id).
+    pub bot_home_txn: Option<String>,
     /// Bot session lifecycle category; `None` is ordinary chat.
     pub bot_session_kind: Option<BotSessionKind>,
     /// Related item/group/run reference (`item:<id>`, `group:<id>`, `run:<id>`).

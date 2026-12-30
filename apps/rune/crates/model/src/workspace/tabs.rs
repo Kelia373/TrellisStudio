@@ -5,7 +5,7 @@ use super::tree::{
     activate_tab, close_tab_in_workspace, find_leaf, leaves, pane_of_tab, resolve_active_pane_id,
     update_leaf,
 };
-use super::{Direction, GithubItem, Leaf, Position, SplitOptions, State, Tab, ids};
+use super::{Direction, GithubItem, Leaf, PaneNode, Position, SplitOptions, State, Tab, ids};
 use crate::{Effect, Ids, Level};
 
 const AGENT_BROWSER_SPLIT_SIZES: [f64; 2] = [33.3, 66.7];
@@ -373,57 +373,94 @@ pub fn add_automations_tab(
 }
 
 /// Swap a launch placeholder's chat tab to the real session id in place.
+/// Traverses the visible tree AND every parked workspace tree; focus and route
+/// only change while the user is still viewing the old placeholder.
 pub fn remap_agent_chat_session(
     state: &mut State,
     from: &str,
     to: &str,
-    target: Option<&str>,
+    _target: Option<&str>,
     fx: &mut Vec<Effect>,
 ) {
     if from == to {
-        add_agent_chat_tab(state, to, target, fx);
         return;
     }
     let from_id = ids::agent_chat(from);
     let to_id = ids::agent_chat(to);
-    let Some(pane_id) = pane_of_tab(&state.tree.root, &from_id) else {
-        add_agent_chat_tab(state, to, target, fx);
+    let remap_root = |root: &PaneNode| -> Option<(PaneNode, String, bool)> {
+        let pane_id = pane_of_tab(root, &from_id)?;
+        let mut was_active_tab = false;
+        let next_root = update_leaf(root, &pane_id, &mut |leaf| {
+            was_active_tab = leaf.active_tab_id.as_deref() == Some(from_id.as_str());
+            Leaf {
+                id: leaf.id.clone(),
+                // Drop a destination tab first so the remapped source, which keeps
+                // the stable mount key, is the one survivor.
+                tabs: leaf
+                    .tabs
+                    .iter()
+                    .filter(|tab| !(matches!(tab, Tab::AgentChat { .. }) && tab.id() == to_id))
+                    .map(|tab| match tab {
+                        Tab::AgentChat { id, mount_key, .. } if *id == from_id => {
+                            Tab::AgentChat {
+                                id: to_id.clone(),
+                                session_id: to.to_owned(),
+                                mount_key: Some(mount_key.clone().unwrap_or_else(|| id.clone())),
+                            }
+                        }
+                        other => other.clone(),
+                    })
+                    .collect(),
+                active_tab_id: if leaf.active_tab_id.as_deref() == Some(from_id.as_str()) {
+                    Some(to_id.clone())
+                } else {
+                    leaf.active_tab_id.clone()
+                },
+            }
+        });
+        Some((next_root, pane_id, was_active_tab))
+    };
+
+    let active = remap_root(&state.tree.root);
+    let mut parked_changed = false;
+    let keys: Vec<String> = state.parked_trees.keys().cloned().collect();
+    let mut remapped_parked = Vec::new();
+    for key in keys {
+        if let Some(tree) = state.parked_trees.get(&key) {
+            if let Some((root, _, _)) = remap_root(&tree.root) {
+                let mut next = tree.clone();
+                next.root = root;
+                remapped_parked.push((key, next));
+            }
+        }
+    }
+    for (key, tree) in remapped_parked {
+        state.parked_trees.insert(key, tree);
+        parked_changed = true;
+    }
+    let Some((next_root, pane_id, was_active_tab)) = active else {
+        let _ = parked_changed;
         return;
     };
-    state.tree.root = update_leaf(&state.tree.root, &pane_id, &mut |leaf| Leaf {
-        id: leaf.id.clone(),
-        // Drop a destination tab first so the remapped source, which keeps
-        // the stable mount key, is the one survivor.
-        tabs: leaf
-            .tabs
-            .iter()
-            .filter(|tab| !(matches!(tab, Tab::AgentChat { .. }) && tab.id() == to_id))
-            .map(|tab| match tab {
-                Tab::AgentChat { id, mount_key, .. } if *id == from_id => Tab::AgentChat {
-                    id: to_id.clone(),
-                    session_id: to.to_owned(),
-                    mount_key: Some(mount_key.clone().unwrap_or_else(|| id.clone())),
-                },
-                other => other.clone(),
-            })
-            .collect(),
-        active_tab_id: if leaf.active_tab_id.as_deref() == Some(from_id.as_str()) {
-            Some(to_id.clone())
-        } else {
-            leaf.active_tab_id.clone()
-        },
-    });
-    state.tree.active_pane_id =
-        resolve_active_pane_id(state.tree.fullscreen_pane_id.as_deref(), &pane_id);
-    if state.tree.agent_launcher_pane_id.as_deref() == Some(pane_id.as_str()) {
-        state.tree.agent_launcher_pane_id = None;
+    state.tree.root = next_root;
+    let visible_pane = state
+        .tree
+        .fullscreen_pane_id
+        .clone()
+        .unwrap_or_else(|| state.tree.active_pane_id.clone());
+    let viewing_placeholder = was_active_tab
+        && pane_id == visible_pane
+        && state.tree.agent_launcher_pane_id.as_deref() != Some(pane_id.as_str());
+    if viewing_placeholder {
+        state.tree.active_pane_id =
+            resolve_active_pane_id(state.tree.fullscreen_pane_id.as_deref(), &pane_id);
+        // The placeholder's route becomes the session's: replace, so Back does
+        // not land on a launch id that no longer exists.
+        fx.push(Effect::NavigateToChat {
+            session_id: to.to_owned(),
+            replace_if_on: Some(from.to_owned()),
+        });
     }
-    // The placeholder's route becomes the session's: replace, so Back does
-    // not land on a launch id that no longer exists.
-    fx.push(Effect::NavigateToChat {
-        session_id: to.to_owned(),
-        replace_if_on: Some(from.to_owned()),
-    });
 }
 
 /// Re-key an editor tab to the path its file was renamed to.

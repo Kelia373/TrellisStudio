@@ -1,56 +1,23 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { useShallow } from 'zustand/shallow'
 import { useChatReadMarker } from '@/hooks/use-chat-read-marker'
-import { resolveMobileActiveLeaf } from '@/hooks/use-mobile-active-leaf'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { startChatActivitySync } from '@/lib/chat-activity-sync'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
 import { type QuickChatView, useQuickChatStore } from '@/stores/quick-chat-store'
 import {
-  findPaneById,
-  getAllLeafPanes,
+  selectVisibleChatSessionIds,
   useWorkspaceStore,
-  type WorkspaceState
+  type VisibleChatTree
 } from '@/stores/workspace-store'
-import type { LeafNode } from '@/types/workspace.types'
-
-function activeChatSessionId(leaf: LeafNode): string | null {
-  const tab = leaf.tabs.find((t) => t.id === leaf.activeTabId)
-  return tab?.type === 'agent-chat' ? tab.sessionId : null
-}
 
 /**
- * Session ids of the agent chats currently shown, by the rule the pane tree
- * renders with (`ProjectTreeHost`): only the mobile active leaf's on the
- * mobile web shell, else only a fullscreen pane's, else every leaf's active
- * tab when it is an agent chat.
+ * Session ids of the agent chats truly visible, by the one shared selector
+ * (mobile active leaf / fullscreen / every leaf, minus panes covered by the
+ * new-chat overlay).
  */
-export function activeChatSessionIds(
-  tree: Pick<WorkspaceState, 'root' | 'activePaneId' | 'fullscreenPaneId'>,
-  mobile: boolean
-): string[] {
-  const ids: string[] = []
-  for (const leaf of renderedLeaves(tree, mobile)) {
-    const id = activeChatSessionId(leaf)
-    if (id) ids.push(id)
-  }
-  return ids
-}
-
-function renderedLeaves(
-  {
-    root,
-    activePaneId,
-    fullscreenPaneId
-  }: Pick<WorkspaceState, 'root' | 'activePaneId' | 'fullscreenPaneId'>,
-  mobile: boolean
-): LeafNode[] {
-  if (mobile) {
-    const { leaf } = resolveMobileActiveLeaf(root, activePaneId)
-    return leaf ? [leaf] : []
-  }
-  const fullscreen = fullscreenPaneId ? findPaneById(root, fullscreenPaneId) : null
-  return fullscreen?.type === 'leaf' ? [fullscreen] : getAllLeafPanes(root)
+export function activeChatSessionIds(tree: VisibleChatTree, mobile: boolean): string[] {
+  return selectVisibleChatSessionIds(tree, mobile)
 }
 
 /**
@@ -79,7 +46,7 @@ function viewingSessionIds(quickView: QuickChatView, paneSessionIds: string[]): 
 export function useShellUnreadTracker(): void {
   const mobile = useMobileWebShell()
   const paneSessionIds = useWorkspaceStore(
-    useShallow((state) => activeChatSessionIds(state, mobile))
+    useShallow((state) => selectVisibleChatSessionIds(state, mobile))
   )
   const quickView = useQuickChatStore((state) => state.view)
   const activeSessionIds = useMemo(

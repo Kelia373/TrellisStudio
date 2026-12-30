@@ -72,6 +72,8 @@ export interface SessionIndexEntry {
   botSlug?: string
   /** True for that bot's home chat, the row its tree lists first. */
   botHome?: boolean
+  /** Home-chat launch transaction id (renderer-only correlation, never persisted). */
+  botHomeTxn?: string
   /** Lifecycle category of a bot-bound session; absent means ordinary chat. */
   botSessionKind?: BotSessionKind
   /** Related item/group/run reference, when layered under one. */

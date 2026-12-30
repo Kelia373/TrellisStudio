@@ -43,6 +43,9 @@ pub(super) struct CreateSessionPayload {
     /// This chat is the bot's home chat (the first row of its tree).
     #[serde(default)]
     bot_home: bool,
+    /// Home-chat launch transaction id (renderer placeholder id).
+    #[serde(default)]
+    bot_home_txn: Option<String>,
 }
 
 /// The project id a new session is stamped with: the explicit registered id,
@@ -300,6 +303,7 @@ pub(super) async fn handle_create_session(
                 quick_chat_id: prepared_quick.as_ref().map(|(chat_id, _)| chat_id.clone()),
                 bot,
                 bot_home: parsed.bot_home,
+                bot_home_txn: parsed.bot_home_txn,
                 ..Default::default()
             },
         )

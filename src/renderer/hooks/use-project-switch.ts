@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
-import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
+import { isBotWorkspaceOnScreen } from '@/lib/bot-workspace-exit'
 import { logFrontendError } from '@/lib/log-api'
+import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { releaseFocusNotOfProject } from '@/lib/release-stale-focus'
 import { liveSessionIdOf } from '@/lib/session-chain'
 import { useAcpStore } from '@/stores/acp-store'
@@ -76,16 +77,16 @@ export function useProjectSwitch(source: string): ProjectSwitch {
         const { projects, activeProjectId, selectProject } = useProjectStore.getState()
         const project = projects.find((candidate) => candidate.id === projectId)
         if (!project || project.isArchived) return 'ignored'
-        // Leaving a bot workspace restores the project tree it was entered
-        // from; if that is already `projectId`, the switch is done.
-        const leftBot = leaveBotWorkspace()
-        if (projectId === activeProjectId && !leftBot) return 'ignored'
+        if (projectId === activeProjectId && !isBotWorkspaceOnScreen()) return 'ignored'
         // The focus pointers may still name the PREVIOUS project's chat (or an
         // unassigned one): clear them so a later manifest write cannot
         // inherit that session on the target project.
         releaseFocusNotOfProject(projectId)
         const restored = requestMostRecentChat(projectId)
         selectProject(projectId)
+        // The coordinator is the one switch path; it also handles a pick of
+        // the still-selected project while a Bot/group workspace is on screen.
+        void projectSwitch.request({ kind: 'pick', projectId })
         void logFrontendError({
           level: 'info',
           source,

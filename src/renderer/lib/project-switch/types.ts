@@ -20,6 +20,12 @@ export interface StagedProject {
   expandedDirs: string[] | null
   /** Persisted legacy layout, consumed by the chat reattach on commit. */
   persistedLayout: PersistedPaneNodeInput | undefined
+  /**
+   * The editor store still belongs to this project (it was left only for a
+   * virtual workspace, which never swaps the editor store): keep the live
+   * editor buffers instead of reloading/clearing them on the way back.
+   */
+  keepEditors?: boolean
 }
 
 /** A degraded-but-valid staging: a fresh single-leaf workspace and no files. */
@@ -54,6 +60,7 @@ export interface SwitchRequest {
    * dropped if the focused pane changes meanwhile.
    */
   kind: 'pick' | 'open'
+  /** Workspace target id: project id, `bot:<slug>` or `group:<id>`. */
   projectId: string
   afterCommit?: () => void
   /**
@@ -66,9 +73,12 @@ export interface SwitchRequest {
 
 export interface SwitchToken {
   id: number
+  /** Workspace target id (project id or virtual `bot:<slug>` / `group:<id>`). */
   projectId: string
   /** Only `open` requests pin the focused pane. */
   focusedPaneId?: string
+  /** True for a virtual workspace target (bot/group). */
+  virtual?: boolean
 }
 
 export interface SwitchDeps {
@@ -76,6 +86,12 @@ export interface SwitchDeps {
   getCommittedProjectId: () => string
   /** The project the user last chose (project-store intent). */
   getActiveProjectId: () => string
+  /** True when the target ids a virtual Bot/group workspace rather than a project. */
+  isVirtualTarget?: (targetId: string) => boolean
+  /** Retain/persist a project being left for a virtual workspace (synchronous best effort). */
+  leaveForVirtual?: (fromProjectId: string) => void
+  /** Commit a virtual workspace tree synchronously (workspace.activateProject). */
+  commitVirtual?: (targetId: string) => void
   /** False while a virtual Bot/group workspace owns the visible tree. */
   isCommittedWorkspaceProject?: () => boolean
   getFocusedPaneId: () => string
