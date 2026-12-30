@@ -127,6 +127,8 @@ const {
       code?: number | null
       data?: unknown
       onRetry?: () => void
+      onNewChat?: () => void
+      newChatLabel?: string
       onDismiss: () => void
     } | null
   },
@@ -212,10 +214,14 @@ const {
   }
 }))
 
-const { mockOpenNewChat } = vi.hoisted(() => ({
-  mockOpenNewChat: vi.fn(async () => ({ kind: 'skipped' as const }))
+const { mockOpenNewChat, mockDiscardAndStartNewChat } = vi.hoisted(() => ({
+  mockOpenNewChat: vi.fn(async () => ({ kind: 'skipped' as const })),
+  mockDiscardAndStartNewChat: vi.fn(async () => undefined)
 }))
-vi.mock('./new-chat/open-new-chat', () => ({ openNewChat: mockOpenNewChat }))
+vi.mock('./new-chat/open-new-chat', () => ({
+  openNewChat: mockOpenNewChat,
+  discardAndStartNewChat: mockDiscardAndStartNewChat
+}))
 
 vi.mock('@/components/automations/ChatAutomationSuggestion', () => ({
   ChatAutomationSuggestion: () => null
@@ -1761,6 +1767,17 @@ describe('AgentChatPanel failed-launch retry (story 5)', () => {
     props?.onRetry?.()
     expect(mockRetryFailed).toHaveBeenCalledWith('launch-1')
     expect(mockRetryCrashed).not.toHaveBeenCalled()
+  })
+
+  it('offers Discard & new chat for a failed launch with no live agent', async () => {
+    seedFailedLaunchSession('launch-1')
+    mockDiscardAndStartNewChat.mockClear()
+    render(<AgentChatPanel sessionId="launch-1" isVisible />)
+    const props = errorNoticePropsRef.current
+    expect(props?.newChatLabel).toBe('Discard & new chat')
+    expect(props?.onNewChat).toBeDefined()
+    props?.onNewChat?.()
+    await waitFor(() => expect(mockDiscardAndStartNewChat).toHaveBeenCalledWith('launch-1'))
   })
 
   it('never toasts a circular "Could not retry" when the failed-launch retry fails', async () => {

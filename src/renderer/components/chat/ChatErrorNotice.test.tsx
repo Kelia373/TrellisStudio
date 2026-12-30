@@ -34,4 +34,18 @@ describe('ChatErrorNotice', () => {
     expect(screen.getByText('boom')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Details' })).not.toBeInTheDocument()
   })
+
+  it('offers the discard-and-new-chat recovery action when provided', () => {
+    const onNewChat = vi.fn()
+    render(
+      <ChatErrorNotice
+        message="The session is gone"
+        onNewChat={onNewChat}
+        newChatLabel="Discard & new chat"
+        onDismiss={vi.fn()}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Discard & new chat' }))
+    expect(onNewChat).toHaveBeenCalledTimes(1)
+  })
 })

@@ -25,7 +25,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -187,7 +187,7 @@ pub struct NewSessionOutcome {
     /// may be routed to a dedicated host-managed bot process rather than the
     /// agent id the caller passed in; callers must use this id for follow-up
     /// permissions, prompts and release.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentId>,
 }
 
@@ -508,6 +508,9 @@ pub(crate) struct StartedPrompt {
 struct InitOutcome {
     capabilities: AgentCapabilities,
     auth_methods: Vec<AuthMethodInfo>,
+    /// OS process id of the spawned agent child (0 when the platform could not
+    /// report one), logged on the spawn boundary for process-ownership triage.
+    pid: u32,
 }
 
 /// Authoritative spawn result returned by [`AcpManager::spawn`] and mirrored
@@ -531,6 +534,20 @@ pub struct SpawnOutcome {
     pub host_auth_ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stable_namespace: Option<String>,
+}
+
+/// Host-boundary spawn log line: includes the child process id (for ownership
+/// triage when several agents/spawns share a workspace) and the host pid.
+fn spawn_log_message(
+    agent_id: &AgentId,
+    pid: u32,
+    ppid: u32,
+    host_auth_ready: bool,
+    auth_method_ids: &[&str],
+) -> String {
+    format!(
+        "[acp] agent {agent_id} spawned (pid={pid}, ppid={ppid}, host_auth_ready={host_auth_ready}, auth_methods={auth_method_ids:?})"
+    )
 }
 
 /// What a spawn opens: the Project selects the Claude and Codex Account, and
@@ -1486,6 +1503,9 @@ impl AcpManager {
         let stderr_ring = Arc::new(StderrRing::new(
             !AgentRuntimeProfile::resolve(&config).redact_output,
         ));
+        // Filled by TreeKillAgent right after the child process spawns, so the
+        // host-boundary spawn log can name the concrete OS process (pid/ppid).
+        let agent_pid = Arc::new(AtomicU32::new(0));
 
         let thread_agent_id = agent_id.clone();
         let thread_config = config.clone();
@@ -1497,6 +1517,7 @@ impl AcpManager {
         let thread_persistence = self.persistence.clone();
         let thread_host_plan_server = self.host_plan_server.clone();
         let thread_session_access = self.session_access.clone();
+        let thread_agent_pid = agent_pid.clone();
         let stable_namespace = stable_agent_namespace(&config);
         let join_handle = std::thread::Builder::new()
             .name(format!("acp-agent-{agent_id}"))
@@ -1519,13 +1540,14 @@ impl AcpManager {
                     thread_stderr_ring,
                     thread_persistence,
                     thread_session_access,
+                    thread_agent_pid,
                 );
             })
             .map_err(|e| format!("failed to spawn agent thread: {e}"))?;
 
         // Wait for the handshake to complete (or fail) on the driver thread.
-        let (capabilities, auth_methods) = match init_rx.await {
-            Ok(Ok(outcome)) => (outcome.capabilities, outcome.auth_methods),
+        let (capabilities, auth_methods, pid) = match init_rx.await {
+            Ok(Ok(outcome)) => (outcome.capabilities, outcome.auth_methods, outcome.pid),
             Ok(Err(e)) => {
                 // Initialize failed; the driver thread is exiting. Join it off
                 // the async runtime so we never block a Tauri worker.
@@ -1662,8 +1684,14 @@ impl AcpManager {
         // unexpected auth-required agent is observable in the runtime log.
         let auth_method_ids: Vec<&str> = auth_methods.iter().map(|m| m.id.as_str()).collect();
         log::info!(
-            "[acp] agent {agent_id} spawned (host_auth_ready={host_auth_ready}, auth_methods={:?})",
-            auth_method_ids
+            "{}",
+            spawn_log_message(
+                &agent_id,
+                pid,
+                std::process::id(),
+                host_auth_ready,
+                &auth_method_ids
+            )
         );
 
         Ok(SpawnOutcome {
@@ -2446,9 +2474,16 @@ impl AcpManager {
         let result = self
             .close_session_keeping_recipe(agent_id, session_id)
             .await;
-        if result.is_ok() && was_ephemeral {
-            self.reclaim_agent_if_sessionless(agent_id, "un-promoted ephemeral session closed")
-                .await;
+        if was_ephemeral {
+            // Reclaim on a failed close too: if the session is truly gone the
+            // process would otherwise linger as an orphan; if it still exists
+            // the ownership query sees it and keeps the agent alive.
+            let reason = if result.is_ok() {
+                "un-promoted ephemeral session closed"
+            } else {
+                "un-promoted ephemeral session close failed"
+            };
+            self.reclaim_agent_if_sessionless(agent_id, reason).await;
         }
         result
     }
@@ -2484,14 +2519,21 @@ impl AcpManager {
         session_id: SessionId,
     ) -> Result<(), String> {
         let tx = self.command_tx(agent_id)?;
-        send_command(&tx, |reply| AcpCommand::DisposeEphemeralSession {
+        let result = send_command(&tx, |reply| AcpCommand::DisposeEphemeralSession {
             session_id,
             reply,
         })
-        .await?;
-        self.reclaim_agent_if_sessionless(agent_id, "un-promoted ephemeral session disposed")
-            .await;
-        Ok(())
+        .await;
+        // Reclaim even when disposal was refused: a sessionless process must
+        // not survive a failed cleanup. A session that still exists keeps the
+        // agent alive through the ownership check.
+        let reason = if result.is_ok() {
+            "un-promoted ephemeral session disposed"
+        } else {
+            "un-promoted ephemeral session disposal failed"
+        };
+        self.reclaim_agent_if_sessionless(agent_id, reason).await;
+        result
     }
 
     pub async fn is_ephemeral_session(

@@ -390,6 +390,12 @@ export interface AgentConfig {
 
 export interface NewSessionOutcome {
   sessionId: SessionId
+  /**
+   * The live agent that actually carries the session. A bot session may be
+   * routed to a dedicated host-managed process rather than the agent id the
+   * caller supplied; follow-up commands must use this id.
+   */
+  agentId?: AgentId | null
   /** Host-derived folder for a quick chat. Absent for a project chat. */
   cwd?: string | null
   modes?: SessionModeState | null

@@ -948,5 +948,97 @@ describe('warm session pool', () => {
       unsubscribe()
       expect(seen.at(-1)).toBe(true)
     })
+
+    it('applyPendingLauncherOptions waits for promotion registration before setting options', async () => {
+      await seedConnectedAgent('cfg-1', 'agent-9')
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_new_session') {
+          return {
+            sessionId: 'sess-prep',
+            configOptions: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                currentValue: 'm1',
+                options: [
+                  { value: 'm1', name: 'M1' },
+                  { value: 'm2', name: 'M2' }
+                ]
+              }
+            ]
+          }
+        }
+        return undefined
+      })
+      useAcpStore.getState().prepareChat('cfg-1', '/work', undefined, 'p1')
+      await vi.waitFor(() => expect(useAcpStore.getState().preparedSessions[key]).toBe('sess-prep'))
+
+      let releasePromote!: () => void
+      const promoteGate = new Promise<void>((resolve) => {
+        releasePromote = resolve
+      })
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_promote_session') await promoteGate
+        if (command === 'acp_set_config_option') return null
+        return undefined
+      })
+
+      const sessionId = await useAcpStore.getState().startChat('cfg-1', '/work', undefined, 'p1')
+      expect(sessionId).toBe('sess-prep')
+      const applied = useAcpStore
+        .getState()
+        .applyPendingLauncherOptions('sess-prep', { modelId: 'm2', configValues: {} })
+      await Promise.resolve()
+      const modelWrites = () =>
+        vi
+          .mocked(invoke)
+          .mock.calls.filter(
+            ([command, args]) =>
+              (command === 'acp_set_model' && (args as { modelId?: string }).modelId === 'm2') ||
+              (command === 'acp_set_config_option' &&
+                (args as { valueId?: string }).valueId === 'm2')
+          )
+      expect(modelWrites()).toEqual([])
+
+      releasePromote()
+      await applied
+      expect(modelWrites().length).toBe(1)
+    })
+
+    it('a failed launch promotion rolls back the session and reclaims its agent', async () => {
+      await seedConnectedAgent('cfg-1', 'agent-9')
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_new_session') return { sessionId: 'sess-prep' }
+        return undefined
+      })
+      useAcpStore.getState().prepareChat('cfg-1', '/work', undefined, 'p1')
+      await vi.waitFor(() => expect(useAcpStore.getState().preparedSessions[key]).toBe('sess-prep'))
+
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_promote_session') throw new Error('unknown session')
+        if (command === 'acp_dispose_ephemeral_session') {
+          throw new Error('session is not ephemeral')
+        }
+        return undefined
+      })
+      const sessionId = await useAcpStore.getState().startChat('cfg-1', '/work', undefined, 'p1')
+      expect(sessionId).toBe('sess-prep')
+      await expect(
+        useAcpStore
+          .getState()
+          .applyPendingLauncherOptions('sess-prep', { modelId: 'm2', configValues: {} })
+      ).rejects.toThrow(/failed to promote prepared session/)
+      const state = useAcpStore.getState()
+      expect(state.sessions['sess-prep']).toBeUndefined()
+      expect(state.sessionIndex.some((entry) => entry.id === 'sess-prep')).toBe(false)
+      expect(isEphemeralAcpSession('sess-prep')).toBe(false)
+      expect(invoke).toHaveBeenCalledWith(
+        'acp_close_session',
+        expect.objectContaining({ agentId: 'agent-9', sessionId: 'sess-prep' })
+      )
+      expect(invoke).toHaveBeenCalledWith('acp_kill_agent', { agentId: 'agent-9' })
+    })
   })
 })

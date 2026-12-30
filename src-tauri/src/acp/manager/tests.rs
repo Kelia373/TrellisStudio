@@ -4092,6 +4092,146 @@ async fn disposing_ephemeral_session_reclaims_sessionless_agent() {
     wait_until_shutdown(&fake).await;
 }
 
+#[test]
+fn new_session_outcome_serializes_the_live_agent_id() {
+    let outcome = NewSessionOutcome {
+        session_id: SessionId("sess-bot".to_string()),
+        modes: None,
+        models: None,
+        config_options: None,
+        cwd: None,
+        antigravity_tier: None,
+        agent_id: Some(AgentId("agent-bot-private".to_string())),
+    };
+    let value = serde_json::to_value(&outcome).expect("serialize NewSessionOutcome");
+    assert_eq!(value["sessionId"], "sess-bot");
+    assert_eq!(value["agentId"], "agent-bot-private");
+}
+
+#[test]
+fn spawn_log_message_carries_child_and_parent_pids() {
+    let line = spawn_log_message(&AgentId("agent-1".to_string()), 4242, 99, true, &["oauth"]);
+    assert!(line.contains("agent agent-1 spawned"), "{line}");
+    assert!(line.contains("pid=4242"), "{line}");
+    assert!(line.contains("ppid=99"), "{line}");
+    assert!(line.contains("auth_methods=[\"oauth\"]"), "{line}");
+}
+
+#[tokio::test]
+async fn disposing_ephemeral_session_failure_still_reclaims_sessionless_agent() {
+    let manager = AcpManager::new(vec![]);
+    let agent = AgentId("warm-dispose-fail".to_string());
+    let shut_down = Arc::new(AtomicBool::new(false));
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let fake_shut_down = shut_down.clone();
+    tokio::spawn(async move {
+        while let Some(command) = command_rx.recv().await {
+            match command {
+                AcpCommand::DisposeEphemeralSession { reply, .. } => {
+                    let _ = reply.send(Err("session is not ephemeral".to_string()));
+                }
+                AcpCommand::SessionIds { reply } => {
+                    let _ = reply.send(Ok(Vec::new()));
+                }
+                AcpCommand::Shutdown => {
+                    fake_shut_down.store(true, Ordering::Release);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+    manager.agents.lock().insert(
+        agent.clone(),
+        AgentEntry {
+            command_tx,
+            capabilities: AgentCapabilities::default(),
+            stable_namespace: None,
+            name: "test-agent".to_string(),
+            config_id: None,
+            join_handle: None,
+            exit: Default::default(),
+            stamp: SpawnStamp::default(),
+        },
+    );
+    let error = manager
+        .dispose_ephemeral_session(&agent, SessionId("warm".to_string()))
+        .await
+        .expect_err("dispose should surface the refusal");
+    assert!(error.contains("session is not ephemeral"), "{error}");
+    assert!(
+        manager.list_agents().is_empty(),
+        "failed disposal must still stop a sessionless agent"
+    );
+    for _ in 0..100 {
+        if shut_down.load(Ordering::Acquire) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("failed dispose left the agent process running");
+}
+
+#[tokio::test]
+async fn closing_ephemeral_session_failure_still_reclaims_sessionless_agent() {
+    let manager = AcpManager::new(vec![]);
+    let agent = AgentId("warm-close-fail".to_string());
+    let shut_down = Arc::new(AtomicBool::new(false));
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let fake_shut_down = shut_down.clone();
+    tokio::spawn(async move {
+        while let Some(command) = command_rx.recv().await {
+            match command {
+                AcpCommand::IsEphemeralSession { reply, .. } => {
+                    let _ = reply.send(Ok(true));
+                }
+                AcpCommand::CloseSession { reply, .. } => {
+                    let _ = reply.send(Err("close refused".to_string()));
+                }
+                AcpCommand::SessionIds { reply } => {
+                    let _ = reply.send(Ok(Vec::new()));
+                }
+                AcpCommand::Shutdown => {
+                    fake_shut_down.store(true, Ordering::Release);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+    let mut capabilities = AgentCapabilities::default();
+    capabilities.session_capabilities.close = Some(Default::default());
+    manager.agents.lock().insert(
+        agent.clone(),
+        AgentEntry {
+            command_tx,
+            capabilities,
+            stable_namespace: None,
+            name: "test-agent".to_string(),
+            config_id: None,
+            join_handle: None,
+            exit: Default::default(),
+            stamp: SpawnStamp::default(),
+        },
+    );
+    let error = manager
+        .close_session(&agent, SessionId("warm".to_string()))
+        .await
+        .expect_err("close should surface the refusal");
+    assert!(error.contains("close refused"), "{error}");
+    assert!(
+        manager.list_agents().is_empty(),
+        "failed close of an ephemeral session must still stop a sessionless agent"
+    );
+    for _ in 0..100 {
+        if shut_down.load(Ordering::Acquire) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("failed close left the agent process running");
+}
+
 #[tokio::test]
 async fn disposing_ephemeral_session_keeps_agent_with_other_session() {
     let manager = AcpManager::new(vec![]);

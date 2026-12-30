@@ -3,10 +3,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AcpSession } from '@/stores/acp-store'
 import { useAcpStore } from '@/stores/acp-store'
 
-const { mockList, mockDismiss, mockConsume } = vi.hoisted(() => ({
+const { mockList, mockDismiss, mockConsume, mockDiscard } = vi.hoisted(() => ({
   mockList: vi.fn(),
   mockDismiss: vi.fn(),
-  mockConsume: vi.fn()
+  mockConsume: vi.fn(),
+  mockDiscard: vi.fn()
+}))
+
+vi.mock('./new-chat/open-new-chat', () => ({
+  discardAndStartNewChat: mockDiscard
 }))
 
 vi.mock('@/lib/session-recovery-api', async (importOriginal) => {
@@ -69,6 +74,7 @@ beforeEach(() => {
   mockList.mockResolvedValue([])
   mockDismiss.mockResolvedValue(undefined)
   mockConsume.mockResolvedValue(undefined)
+  mockDiscard.mockResolvedValue(undefined)
   resetSessionRecoveryStoreForTest()
   useAcpStore.setState({ sessions: {} })
 })
@@ -123,6 +129,18 @@ describe('InterruptedSessionBanner', () => {
     await waitFor(() => expect(mockConsume).toHaveBeenCalledWith('s1', 'turn:s1:live'))
     await waitFor(() => expect(mockSend).toHaveBeenCalledWith('s1', RECOVERY_CONTINUE_PROMPT))
     expect(mockOpen).not.toHaveBeenCalled()
+  })
+
+  it('Discard & new chat dismisses the interruption and discards the stuck chat', async () => {
+    mockList.mockResolvedValue([interrupted()])
+    seedSession('s1', 'error')
+
+    render(<InterruptedSessionBanner sessionId="s1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard & new chat' }))
+
+    await waitFor(() => expect(mockDismiss).toHaveBeenCalledWith('s1', 'turn:s1:1'))
+    await waitFor(() => expect(mockDiscard).toHaveBeenCalledWith('s1'))
+    await waitFor(() => expect(screen.queryByTestId('interrupted-session-banner')).toBeNull())
   })
 
   it('Dismiss permanently clears the notice (also after remount)', async () => {

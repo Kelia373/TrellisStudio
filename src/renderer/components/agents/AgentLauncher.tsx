@@ -1538,7 +1538,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
 
     if (!claimedId) {
       let worktreeFailed = false
-      const { started } = launchChat({
+      const { placeholderId: launchedPlaceholderId, started } = launchChat({
         configId: configSnapshot.id,
         projectId: projectIdSnapshot,
         surface: surfaceSnapshot,
@@ -1591,7 +1591,13 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
           const fallback = worktreeFailed
             ? 'Failed to create worktree'
             : 'Failed to start agent chat'
-          toast.error(err instanceof Error ? err.message : fallback)
+          // A finalize failure already stamps one actionable error on the
+          // launched chat (the in-chat banner + New chat recovery button);
+          // do not stack a second toast for the same failure.
+          const recordedOnChat =
+            !worktreeFailed &&
+            useAcpStore.getState().sessions?.[launchedPlaceholderId]?.status === 'error'
+          if (!recordedOnChat) toast.error(err instanceof Error ? err.message : fallback)
         })
         .finally(() => {
           releaseLaunch()

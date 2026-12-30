@@ -938,6 +938,109 @@ describe('composer option fidelity', () => {
         expect.objectContaining({ sessionId: 's1', configId: 'model', valueId: 'm2' })
       ])
     })
+
+    it('matches a bare model id to the provider-prefixed option the agent advertises', async () => {
+      seedOptionsSession('s1', 'agent-1', {
+        configOptions: [
+          makeConfigOption(
+            'model',
+            'apip-77b664cb/gpt-5.2',
+            ['apip-77b664cb/gpt-5.2', 'apip-77b664cb/gpt-5'],
+            'model'
+          )
+        ]
+      })
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_set_config_option')
+          return [
+            makeConfigOption(
+              'model',
+              'apip-77b664cb/gpt-5',
+              ['apip-77b664cb/gpt-5.2', 'apip-77b664cb/gpt-5'],
+              'model'
+            )
+          ]
+        throw new Error(`unexpected invoke command: ${command}`)
+      })
+
+      await useAcpStore.getState().applyPendingLauncherOptions('s1', {
+        modelId: 'gpt-5',
+        configValues: {}
+      })
+
+      expect(invokeCallsFor('acp_set_config_option')).toEqual([
+        expect.objectContaining({
+          sessionId: 's1',
+          configId: 'model',
+          valueId: 'apip-77b664cb/gpt-5'
+        })
+      ])
+      expect(toastError).not.toHaveBeenCalled()
+    })
+
+    it('uses the agent model catalog cache to normalize a model the live session only partially lists', async () => {
+      seedOptionsSession('s1', 'agent-1', {
+        configOptions: [makeConfigOption('model', 'default', ['default'], 'model')]
+      })
+      useAcpStore.setState((s) => ({
+        agentOptionsCache: {
+          ...s.agentOptionsCache,
+          'cfg-cat': {
+            models: null,
+            modes: null,
+            updatedAt: 1,
+            configOptions: [
+              makeConfigOption('model', 'apip-77b664cb/gpt-5.2', ['apip-77b664cb/gpt-5.2'], 'model')
+            ]
+          } as never
+        },
+        configToLiveAgent: {
+          ...s.configToLiveAgent,
+          [agentReuseKey('cfg-cat', '/work')]: 'agent-1'
+        }
+      }))
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_set_config_option')
+          return [
+            makeConfigOption(
+              'model',
+              'apip-77b664cb/gpt-5.2',
+              ['default', 'apip-77b664cb/gpt-5.2'],
+              'model'
+            )
+          ]
+        throw new Error(`unexpected invoke command: ${command}`)
+      })
+
+      await useAcpStore.getState().applyPendingLauncherOptions('s1', {
+        modelId: 'gpt-5.2',
+        configValues: {}
+      })
+
+      expect(invokeCallsFor('acp_set_config_option')).toEqual([
+        expect.objectContaining({
+          sessionId: 's1',
+          configId: 'model',
+          valueId: 'apip-77b664cb/gpt-5.2'
+        })
+      ])
+      expect(toastError).not.toHaveBeenCalled()
+    })
+
+    it('names the advertised model option in the failure toast when one exists', async () => {
+      seedOptionsSession('s1', 'agent-1', {
+        configOptions: [makeConfigOption('model', 'm1', ['m1'], 'model')]
+      })
+      vi.mocked(invoke).mockRejectedValue(new Error('model m-missing is not offered'))
+      await useAcpStore.getState().applyPendingLauncherOptions('s1', {
+        modelId: 'm-missing',
+        configValues: {}
+      })
+      const [, options] = vi.mocked(toastError).mock.calls.at(-1) ?? []
+      const description = String((options as { description?: string } | undefined)?.description)
+      expect(description).toContain('model option "model"')
+      expect(description).not.toContain('no model config option exists')
+    })
   })
 
   describe('sidebar model projection', () => {

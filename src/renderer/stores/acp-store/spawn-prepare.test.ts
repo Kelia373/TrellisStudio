@@ -888,6 +888,75 @@ describe('acp-store', () => {
     expect(invoke).not.toHaveBeenCalledWith('acp_dispose_ephemeral_session', expect.anything())
   })
 
+  it('createSession stores the live agent id the host returns and derives models from configOptions', async () => {
+    useAcpStore.setState((s) => ({
+      agents: { ...s.agents, 'agent-bot': { id: 'agent-bot', capabilities: null } },
+      agentStatus: { ...s.agentStatus, 'agent-bot': 'connected' }
+    }))
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+      if (command === 'acp_new_session') {
+        return {
+          sessionId: 'sess-bot',
+          agentId: 'agent-bot',
+          configOptions: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'apip-77b664cb/gpt-5.2',
+              options: [
+                { value: 'apip-77b664cb/gpt-5.2', name: 'gpt-5.2' },
+                { value: 'apip-77b664cb/gpt-5', name: 'gpt-5' }
+              ]
+            }
+          ]
+        }
+      }
+      return undefined
+    })
+
+    const sessionId = await useAcpStore
+      .getState()
+      .createSession('agent-base', '/work', undefined, 'p1')
+    expect(sessionId).toBe('sess-bot')
+    const session = useAcpStore.getState().sessions['sess-bot']
+    expect(session.agentId).toBe('agent-bot')
+    expect(session.models).toEqual({
+      currentModelId: 'apip-77b664cb/gpt-5.2',
+      availableModels: [
+        { modelId: 'apip-77b664cb/gpt-5.2', name: 'gpt-5.2' },
+        { modelId: 'apip-77b664cb/gpt-5', name: 'gpt-5' }
+      ]
+    })
+  })
+
+  it('reapOrphanPreparedSession closes and reclaims when dispose refuses (session is not ephemeral)', async () => {
+    seedSession('sess-orphan', 'agent-1', false)
+    _addEphemeralSessionIdForTesting('sess-orphan')
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+      if (command === 'acp_dispose_ephemeral_session') {
+        throw new Error('session is not ephemeral')
+      }
+      if (command === 'acp_kill_agent') return undefined
+      return undefined
+    })
+
+    await reapOrphanPreparedSession(useAcpStore.getState, useAcpStore.setState, 'sess-orphan')
+
+    expect(invoke).toHaveBeenCalledWith(
+      'acp_dispose_ephemeral_session',
+      expect.objectContaining({ agentId: 'agent-1', sessionId: 'sess-orphan' })
+    )
+    expect(invoke).toHaveBeenCalledWith(
+      'acp_close_session',
+      expect.objectContaining({ agentId: 'agent-1', sessionId: 'sess-orphan' })
+    )
+    expect(invoke).toHaveBeenCalledWith('acp_kill_agent', { agentId: 'agent-1' })
+    expect(useAcpStore.getState().sessions['sess-orphan']).toBeUndefined()
+    expect(isEphemeralAcpSession('sess-orphan')).toBe(false)
+  })
+
   it('prepareChat caches models/modes/configOptions for the agent config id', async () => {
     await useAcpStore
       .getState()

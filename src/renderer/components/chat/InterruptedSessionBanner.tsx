@@ -9,6 +9,7 @@ import {
 import { useAcpStore } from '@/stores/acp-store'
 import { sessionTurnBusy } from '@/stores/prompt-queue-orchestration'
 import { CHAT_GUTTER_X } from './chat-layout'
+import { discardAndStartNewChat } from './new-chat/open-new-chat'
 
 /**
  * Restrained in-chat recovery strip shown above the composer when the current
@@ -23,7 +24,7 @@ export function InterruptedSessionBanner({
   sessionId: string
 }): React.JSX.Element | null {
   useSessionRecovery()
-  const [pending, setPending] = useState<'continue' | 'dismiss' | null>(null)
+  const [pending, setPending] = useState<'continue' | 'dismiss' | 'discard' | null>(null)
   const record = useInterruptedSession(sessionId)
   const running = useAcpStore((state) => sessionTurnBusy(state.sessions[sessionId]))
 
@@ -42,6 +43,16 @@ export function InterruptedSessionBanner({
     setPending('dismiss')
     void dismissInterruptedTurn(record)
       .catch(() => toast.error('Could not dismiss this notice. Try again.'))
+      .finally(() => setPending(null))
+  }
+
+  const handleDiscard = (): void => {
+    if (pending) return
+    setPending('discard')
+    void dismissInterruptedTurn(record)
+      .catch(() => undefined)
+      .then(() => discardAndStartNewChat(record.sessionId))
+      .catch(() => toast.error('Could not discard this task. Try again.'))
       .finally(() => setPending(null))
   }
 
@@ -74,6 +85,15 @@ export function InterruptedSessionBanner({
             className="inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground disabled:opacity-70"
           >
             Dismiss
+          </button>
+          <button
+            type="button"
+            onClick={handleDiscard}
+            disabled={pending !== null}
+            data-testid="interrupted-session-discard"
+            className="inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-70"
+          >
+            Discard &amp; new chat
           </button>
         </div>
       </div>

@@ -137,6 +137,9 @@ impl State {
     ) {
         match command {
             Effect::CloseAgentSession { session_id, .. } => {
+                if self.on_reap_close_answered(&session_id, failure.clone(), fx) {
+                    return;
+                }
                 if self.on_restart_close(&session_id, failure.as_deref(), fx) {
                     return;
                 }
