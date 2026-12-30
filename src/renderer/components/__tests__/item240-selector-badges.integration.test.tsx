@@ -337,8 +337,10 @@ afterEach(() => {
 })
 
 async function openSelector(): Promise<HTMLElement> {
-  const trigger = await screen.findByTestId('agent-model-selector-trigger')
-  fireEvent.click(trigger)
+  await waitFor(() => expect(useQuotaStore.getState().availability.loaded).toBe(true))
+  await screen.findByTestId('agent-model-selector-trigger')
+  await act(async () => {})
+  fireEvent.click(screen.getByTestId('agent-model-selector-trigger'))
   const panel = await screen.findByTestId('agent-model-selector-panel')
   await waitFor(() => expect(within(panel).getAllByRole('tab').length).toBeGreaterThanOrEqual(2))
   return panel
@@ -404,6 +406,10 @@ describe('Item #240 unified selector across Bot settings, Bot main session and p
       useQuotaStore.getState().resetForTests()
       seedAccounts()
       seedSelectorStores()
+      await act(async () => {
+        await useQuotaStore.getState().reloadAccountAvailability()
+        await useQuotaStore.getState().loadApiProviders()
+      })
       renderWithProviders(makeEntry())
       const panel = await openSelector()
       const agents = within(panel)
