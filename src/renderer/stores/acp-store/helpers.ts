@@ -1595,6 +1595,25 @@ export function modelsFromModelConfigOption(
   }
 }
 
+/**
+ * Whether a model switch should use the native `session/set_model` route.
+ * A session created with only a model config option has no native models
+ * list: its `models` projection is derived from that option for display and
+ * caching, so switches must still go through the option's
+ * `session/set_config_option`. Sessions created with native models (and
+ * legacy/seeded records without creation defaults) keep the native route.
+ */
+export function usesNativeModelRoute(
+  session: Pick<AcpSession, 'models' | 'creationOptionDefaults'> | null | undefined,
+  modelConfigOption: SessionConfigOption | null | undefined
+): boolean {
+  if (!session?.models) return false
+  if (!modelConfigOption) return true
+  const defaults = session.creationOptionDefaults
+  if (!defaults) return true
+  return defaults.modelId !== undefined
+}
+
 export function addAdvertisedOptionsKeepingCurrent(
   current: Pick<AcpSession, 'modes' | 'models' | 'configOptions'>,
   payload: {
@@ -1967,7 +1986,7 @@ export async function reapplyPersistedComposerOptions(
         try {
           // Same route as the launcher apply: the native model state when the
           // session has one, else the model option.
-          if (live?.models || !modelOption) {
+          if (usesNativeModelRoute(live, modelOption) || !modelOption) {
             const before = live?.configOptions ?? []
             await get().setModel(sessionId, resolved, { persist: false })
             if (Object.keys(savedModelValues(saved, resolved)).length > 0) {

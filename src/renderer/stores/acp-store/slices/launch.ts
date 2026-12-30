@@ -41,6 +41,7 @@ import {
   plainLastError,
   prepareChatKey,
   reapOrphanPreparedSession,
+  usesNativeModelRoute,
   waitForReadvertisedOptions
 } from '../helpers'
 import { readModelCatalog } from '../model-catalog'
@@ -1190,7 +1191,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           matchModelId([displayedModel], resolvedTargetModel) === displayedModel)
       if (applied && modelConfigOption) modelConfigIdHandled = modelConfigOption.id
       if (!applied && sessionAfterMode && sessionAfterMode.status !== 'closed') {
-        if (sessionAfterMode.models) {
+        if (usesNativeModelRoute(sessionAfterMode, modelConfigOption)) {
           try {
             const before = sessionAfterMode.configOptions
             await get().setModel(sessionId, resolvedTargetModel, setOpts)
