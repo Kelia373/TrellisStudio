@@ -169,6 +169,13 @@ impl AcpBotDriver {
             .map(str::trim)
             .filter(|id| !id.is_empty())
             .ok_or_else(|| "bot has no configured ACP agent".to_string())?;
+        // Headless test harness: an installed fake agent registers its
+        // synthetic launch config under its agent key. Test/harness builds
+        // only; production never compiles this lookup.
+        #[cfg(any(test, feature = "test-harness"))]
+        if let Some(config) = crate::test_harness::lookup_harness_launch_config(key) {
+            return Ok(Some(config));
+        }
         let engine = crate::acp::orchestrator::installed()
             .ok_or_else(|| "the orchestrator agent registry is unavailable".to_string())?;
         let mut config = engine

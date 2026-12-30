@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), allow(dead_code))]
 //! In-crate fake agent driver for prompt-flow and relay-fault tests. It
 //! reproduces the real command loop's behaviour instead of answering "always
 //! OK": the real [`DriverState`] single-flight (`ACP_TURN_IN_PROGRESS`

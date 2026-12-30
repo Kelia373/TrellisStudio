@@ -63,6 +63,11 @@ custom-protocol = ["tauri/custom-protocol"]
 # Exposes the library's `conformance_support` seam to the browser conformance
 # runner below. Only that test target enables it; shipping builds never do.
 conformance = []
+# Exposes the reusable headless `test_harness` module (TestHarness + fake ACP
+# agent) to integration tests outside the crate (`tests/`). Unit tests inside
+# the crate see it under `cfg(test)` automatically; shipping builds never
+# enable this feature, so the harness adds nothing to production binaries.
+test-harness = []
 
 # Runs the real automation host on a real webview, so it needs its own `main`
 # (tao requires the main thread on macOS). Skips unless
