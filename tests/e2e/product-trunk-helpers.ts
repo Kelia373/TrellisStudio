@@ -59,8 +59,9 @@ export interface SeededProvider {
 /** Register a local API provider account (with models) for pool slot choices. */
 export async function seedApiProvider(
   request: APIRequestContext,
-  input: { name: string; models: string[] }
+  input: { name: string; models: string[]; apiKey?: string | null }
 ): Promise<SeededProvider> {
+  const apiKey = input.apiKey === undefined ? 'sk-e2e-trunk-test-key' : input.apiKey
   const view = await apiCall<{
     id: string
     name: string
@@ -74,7 +75,8 @@ export async function seedApiProvider(
     models: input.models,
     defaultModel: input.models[0] ?? null,
     enabled: true,
-    agentId: 'opencode'
+    agentId: 'opencode',
+    ...(apiKey === null ? {} : { apiKey })
   })
   return {
     id: view.id,

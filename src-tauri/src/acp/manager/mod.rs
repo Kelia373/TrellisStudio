@@ -1346,6 +1346,7 @@ impl AcpManager {
         // otherwise the first signed-in account. A signed-out default account
         // is never treated as usable just because another account is signed in.
         let auto_default = scope.account_key.is_none()
+            && scope.project_id.is_none()
             && matches!(
                 scope.chat,
                 crate::acp::claude_agent::LaunchChat::None
