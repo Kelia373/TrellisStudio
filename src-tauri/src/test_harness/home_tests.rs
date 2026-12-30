@@ -223,50 +223,35 @@ async fn promotion_failure_keeps_the_list_clean_and_the_old_home() {
         .await
         .expect("old home");
 
-    // Start an ephemeral promotable home session whose cwd disappears before
-    // promotion: the host promotion registration fails, leaving no new row and
-    // the previous home untouched.
-    let package = harness.bots().session_package("arch").expect("package");
+    // A promoted home registers its durable row through
+    // `register_session`; when its cwd is gone that write fails, leaving no
+    // new row and the previous home untouched.
     let vanished = harness.data_dir().join("vanishing-home-cwd");
     fs::create_dir_all(&vanished).expect("create cwd");
-    let outcome = harness
-        .acp()
-        .new_session_with_context(
-            &AgentId(agent_key.clone()),
-            vanished.to_string_lossy().into_owned(),
-            Vec::new(),
-            SessionCreationContext {
-                ephemeral: true,
-                promotable: true,
-                bot: Some(package),
-                bot_home: true,
-                bot_home_txn: Some("txn-2".to_string()),
-                bot_session_kind: Some(crate::acp::session_persistence::BotSessionKind::Chat),
-                ..SessionCreationContext::default()
-            },
-        )
-        .await
-        .expect("ephemeral home session");
     fs::remove_dir_all(&vanished).expect("remove cwd before promotion");
     let promote = harness
-        .acp()
-        .promote_session(
-            &AgentId(agent_key.clone()),
-            outcome.session_id.clone(),
-            Some("txn-2".to_string()),
-        )
+        .persistence()
+        .register_session(SessionRegistration {
+            session_id: "promoted-home".to_string(),
+            cwd: vanished,
+            bot_slug: Some("arch".to_string()),
+            bot_home: Some(true),
+            bot_home_txn: Some("txn-2".to_string()),
+            bot_session_kind: Some(crate::acp::session_persistence::BotSessionKind::Chat),
+            ..Default::default()
+        })
         .await;
-    assert!(promote.is_err(), "promotion fails when the cwd is gone");
+    assert!(
+        promote.is_err(),
+        "promotion registration fails when the cwd is gone"
+    );
     assert_eq!(
         homes(harness.persistence(), "arch"),
         vec![old.0.clone()],
         "the failed promotion did not replace the committed home"
     );
     assert!(
-        harness
-            .persistence()
-            .metadata(&outcome.session_id.0)
-            .is_err(),
+        harness.persistence().metadata("promoted-home").is_err(),
         "the failed promoted session has no persisted row"
     );
     harness.shutdown().await;
