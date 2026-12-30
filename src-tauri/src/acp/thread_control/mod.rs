@@ -678,6 +678,7 @@ impl ThreadControl {
                 SpawnScope {
                     project_id: Some(project_id.clone()),
                     chat: LaunchChat::None,
+                    account_key: None,
                 },
             )
             .await

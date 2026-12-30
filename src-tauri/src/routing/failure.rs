@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::model_pools::{ModelPool, ModelPoolSlot, AUTO_POOL_ID};
 use super::provider_cooldown::ProviderCooldown;
 use super::RoutingError;
+use crate::acp::account_availability::AccountAvailabilitySnapshot;
 
 /// How a turn failure should be treated by the circuit breaker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -119,6 +120,9 @@ pub enum SlotAvailability {
     Disabled,
     Paused,
     Cooldown { until_ts: i64 },
+    /// The account's credentials, enablement or sign-in state make it
+    /// non-schedulable (Item 234). `reason` is user-readable.
+    Unavailable { reason: String },
 }
 
 impl SlotAvailability {
@@ -126,6 +130,61 @@ impl SlotAvailability {
     pub fn is_available(&self) -> bool {
         matches!(self, Self::Available)
     }
+
+    /// The user-readable reason a slot is not available, if any.
+    #[must_use]
+    pub fn unavailable_reason(&self) -> Option<&str> {
+        match self {
+            Self::Unavailable { reason } => Some(reason),
+            Self::Disabled => Some("slot is disabled"),
+            Self::Paused => Some("account is paused"),
+            Self::Cooldown { .. } => Some("account is cooling down"),
+            Self::Available => None,
+        }
+    }
+}
+
+fn cooldown_availability(
+    cooldown: Option<&ProviderCooldown>,
+    now_ms: i64,
+) -> Option<SlotAvailability> {
+    match cooldown {
+        None => None,
+        Some(row) if row.is_available(now_ms) => None,
+        Some(row) => Some(match row.status {
+            super::provider_cooldown::CooldownStatus::Paused => SlotAvailability::Paused,
+            super::provider_cooldown::CooldownStatus::Cooldown => SlotAvailability::Cooldown {
+                until_ts: row.until_ts.unwrap_or(i64::MAX),
+            },
+            super::provider_cooldown::CooldownStatus::Active => SlotAvailability::Available,
+        }),
+    }
+}
+
+/// Availability of `slot` against the shared cooldown snapshot plus the
+/// account availability snapshot. Signed-out, missing-key and disabled
+/// accounts are `Unavailable` and never routable.
+#[must_use]
+pub fn slot_availability_with_accounts(
+    slot: &ModelPoolSlot,
+    cooldown: &HashMap<String, ProviderCooldown>,
+    now_ms: i64,
+    accounts: Option<&AccountAvailabilitySnapshot>,
+) -> SlotAvailability {
+    if !slot.enabled {
+        return SlotAvailability::Disabled;
+    }
+    let key = slot.account_key();
+    let resolved = accounts.and_then(|snapshot| snapshot.resolve_for_slot(key));
+    if let Some(snapshot) = accounts {
+        if let Some(reason) = snapshot.slot_unavailable_reason(key) {
+            return SlotAvailability::Unavailable { reason };
+        }
+    }
+    let row = cooldown
+        .get(key)
+        .or_else(|| resolved.and_then(|account| cooldown.get(&account.account_key)));
+    cooldown_availability(row, now_ms).unwrap_or(SlotAvailability::Available)
 }
 
 /// Availability of `slot` against the shared cooldown snapshot.
@@ -135,27 +194,16 @@ pub fn slot_availability(
     cooldown: &HashMap<String, ProviderCooldown>,
     now_ms: i64,
 ) -> SlotAvailability {
-    if !slot.enabled {
-        return SlotAvailability::Disabled;
-    }
-    match cooldown.get(slot.account_key()) {
-        None => SlotAvailability::Available,
-        Some(row) if row.is_available(now_ms) => SlotAvailability::Available,
-        Some(row) => match row.status {
-            super::provider_cooldown::CooldownStatus::Paused => SlotAvailability::Paused,
-            super::provider_cooldown::CooldownStatus::Cooldown => SlotAvailability::Cooldown {
-                until_ts: row.until_ts.unwrap_or(i64::MAX),
-            },
-            super::provider_cooldown::CooldownStatus::Active => SlotAvailability::Available,
-        },
-    }
+    slot_availability_with_accounts(slot, cooldown, now_ms, None)
 }
 
-/// The first enabled, routable slot of a pool, in priority order.
-pub fn resolve_effective_slot<'a>(
+/// The first enabled, routable slot of a pool, in priority order, using the
+/// account availability snapshot.
+pub fn resolve_effective_slot_with_accounts<'a>(
     pool: &'a ModelPool,
     cooldown: &HashMap<String, ProviderCooldown>,
     now_ms: i64,
+    accounts: Option<&AccountAvailabilitySnapshot>,
 ) -> Result<&'a ModelPoolSlot, RoutingError> {
     if pool.id == AUTO_POOL_ID {
         return Err(RoutingError::invalid_input(
@@ -164,8 +212,19 @@ pub fn resolve_effective_slot<'a>(
     }
     pool.entries
         .iter()
-        .find(|slot| slot_availability(slot, cooldown, now_ms).is_available())
+        .find(|slot| {
+            slot_availability_with_accounts(slot, cooldown, now_ms, accounts).is_available()
+        })
         .ok_or_else(|| RoutingError::pool_exhausted(&pool.id))
+}
+
+/// The first enabled, routable slot of a pool, in priority order.
+pub fn resolve_effective_slot<'a>(
+    pool: &'a ModelPool,
+    cooldown: &HashMap<String, ProviderCooldown>,
+    now_ms: i64,
+) -> Result<&'a ModelPoolSlot, RoutingError> {
+    resolve_effective_slot_with_accounts(pool, cooldown, now_ms, None)
 }
 
 /// What the circuit breaker wants the caller to do after a failure.
@@ -205,8 +264,9 @@ pub enum FailurePlan {
 /// slot even before its cooldown row is written). `retried` says whether the
 /// same-channel transient retry was already spent. `pool` is `None` for the
 /// `auto` pool or a deleted pool: `auto` never auto-switches.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
-pub fn plan_after_failure(
+pub fn plan_after_failure_with_accounts(
     pool_id: &str,
     pool: Option<&ModelPool>,
     current_account_key: Option<&str>,
@@ -214,6 +274,7 @@ pub fn plan_after_failure(
     cooldown: &HashMap<String, ProviderCooldown>,
     now_ms: i64,
     retried: bool,
+    accounts: Option<&AccountAvailabilitySnapshot>,
 ) -> FailurePlan {
     match class {
         FailureClass::Fatal => FailurePlan::ReportOnly {
@@ -252,7 +313,7 @@ pub fn plan_after_failure(
                 if current_account_key.is_some_and(|key| slot.account_key() == key) {
                     return false;
                 }
-                slot_availability(slot, cooldown, now_ms).is_available()
+                slot_availability_with_accounts(slot, cooldown, now_ms, accounts).is_available()
             });
             match next {
                 Some(slot) if slot.require_confirm => FailurePlan::ConfirmSwitch {
@@ -274,6 +335,30 @@ pub fn plan_after_failure(
     }
 }
 
+/// Decide what to do after a failure, without account availability filtering
+/// (legacy callers / unit tests).
+#[must_use]
+pub fn plan_after_failure(
+    pool_id: &str,
+    pool: Option<&ModelPool>,
+    current_account_key: Option<&str>,
+    class: FailureClass,
+    cooldown: &HashMap<String, ProviderCooldown>,
+    now_ms: i64,
+    retried: bool,
+) -> FailurePlan {
+    plan_after_failure_with_accounts(
+        pool_id,
+        pool,
+        current_account_key,
+        class,
+        cooldown,
+        now_ms,
+        retried,
+        None,
+    )
+}
+
 /// Compute the cooldown expiry for a pool (`now + cooldown_secs * 1000`).
 #[must_use]
 pub fn cooldown_until(pool: Option<&ModelPool>, now_ms: i64) -> i64 {
@@ -281,8 +366,10 @@ pub fn cooldown_until(pool: Option<&ModelPool>, now_ms: i64) -> i64 {
     now_ms.saturating_add(i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX))
 }
 
-/// Record a quota failure in the store and plan the next move.
-pub fn record_and_plan(
+/// Record a quota failure in the store and plan the next move, using the
+/// account availability snapshot for the next-slot decision.
+#[allow(clippy::too_many_arguments)]
+pub fn record_and_plan_with_accounts(
     pools: &super::model_pools::ModelPools,
     cooldown_store: &super::provider_cooldown::ProviderCooldownStore,
     pool_id: &str,
@@ -290,6 +377,7 @@ pub fn record_and_plan(
     class: FailureClass,
     now_ms: i64,
     retried: bool,
+    accounts: Option<&AccountAvailabilitySnapshot>,
 ) -> Result<FailurePlan, RoutingError> {
     let pool = if pool_id == AUTO_POOL_ID {
         None
@@ -307,7 +395,7 @@ pub fn record_and_plan(
         }
     }
     let snapshot = cooldown_store.snapshot()?;
-    Ok(plan_after_failure(
+    Ok(plan_after_failure_with_accounts(
         pool_id,
         pool.as_ref(),
         current_account_key,
@@ -315,7 +403,30 @@ pub fn record_and_plan(
         &snapshot,
         now_ms,
         retried,
+        accounts,
     ))
+}
+
+/// Record a quota failure in the store and plan the next move.
+pub fn record_and_plan(
+    pools: &super::model_pools::ModelPools,
+    cooldown_store: &super::provider_cooldown::ProviderCooldownStore,
+    pool_id: &str,
+    current_account_key: Option<&str>,
+    class: FailureClass,
+    now_ms: i64,
+    retried: bool,
+) -> Result<FailurePlan, RoutingError> {
+    record_and_plan_with_accounts(
+        pools,
+        cooldown_store,
+        pool_id,
+        current_account_key,
+        class,
+        now_ms,
+        retried,
+        None,
+    )
 }
 
 #[cfg(test)]

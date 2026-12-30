@@ -548,6 +548,12 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::post("/bots/duplicate", Tag::Host, "Copy a bot's files into a new bot")
         .json::<crate::bots::DuplicateBotRequest>()
         .ipc::<crate::bots::BotView>(),
+    ApiRoute::get(
+        "/account-availability",
+        Tag::Host,
+        "Read the unified account availability snapshot",
+    )
+    .ipc::<crate::acp::account_availability::AccountAvailabilitySnapshot>(),
     ApiRoute::get("/model-pools", Tag::Host, "List routing pools, built-in auto first")
         .ipc::<Vec<crate::routing::ModelPool>>(),
     ApiRoute::post("/model-pools", Tag::Host, "Create a custom routing pool")

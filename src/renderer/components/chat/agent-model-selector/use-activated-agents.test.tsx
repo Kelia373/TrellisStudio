@@ -1,31 +1,28 @@
 import { renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AccountAvailabilitySnapshot } from '@/lib/account-availability'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
+import { useQuotaStore } from '@/stores/quota-store'
 
-const state = vi.hoisted(() => ({
-  claude: null as { accounts: Array<{ signedIn: boolean }> } | null,
-  codex: null as { accounts: Array<{ signedIn: boolean }> } | null,
-  antigravity: null as { accounts: Array<{ signedIn: boolean }> } | null,
-  commandCode: null as { accounts: Array<{ signedIn: boolean }> } | null,
-  apiProviders: [] as Array<Record<string, unknown>>
+const availabilityMock = vi.hoisted(() => ({
+  outcome: {
+    ok: true,
+    data: {
+      generatedAt: 1,
+      accounts: [],
+      currentAccounts: {}
+    } as AccountAvailabilitySnapshot
+  } as { ok: boolean; data?: AccountAvailabilitySnapshot; message?: string }
 }))
 
-vi.mock('@/hooks/use-claude-accounts', () => ({
-  useClaudeAccounts: () => ({ snapshot: state.claude })
-}))
-vi.mock('@/hooks/use-codex-accounts', () => ({
-  useCodexAccounts: () => ({ snapshot: state.codex })
-}))
-vi.mock('@/hooks/use-antigravity-accounts', () => ({
-  useAntigravityAccounts: () => ({ snapshot: state.antigravity })
-}))
-vi.mock('@/hooks/use-commandcode-accounts', () => ({
-  useCommandCodeAccounts: () => ({ snapshot: state.commandCode })
-}))
-vi.mock('@/lib/api-providers', () => ({
-  listApiProviders: async () => ({ ok: true, data: state.apiProviders })
-}))
+vi.mock('@/lib/account-availability', async (importActual) => {
+  const actual = await importActual<typeof import('@/lib/account-availability')>()
+  return {
+    ...actual,
+    getAccountAvailability: vi.fn(async () => availabilityMock.outcome)
+  }
+})
 
 import {
   type ActivatedAgents,
@@ -71,70 +68,112 @@ const ENTRIES = [
   entry('antigravity-acp', 'Antigravity')
 ]
 
-const ACTIVATED: ActivatedAgents = {
-  loaded: true,
-  oauthActiveAgentIds: new Set(['command-code-acp']),
-  apiActiveAgentIds: new Set(['opencode'])
+function snapshot(accounts: AccountAvailabilitySnapshot['accounts']): AccountAvailabilitySnapshot {
+  return { generatedAt: 1, accounts, currentAccounts: {} }
+}
+
+function account(
+  over: Partial<AccountAvailabilitySnapshot['accounts'][number]> & {
+    accountKey: string
+    accountId: string
+    provider: string
+    agentId: string
+  }
+): AccountAvailabilitySnapshot['accounts'][number] {
+  return {
+    displayName: over.accountId,
+    status: 'signed_in',
+    isDefault: true,
+    canCreateSession: true,
+    canRoute: true,
+    models: [],
+    legacyAccountKeys: [],
+    ...over
+  }
 }
 
 beforeEach(() => {
-  state.claude = { accounts: [{ signedIn: false }] }
-  state.codex = { accounts: [{ signedIn: false }] }
-  state.antigravity = { accounts: [{ signedIn: false }] }
-  state.commandCode = { accounts: [{ signedIn: true }] }
-  state.apiProviders = []
+  useQuotaStore.getState().resetForTests()
+  availabilityMock.outcome = { ok: true, data: snapshot([]) }
 })
 
 describe('activated agent selector filter', () => {
+  const ACTIVATED: ActivatedAgents = {
+    loaded: true,
+    oauthActiveAgentIds: new Set(['command-code-acp']),
+    apiActiveAgentIds: new Set(['opencode'])
+  }
+
   it('only admits agents backed by an activated OAuth or API account', () => {
-    expect(filterActivatedAgentEntries(ENTRIES, ACTIVATED, null).map((e) => e.id)).toEqual([
-      'command-code-acp',
-      'opencode'
-    ])
+    expect(
+      filterActivatedAgentEntries(ENTRIES, ACTIVATED, null, {
+        purpose: 'default-config'
+      }).map((e) => e.id)
+    ).toEqual(['command-code-acp', 'opencode'])
   })
 
-  it('keeps a current old-session agent as its own fallback and custom agents', () => {
-    const custom: SupportedAcpAgentEntry = {
-      ...entry('custom-agent', 'My Custom Agent'),
-      id: 'custom-agent',
-      configId: 'custom-agent',
-      config: {
-        ...config('custom-agent', 'My Custom Agent'),
-        id: 'custom-agent',
-        configId: 'custom-agent'
-      },
-      source: 'custom'
+  it('keeps a current historical binding read-only with a reason, never as a default choice', () => {
+    const history = filterActivatedAgentEntries(ENTRIES, ACTIVATED, 'acp-registry:gemini', {
+      purpose: 'history'
+    })
+    expect(history.map((e) => e.id)).toEqual(['command-code-acp', 'opencode', 'gemini'])
+    const gemini = history.find((e) => e.id === 'gemini')
+    expect(gemini?.selectionReadOnly).toBe(true)
+    expect(gemini?.selectionUnavailableReason).toBeTruthy()
+
+    expect(
+      filterActivatedAgentEntries(ENTRIES, ACTIVATED, 'acp-registry:gemini', {
+        purpose: 'default-config',
+        strict: true
+      }).map((e) => e.id)
+    ).toEqual(['command-code-acp', 'opencode'])
+  })
+
+  it('projects the unified snapshot into OAuth and API activation sets', async () => {
+    availabilityMock.outcome = {
+      ok: true,
+      data: snapshot([
+        account({
+          accountKey: 'commandcode:work',
+          accountId: 'work',
+          provider: 'commandcode',
+          agentId: 'command-code-acp'
+        }),
+        account({
+          accountKey: 'claude:default',
+          accountId: 'default',
+          provider: 'claude',
+          agentId: 'claude-acp',
+          status: 'signed_out',
+          canCreateSession: false,
+          canRoute: false,
+          unavailableReason: 'signed out'
+        }),
+        account({
+          accountKey: 'provider:apip-ok',
+          accountId: 'apip-ok',
+          provider: 'api',
+          agentId: 'opencode'
+        }),
+        account({
+          accountKey: 'provider:apip-nokey',
+          accountId: 'apip-nokey',
+          provider: 'api',
+          agentId: 'codex-acp',
+          status: 'missing_credentials',
+          canCreateSession: false,
+          canRoute: false,
+          unavailableReason: 'no API key'
+        })
+      ])
     }
-    const kept = filterActivatedAgentEntries([...ENTRIES, custom], ACTIVATED, 'acp-registry:gemini')
-    expect(kept.map((e) => e.id)).toEqual([
-      'command-code-acp',
-      'opencode',
-      'gemini',
-      'custom-agent'
-    ])
-  })
-
-  it('reads signed-in OAuth accounts and saved API provider bindings', async () => {
-    state.apiProviders = [
-      {
-        id: 'apip-minimax',
-        name: 'MiniMaxPlan',
-        kind: 'openai-compatible',
-        baseUrl: 'https://api.minimax.cn/v1',
-        models: ['MiniMax-M2'],
-        enabled: true,
-        hasApiKey: true,
-        agentId: 'opencode',
-        effectiveAgentId: 'opencode'
-      }
-    ]
     const { result } = renderHook(() => useActivatedAgents())
     await waitFor(() => expect(result.current.loaded).toBe(true))
     expect([...result.current.oauthActiveAgentIds]).toEqual(['command-code-acp'])
     expect([...result.current.apiActiveAgentIds]).toEqual(['opencode'])
   })
 
-  it('keeps the catalogue unchanged while no account source has resolved', () => {
+  it('keeps the catalogue unchanged while no account source has resolved (non-strict)', () => {
     const unknown: ActivatedAgents = {
       loaded: false,
       oauthActiveAgentIds: new Set(),

@@ -609,7 +609,7 @@ export function buildApiProviderSummary(
   now = Date.now()
 ): ProviderQuotaSummary {
   const providerId: QuotaProviderId = `api:${provider.id}`
-  const hasApiKey = provider.hasApiKey !== false
+  const hasApiKey = provider.hasApiKey === true
   const quotaStatus = quota?.status
   const quotaWindows = hasApiKey
     ? (quota?.windows ?? []).map<QuotaWindowItem>((window, index) => {

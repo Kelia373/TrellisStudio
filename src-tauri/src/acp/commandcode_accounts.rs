@@ -599,6 +599,17 @@ pub fn key(account_id: &str) -> Option<String> {
 ///
 /// Only a Command Code agent is touched. An explicit key in the agent env wins.
 pub fn prepare_config(config: &mut crate::acp::config::AgentConfig) -> Result<(), String> {
+    prepare_config_for(config, None)
+}
+
+/// [`prepare_config`] for an explicit routing-slot account id. `None` uses the
+/// host's selected default Account; `Some(id)` pins the spawn to that real
+/// account and refuses a missing or signed-out one instead of silently falling
+/// back to another account.
+pub fn prepare_config_for(
+    config: &mut crate::acp::config::AgentConfig,
+    account_id: Option<&str>,
+) -> Result<(), String> {
     if !is_command_code(config) {
         return Ok(());
     }
@@ -610,14 +621,19 @@ pub fn prepare_config(config: &mut crate::acp::config::AgentConfig) -> Result<()
         return Ok(());
     }
     let snapshot = snapshot();
+    let requested = account_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .or(Some(snapshot.default_account_id.as_str()))
+        .ok_or_else(|| "Command Code has no account selected".to_string())?;
     let account = snapshot
         .accounts
         .iter()
-        .find(|account| account.id == snapshot.default_account_id)
-        .cloned();
-    let Some(account) = account else {
-        return Err("Command Code has no account selected".to_string());
-    };
+        .find(|account| account.id == requested)
+        .cloned()
+        .ok_or_else(|| {
+            format!("The Command Code account \"{requested}\" does not exist on this host")
+        })?;
     let Some(api_key) = key(&account.id) else {
         return Err(format!(
             "The Command Code account \"{}\" is not signed in. Sign in to it in Settings → Agents → Accounts, then retry.",

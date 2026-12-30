@@ -7,6 +7,7 @@
  * edit can never rewrite or invalidate an existing chat's route.
  */
 
+import { type AccountAvailabilitySnapshot, bindingAccountKey } from '@/lib/account-availability'
 import { type AgentConfigChoice, agentForBot, type BotAgentBinding } from '@/lib/bot-agent'
 import { logFrontendError } from '@/lib/log-api'
 import {
@@ -128,13 +129,22 @@ export function resolveInitialSessionBinding(args: {
   cooldowns: Readonly<Record<string, ProviderCooldown>>
   nowMs: number
   lastSelectedAgentId: string | null
+  accountAvailability?: AccountAvailabilitySnapshot | null
 }): SessionActiveBinding {
-  const { engineBinding, agentConfigs, pools, cooldowns, nowMs, lastSelectedAgentId } = args
+  const {
+    engineBinding,
+    agentConfigs,
+    pools,
+    cooldowns,
+    nowMs,
+    lastSelectedAgentId,
+    accountAvailability
+  } = args
   const poolId = effectivePoolId(engineBinding.poolId)
   if (!isAutoPoolId(poolId)) {
     const pool = pools.find((item) => item.id === poolId)
     if (pool) {
-      const slot = resolveEffectiveSlot(pool, cooldowns, nowMs)
+      const slot = resolveEffectiveSlot(pool, cooldowns, nowMs, accountAvailability)
       if (slot) return slotToPendingBinding(slot, poolId)
       // Pool exhausted: keep the pool identity; the composer resolves/escapes.
       const fallbackAgent = agentForBot(engineBinding, agentConfigs, lastSelectedAgentId)
@@ -147,12 +157,16 @@ export function resolveInitialSessionBinding(args: {
     }
   }
   const agentId = agentForBot(engineBinding, agentConfigs, lastSelectedAgentId)
+  const resolvedAccount = bindingAccountKey(engineBinding as never, accountAvailability)
   const accountId =
-    engineBinding.kind === 'opencode-api' && engineBinding.providerId
+    resolvedAccount ??
+    (engineBinding.kind === 'opencode-api' && engineBinding.providerId
       ? `provider:${engineBinding.providerId}`
-      : agentId
-        ? `agent:${engineBinding.agentId ?? agentId}`
-        : (engineBinding.accountId ?? null)
+      : engineBinding.accountId?.trim()
+        ? engineBinding.accountId
+        : agentId
+          ? `agent:${engineBinding.agentId ?? agentId}`
+          : null)
   return {
     ...(accountId ? { accountId } : {}),
     agentId: agentId ?? engineBinding.agentId ?? '',

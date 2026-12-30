@@ -6,13 +6,13 @@
 //! A reply never carries a key.
 
 use crate::acp::api_providers::{
-    ApiProviderHealth, ApiProviderView, ApiProviders, CheckApiProviderHealthRequest,
-    DeleteApiProviderRequest, DiscoverModelsRequest, DiscoveredModels, SaveApiProviderRequest,
+    ApiProviderHealth, ApiProviderView, ApiProviders, ChannelReadiness,
+    CheckApiProviderHealthRequest, DeleteApiProviderRequest, DiscoverModelsRequest,
+    DiscoveredModels, SaveApiProviderRequest, VerifyApiProviderRequest, fetch_models,
+    resolve_discover_target,
 };
 use crate::api_providers::quota::{ApiProviderQuota, FetchApiProviderQuotaRequest};
-use crate::acp::opencode_overlay::{ChannelError, ChannelOptions};
 use crate::secrets::SecretService;
-use crate::web::api_providers_api::{ChannelReadiness, VerifyApiProviderRequest};
 
 fn providers(data: &crate::remote::SharedLiveData) -> ApiProviders<'_> {
     ApiProviders::new(data.store.as_ref(), SecretService::global())
@@ -55,33 +55,9 @@ pub async fn api_providers_verify(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
     request: VerifyApiProviderRequest,
 ) -> Result<ChannelReadiness, String> {
-    let providers = providers(&data);
-    let provider = providers
-        .config_of(&request.provider_id)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("api_provider_not_found:{}", request.provider_id))?;
-    let has_api_key = providers
-        .api_key_of(&provider.id)
-        .map_err(|error| error.to_string())?
-        .is_some();
-    let version = crate::acp::opencode_version::installed_v2_version();
-    let started = match &version {
-        Some(version) => crate::acp::opencode_overlay::start(
-            &std::env::temp_dir(),
-            crate::acp::opencode_overlay::user_config_dir().as_deref(),
-            &providers,
-            &provider.id,
-            version,
-            ChannelOptions::default(),
-        ),
-        None => Err(ChannelError::Version("not installed".to_string())),
-    };
-    Ok(ChannelReadiness {
-        ready: started.is_ok(),
-        opencode2: version.is_some(),
-        has_api_key,
-        code: started.err().map(|error| error.code().to_string()),
-    })
+    providers(&data)
+        .verify_channel(&request.provider_id)
+        .map_err(|error| error.to_string())
 }
 
 /// Run a lightweight API liveness handshake: `{ kind, baseUrl, apiKey?,
@@ -113,36 +89,10 @@ pub async fn api_providers_discover_models(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
     request: DiscoverModelsRequest,
 ) -> Result<DiscoveredModels, String> {
-    let (kind, base_url, key) = match request.provider_id.as_deref() {
-        Some(id) => {
-            let id = id.trim().to_string();
-            let providers = providers(&data);
-            let config = providers
-                .config_of(&id)
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| format!("api_provider_not_found:{id}"))?;
-            let key = providers
-                .api_key_of(&id)
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| format!("api_provider_key_missing:{id}"))?;
-            (config.kind, config.base_url, key)
-        }
-        None => {
-            let kind = request
-                .kind
-                .ok_or_else(|| "API_PROVIDER_BASE_URL_REQUIRED: choose a provider or an API".to_string())?;
-            let base_url = request
-                .base_url
-                .filter(|url| !url.trim().is_empty())
-                .ok_or_else(|| "API_PROVIDER_BASE_URL_REQUIRED: a base URL is required".to_string())?;
-            let key = request
-                .api_key
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| "API_PROVIDER_KEY_MISSING: send a key to discover models".to_string())?;
-            (kind, base_url, key)
-        }
-    };
-    let models = crate::acp::api_providers::fetch_models(kind, &base_url, &key)
+    let providers = providers(&data);
+    let target = resolve_discover_target(Some(&providers), &request)
+        .map_err(|error| format!("{}: {error}", error.code()))?;
+    let models = fetch_models(target.kind, &target.base_url, &target.api_key)
         .await
         .map_err(|error| format!("{}: {error}", error.code()))?;
     Ok(DiscoveredModels { models })

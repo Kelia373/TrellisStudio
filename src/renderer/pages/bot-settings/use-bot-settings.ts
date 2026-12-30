@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo } from 'react'
 import { toast } from 'sonner'
 import { useAgentSkills } from '@/hooks/use-agent-skills'
+import { engineBindingAvailability } from '@/lib/account-availability'
 import { clipboardApi } from '@/lib/api'
 import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import {
@@ -31,6 +32,7 @@ import {
 } from '@/stores/bot-settings-draft-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useActiveProject } from '@/stores/project-store'
+import { useQuotaStore } from '@/stores/quota-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { botSettingsCategories, botSettingsSearchIndex } from './categories'
 
@@ -270,6 +272,22 @@ export function useBotSettings(options?: UseBotSettingsOptions) {
     ): Promise<boolean> => {
       if (!nextDraft.name.trim()) {
         toast.error('请填写 Bot 名称')
+        return false
+      }
+      let availability = useQuotaStore.getState().availability
+      if (!availability.loaded) {
+        await useQuotaStore.getState().reloadAccountAvailability()
+        availability = useQuotaStore.getState().availability
+      }
+      const bindingCheck = engineBindingAvailability(
+        nextDraft.engineBinding,
+        availability.loaded ? availability.snapshot : null,
+        useAcpStore.getState().agentConfigs ?? []
+      )
+      if (!bindingCheck.available) {
+        toast.error('该 Bot 的历史绑定当前不可用，不能作为新的有效配置保存', {
+          description: bindingCheck.reason ?? undefined
+        })
         return false
       }
       patchScope(targetBot.slug, (current) => ({ ...current, busy: true }))

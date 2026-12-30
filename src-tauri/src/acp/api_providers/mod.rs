@@ -17,13 +17,15 @@ mod store;
 
 use std::fmt;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::acp::config::AgentConfig;
 use crate::secrets::{SecretError, SecretScope, SecretService};
 use crate::web::store::{StoreError, WebStore};
 
-pub use discover::{DiscoverError, DiscoverModelsRequest, DiscoveredModels, fetch_models};
+pub use discover::{
+    DiscoverModelsRequest, DiscoveredModels, fetch_models, resolve_discover_target,
+};
 #[allow(unused_imports)]
 pub use health::{
     ApiProviderHealth, CheckApiProviderHealthRequest, HEALTH_TIMEOUT, HealthTarget, check_health,
@@ -38,6 +40,8 @@ pub const API_KEY_NAME: &str = "api_key";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiProviderError {
     NotFound(String),
+    Disabled(String),
+    KeyMissing(String),
     Invalid(String),
     Store(String),
     Vault(String),
@@ -47,6 +51,8 @@ impl fmt::Display for ApiProviderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound(id) => write!(f, "api_provider_not_found:{id}"),
+            Self::Disabled(id) => write!(f, "API_PROVIDER_DISABLED: {id}"),
+            Self::KeyMissing(id) => write!(f, "API_PROVIDER_KEY_MISSING: {id}"),
             Self::Invalid(detail) => write!(f, "invalid api provider: {detail}"),
             Self::Store(detail) => write!(f, "api provider store: {detail}"),
             Self::Vault(detail) => write!(f, "api provider key: {detail}"),
@@ -62,6 +68,8 @@ impl ApiProviderError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::NotFound(_) => "API_PROVIDER_NOT_FOUND",
+            Self::Disabled(_) => "API_PROVIDER_DISABLED",
+            Self::KeyMissing(_) => "API_PROVIDER_KEY_MISSING",
             Self::Invalid(_) => "API_PROVIDER_INVALID",
             Self::Store(_) => "API_PROVIDER_STORE_UNAVAILABLE",
             Self::Vault(_) => "API_PROVIDER_KEY_UNAVAILABLE",
@@ -132,6 +140,37 @@ impl fmt::Debug for SaveApiProviderRequest {
 #[serde(rename_all = "camelCase")]
 pub struct DeleteApiProviderRequest {
     pub id: String,
+}
+
+/// What the panel's verify / test action reports: whether this host can start
+/// the channel for the provider right now, and why not when it cannot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelReadiness {
+    pub ready: bool,
+    /// This host has an OpenCode 2.x binary.
+    pub opencode2: bool,
+    pub has_api_key: bool,
+    /// The stable code when `ready` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// The shared verify request both Tauri and web transports accept.
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyApiProviderRequest {
+    pub provider_id: String,
+}
+
+impl ApiProviderView {
+    /// Whether this provider is eligible to start a session: enabled and
+    /// backed by a stored key. The one rule shared by the OpenCode overlay,
+    /// Bot launch, routing availability and the renderer projection.
+    #[must_use]
+    pub fn is_schedulable(&self) -> bool {
+        self.config.enabled && self.has_api_key
+    }
 }
 
 /// How a provider reaches the agent body it is bound to. `opencode` keeps the
@@ -322,6 +361,22 @@ impl<'a> ApiProviders<'a> {
             .find(|config| config.id == id))
     }
 
+    /// The single Bot-launch eligibility gate: the provider must exist, be
+    /// enabled, and carry a stored API key. Used by `ensure_bot_agent` so a
+    /// disabled or keyless provider can never start a bot runtime.
+    pub fn schedulable_config(&self, id: &str) -> Result<ApiProviderConfig, ApiProviderError> {
+        let config = self
+            .config_of(id)?
+            .ok_or_else(|| ApiProviderError::NotFound(id.to_string()))?;
+        if !config.enabled {
+            return Err(ApiProviderError::Disabled(id.to_string()));
+        }
+        if self.api_key_of(id)?.is_none() {
+            return Err(ApiProviderError::KeyMissing(id.to_string()));
+        }
+        Ok(config)
+    }
+
     /// The key an overlay writes into its isolated OpenCode config. Host-side
     /// only: never serialized into a reply.
     pub fn api_key_of(&self, id: &str) -> Result<Option<String>, ApiProviderError> {
@@ -435,6 +490,60 @@ impl<'a> ApiProviders<'a> {
             log::info!("[api-providers] delete of an unknown provider {id}");
         }
         Ok(())
+    }
+
+    /// Whether this host can start the OpenCode channel for `provider_id`
+    /// right now. Shared by the desktop command and `/api-providers/verify` so
+    /// both transports enforce the same `enabled && has_api_key` eligibility.
+    /// The throwaway overlay is built and dropped at once.
+    pub fn verify_channel(&self, provider_id: &str) -> Result<ChannelReadiness, ApiProviderError> {
+        let provider = self
+            .config_of(provider_id)?
+            .ok_or_else(|| ApiProviderError::NotFound(provider_id.to_string()))?;
+        let has_api_key = self.api_key_of(&provider.id)?.is_some();
+        let version = crate::acp::opencode_version::installed_v2_version();
+        if !provider.enabled {
+            return Ok(ChannelReadiness {
+                ready: false,
+                opencode2: version.is_some(),
+                has_api_key,
+                code: Some("API_PROVIDER_DISABLED".to_string()),
+            });
+        }
+        if !has_api_key {
+            return Ok(ChannelReadiness {
+                ready: false,
+                opencode2: version.is_some(),
+                has_api_key,
+                code: Some("API_PROVIDER_KEY_MISSING".to_string()),
+            });
+        }
+        let started = match &version {
+            Some(version) => crate::acp::opencode_overlay::start(
+                &std::env::temp_dir(),
+                crate::acp::opencode_overlay::user_config_dir().as_deref(),
+                self,
+                &provider.id,
+                version,
+                crate::acp::opencode_overlay::ChannelOptions::default(),
+            ),
+            None => Err(crate::acp::opencode_overlay::ChannelError::Version(
+                "not installed".to_string(),
+            )),
+        };
+        if let Ok(overlay) = &started {
+            let (variable, directory) = overlay.env();
+            log::debug!(
+                "[api-providers] channel verified for provider {}: {variable}={directory}",
+                crate::logging::redact_session_id(&provider.id)
+            );
+        }
+        Ok(ChannelReadiness {
+            ready: started.is_ok(),
+            opencode2: version.is_some(),
+            has_api_key,
+            code: started.err().map(|error| error.code().to_string()),
+        })
     }
 }
 

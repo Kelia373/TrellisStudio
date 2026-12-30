@@ -155,6 +155,7 @@ pub(crate) async fn relaunch(
             SpawnScope {
                 project_id: recipe.launch.project_id.clone(),
                 chat: LaunchChat::Existing(session_id.clone()),
+                account_key: None,
             },
         )
         .await?;

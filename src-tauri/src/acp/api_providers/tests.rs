@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use super::discover::DiscoverModelsRequest;
 use super::store::STORE_KEY;
 use super::*;
 use crate::acp::config::AgentConfig;
@@ -890,4 +891,65 @@ async fn a_check_health_request_from_the_wire_with_openai_compatible_kind_probes
     assert!(seen
         .to_ascii_lowercase()
         .contains("authorization: bearer sk-wire-health"));
+}
+
+#[test]
+fn bot_launch_eligibility_requires_enabled_and_a_stored_key() {
+    let (_dir, store, _vault, service) = fixture();
+    let providers = ApiProviders::new(&store, service);
+    let mut usable = request(ApiProviderKind::OpenAiCompatible);
+    usable.api_key = Some("sk-usable".into());
+    let usable = providers.save(usable).unwrap();
+
+    let mut disabled = request(ApiProviderKind::OpenAiCompatible);
+    disabled.name = "Disabled".into();
+    disabled.enabled = Some(false);
+    disabled.api_key = Some("sk-disabled".into());
+    let disabled = providers.save(disabled).unwrap();
+
+    let mut no_key = request(ApiProviderKind::OpenAiCompatible);
+    no_key.name = "No key".into();
+    let no_key = providers.save(no_key).unwrap();
+
+    assert!(providers.schedulable_config(&usable.config.id).is_ok());
+    let error = providers
+        .schedulable_config(&disabled.config.id)
+        .unwrap_err();
+    assert_eq!(error.code(), "API_PROVIDER_DISABLED");
+    let error = providers.schedulable_config(&no_key.config.id).unwrap_err();
+    assert_eq!(error.code(), "API_PROVIDER_KEY_MISSING");
+
+    let readiness = providers.verify_channel(&disabled.config.id).unwrap();
+    assert!(!readiness.ready);
+    assert_eq!(readiness.code.as_deref(), Some("API_PROVIDER_DISABLED"));
+    let readiness = providers.verify_channel(&no_key.config.id).unwrap();
+    assert!(!readiness.ready);
+    assert_eq!(readiness.code.as_deref(), Some("API_PROVIDER_KEY_MISSING"));
+
+    // Both transports share the same discovery resolution and wire codes.
+    let request = DiscoverModelsRequest {
+        provider_id: Some(usable.config.id.clone()),
+        kind: None,
+        base_url: None,
+        api_key: None,
+    };
+    let target = resolve_discover_target(Some(&providers), &request).unwrap();
+    assert_eq!(target.kind, ApiProviderKind::OpenAiCompatible);
+    assert_eq!(target.api_key, "sk-usable");
+    let missing = DiscoverModelsRequest {
+        provider_id: Some("apip-missing".into()),
+        kind: None,
+        base_url: None,
+        api_key: None,
+    };
+    let error = resolve_discover_target(Some(&providers), &missing).unwrap_err();
+    assert_eq!(error.code(), "API_PROVIDER_NOT_FOUND");
+    let keyless = DiscoverModelsRequest {
+        provider_id: Some(no_key.config.id.clone()),
+        kind: None,
+        base_url: None,
+        api_key: None,
+    };
+    let error = resolve_discover_target(Some(&providers), &keyless).unwrap_err();
+    assert_eq!(error.code(), "API_PROVIDER_KEY_MISSING");
 }

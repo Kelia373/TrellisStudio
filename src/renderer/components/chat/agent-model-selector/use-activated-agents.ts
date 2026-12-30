@@ -1,27 +1,24 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useAntigravityAccounts } from '@/hooks/use-antigravity-accounts'
-import { useClaudeAccounts } from '@/hooks/use-claude-accounts'
-import { useCodexAccounts } from '@/hooks/use-codex-accounts'
-import { useCommandCodeAccounts } from '@/hooks/use-commandcode-accounts'
-import { canonicalAgentId, sameAgentId } from '@/lib/agents/agent-aliases'
+import { useMemo } from 'react'
+import { useAccountAvailability } from '@/hooks/use-account-availability'
 import {
-  apiProviderEffectiveAgentId,
-  providerForAgentConfigId
-} from '@/lib/agents/provider-agent-sync'
+  type AccountAvailabilitySnapshot,
+  accountsForAgent,
+  accountsForProvider,
+  isAccountUsable
+} from '@/lib/account-availability'
+import { canonicalAgentId, sameAgentId } from '@/lib/agents/agent-aliases'
+import { providerForAgentConfigId } from '@/lib/agents/provider-agent-sync'
 import { registryConfigId } from '@/lib/agents/registry-config-id'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
-import { useApiProvidersRevision } from '@/lib/api-provider-events'
-import type { ApiProviderView } from '@/lib/api-providers'
-import { listApiProviders } from '@/lib/api-providers'
 
 /**
  * The agents activated by an account in Settings → Accounts.
  *
- * OAuth providers activate their ACP agent when at least one account is
- * signed in; saved API accounts activate the agent body they bind to. Until
- * at least one source has resolved, `loaded` stays false and callers keep
- * their existing catalogue (fail-open only for unknown, never for a resolved
- * inactive provider).
+ * Every value here is a projection of the host's unified account availability
+ * snapshot (Item 234): an OAuth provider activates its ACP agent only when it
+ * has at least one signed-in account, and an API account activates its bound
+ * agent body only when it is enabled AND has an API key. No component probes
+ * account APIs on its own.
  */
 export interface ActivatedAgents {
   loaded: boolean
@@ -29,97 +26,52 @@ export interface ActivatedAgents {
   oauthActiveAgentIds: ReadonlySet<string>
   /** Canonical agent ids activated by saved API accounts. */
   apiActiveAgentIds: ReadonlySet<string>
+  /** The unified snapshot backing these sets (absent in legacy test doubles). */
+  snapshot?: AccountAvailabilitySnapshot | null
 }
 
-function signedIn(snapshot: unknown): { loaded: boolean; active: boolean } {
-  if (!snapshot || typeof snapshot !== 'object') return { loaded: false, active: false }
-  const accounts = (snapshot as { accounts?: unknown }).accounts
-  if (!Array.isArray(accounts)) return { loaded: false, active: false }
-  return {
-    loaded: true,
-    active: accounts.some(
-      (account) =>
-        account !== null &&
-        typeof account === 'object' &&
-        (account as { signedIn?: unknown }).signedIn === true
-    )
-  }
+/**
+ * The three consumers of agent availability, kept explicit so display-only
+ * history is never mistaken for an executable/saveable choice.
+ */
+export type AgentSelectionPurpose = 'default-config' | 'history' | 'schedule'
+
+export interface FilterActivatedAgentOptions {
+  /**
+   * Never fail open while account resolution is still pending. Model
+   * selectors and bot creation pass strict; a historical read may fail open
+   * only when no source has resolved yet.
+   */
+  strict?: boolean
+  /**
+   * - `default-config`: new bot / editable default binding; only executable
+   *   accounts are offered and an inactive current binding is not exempted.
+   * - `history`: read-only display of an existing chat/bot binding; the
+   *   current inactive agent stays visible, marked read-only with a reason.
+   * - `schedule`: actual execution/scheduling; only executable accounts.
+   */
+  purpose?: AgentSelectionPurpose
 }
 
 export function useActivatedAgents(): ActivatedAgents {
-  const claude = useClaudeAccounts({ usage: false })
-  const codex = useCodexAccounts({ usage: false })
-  const antigravity = useAntigravityAccounts({ usage: false })
-  const commandCode = useCommandCodeAccounts({ usage: false })
-  const providersRevision = useApiProvidersRevision()
-  const [apiProviders, setApiProviders] = useState<{
-    loaded: boolean
-    providers: ApiProviderView[]
-  }>({ loaded: false, providers: [] })
-
-  useEffect(() => {
-    // Re-read providers whenever an API account is saved/probed/deleted.
-    void providersRevision
-    let cancelled = false
-    const refresh = (): void => {
-      void listApiProviders()
-        .then((outcome) => {
-          if (cancelled) return
-          if (outcome.ok && Array.isArray(outcome.data)) {
-            setApiProviders({ loaded: true, providers: outcome.data })
-          }
-        })
-        .catch(() => {
-          // Unknown/offline account stores do not activate an agent by guess.
-        })
+  const availability = useAccountAvailability()
+  return useMemo(() => {
+    const snapshot = availability.snapshot
+    const oauthActiveAgentIds = new Set<string>()
+    const apiActiveAgentIds = new Set<string>()
+    for (const account of snapshot.accounts) {
+      if (!isAccountUsable(account)) continue
+      const agentId = canonicalAgentId(account.agentId)
+      if (account.provider === 'api') apiActiveAgentIds.add(agentId)
+      else oauthActiveAgentIds.add(agentId)
     }
-    refresh()
-    const onFocus = (): void => refresh()
-    const onVisibility = (): void => {
-      if (document.visibilityState !== 'hidden') refresh()
+    return {
+      loaded: availability.loaded,
+      oauthActiveAgentIds,
+      apiActiveAgentIds,
+      snapshot
     }
-    window.addEventListener('focus', onFocus)
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      cancelled = true
-      window.removeEventListener('focus', onFocus)
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
-  }, [providersRevision])
-
-  const oauth = useMemo(() => {
-    const sources = [
-      ['claude-acp', signedIn(claude.snapshot)],
-      ['codex-acp', signedIn(codex.snapshot)],
-      ['antigravity-acp', signedIn(antigravity.snapshot)],
-      ['command-code-acp', signedIn(commandCode.snapshot)]
-    ] as const
-    const active = new Set<string>()
-    let loaded = false
-    for (const [agentId, state] of sources) {
-      if (state.loaded) loaded = true
-      if (state.active) active.add(canonicalAgentId(agentId))
-    }
-    return { loaded, active }
-  }, [claude.snapshot, codex.snapshot, antigravity.snapshot, commandCode.snapshot])
-
-  const api = useMemo(() => {
-    const active = new Set<string>()
-    for (const provider of apiProviders.providers) {
-      if (provider.enabled === false) continue
-      active.add(canonicalAgentId(apiProviderEffectiveAgentId(provider)))
-    }
-    return { loaded: apiProviders.loaded, active }
-  }, [apiProviders])
-
-  return useMemo(
-    () => ({
-      loaded: oauth.loaded || api.loaded,
-      oauthActiveAgentIds: oauth.active,
-      apiActiveAgentIds: api.active
-    }),
-    [oauth, api]
-  )
+  }, [availability.loaded, availability.snapshot])
 }
 
 function entryMatchesAgentId(entry: SupportedAcpAgentEntry, agentId: string): boolean {
@@ -137,52 +89,152 @@ function entryMatchesAgentId(entry: SupportedAcpAgentEntry, agentId: string): bo
   )
 }
 
+function entryMatchesConfig(entry: SupportedAcpAgentEntry, configId: string): boolean {
+  return (
+    entry.configId === configId ||
+    entry.config?.id === configId ||
+    sameAgentId(entry.configId, configId) ||
+    (entry.config != null && sameAgentId(entry.config.id, configId))
+  )
+}
+
+function entryOAuthProvider(entry: SupportedAcpAgentEntry): string | null {
+  const provider =
+    providerForAgentConfigId(entry.id) ??
+    providerForAgentConfigId(entry.configId) ??
+    providerForAgentConfigId(entry.config?.id ?? null) ??
+    providerForAgentConfigId(entry.config?.templateId ?? null)
+  if (provider) return provider
+  const candidates = [entry.id, entry.configId, entry.config?.id, entry.config?.templateId]
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue
+    const canonical = canonicalAgentId(candidate)
+    if (canonical === 'claude-acp') return 'claude'
+    if (canonical === 'codex-acp') return 'codex'
+    if (canonical === 'antigravity-acp') return 'antigravity'
+    if (canonical === 'command-code-acp') return 'commandcode'
+  }
+  return null
+}
+
+function entryIsActive(entry: SupportedAcpAgentEntry, activation: ActivatedAgents): boolean {
+  for (const agentId of activation.apiActiveAgentIds) {
+    if (entryMatchesAgentId(entry, agentId)) return true
+  }
+  const snapshot = activation.snapshot
+  if (snapshot) {
+    const byAgent = [entry.id, entry.configId, entry.config?.id, entry.config?.templateId].filter(
+      (value): value is string => typeof value === 'string' && value.length > 0
+    )
+    if (
+      byAgent.some((id) => accountsForAgent(snapshot, id).some(isAccountUsable)) &&
+      // API accounts activate through apiActiveAgentIds above; OAuth accounts
+      // are checked here against the snapshot's real accounts.
+      byAgent.some((id) =>
+        accountsForAgent(snapshot, id).some(
+          (account) => account.provider !== 'api' && isAccountUsable(account)
+        )
+      )
+    ) {
+      return true
+    }
+  }
+  const provider = entryOAuthProvider(entry)
+  if (provider) {
+    const agentId =
+      provider === 'antigravity'
+        ? 'antigravity-acp'
+        : provider === 'claude'
+          ? 'claude-acp'
+          : provider === 'codex'
+            ? 'codex-acp'
+            : 'command-code-acp'
+    if (snapshot) {
+      if (accountsForProvider(snapshot, provider).some(isAccountUsable)) return true
+    }
+    if (activation.oauthActiveAgentIds.has(canonicalAgentId(agentId))) {
+      // Without a snapshot (legacy test double) the set is authoritative.
+      if (!snapshot) return true
+    }
+    // Never fall back to the set when the snapshot says the provider has no
+    // usable account.
+    if (snapshot) return false
+  }
+  if (entry.source === 'custom' && entry.config != null) return true
+  return false
+}
+
+function entryUnavailableReason(
+  entry: SupportedAcpAgentEntry,
+  activation: ActivatedAgents
+): string | null {
+  const snapshot = activation.snapshot
+  if (snapshot) {
+    const provider = entryOAuthProvider(entry)
+    if (provider) {
+      const accounts = accountsForProvider(snapshot, provider)
+      if (accounts.length > 0) {
+        if (accounts.some(isAccountUsable)) return null
+        return (
+          accounts.find((account) => !account.canCreateSession)?.unavailableReason ??
+          `No signed-in ${provider} account is available`
+        )
+      }
+      return `No signed-in ${provider} account is available`
+    }
+    const apiAccounts = snapshot.accounts.filter((account) => account.provider === 'api')
+    const matching = apiAccounts.filter((account) => entryMatchesAgentId(entry, account.agentId))
+    if (matching.length > 0) {
+      if (matching.some(isAccountUsable)) return null
+      return (
+        matching.find((account) => !account.canCreateSession)?.unavailableReason ??
+        'No enabled API account with a valid API key is available'
+      )
+    }
+  }
+  return 'No activated account is available for this agent'
+}
+
 /**
- * Filter the selector's candidate entries to agents that have an activated
- * account. Custom user-added ACP agents stay available; a current chat's
- * existing agent is always kept as its own fallback so an old conversation
- * still renders its model. When no account source has resolved, returns the
- * catalogue unchanged (unknown is not a confirmed inactive account) unless
- * `strict` is set — model selector entry points pass strict so the first frame
- * never flashes an inactive agent before account resolution settles.
+ * Filter the selector's candidate entries by the explicit selection purpose.
+ *
+ * - `default-config` / `schedule`: only agents with a usable account (custom
+ *   agents stay available); a current inactive binding is never exempted.
+ * - `history`: the current bound agent stays visible even when inactive, but
+ *   is marked `selectionReadOnly` with its unavailable reason, so it cannot
+ *   be selected as a new valid choice.
+ *
+ * When no account source has resolved, non-strict callers receive the
+ * catalogue unchanged (unknown is not a confirmed inactive account).
  */
 export function filterActivatedAgentEntries(
   entries: readonly SupportedAcpAgentEntry[],
   activation: ActivatedAgents,
   currentConfigId: string | null,
-  options?: { strict?: boolean }
+  options?: FilterActivatedAgentOptions
 ): SupportedAcpAgentEntry[] {
+  const purpose = options?.purpose ?? 'history'
   if (!activation.loaded && !options?.strict) return [...entries]
-  return entries.filter((entry) => {
-    if (
-      currentConfigId &&
-      (entry.configId === currentConfigId ||
-        entry.config?.id === currentConfigId ||
-        sameAgentId(entry.configId, currentConfigId) ||
-        (entry.config != null && sameAgentId(entry.config.id, currentConfigId)))
-    ) {
-      return true
+  const out: SupportedAcpAgentEntry[] = []
+  for (const entry of entries) {
+    const active = entryIsActive(entry, activation)
+    if (active) {
+      out.push(entry)
+      continue
     }
-    for (const agentId of activation.apiActiveAgentIds) {
-      if (entryMatchesAgentId(entry, agentId)) return true
+    const isCurrent = Boolean(currentConfigId && entryMatchesConfig(entry, currentConfigId))
+    if (isCurrent && purpose === 'history') {
+      out.push({
+        ...entry,
+        selectionReadOnly: true,
+        selectionUnavailableReason: entryUnavailableReason(entry, activation)
+      })
     }
-    const provider =
-      providerForAgentConfigId(entry.id) ??
-      providerForAgentConfigId(entry.configId) ??
-      providerForAgentConfigId(entry.config?.id ?? null) ??
-      providerForAgentConfigId(entry.config?.templateId ?? null)
-    if (provider) {
-      const providerId =
-        provider === 'antigravity'
-          ? 'antigravity-acp'
-          : provider === 'claude'
-            ? 'claude-acp'
-            : provider === 'codex'
-              ? 'codex-acp'
-              : 'command-code-acp'
-      return activation.oauthActiveAgentIds.has(canonicalAgentId(providerId))
-    }
-    if (entry.source === 'custom' && entry.config != null) return true
-    return false
-  })
+  }
+  return out
+}
+
+/** Convenience for UI: whether an entry is executable / selectable. */
+export function isEntrySelectable(entry: SupportedAcpAgentEntry): boolean {
+  return !entry.selectionReadOnly && !entry.selectionUnavailableReason
 }

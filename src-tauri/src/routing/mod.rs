@@ -17,8 +17,9 @@ pub mod provider_cooldown;
 pub mod session_bindings;
 
 pub use failure::{
-    classify_failure, plan_after_failure, resolve_effective_slot, FailureClass, FailurePlan,
-    SlotAvailability,
+    classify_failure, plan_after_failure, plan_after_failure_with_accounts,
+    resolve_effective_slot, resolve_effective_slot_with_accounts, slot_availability,
+    slot_availability_with_accounts, FailureClass, FailurePlan, SlotAvailability,
 };
 pub use model_pools::{
     CreateModelPoolRequest, ModelPool, ModelPoolRetryPolicy, ModelPoolSlot, ModelPools,

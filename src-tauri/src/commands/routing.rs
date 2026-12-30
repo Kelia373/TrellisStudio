@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::acp::account_availability::{self, AccountAvailabilitySnapshot};
+use crate::acp::AcpManager;
 use crate::remote::SharedLiveData;
 use crate::routing::{
     classify_failure, failure, model_pools, provider_cooldown, session_bindings,
@@ -15,11 +17,28 @@ use crate::routing::{
     ProviderCooldown, ProviderCooldownStore, RoutingError, SessionActiveBinding, SessionBindings,
     UpdateModelPoolRequest, AUTO_POOL_ID,
 };
+use crate::secrets::SecretService;
 use crate::web::sink::WsRelaySink;
 use crate::web::watch;
 
 fn app_data(data: &SharedLiveData) -> &std::path::Path {
     &data.data_dir
+}
+
+/// The unified account availability snapshot (Item 234). Tauri IPC exposes the
+/// same capability as `GET /account-availability`.
+#[tauri::command]
+pub async fn account_availability_snapshot(
+    data: tauri::State<'_, SharedLiveData>,
+    acp: tauri::State<'_, std::sync::Arc<AcpManager>>,
+) -> Result<AccountAvailabilitySnapshot, String> {
+    Ok(account_availability::snapshot_for_host(
+        acp.as_ref(),
+        Some(data.store.as_ref()),
+        SecretService::global(),
+        Some(app_data(&data)),
+    )
+    .await)
 }
 
 /// `model_pools_list` — built-in `auto` first, then user pools.
@@ -116,6 +135,7 @@ pub async fn provider_cooldown_resume(
 #[tauri::command]
 pub async fn routing_resolve_slot(
     data: tauri::State<'_, SharedLiveData>,
+    acp: tauri::State<'_, std::sync::Arc<AcpManager>>,
     pool_id: String,
 ) -> Result<ModelPoolSlot, String> {
     let now = provider_cooldown::now_ms();
@@ -128,7 +148,14 @@ pub async fn routing_resolve_slot(
     let cooldown = ProviderCooldownStore::open(app_data(&data))
         .and_then(|store| store.snapshot())
         .map_err(|error| error.wire())?;
-    failure::resolve_effective_slot(&pool, &cooldown, now)
+    let accounts = account_availability::snapshot_for_host(
+        acp.as_ref(),
+        Some(data.store.as_ref()),
+        SecretService::global(),
+        Some(app_data(&data)),
+    )
+    .await;
+    failure::resolve_effective_slot_with_accounts(&pool, &cooldown, now, Some(&accounts))
         .cloned()
         .map_err(|error| error.wire())
 }
@@ -163,6 +190,7 @@ pub struct RecordFailureOutcome {
 #[tauri::command]
 pub async fn routing_record_failure(
     data: tauri::State<'_, SharedLiveData>,
+    acp: tauri::State<'_, std::sync::Arc<AcpManager>>,
     relay: tauri::State<'_, std::sync::Arc<WsRelaySink>>,
     request: RecordFailureRequest,
 ) -> Result<RecordFailureOutcome, String> {
@@ -178,7 +206,14 @@ pub async fn routing_record_failure(
     let now = provider_cooldown::now_ms();
     let pools = ModelPools::new(app_data(&data));
     let cooldown = ProviderCooldownStore::open(app_data(&data)).map_err(|error| error.wire())?;
-    let plan = failure::record_and_plan(
+    let accounts = account_availability::snapshot_for_host(
+        acp.as_ref(),
+        Some(data.store.as_ref()),
+        SecretService::global(),
+        Some(app_data(&data)),
+    )
+    .await;
+    let plan = failure::record_and_plan_with_accounts(
         &pools,
         &cooldown,
         pool_id,
@@ -186,6 +221,7 @@ pub async fn routing_record_failure(
         class,
         now,
         request.retried,
+        Some(&accounts),
     )
     .map_err(|error| error.wire())?;
     if class == FailureClass::QuotaExhausted && request.current_account_key.is_some() {

@@ -22,6 +22,7 @@ import {
 import { SETTINGS_CARD_CLASS } from '@/components/settings/SettingsGroup'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { Switch } from '@/components/ui/switch'
+import { useAccountAvailability } from '@/hooks/use-account-availability'
 import type { PermissionBias } from '@/lib/bots-api'
 import { annotatePoolSlots, isKnownCustomPool, routeDisplayName } from '@/lib/routing-model'
 import { cn } from '@/lib/utils'
@@ -123,6 +124,7 @@ export function BotSettingsHomeList({
   const { bot, draft, busy } = settings
   const pools = useModelPoolsStore((state) => state.pools)
   const cooldowns = useModelPoolsStore((state) => state.cooldowns)
+  const accountAvailability = useAccountAvailability().snapshot
   const slug = bot?.slug
   const connectorsConfig = useBotConnectorsStore((state) =>
     slug ? state.configs[slug] : undefined
@@ -143,8 +145,10 @@ export function BotSettingsHomeList({
     if (!isKnownCustomPool(poolId, pools)) return false
     const pool = pools.find((item) => item.id === poolId)
     if (!pool || pool.entries.length === 0) return false
-    return annotatePoolSlots(pool, cooldowns, Date.now()).every((slot) => !slot.available)
-  }, [draft, pools, cooldowns])
+    return annotatePoolSlots(pool, cooldowns, Date.now(), accountAvailability).every(
+      (slot) => !slot.available
+    )
+  }, [draft, pools, cooldowns, accountAvailability])
 
   const parsedMemoryCount = useMemo(
     () => (settings.memory.trim() ? parseMemoryMarkdown(settings.memory).length : 0),

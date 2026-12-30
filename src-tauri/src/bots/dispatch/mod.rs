@@ -198,6 +198,15 @@ pub trait BotDriver: Send + Sync {
         self.archive_item_sessions(bot_slug, item_id, now_ms).await
     }
 
+    /// The current account availability snapshot, when the driver owns the
+    /// real account sources (Item 234). Routing decisions use it to skip
+    /// signed-out / missing-key / disabled accounts.
+    async fn account_availability(
+        &self,
+    ) -> Option<crate::acp::account_availability::AccountAvailabilitySnapshot> {
+        None
+    }
+
     /// The bot's current home-chat session, used as the fallback origin when a
     /// `bot_send` call arrives without a bound calling session.
     fn home_chat_session_id(&self, _bot_slug: &str) -> Option<String> {
@@ -1803,8 +1812,9 @@ impl BotDispatch {
                     if let Ok(cooldowns) =
                         crate::routing::ProviderCooldownStore::open(&self.app_data)
                     {
+                        let accounts = self.driver.account_availability().await;
                         let pools = crate::routing::ModelPools::new(&self.app_data);
-                        match crate::routing::failure::record_and_plan(
+                        match crate::routing::failure::record_and_plan_with_accounts(
                             &pools,
                             &cooldowns,
                             pool_id,
@@ -1812,6 +1822,7 @@ impl BotDispatch {
                             crate::routing::FailureClass::QuotaExhausted,
                             now,
                             false,
+                            accounts.as_ref(),
                         ) {
                             Ok(crate::routing::FailurePlan::ConfirmSwitch { slot, .. }) => {
                                 if let Some(relay) = self.relay.as_deref() {

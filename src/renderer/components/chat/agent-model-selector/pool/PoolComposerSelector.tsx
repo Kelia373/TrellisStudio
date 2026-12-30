@@ -43,6 +43,7 @@ import {
 } from '@/components/ui/panel-styles'
 import { Popover, PopoverAnchor, PopoverTrigger } from '@/components/ui/popover'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { useAccountAvailability } from '@/hooks/use-account-availability'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import type { ModelPoolSlot } from '@/lib/model-pools-api'
 import {
@@ -146,6 +147,7 @@ export function PoolComposerSelector({
       : undefined
   )
   const choices = usePoolAccountChoices()
+  const accountAvailability = useAccountAvailability().snapshot
 
   useEffect(() => {
     if (!binding) void loadBinding(sessionId)
@@ -188,8 +190,9 @@ export function PoolComposerSelector({
   const nowMs = useCooldownTicker(open && customPoolSelected && hasCooling)
 
   const slots = useMemo(
-    () => (customPoolSelected ? annotatePoolSlots(pool, cooldowns, nowMs) : []),
-    [cooldowns, customPoolSelected, pool, nowMs]
+    () =>
+      customPoolSelected ? annotatePoolSlots(pool, cooldowns, nowMs, accountAvailability) : [],
+    [cooldowns, customPoolSelected, pool, nowMs, accountAvailability]
   )
   const summary = useMemo(() => summarizePoolHealth(slots), [slots])
   const isExhausted = customPoolSelected && (summary.exhausted || exhaustedNotice !== null)
@@ -474,7 +477,8 @@ export function PoolComposerSelector({
             <span className="truncate">「{routeName}」暂无可用槽位</span>
           </div>
           <p className="mt-1 text-xs tabular-nums text-muted-foreground">
-            {summary.cooling} 个冷却中，{summary.paused + summary.disabled} 个已暂停
+            {summary.cooling} 个冷却中，{summary.paused + summary.disabled + summary.unavailable}{' '}
+            个已暂停
             {summary.earliestUntilTs
               ? `（最早 ${formatCountdown(summary.earliestUntilTs, nowMs)} 后自动恢复）`
               : ''}

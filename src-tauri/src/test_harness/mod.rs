@@ -875,3 +875,7 @@ impl TestHarness {
 #[cfg(test)]
 #[path = "journey_tests.rs"]
 mod journey_tests;
+
+#[cfg(test)]
+#[path = "account_availability_tests.rs"]
+mod account_availability_tests;

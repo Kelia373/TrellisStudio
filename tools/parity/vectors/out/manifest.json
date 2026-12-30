@@ -421,7 +421,7 @@
     },
     "selector": {
       "sources": {
-        "src/renderer/components/chat/agent-model-selector/selector-model.ts": "d932daef8370b1752651f47cf1a3bc2736d79361",
+        "src/renderer/components/chat/agent-model-selector/selector-model.ts": "9a131cd9e353b0c837905ef0a109f08e1d86a305",
         "src/renderer/components/chat/agent-model-selector/favorite-models.ts": "9f815c56c05a8cd93c0ad659e34b496542954306",
         "src/renderer/components/chat/agent-model-selector/provider-setup.ts": "b15fa687b14b1cab42215a401b4b5aa0b09a2295",
         "src/renderer/components/chat/chat-input-bar-config.ts": "59774f5aa55f2b02b967f069902679af61beda1d",

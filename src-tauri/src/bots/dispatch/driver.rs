@@ -364,7 +364,19 @@ impl AcpBotDriver {
                     .await?
                     .agent_id
             }
-            Some(config) => self.manager.spawn(config).await?.agent_id,
+            Some(config) => {
+                self.manager
+                    .spawn_with_command_id(
+                        config,
+                        None,
+                        crate::acp::SpawnScope {
+                            account_key: bot.engine_binding.account_id.clone(),
+                            ..crate::acp::SpawnScope::default()
+                        },
+                    )
+                    .await?
+                    .agent_id
+            }
             None => {
                 self.manager
                     .ensure_bot_agent(&bot, Self::uses_background_bot_channel())
@@ -447,6 +459,21 @@ impl AcpBotDriver {
 
 #[async_trait]
 impl BotDriver for AcpBotDriver {
+    async fn account_availability(
+        &self,
+    ) -> Option<crate::acp::account_availability::AccountAvailabilitySnapshot> {
+        let store = crate::web::store::global();
+        Some(
+            crate::acp::account_availability::snapshot_for_host(
+                self.manager.as_ref(),
+                store.as_deref(),
+                crate::secrets::SecretService::global(),
+                Some(&self.data_dir),
+            )
+            .await,
+        )
+    }
+
     async fn open_task_session(
         &self,
         bot_slug: &str,
@@ -476,7 +503,19 @@ impl BotDriver for AcpBotDriver {
                     .await?
                     .agent_id
             }
-            Some(config) => self.manager.spawn(config).await?.agent_id,
+            Some(config) => {
+                self.manager
+                    .spawn_with_command_id(
+                        config,
+                        None,
+                        crate::acp::SpawnScope {
+                            account_key: bot.engine_binding.account_id.clone(),
+                            ..crate::acp::SpawnScope::default()
+                        },
+                    )
+                    .await?
+                    .agent_id
+            }
             // OpenCode API bots run on the host-managed process keyed by
             // (bot, provider, mcp posture); a background task uses its own
             // mcp-off channel so releasing it never kills the bot's chat

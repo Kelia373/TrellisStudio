@@ -9,11 +9,13 @@
  * once — idempotently, never overwriting an existing or custom config.
  */
 
+import { getAccountAvailability, hasUsableAccountForAgent } from '@/lib/account-availability'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import { canonicalAgentId, sameAgentId } from '@/lib/agents/agent-aliases'
 import { isCodexAcpConfig } from '@/lib/agents/codex-cli-auth'
 import { registryConfigId } from '@/lib/agents/registry-config-id'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
+import { isApiProviderSchedulable } from '@/lib/api-provider-compat'
 
 /** Default agent body an API provider binds to when none is stored. */
 const DEFAULT_API_PROVIDER_AGENT_ID = 'opencode'
@@ -189,40 +191,13 @@ export async function syncProviderAgentConfig(
   })
 }
 
-function snapshotHasSignedIn(snapshot: unknown): boolean {
-  if (!snapshot || typeof snapshot !== 'object') return false
-  const accounts = (snapshot as { accounts?: unknown }).accounts
-  return (
-    Array.isArray(accounts) &&
-    accounts.some(
-      (account) =>
-        account !== null &&
-        typeof account === 'object' &&
-        (account as { signedIn?: unknown }).signedIn === true
-    )
-  )
-}
-
-async function providerHasSignedInAccount(provider: ProviderAgentKind): Promise<boolean> {
+async function providerHasUsableAccount(provider: ProviderAgentKind): Promise<boolean> {
   try {
-    switch (provider) {
-      case 'antigravity': {
-        const { antigravityAccountsApi } = await import('@/lib/antigravity-accounts-api')
-        return snapshotHasSignedIn(await antigravityAccountsApi.list())
-      }
-      case 'claude': {
-        const { claudeAccountsApi } = await import('@/lib/claude-accounts-api')
-        return snapshotHasSignedIn(await claudeAccountsApi.list())
-      }
-      case 'codex': {
-        const { codexAccountsApi } = await import('@/lib/codex-accounts-api')
-        return snapshotHasSignedIn(await codexAccountsApi.list())
-      }
-      case 'commandcode': {
-        const { commandCodeAccountsApi } = await import('@/lib/commandcode-accounts-api')
-        return snapshotHasSignedIn(await commandCodeAccountsApi.list())
-      }
-    }
+    const { useQuotaStore } = await import('@/stores/quota-store')
+    const slice = useQuotaStore.getState().availability
+    const snapshot = slice.loaded ? slice.snapshot : (await getAccountAvailability()).data
+    if (!snapshot) return false
+    return hasUsableAccountForAgent(snapshot, PROVIDER_ACP_AGENT_IDS[provider])
   } catch {
     return false
   }
@@ -255,7 +230,7 @@ export async function syncSignedInProviderAgentsFromCatalog(
   const candidates = unsavedProviderAgents(entries, configs)
   await Promise.all([
     ...candidates.map(async (provider) => {
-      if (!(await providerHasSignedInAccount(provider))) return
+      if (!(await providerHasUsableAccount(provider))) return
       const current = (await acpStoreState()).agentConfigs ?? configs
       if (hasProviderAgentConfig(current, provider)) return
       await registerProviderFromEntries(provider, entries)
@@ -274,16 +249,18 @@ export async function syncApiProviderAgentsFromCatalog(
   providers?: readonly {
     agentId?: string | null
     effectiveAgentId?: string | null
-    enabled?: boolean
+    enabled?: boolean | null
+    hasApiKey?: boolean | null
   }[]
 ): Promise<string[]> {
   let list = providers
   if (!list) {
     try {
-      const { listApiProviders } = await import('@/lib/api-providers')
-      const outcome = await listApiProviders()
-      if (!outcome.ok || !Array.isArray(outcome.data)) return []
-      list = outcome.data
+      const { useQuotaStore } = await import('@/stores/quota-store')
+      if (!useQuotaStore.getState().api.loaded) {
+        await useQuotaStore.getState().loadApiProviders()
+      }
+      list = useQuotaStore.getState().api.providers
     } catch {
       return []
     }
@@ -291,7 +268,7 @@ export async function syncApiProviderAgentsFromCatalog(
   const agentIds = [
     ...new Set(
       list
-        .filter((provider) => provider.enabled !== false)
+        .filter((provider) => isApiProviderSchedulable(provider))
         .map((provider) => apiProviderEffectiveAgentId(provider))
     )
   ]

@@ -31,6 +31,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { Switch } from '@/components/ui/switch'
+import { useAccountAvailability } from '@/hooks/use-account-availability'
 import type { ModelPool, ModelPoolSlot } from '@/lib/model-pools-api'
 import { annotatePoolSlots } from '@/lib/routing-model'
 import { cn } from '@/lib/utils'
@@ -70,6 +71,7 @@ function CustomPoolSection({
   const savePool = useModelPoolsStore((state) => state.savePool)
   const resumeAccount = useModelPoolsStore((state) => state.resumeAccount)
   const agentConfigs = useAcpStore((state) => state.agentConfigs ?? [])
+  const accountAvailability = useAccountAvailability().snapshot
 
   const [renaming, setRenaming] = useState(false)
   const [renameDraft, setRenameDraft] = useState(pool.name)
@@ -79,7 +81,10 @@ function CustomPoolSection({
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null)
   const [liveAnnouncement, setLiveAnnouncement] = useState('')
 
-  const slots = useMemo(() => annotatePoolSlots(pool, cooldowns, nowMs), [pool, cooldowns, nowMs])
+  const slots = useMemo(
+    () => annotatePoolSlots(pool, cooldowns, nowMs, accountAvailability),
+    [pool, cooldowns, nowMs, accountAvailability]
+  )
   const summary = useMemo(() => summarizePoolHealth(slots), [slots])
   const firstAvailableIndex = slots.find((item) => item.available)?.index ?? -1
 
@@ -439,12 +444,18 @@ function CustomPoolSection({
                           </button>
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className="inline-flex items-center gap-1.5"
+                          title={health.unavailableReason}
+                        >
                           <span
                             className="size-1.5 shrink-0 rounded-full bg-muted-foreground/45"
                             aria-hidden="true"
                           />
-                          <span>{health.label}</span>
+                          <span>
+                            {health.label}
+                            {health.unavailableReason ? ` · ${health.unavailableReason}` : ''}
+                          </span>
                         </span>
                       )}
                     </div>
@@ -671,7 +682,10 @@ export function ModelPoolsSettings(): React.JSX.Element {
               展示全部已激活账户与模型，默认不自动跨渠道切换；撞限流时仅报错并提示手动热切。
             </p>
             <div className="flex shrink-0 items-center gap-3">
-              <span className="text-xs tabular-nums text-muted-foreground">
+              <span
+                data-testid="pool-auto-available-count"
+                className="text-xs tabular-nums text-muted-foreground"
+              >
                 当前可用 {choices.length} 个账户
               </span>
               <button

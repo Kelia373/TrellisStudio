@@ -73,6 +73,12 @@ export interface SelectorSource {
   refreshModels?: ((configId: string, signal?: AbortSignal) => Promise<void> | void) | null
   /** Config ids whose refresh is in flight (button busy/disabled state). */
   refreshingModels?: Readonly<Record<string, true>>
+  /**
+   * How this selector uses account availability (Item 234): a new-bot draft is
+   * `default-config`, an existing chat/bot binding is `history` (current
+   * inactive agent shown read-only with a reason), execution is `schedule`.
+   */
+  selectionPurpose?: import('./use-activated-agents').AgentSelectionPurpose
 }
 
 const EMPTY_REFRESHING_MODELS: Readonly<Record<string, true>> = {}

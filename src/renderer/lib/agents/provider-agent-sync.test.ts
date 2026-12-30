@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
+import { useQuotaStore } from '@/stores/quota-store'
 import {
   hasProviderAgentConfig,
   providerForAgentConfigId,
@@ -8,25 +9,34 @@ import {
   syncSignedInProviderAgentsFromCatalog
 } from './provider-agent-sync'
 
-const { listCatalog, saveAgentConfig, accounts, state, listApiProviders } = vi.hoisted(() => {
-  const state: { agentConfigs: StoredAgentConfig[] } = { agentConfigs: [] }
-  return {
-    state,
-    saveAgentConfig: vi.fn(async (config: StoredAgentConfig) => {
-      state.agentConfigs = [...state.agentConfigs.filter((item) => item.id !== config.id), config]
-    }),
-    listCatalog: vi.fn(),
-    listApiProviders: vi.fn(),
-    accounts: {
-      antigravity: vi.fn(),
-      claude: vi.fn(),
-      codex: vi.fn(),
-      commandcode: vi.fn()
+const { listCatalog, saveAgentConfig, availability, state, listApiProviders, accounts } =
+  vi.hoisted(() => {
+    const state: { agentConfigs: StoredAgentConfig[] } = { agentConfigs: [] }
+    return {
+      state,
+      saveAgentConfig: vi.fn(async (config: StoredAgentConfig) => {
+        state.agentConfigs = [...state.agentConfigs.filter((item) => item.id !== config.id), config]
+      }),
+      listCatalog: vi.fn(),
+      listApiProviders: vi.fn(),
+      availability: { snapshot: null as unknown },
+      accounts: {
+        antigravity: vi.fn(),
+        claude: vi.fn(),
+        codex: vi.fn(),
+        commandcode: vi.fn()
+      }
     }
-  }
-})
+  })
 
 vi.mock('@/lib/api', () => ({ acpCatalogApi: { listCatalog } }))
+vi.mock('@/lib/account-availability', async (importActual) => {
+  const actual = await importActual<typeof import('@/lib/account-availability')>()
+  return {
+    ...actual,
+    getAccountAvailability: async () => ({ ok: true, data: availability.snapshot })
+  }
+})
 vi.mock('@/lib/api-providers', async (importActual) => ({
   ...(await importActual<typeof import('@/lib/api-providers')>('@/lib/api-providers')),
   listApiProviders
@@ -139,22 +149,37 @@ function openCodeEntry(): SupportedAcpAgentEntry {
   }
 }
 
-function signedInSnapshot() {
+function availabilitySnapshot(signedIn: boolean) {
   return {
-    accounts: [{ id: 'default', name: 'Work', builtin: true, signedIn: true }],
-    defaultAccountId: 'default',
-    projectAccounts: {},
-    chatAccounts: {},
-    autoSwitch: false
+    generatedAt: 1,
+    currentAccounts: { antigravity: 'default' },
+    accounts: [
+      {
+        accountKey: 'antigravity:default',
+        accountId: 'default',
+        provider: 'antigravity',
+        agentId: 'antigravity-acp',
+        displayName: 'Work',
+        status: signedIn ? 'signed_in' : 'signed_out',
+        isDefault: true,
+        canCreateSession: signedIn,
+        canRoute: signedIn,
+        models: [],
+        legacyAccountKeys: ['agent:acp-registry:antigravity-acp'],
+        ...(signedIn ? {} : { unavailableReason: 'signed out' })
+      }
+    ]
   }
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  useQuotaStore.getState().resetForTests()
   state.agentConfigs = []
   listCatalog.mockResolvedValue(catalogResponse('ready'))
   listApiProviders.mockResolvedValue({ ok: true, data: [] })
-  accounts.antigravity.mockResolvedValue(signedInSnapshot())
+  availability.snapshot = availabilitySnapshot(true)
+  accounts.antigravity.mockResolvedValue({ accounts: [] })
   accounts.claude.mockResolvedValue({ accounts: [] })
   accounts.codex.mockResolvedValue({ accounts: [] })
   accounts.commandcode.mockResolvedValue({ accounts: [] })
@@ -223,19 +248,12 @@ describe('provider agent config sync', () => {
 
   it('syncs an already signed-in provider when the selector loads', async () => {
     await syncSignedInProviderAgentsFromCatalog([antigravityEntry()], state.agentConfigs)
-    expect(accounts.antigravity).toHaveBeenCalledTimes(1)
     expect(saveAgentConfig).toHaveBeenCalledTimes(1)
     expect(state.agentConfigs).toHaveLength(1)
   })
 
   it('leaves a signed-out provider alone when the selector loads', async () => {
-    accounts.antigravity.mockResolvedValue({
-      accounts: [{ id: 'default', name: 'Work', builtin: true, signedIn: false }],
-      defaultAccountId: 'default',
-      projectAccounts: {},
-      chatAccounts: {},
-      autoSwitch: false
-    })
+    availability.snapshot = availabilitySnapshot(false)
     await syncSignedInProviderAgentsFromCatalog([antigravityEntry()], state.agentConfigs)
     expect(saveAgentConfig).not.toHaveBeenCalled()
   })

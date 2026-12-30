@@ -18,7 +18,11 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import type { ModelPoolSlot } from '@/lib/model-pools-api'
-import { type PoolAccountChoice, withCurrentAccountChoice } from './pool-choices'
+import {
+  type PoolAccountChoice,
+  resolvePoolAccountChoice,
+  withCurrentAccountChoice
+} from './pool-choices'
 
 export interface SlotEditorDialogProps {
   open: boolean
@@ -33,7 +37,7 @@ export interface SlotEditorDialogProps {
 let draftSeq = 0
 
 function createInitialSlot(choices: readonly PoolAccountChoice[]): ModelPoolSlot {
-  const first = choices[0]
+  const first = choices.find((choice) => !choice.unavailableReason)
   draftSeq += 1
   return {
     id: `slot_${Date.now()}_${draftSeq}`,
@@ -46,6 +50,12 @@ function createInitialSlot(choices: readonly PoolAccountChoice[]): ModelPoolSlot
   }
 }
 
+function normalizeSlot(slot: ModelPoolSlot, choices: readonly PoolAccountChoice[]): ModelPoolSlot {
+  const match = resolvePoolAccountChoice(choices, slot.accountId)
+  if (!match || match.key === slot.accountId) return { ...slot }
+  return { ...slot, accountId: match.key }
+}
+
 export function SlotEditorDialog({
   open,
   slot,
@@ -56,16 +66,17 @@ export function SlotEditorDialog({
   onSave
 }: SlotEditorDialogProps): React.JSX.Element {
   const [draft, setDraft] = useState<ModelPoolSlot>(() =>
-    slot ? { ...slot } : createInitialSlot(choices)
+    slot ? normalizeSlot(slot, choices) : createInitialSlot(choices)
   )
 
   useEffect(() => {
     if (!open) return
-    setDraft(slot ? { ...slot } : createInitialSlot(choices))
+    setDraft(slot ? normalizeSlot(slot, choices) : createInitialSlot(choices))
   }, [open, slot, choices])
 
   const accountChoices = withCurrentAccountChoice(choices, draft)
-  const account = accountChoices.find((choice) => choice.key === draft.accountId) ?? null
+  const account = resolvePoolAccountChoice(accountChoices, draft.accountId)
+  const unavailableReason = account?.unavailableReason ?? null
   const models = account?.models ?? []
   const thinkingLevels = account?.thinkingLevels ?? []
   const currentModelMissing =
@@ -74,8 +85,8 @@ export function SlotEditorDialog({
     Boolean(draft.thinkingLevel) && !thinkingLevels.includes(draft.thinkingLevel ?? '')
 
   const handleAccountChange = (key: string): void => {
-    const next = accountChoices.find((choice) => choice.key === key)
-    if (!next) return
+    const next = resolvePoolAccountChoice(accountChoices, key)
+    if (!next || next.unavailableReason) return
     setDraft((prev) => ({
       ...prev,
       accountId: next.key,
@@ -85,7 +96,8 @@ export function SlotEditorDialog({
     }))
   }
 
-  const canSave = Boolean(draft.accountId.trim()) && Boolean(draft.modelId.trim()) && !busy
+  const canSave =
+    Boolean(draft.accountId.trim()) && Boolean(draft.modelId.trim()) && !unavailableReason && !busy
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
@@ -103,7 +115,7 @@ export function SlotEditorDialog({
               账户
             </Label>
             <Select
-              value={draft.accountId}
+              value={account?.key ?? draft.accountId}
               disabled={busy || accountChoices.length === 0}
               onValueChange={handleAccountChange}
             >
@@ -116,12 +128,25 @@ export function SlotEditorDialog({
               </SelectTrigger>
               <SelectContent>
                 {accountChoices.map((choice) => (
-                  <SelectItem key={choice.key} value={choice.key}>
+                  <SelectItem
+                    key={choice.key}
+                    value={choice.key}
+                    disabled={Boolean(choice.unavailableReason)}
+                  >
                     {choice.label}
+                    {choice.unavailableReason ? ' (不可用)' : ''}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
+            {unavailableReason ? (
+              <p
+                data-testid="slot-dialog-account-unavailable"
+                className="text-xs leading-relaxed text-warning"
+              >
+                此历史槽位的账号当前不可用：{unavailableReason}。请改选可用账号后再保存。
+              </p>
+            ) : null}
           </div>
 
           <div className="space-y-1.5">

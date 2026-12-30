@@ -99,6 +99,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
+import { useAccountAvailability } from '@/hooks/use-account-availability'
 import { useAcpRegistryCatalog } from '@/hooks/use-acp-registry-catalog'
 import { useAgentSkills } from '@/hooks/use-agent-skills'
 import { useAttachmentDropZone } from '@/hooks/use-attachment-drop-zone'
@@ -108,6 +109,7 @@ import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { useOskViewport } from '@/hooks/use-osk-viewport'
 import { useResolvedSupportedAcpAgents } from '@/hooks/use-resolved-supported-acp-agents'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
+import { engineBindingAvailability } from '@/lib/account-availability'
 import type { ContentBlock } from '@/lib/acp-api'
 import { installSupportedAgent, isInstallable } from '@/lib/agents/agent-setup'
 import { deriveAgentUpdates, deriveSpawnBasis } from '@/lib/agents/agent-update-utils'
@@ -214,15 +216,14 @@ export function AgentLauncher({
   const [bots, setBots] = useState<BotView[]>([])
   const [selectedConfigId, setSelectedConfigId] = useState(() => {
     // A Bot workspace launcher starts on the bot's bound agent, synchronously.
+    // A stale binding stays empty (no first-item / last-chat fallback).
     if (target.kind === 'bot') {
       return (
         botConfigIdForLauncher(
           target.binding,
           useAcpStore.getState().agentConfigs,
           cachedLastSelectedAgentId()
-        ) ||
-        cachedLastSelectedAgentId() ||
-        ''
+        ) || ''
       )
     }
     return cachedLastSelectedAgentId() ?? ''
@@ -338,6 +339,8 @@ export function AgentLauncher({
   })
 
   const acpConfigs = useAcpStore((s) => s.agentConfigs)
+  const availability = useAccountAvailability()
+  const accountSnapshot = availability.loaded ? availability.snapshot : null
   // Bot mode follows the bound agent synchronously (derived, never an effect
   // swap): the first frame and a bot switch never flash the default engine.
   const botBoundConfigId = botLauncher
@@ -348,6 +351,10 @@ export function AgentLauncher({
       ? selectedConfigId
       : botBoundConfigId
     : selectedConfigId
+  const botBindingUnavailable = Boolean(
+    botLauncher &&
+      !engineBindingAvailability(botLauncher.binding, accountSnapshot, acpConfigs).available
+  )
   const saveAgentConfig = useAcpStore((s) => s.saveAgentConfig)
   const { projectId: activeProjectId, project: activeProject, projectRoot } = place
   const projectLabel = activeProject?.name ?? 'this folder'
@@ -448,16 +455,13 @@ export function AgentLauncher({
     [agentUpdates]
   )
 
-  const selectedEntry = useMemo(
-    () =>
-      (effectiveSelectedConfigId
-        ? findEntryForSavedId(supportedAgents, effectiveSelectedConfigId)
-        : undefined) ??
-      pickDefaultSupportedAgent(supportedAgents) ??
-      supportedAgents[0] ??
-      null,
-    [supportedAgents, effectiveSelectedConfigId]
-  )
+  const selectedEntry = useMemo(() => {
+    const chosen = effectiveSelectedConfigId
+      ? findEntryForSavedId(supportedAgents, effectiveSelectedConfigId)
+      : undefined
+    if (botLauncher) return chosen ?? null
+    return chosen ?? pickDefaultSupportedAgent(supportedAgents) ?? supportedAgents[0] ?? null
+  }, [supportedAgents, effectiveSelectedConfigId, botLauncher])
 
   const manualInstallContext =
     selectedEntry?.manualInstall ??
@@ -498,7 +502,10 @@ export function AgentLauncher({
   const imageCapable = Boolean(promptCaps?.image)
   const embedCapable = Boolean(promptCaps?.embeddedContext)
   const composerDisabled =
-    Boolean(installingConfigId) || savingManualPath || selectedEntry?.status !== 'ready'
+    Boolean(installingConfigId) ||
+    savingManualPath ||
+    selectedEntry?.status !== 'ready' ||
+    botBindingUnavailable
   const { locked: launchLocked, hold: holdComposer } = useComposerSendLock()
   const composerLocked = composerDisabled || launchLocked
   const {

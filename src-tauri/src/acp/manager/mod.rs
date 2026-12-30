@@ -559,11 +559,45 @@ fn spawn_log_message(
 }
 
 /// What a spawn opens: the Project selects the Claude and Codex Account, and
-/// the chat the agent is started for can select its own Account.
+/// the chat the agent is started for can select its own Account. `account_key`
+/// carries an explicit routing-slot account key (`claude:<id>`, `codex:<id>`,
+/// `antigravity:<id>`, `commandcode:<id>`) for a bot task bound to that real
+/// account.
 #[derive(Debug, Clone, Default)]
 pub struct SpawnScope {
     pub project_id: Option<String>,
     pub chat: crate::acp::claude_agent::LaunchChat,
+    pub account_key: Option<String>,
+}
+
+impl SpawnScope {
+    /// The `LaunchChat` a provider should open for this scope: an explicit
+    /// `<provider>:<account>` key pins that provider, otherwise the scope's
+    /// chat choice stands.
+    #[must_use]
+    pub fn chat_for_provider(&self, provider: &str) -> crate::acp::claude_agent::LaunchChat {
+        if let Some(account_id) = self
+            .account_key
+            .as_deref()
+            .and_then(|key| key.trim().strip_prefix(&format!("{provider}:")))
+            .filter(|id| !id.is_empty())
+        {
+            return crate::acp::claude_agent::LaunchChat::New {
+                account_id: account_id.to_string(),
+            };
+        }
+        self.chat.clone()
+    }
+
+    /// The explicit Command Code account id, when the slot names one.
+    #[must_use]
+    pub fn commandcode_account_id(&self) -> Option<&str> {
+        self.account_key
+            .as_deref()
+            .and_then(|key| key.trim().strip_prefix("commandcode:"))
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    }
 }
 
 /// Identity-rich summary of a live agent (CAP-11). Returned by the WS
@@ -1075,7 +1109,7 @@ impl AcpManager {
         }
         let launch_config = config.clone();
         let (host_auth_ready, claude, codex, antigravity) = self
-            .prepare_spawn_config(&mut config, scope.project_id.as_deref(), &scope.chat)
+            .prepare_spawn_config(&mut config, &scope)
             .await?;
         // A plain OpenCode start picks up the user's enabled API providers
         // through an isolated overlay, merged over their own config file. A bot
@@ -1216,8 +1250,13 @@ impl AcpManager {
         chat: &crate::acp::claude_agent::LaunchChat,
         sinks: Vec<Arc<dyn EventSink>>,
     ) -> Result<SpawnOutcome, String> {
+        let scope = SpawnScope {
+            project_id: project_id.map(str::to_string),
+            chat: chat.clone(),
+            account_key: None,
+        };
         let (host_auth_ready, claude, codex, antigravity) = self
-            .prepare_spawn_config(&mut config, project_id, chat)
+            .prepare_spawn_config(&mut config, &scope)
             .await?;
         let mut npx_retried = false;
         loop {
@@ -1273,8 +1312,7 @@ impl AcpManager {
     async fn prepare_spawn_config(
         &self,
         config: &mut AgentConfig,
-        project_id: Option<&str>,
-        chat: &crate::acp::claude_agent::LaunchChat,
+        scope: &SpawnScope,
     ) -> Result<
         (
             bool,
@@ -1286,21 +1324,79 @@ impl AcpManager {
     > {
         crate::acp::factory_key::normalize_launch_args(config);
         crate::acp::factory_key::inject(config)?;
+        let project_id = scope.project_id.as_deref();
+        let config_provider = crate::acp::account_availability::provider_for_agent_config(
+            config.config_id.as_deref(),
+            &config.command,
+        );
+        let legacy_provider = scope
+            .account_key
+            .as_deref()
+            .filter(|key| key.starts_with("agent:"))
+            .and(config_provider);
+        let mut claude_chat =
+            scope.chat_for_provider(crate::acp::account_availability::PROVIDER_CLAUDE);
+        let mut codex_chat =
+            scope.chat_for_provider(crate::acp::account_availability::PROVIDER_CODEX);
+        let mut antigravity_chat =
+            scope.chat_for_provider(crate::acp::account_availability::PROVIDER_ANTIGRAVITY);
+        let mut commandcode_account = scope.commandcode_account_id().map(str::to_string);
+        // An auto (no explicit account key) spawn resolves to the provider's
+        // signed-in effective account: the default when it is signed in,
+        // otherwise the first signed-in account. A signed-out default account
+        // is never treated as usable just because another account is signed in.
+        let auto_default = scope.account_key.is_none()
+            && matches!(
+                scope.chat,
+                crate::acp::claude_agent::LaunchChat::None
+            );
+        let account_provider = legacy_provider.or(if auto_default {
+            config_provider
+        } else {
+            None
+        });
+        if let Some(provider) = account_provider {
+            if let Some(account_id) = crate::acp::account_availability::legacy_effective_account(
+                self, provider,
+            )
+            .await
+            {
+                let chat = crate::acp::claude_agent::LaunchChat::New {
+                    account_id: account_id.clone(),
+                };
+                match provider {
+                    crate::acp::account_availability::PROVIDER_CLAUDE => claude_chat = chat,
+                    crate::acp::account_availability::PROVIDER_CODEX => codex_chat = chat,
+                    crate::acp::account_availability::PROVIDER_ANTIGRAVITY => {
+                        antigravity_chat = chat
+                    }
+                    crate::acp::account_availability::PROVIDER_COMMANDCODE => {
+                        commandcode_account = Some(account_id)
+                    }
+                    _ => {}
+                }
+            }
+        }
         let claude = self
             .claude_agent
-            .prepare_managed_launch(config, project_id, chat)
+            .prepare_managed_launch(config, project_id, &claude_chat)
             .await?;
         let codex = self
             .codex_agent
-            .prepare_managed_launch(config, project_id, chat)
+            .prepare_managed_launch(config, project_id, &codex_chat)
             .await?;
         let antigravity = self
             .antigravity_agent
-            .prepare_managed_launch(config, project_id, chat)
+            .prepare_managed_launch(config, project_id, &antigravity_chat)
             .await?;
         // Command Code has no home variable; the selected Account's key goes in
         // `COMMAND_CODE_API_KEY`, which the CLI reads before its auth file.
-        crate::acp::commandcode_accounts::prepare_config(config)?;
+        match commandcode_account.as_deref() {
+            Some(account_id) => {
+                crate::acp::commandcode_accounts::prepare_config_for(config, Some(account_id))?
+            }
+            None => crate::acp::commandcode_accounts::prepare_config(config)?,
+        }
         self.prepare_codex_adapter(config).await?;
         self.configure_app_npx_cache(config);
         Ok((

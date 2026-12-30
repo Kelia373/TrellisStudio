@@ -10,10 +10,14 @@
  * there is. A stale id (a deleted config) is not a choice.
  */
 
+import { isOpenCodeIdentity } from '@/lib/agents/opencode-identity'
+
 /** The part of a bot's manifest this rule reads. */
 export interface BotAgentBinding {
   kind: 'acp' | 'opencode-api'
   agentId?: string | null
+  /** The real routing-slot account key pinned to this binding, when any. */
+  accountId?: string | null
 }
 
 /** The part of a stored agent config this rule reads. */
@@ -25,14 +29,17 @@ export interface AgentConfigChoice {
 }
 
 function isOpenCode(config: AgentConfigChoice): boolean {
-  if (config.templateId === 'opencode') return true
-  const command = (config.command ?? '').trim().split(/[\\/]/).pop() ?? ''
-  return command === 'opencode' || command === 'opencode.exe'
+  return isOpenCodeIdentity({
+    id: config.id,
+    templateId: config.templateId,
+    command: config.command
+  })
 }
 
 /**
- * The config id to spawn, or `null` when the host has no configured agent at
- * all (then the caller has nothing honest to start).
+ * The config id to spawn, or `null` when the binding can no longer be
+ * resolved. A stale explicit binding is never silently replaced by the first
+ * configured agent; the caller shows/changes the unavailable binding instead.
  */
 export function agentForBot(
   binding: BotAgentBinding,
@@ -42,13 +49,11 @@ export function agentForBot(
   const known = (id: string | null | undefined): string | null =>
     id && configs.some((config) => config.id === id) ? id : null
 
-  const chosen = known(binding.agentId)
-  if (chosen) return chosen
-
   if (binding.kind === 'opencode-api') {
-    const opencode = configs.find(isOpenCode)
-    if (opencode) return opencode.id
+    return configs.find(isOpenCode)?.id ?? null
   }
 
-  return known(lastSelected) ?? configs[0]?.id ?? null
+  const requested = binding.agentId?.trim()
+  if (requested) return known(requested)
+  return known(lastSelected)
 }

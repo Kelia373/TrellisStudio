@@ -2705,6 +2705,7 @@ pub fn run() {
             commands::bot_groups::bots_groups_items,
             commands::bot_groups::bots_set_group_hop_limit,
             // Model pools, shared provider cooldown, routing and session bindings.
+            commands::routing::account_availability_snapshot,
             commands::routing::model_pools_list,
             commands::routing::model_pools_create,
             commands::routing::model_pools_update,
