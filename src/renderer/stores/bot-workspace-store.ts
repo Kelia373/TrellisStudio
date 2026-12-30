@@ -459,10 +459,22 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     const applyBindingAndOpen = async (sessionId: string): Promise<void> => {
       const live = useAcpStore.getState()
       const configOptions = live.sessions[sessionId]?.configOptions ?? []
+      // Custom API providers are snapshotted on the session binding as
+      // `accountId: provider:<id>` with a bare model id. Re-attach the
+      // provider id so launch options carry the canonical `<provider>/<model>`
+      // id the agent advertises.
+      const accountId = initialBinding.accountId
+      const bindingProviderId =
+        accountId?.startsWith('provider:') && accountId.length > 'provider:'.length
+          ? accountId.slice('provider:'.length)
+          : bot.engineBinding.kind === 'opencode-api'
+            ? (bot.engineBinding.providerId ?? null)
+            : null
       const pending = pendingOptionsForBinding(
         {
           kind: 'acp',
           agentId: initialBinding.agentId,
+          providerId: bindingProviderId,
           model: initialBinding.modelId ?? null,
           thoughtLevel: initialBinding.thinkingLevel ?? null
         },
