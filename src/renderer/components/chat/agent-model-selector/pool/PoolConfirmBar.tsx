@@ -35,7 +35,7 @@ export function PoolConfirmBar({ sessionId }: { sessionId: string }): React.JSX.
   const [submitting, setSubmitting] = useState(false)
   const [retrying, setRetrying] = useState(false)
 
-  // Allow Esc to cancel the confirm bar when the user is not actively typing in an input.
+  // Allow Esc to cancel the inline confirm bar when the user is not actively typing in an input.
   useEffect(() => {
     if (!confirm) return
     const onKeyDown = (event: KeyboardEvent): void => {
