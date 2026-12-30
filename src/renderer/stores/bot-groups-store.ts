@@ -17,12 +17,11 @@ import {
   listBotGroups
 } from '@/lib/bot-groups-api'
 import { isOwnerNeedsYouItem } from '@/lib/bot-items-api'
-import { leaveBotWorkspace, rememberBotReturnProject } from '@/lib/bot-workspace-exit'
+import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { navigateToWorkspaceRoot } from '@/lib/router-navigate'
 import { groupWorkspaceId, parseWorkspaceTarget } from '@/lib/workspace-target'
-import { useProjectStore } from '@/stores/project-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
 const READ_AT_STORAGE_KEY = 'trellis:bot-group-read-at'
@@ -186,11 +185,9 @@ export const useBotGroupsStore = create<BotGroupsState>((set, get) => ({
     const workspaceId = groupWorkspaceId(group.id)
     const workspace = useWorkspaceStore.getState()
     if (workspace.activeProjectId !== workspaceId) {
-      // Entering a group workspace supersedes any slow project switch so its
-      // late hydration cannot overwrite the group tree.
-      projectSwitch.cancelPending(useProjectStore.getState().activeProjectId)
-      rememberBotReturnProject(workspace.activeProjectId)
-      workspace.activateProject(workspaceId)
+      // The coordinator is the one switch slot: entering a virtual workspace
+      // bumps its sequence so a slow project switch never overwrites it.
+      void projectSwitch.enterVirtual(workspaceId)
       navigateToWorkspaceRoot()
     }
     void get().refreshHome(group.id)

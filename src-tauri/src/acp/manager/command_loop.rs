@@ -179,6 +179,7 @@ pub(super) async fn run_command_loop(
                 started_by,
                 bot,
                 bot_home,
+                bot_home_txn,
                 bot_session_kind,
                 ref_id,
                 archived_at,
@@ -270,6 +271,7 @@ pub(super) async fn run_command_loop(
                             let registration = SessionRegistration {
                                 bot_slug: bot.as_ref().map(|package| package.slug.clone()),
                                 bot_home: bot.as_ref().map(|_| bot_home),
+                                bot_home_txn: bot.as_ref().and(bot_home_txn),
                                 bot_session_kind,
                                 ref_id,
                                 archived_at,
@@ -1224,7 +1226,11 @@ pub(super) async fn run_command_loop(
                 let _ = reply.send(Ok(driver_state.lock().is_ephemeral(&session_id.0)));
             }
 
-            AcpCommand::PromoteSession { session_id, reply } => {
+            AcpCommand::PromoteSession {
+                session_id,
+                bot_home_txn,
+                reply,
+            } => {
                 let slot = reply_slot(reply);
                 let task_slot = slot.clone();
                 let req_state = driver_state.clone();
@@ -1237,6 +1243,7 @@ pub(super) async fn run_command_loop(
                         req_persistence.as_ref(),
                         &req_agent_id,
                         &session_id,
+                        bot_home_txn,
                     )
                     .await;
                     // Issue #836: a promoted session just installed its

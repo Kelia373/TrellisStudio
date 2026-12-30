@@ -72,6 +72,8 @@ export interface ChatLaunchRequest {
   botSlug?: string
   /** This chat is the bot's home chat (its tree's first row). */
   botHome?: boolean
+  /** Home-chat launch transaction id (placeholder/real correlation). */
+  botHomeTxn?: string
   /** Reasoning effort (`thought_level` value) to apply once the session exists. */
   botThoughtLevel?: string
   /** Bot permission policy mapped onto the agent's modes once the session exists. */
@@ -199,6 +201,7 @@ export function launchChat(request: ChatLaunchRequest): ChatLaunch {
     // Keep the bot identity on a failed placeholder so Retry stays a bot chat.
     ...(request.botSlug ? { botSlug: request.botSlug } : {}),
     ...(request.botHome ? { botHome: true } : {}),
+    ...(request.botHomeTxn ? { botHomeTxn: request.botHomeTxn } : {}),
     ...(request.botThoughtLevel ? { botThoughtLevel: request.botThoughtLevel } : {}),
     ...(request.botPermissionBias ? { botPermissionBias: request.botPermissionBias } : {})
   })
@@ -262,6 +265,7 @@ export function launchChat(request: ChatLaunchRequest): ChatLaunch {
       worktreeBranch: firstTurn.worktreeBranch ?? checkout.worktreeBranch,
       ...(request.botSlug ? { botSlug: request.botSlug } : {}),
       ...(request.botHome ? { botHome: true } : {}),
+      ...(request.botHomeTxn ? { botHomeTxn: request.botHomeTxn } : {}),
       ...(request.botThoughtLevel ? { botThoughtLevel: request.botThoughtLevel } : {}),
       ...(request.botPermissionBias ? { botPermissionBias: request.botPermissionBias } : {})
     })

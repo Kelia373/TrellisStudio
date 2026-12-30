@@ -272,6 +272,7 @@ export function persistSession(
   const modelName = recordedModel?.modelName ?? existingEntry?.modelName
   const botSlug = session.botSlug ?? existingEntry?.botSlug
   const botHome = session.botHome ?? existingEntry?.botHome
+  const botHomeTxn = session.botHomeTxn ?? existingEntry?.botHomeTxn
   const botSessionKind = session.botSessionKind ?? existingEntry?.botSessionKind
   const refId = session.refId ?? existingEntry?.refId
   const archivedAt = session.archivedAt ?? existingEntry?.archivedAt
@@ -347,6 +348,7 @@ export function persistSession(
     // fallback for sessions loaded before the record carried them).
     ...(botSlug ? { botSlug } : {}),
     ...(botHome ? { botHome: true } : {}),
+    ...(botHomeTxn ? { botHomeTxn } : {}),
     ...(botSessionKind ? { botSessionKind } : {}),
     ...(refId ? { refId } : {}),
     ...(archivedAt !== undefined ? { archivedAt } : {})

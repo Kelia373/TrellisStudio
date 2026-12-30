@@ -8121,12 +8121,7 @@
      ]
     },
     "ids": [],
-    "effects": [
-     {
-      "kind": "navigateToChat",
-      "sessionId": "s11"
-     }
-    ],
+    "effects": [],
     "state": {
      "activeProjectId": "",
      "parkedTrees": {},
@@ -8174,7 +8169,7 @@
             "mountKey": "chat-s11"
            }
           ],
-          "activeTabId": "chat-s11"
+          "activeTabId": "chat-s10"
          },
          {
           "type": "leaf",
@@ -8270,7 +8265,7 @@
             "mountKey": "chat-s11"
            }
           ],
-          "activeTabId": "chat-s11"
+          "activeTabId": "chat-s12"
          },
          {
           "type": "leaf",
@@ -8312,12 +8307,7 @@
      ]
     },
     "ids": [],
-    "effects": [
-     {
-      "kind": "navigateToChat",
-      "sessionId": "s13"
-     }
-    ],
+    "effects": [],
     "state": {
      "activeProjectId": "",
      "parkedTrees": {},
@@ -8363,15 +8353,9 @@
             "id": "chat-s11",
             "sessionId": "s11",
             "mountKey": "chat-s11"
-           },
-           {
-            "type": "agent-chat",
-            "id": "chat-s13",
-            "sessionId": "s13",
-            "mountKey": "chat-s13"
            }
           ],
-          "activeTabId": "chat-s13"
+          "activeTabId": "chat-s12"
          },
          {
           "type": "leaf",
@@ -8465,15 +8449,9 @@
             "id": "chat-s11",
             "sessionId": "s11",
             "mountKey": "chat-s11"
-           },
-           {
-            "type": "agent-chat",
-            "id": "chat-s13",
-            "sessionId": "s13",
-            "mountKey": "chat-s13"
            }
           ],
-          "activeTabId": "chat-s13"
+          "activeTabId": "chat-s9"
          },
          {
           "type": "leaf",

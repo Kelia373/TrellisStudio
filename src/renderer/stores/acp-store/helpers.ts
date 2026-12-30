@@ -59,6 +59,7 @@ import {
   hostPermissionModeId,
   isHostPermissionModeId
 } from '@/lib/agents/permission-tiers'
+import { isHomeDemoted, isHomeSuppressedByPendingReset } from '@/lib/bot-home-txn'
 import { serializeSelectionContexts } from '@/lib/composer/selection-context'
 import { restoreConversationLabels, stripConversationEnvelopes } from '@/lib/conversation-envelope'
 import { splitReadOnlyGuard } from '@/lib/github-handoff/read-only-guard'
@@ -1105,10 +1106,22 @@ export function mergeSessionIndexEntries(
   host: SessionIndexEntry[],
   liveSessionIds: Set<SessionId>
 ): SessionIndexEntry[] {
-  if (local.length === 0) return host
-  const hostById = new Map(host.map((e) => [e.id, e] as const))
-  const merged: SessionIndexEntry[] = [...host]
-  const mergedIds = new Set(host.map((e) => e.id))
+  // A pending local home reset hides stale host home pins even on a cold index
+  // load (empty local projection).
+  const effectiveHost = host.map((entry): SessionIndexEntry => {
+    if (
+      entry.botHome !== true ||
+      (!isHomeSuppressedByPendingReset(entry.botSlug) && !isHomeDemoted(entry.botSlug, entry.id))
+    ) {
+      return entry
+    }
+    const { botHome: _stale, ...rest } = entry
+    return rest
+  })
+  if (local.length === 0) return effectiveHost
+  const hostById = new Map(effectiveHost.map((e) => [e.id, e] as const))
+  const merged: SessionIndexEntry[] = [...effectiveHost]
+  const mergedIds = new Set(effectiveHost.map((e) => e.id))
   for (const entry of local) {
     const hostEntry = hostById.get(entry.id)
     if (hostEntry) {
@@ -1118,13 +1131,27 @@ export function mergeSessionIndexEntries(
       if ((entry.lastActivityAt ?? 0) >= (hostEntry.lastActivityAt ?? 0)) {
         const idx = merged.findIndex((e) => e.id === entry.id)
         if (idx >= 0) {
+          const { botHome: _entryHome, botHomeTxn: _entryTxn, ...entryRest } = entry
+          const { botHome: _hostHome, botHomeTxn: _hostTxn, ...hostRest } = hostEntry
+          const keepHostHome =
+            hostEntry.botHome === true &&
+            !isHomeSuppressedByPendingReset(hostEntry.botSlug, entry.botHomeTxn) &&
+            !isHomeDemoted(hostEntry.botSlug, hostEntry.id)
           // Field-level merge: carry forward host-only durable fields
           // (messageCount, lastSeq) so the local projection does not
           // regress durable-advanced metadata while preserving the
           // local title/activity.
           merged[idx] = {
-            ...hostEntry,
-            ...entry,
+            ...hostRest,
+            ...entryRest,
+            ...(keepHostHome
+              ? {
+                  botHome: true,
+                  ...(entry.botHomeTxn || hostEntry.botHomeTxn
+                    ? { botHomeTxn: entry.botHomeTxn ?? hostEntry.botHomeTxn }
+                    : {})
+                }
+              : {}),
             messageCount: Math.max(entry.messageCount ?? 0, hostEntry.messageCount ?? 0),
             lastSeq: Math.max(entry.lastSeq ?? 0, hostEntry.lastSeq ?? 0),
             // A projection made after the agent left the live map has no
@@ -1140,7 +1167,6 @@ export function mergeSessionIndexEntries(
             kind: entry.kind ?? hostEntry.kind,
             // Nor may a stale local projection hide a bot chat's bot.
             botSlug: hostEntry.botSlug ?? entry.botSlug,
-            botHome: entry.botHome || hostEntry.botHome || undefined,
             botSessionKind: hostEntry.botSessionKind ?? entry.botSessionKind,
             refId: hostEntry.refId ?? entry.refId,
             archivedAt: hostEntry.archivedAt ?? entry.archivedAt,
@@ -1173,7 +1199,6 @@ export function mergeSessionIndexEntries(
         const keepEdge = entry.continuedFrom !== undefined && hostEntry.continuedFrom === undefined
         // A bot chat's bot stamped locally must survive an older host row too.
         const keepBot = entry.botSlug !== undefined && hostEntry.botSlug === undefined
-        const keepBotHome = entry.botHome === true && hostEntry.botHome !== true
         const keepBotSessionKind =
           entry.botSessionKind !== undefined && hostEntry.botSessionKind === undefined
         const keepRefId = entry.refId !== undefined && hostEntry.refId === undefined
@@ -1184,7 +1209,6 @@ export function mergeSessionIndexEntries(
             keepTurn ||
             keepEdge ||
             keepBot ||
-            keepBotHome ||
             keepBotSessionKind ||
             keepRefId ||
             keepArchivedAt) &&
@@ -1196,7 +1220,6 @@ export function mergeSessionIndexEntries(
             ...(keepTurn ? { turnActive: true } : {}),
             ...(keepEdge ? { continuedFrom: entry.continuedFrom } : {}),
             ...(keepBot ? { botSlug: entry.botSlug } : {}),
-            ...(keepBotHome ? { botHome: true } : {}),
             ...(keepBotSessionKind ? { botSessionKind: entry.botSessionKind } : {}),
             ...(keepRefId ? { refId: entry.refId } : {}),
             ...(keepArchivedAt ? { archivedAt: entry.archivedAt } : {})

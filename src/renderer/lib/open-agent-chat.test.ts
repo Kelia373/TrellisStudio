@@ -191,11 +191,11 @@ describe('openAgentChatInOwnProject', () => {
     expect(mockAddAgentChatTab).toHaveBeenCalledWith('s-a')
   })
 
-  it('leaves a bot workspace and opens a project chat in the project tree', () => {
+  it('switches from a bot workspace to the project through the coordinator and opens the chat there', () => {
     wsRef.activeProjectId = 'bot:arch'
-    expect(openAgentChatInOwnProject('s-a', 'test')).toBe('opened')
+    expect(openAgentChatInOwnProject('s-a', 'test')).toBe('switched-project')
     expect(wsRef.activeProjectId).toBe('pa')
-    expect(mockAddAgentChatTab).toHaveBeenCalledWith('s-a')
+    expect(useProjectStore.getState().activeProjectId).toBe('pa')
   })
 
   it('opens a bot chat in its bot workspace rather than the active project tree', () => {

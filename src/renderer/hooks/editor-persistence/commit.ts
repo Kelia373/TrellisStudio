@@ -27,22 +27,24 @@ export function commitStagedProject(projectId: string, staged: StagedProject): v
     persistState(leaving)
   }
 
-  // Editor files (one global store swapped per switch): clear cancels the
-  // leaving project's pending autosaves, then the staged map goes in whole.
-  // Bump the editor-content generation first so any debounced live-buffer
-  // timer or flush still armed for the leaving project is dropped instead of
-  // writing its document into the target project's files.
-  invalidateEditorContentGeneration()
-  const editor = useEditorStore.getState()
-  editor.clearAllFiles()
-  useEditorStore.setState({
-    openFiles: staged.editorFiles,
-    activeFilePath: staged.activeFilePath
-  })
-  // A restored unsaved draft is autosaved exactly as `updateContent` did when
-  // the restore replayed it through the store.
-  for (const [filePath, file] of staged.editorFiles) {
-    if (file.isDirty) scheduleAutoSave(filePath)
+  if (!staged.keepEditors) {
+    // Editor files (one global store swapped per switch): clear cancels the
+    // leaving project's pending autosaves, then the staged map goes in whole.
+    // Bump the editor-content generation first so any debounced live-buffer
+    // timer or flush still armed for the leaving project is dropped instead of
+    // writing its document into the target project's files.
+    invalidateEditorContentGeneration()
+    const editor = useEditorStore.getState()
+    editor.clearAllFiles()
+    useEditorStore.setState({
+      openFiles: staged.editorFiles,
+      activeFilePath: staged.activeFilePath
+    })
+    // A restored unsaved draft is autosaved exactly as `updateContent` did when
+    // the restore replayed it through the store.
+    for (const [filePath, file] of staged.editorFiles) {
+      if (file.isDirty) scheduleAutoSave(filePath)
+    }
   }
 
   const explorer = useFileExplorerStore.getState()

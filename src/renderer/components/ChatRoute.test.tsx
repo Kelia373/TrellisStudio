@@ -696,9 +696,8 @@ describe('ChatRoute tab activation (multi-project perf)', () => {
       acpIndexRef.current = [{ id: 's-bot', projectId: '__unassigned__', botSlug: 'arch' } as never]
       mockOpenHistorySession.mockResolvedValue(undefined)
       renderChatRoute('/c/s-bot')
-      expect(botRoute.state.openBotChat).toHaveBeenCalledWith({ slug: 'arch' }, 's-bot')
+      expect(mockOpenInOwnProject).toHaveBeenCalledWith('s-bot', 'ChatRoute')
       expect(mockAddAgentChatTab).not.toHaveBeenCalled()
-      expect(mockOpenInOwnProject).not.toHaveBeenCalled()
     })
 
     it('delegates a project chat route while a bot workspace is on screen', () => {

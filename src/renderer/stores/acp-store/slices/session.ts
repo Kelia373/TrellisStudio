@@ -743,11 +743,9 @@ async function redirectSwitchedReopen(
       promptQueues: moveQueuedPrompts(s.promptQueues, id, finalTarget)
     }
   })
-  // Remap the tab old → final in the same pane (guarded).
-  const ws = useWorkspaceStore.getState()
-  if (findPaneContainingTab(ws.root, agentChatTabId(id))) {
-    ws.remapAgentChatSession(id, finalTarget)
-  }
+  // Remap the tab old → final in the same pane/workspace; the store itself
+  // silently no-ops when the tab is no longer open anywhere.
+  useWorkspaceStore.getState().remapAgentChatSession(id, finalTarget)
   if (movedQueueCount > 0) {
     void logFrontendError({
       level: 'info',
@@ -931,7 +929,9 @@ async function openHistorySessionInner(
   // legacy older chat.
   const indexEntry = get().sessionIndex.find((entry) => entry.id === id)
   const restoredBotSlug = meta.botSlug ?? indexEntry?.botSlug
-  const restoredBotHome = meta.botHome === true || indexEntry?.botHome === true
+  // The host payload is authoritative for the committed home identity: a
+  // stale local index flag must not resurrect a demoted old home.
+  const restoredBotHome = meta.botHome === true
   set((s) => ({
     sessions: {
       ...s.sessions,
@@ -1833,6 +1833,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           ...(opts?.kind === 'quick' ? { kind: 'quick' as const } : {}),
           ...(opts?.botSlug ? { botSlug: opts.botSlug } : {}),
           ...(opts?.botHome ? { botHome: true } : {}),
+          ...(opts?.botHomeTxn ? { botHomeTxn: opts.botHomeTxn } : {}),
           additionalDirectories: additionalWorkspaceRoots(
             Boolean(
               get().agents[agentId]?.capabilities?.sessionCapabilities?.additionalDirectories
@@ -1927,7 +1928,10 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
               ...(opts?.botSlug || existing?.botSlug
                 ? { botSlug: opts?.botSlug ?? existing?.botSlug }
                 : {}),
-              ...(opts?.botHome || existing?.botHome ? { botHome: true } : {})
+              ...(opts?.botHome || existing?.botHome ? { botHome: true } : {}),
+              ...(opts?.botHomeTxn || existing?.botHomeTxn
+                ? { botHomeTxn: opts?.botHomeTxn ?? existing?.botHomeTxn }
+                : {})
             }
           },
           messages: { ...s.messages, [sessionId]: s.messages[sessionId] ?? [] },
@@ -1942,7 +1946,9 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       // Mirror to disk (index + payload). Skipped for ephemeral (pooled) sessions,
       // which are promoted to history only when `startChat` consumes them — so an
       // unconsumed warm session never leaves an orphan "Untitled Chat" on disk.
-      if (!opts?.ephemeral) {
+      // A launch placeholder defers the real row until the atomic replacement
+      // (never two rows — a placeholder and a real one — at once).
+      if (!opts?.ephemeral && !opts?.deferIndexPublish) {
         const st = get()
         persistSession(st, sessionId, (entries) => set({ sessionIndex: entries }))
       }
@@ -2400,13 +2406,9 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
             followQuickLaunch(from, to)
             return
           }
-          // Only remap when the tab is still open: remapAgentChatSession's
-          // no-pane fallback would ADD an uninvited new tab for a session the
-          // user deliberately closed mid-retry.
-          const ws = useWorkspaceStore.getState()
-          if (findPaneContainingTab(ws.root, agentChatTabId(from))) {
-            ws.remapAgentChatSession(from, to)
-          }
+          // The store silently no-ops when the user closed the tab mid-retry
+          // (it never adds an uninvited tab).
+          useWorkspaceStore.getState().remapAgentChatSession(from, to)
         },
         worktreePath: failed.worktreePath,
         worktreeBranch: failed.worktreeBranch,
@@ -2414,6 +2416,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         // create never reached the host.
         ...(failed.botSlug ? { botSlug: failed.botSlug } : {}),
         ...(failed.botHome ? { botHome: true } : {}),
+        ...(failed.botHomeTxn ? { botHomeTxn: failed.botHomeTxn } : {}),
         ...(failed.launchBotThoughtLevel ? { botThoughtLevel: failed.launchBotThoughtLevel } : {}),
         ...(failed.launchBotPermissionBias
           ? { botPermissionBias: failed.launchBotPermissionBias }

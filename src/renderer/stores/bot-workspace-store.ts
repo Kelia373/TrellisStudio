@@ -29,24 +29,31 @@ import { create } from 'zustand'
 import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
 import { filesystemApi } from '@/lib/api'
 import { agentForBot } from '@/lib/bot-agent'
-import { chatsOfBot, demoteOtherBotHomesInState } from '@/lib/bot-chats'
+import { chatsOfBot } from '@/lib/bot-chats'
 import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
+import { effectiveBotChatEntries, useBotHomeTxnStore } from '@/lib/bot-home-txn'
 import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
 import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
 import { prewarmBotSilently } from '@/lib/bot-prewarm'
-import { leaveBotWorkspace, rememberBotReturnProject } from '@/lib/bot-workspace-exit'
-import { type BotView, listBots, saveBot, saveInputFromBot } from '@/lib/bots-api'
+import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
+import {
+  type BotView,
+  listBots,
+  clearBotHome as requestClearBotHome,
+  saveBot,
+  saveInputFromBot
+} from '@/lib/bots-api'
 import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { navigateToChatSession, navigateToWorkspaceRoot } from '@/lib/router-navigate'
 import { resolveInitialSessionBinding } from '@/lib/session-active-binding'
+import { randomUUID } from '@/lib/uuid'
 import { botWorkspaceId, parseWorkspaceTarget, workspaceTargetId } from '@/lib/workspace-target'
 import { agentReuseKey } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotSettingsDraftStore } from '@/stores/bot-settings-draft-store'
 import { useModelPoolsStore } from '@/stores/model-pools-store'
-import { useProjectStore } from '@/stores/project-store'
 import { sessionBindingNow, useSessionBindingsStore } from '@/stores/session-bindings-store'
 import { agentChatTabId, findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
 import type { PaneNode } from '@/types/workspace.types'
@@ -180,16 +187,37 @@ function revealBotLauncher(paneId?: string): void {
 }
 
 /**
- * Drop the current-home flag from a bot's previous home chat in the local
- * session index and live session map right after a fresh home chat exists, so
- * only the new session is pinned as the main chat. The host applies the same
- * demotion to the persisted metadata.
+ * Apply a host-confirmed home reset to the local projection: the host has
+ * demoted every home of `slug` except a session registered with `txnId`, so
+ * only that transaction's home may keep its pin. Never runs before the host
+ * confirms (the pending transaction suppresses stale host rows meanwhile).
  */
-function demoteOtherBotHomes(slug: string, keepSessionId: string): void {
+function applyConfirmedHomeClear(slug: string, txnId: string): void {
+  const matches = (entry: { botSlug?: string; botHome?: boolean; botHomeTxn?: string }): boolean =>
+    entry.botSlug === slug && entry.botHome === true && entry.botHomeTxn !== txnId
   const patch = (state: {
-    sessions?: Record<string, { id?: string; botSlug?: string; botHome?: boolean }>
-    sessionIndex?: Array<{ id?: string; botSlug?: string; botHome?: boolean }>
-  }) => demoteOtherBotHomesInState(state, slug, keepSessionId)
+    sessions?: Record<string, { botSlug?: string; botHome?: boolean; botHomeTxn?: string }>
+    sessionIndex?: Array<{ botSlug?: string; botHome?: boolean; botHomeTxn?: string }>
+  }) => {
+    const sessions = state.sessions
+      ? Object.fromEntries(
+          Object.entries(state.sessions).map(([id, session]) => {
+            if (!matches(session)) return [id, session]
+            const { botHome: _home, botHomeTxn: _txn, ...rest } = session
+            return [id, rest]
+          })
+        )
+      : undefined
+    const sessionIndex = state.sessionIndex?.map((entry) => {
+      if (!matches(entry)) return entry
+      const { botHome: _home, botHomeTxn: _txn, ...rest } = entry
+      return rest
+    })
+    return {
+      ...(sessions ? { sessions } : {}),
+      ...(sessionIndex ? { sessionIndex } : {})
+    }
+  }
   const acp = useAcpStore as unknown as {
     setState?: (update: typeof patch) => void
     getState?: () => Parameters<typeof patch>[0]
@@ -200,6 +228,11 @@ function demoteOtherBotHomes(slug: string, keepSessionId: string): void {
     const state = acp.getState?.()
     if (state) Object.assign(state, patch(state))
   }
+}
+
+/** Effective index entries for bot UI (pending home resets hide stale pins). */
+function botChatsOfCurrent(slug: string): ReturnType<typeof chatsOfBot> {
+  return chatsOfBot(effectiveBotChatEntries(useAcpStore.getState().sessionIndex), slug)
 }
 
 interface BotWorkspaceState {
@@ -247,7 +280,8 @@ interface BotWorkspaceState {
   setBotEnabled: (bot: BotView, enabled: boolean) => Promise<boolean>
 }
 
-export { demoteOtherBotHomes }
+/** Latest-wins guard for overlapping bot-list refreshes (out-of-order replies). */
+let refreshBotsSeq = 0
 
 export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
   bots: [],
@@ -259,12 +293,17 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
   setBots: (bots) => set({ bots, loaded: true }),
 
   refreshBots: async () => {
+    const seq = ++refreshBotsSeq
     const outcome = await listBots()
     if (!outcome.ok) {
-      toast.error('Could not read the bots', { description: outcome.message })
+      if (seq === refreshBotsSeq) {
+        toast.error('Could not read the bots', { description: outcome.message })
+      }
       return get().bots
     }
     const next = outcome.data ?? []
+    // A slower earlier refresh must never overwrite a newer list.
+    if (seq !== refreshBotsSeq) return next
     set({ bots: next, loaded: true })
     const activeTarget = parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId)
     if (activeTarget.kind === 'bot' && !next.some((bot) => bot.slug === activeTarget.slug)) {
@@ -285,17 +324,16 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       // Entering a bot workspace from elsewhere abandons any pending home-draft
       // marker left by an earlier visit (openBotDraft re-marks it when meant).
       if (get().draftHomeByBot[bot.slug]) get().clearBotDraftHome(bot.slug)
-      // An explicit Bot workspace entry supersedes any slow project switch;
-      // otherwise its late hydration would overwrite the Bot tree.
-      projectSwitch.cancelPending(useProjectStore.getState().activeProjectId)
-      rememberBotReturnProject(workspace.activeProjectId)
-      workspace.activateProject(workspaceId)
+      // The coordinator is the one switch slot: entering a virtual workspace
+      // bumps its sequence (a slow project switch can never land on top) and
+      // commits the bot tree synchronously.
+      void projectSwitch.enterVirtual(workspaceId)
       // The previous route may still name a project chat; leaving it on screen
       // would let the chat route re-delegate that project chat into this tree.
       navigateToWorkspaceRoot()
     }
     if (options?.openMainChat && !workspaceHasOpenTabs(useWorkspaceStore.getState())) {
-      const { home } = chatsOfBot(useAcpStore.getState().sessionIndex, bot.slug)
+      const { home } = botChatsOfCurrent(bot.slug)
       if (home) get().openBotChat(bot, home.id)
       else revealBotLauncher()
     }
@@ -312,6 +350,14 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       else delete draftHomeByBot[bot.slug]
       return { draftHomeByBot }
     })
+    if (options?.home === true) {
+      // Every home draft carries one launch transaction id; a restart already
+      // minted one (with its host reset), an initial no-home draft mints one.
+      const txns = useBotHomeTxnStore.getState()
+      if (!txns.draftTxnByBot[bot.slug]) txns.setDraftTxn(bot.slug, randomUUID())
+    } else {
+      useBotHomeTxnStore.getState().clearDraftTxn(bot.slug)
+    }
     revealBotLauncher(paneId)
   },
 
@@ -322,6 +368,7 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       delete draftHomeByBot[slug]
       return { draftHomeByBot }
     })
+    useBotHomeTxnStore.getState().clearDraftTxn(slug)
   },
 
   setBotEnabled: async (bot, enabled) => {
@@ -356,6 +403,7 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     const workspace = useWorkspaceStore.getState()
     if (workspace.activeProjectId === workspaceId) leaveBotWorkspace()
     useWorkspaceStore.getState().dropProjectTree(workspaceId)
+    useBotHomeTxnStore.getState().clearDraftTxn(slug)
     useBotSettingsDraftStore.getState().dropScope(workspaceId)
     pruneBotDerivedConfigs(slug)
     // Unbind the deleted bot from local history so no ghost chat keeps a
@@ -421,7 +469,7 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
   startBotChat: async (bot, home, options) => {
     const acp = useAcpStore.getState()
     if (home && !options?.newHome) {
-      const existingHome = chatsOfBot(acp.sessionIndex, bot.slug).home
+      const existingHome = botChatsOfCurrent(bot.slug).home
       if (existingHome) {
         get().openBotChat(bot, existingHome.id)
         return existingHome.id
@@ -525,16 +573,17 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     }
 
     let timer: ReturnType<typeof setTimeout> | undefined
+    const homeTxn = home ? useBotHomeTxnStore.getState().draftTxnByBot[bot.slug] : undefined
     const started = acp.startChat(agentConfigId, bot.folderPath, undefined, '', {
       botSlug: bot.slug,
-      botHome: home
+      botHome: home,
+      ...(homeTxn ? { botHomeTxn: homeTxn } : {})
     })
     // Late results of a timed-out start still open their chat rather than
     // leaving an orphaned session nobody can reach.
     const onLateStart = (): void => {
       void started
         .then(async (sessionId) => {
-          if (home && options?.newHome) demoteOtherBotHomes(bot.slug, sessionId)
           await applyBindingAndOpen(sessionId)
         })
         .catch(() => {})
@@ -545,7 +594,6 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       })
       const sessionId = await Promise.race([started, timeout])
       if (timer) clearTimeout(timer)
-      if (home && options?.newHome) demoteOtherBotHomes(bot.slug, sessionId)
       if (home) get().clearBotDraftHome(bot.slug)
       await applyBindingAndOpen(sessionId)
       return sessionId
@@ -589,7 +637,7 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
   },
 
   openMainChat: async (bot) => {
-    const { home } = chatsOfBot(useAcpStore.getState().sessionIndex, bot.slug)
+    const { home } = botChatsOfCurrent(bot.slug)
     if (home) {
       get().openBotChat(bot, home.id)
       return home.id
@@ -602,14 +650,14 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
 
   restartMainChat: (bot) => {
     // End the current main chat without deleting it: switch to this bot's
-    // workspace first, drop the old home pin so it stays in the bot's history
-    // as an ordinary chat, close its tab so it no longer occupies the active
-    // canvas, and open a fresh 0ms blank home draft. The new home session
-    // (botHome: true) is created on the first send of that draft.
+    // workspace, start ONE home transaction (the host persistence clears the
+    // old home pin as its own atomic commit; the renderer keeps only the
+    // pending reset so a stale host refresh cannot revive it), close the old
+    // home tab, and open a fresh blank home draft carrying the transaction id.
     get().enterBotWorkspace(bot)
     const acp = useAcpStore.getState()
     const oldHomeIds = new Set<string>()
-    const indexedHome = chatsOfBot(acp.sessionIndex, bot.slug).home
+    const indexedHome = botChatsOfCurrent(bot.slug).home
     if (indexedHome) oldHomeIds.add(indexedHome.id)
     for (const [id, session] of Object.entries(acp.sessions)) {
       if (session.botSlug === bot.slug && session.botHome === true) oldHomeIds.add(id)
@@ -617,7 +665,24 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     for (const id of oldHomeIds) {
       useWorkspaceStore.getState().removeTab(agentChatTabId(id))
     }
-    if (oldHomeIds.size > 0) demoteOtherBotHomes(bot.slug, '')
+    const txnId = randomUUID()
+    useBotHomeTxnStore.getState().beginReset(bot.slug, txnId)
+    const settle = requestClearBotHome(bot.slug, txnId)
+    void settle.then((outcome) => {
+      if (outcome.ok) {
+        useBotHomeTxnStore
+          .getState()
+          .markHomeDemoted(bot.slug, [...oldHomeIds, ...(outcome.data ?? [])])
+        applyConfirmedHomeClear(bot.slug, txnId)
+      } else {
+        void logFrontendError({
+          level: 'warn',
+          source: 'BotWorkspaceStore.restartMainChat',
+          message: `Host home reset for ${bot.slug} failed: ${outcome.message}`
+        })
+      }
+      useBotHomeTxnStore.getState().finishReset(bot.slug, txnId)
+    })
     get().openBotDraft(bot, undefined, { home: true })
     return null
   }

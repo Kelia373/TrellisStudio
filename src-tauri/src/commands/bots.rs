@@ -117,6 +117,36 @@ pub async fn bots_delete(
     Ok(removed)
 }
 
+/// `POST /bots/clear-home` request body.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearBotHomeRequest {
+    pub slug: String,
+    #[serde(default)]
+    pub txn_id: Option<String>,
+}
+
+/// Restart a bot's main chat: demote its persisted home chat immediately as
+/// one host transaction (same service as `POST /bots/clear-home`).
+#[tauri::command]
+pub async fn bots_clear_home(
+    history: tauri::State<'_, crate::commands::HostHistoryStore>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
+    request: ClearBotHomeRequest,
+) -> Result<Vec<String>, String> {
+    let Some(persistence) = history.0.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let changed = persistence
+        .clear_bot_home(&request.slug, request.txn_id.as_deref())
+        .await
+        .map_err(|error| format!("BOT_HOME_CLEAR_FAILED: {error}"))?;
+    if !changed.is_empty() {
+        crate::web::watch::publish_chat_history(relay.as_ref(), &[]);
+    }
+    Ok(changed)
+}
+
 /// Copy a bot into a new one.
 #[tauri::command]
 pub async fn bots_duplicate(

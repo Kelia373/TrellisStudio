@@ -746,6 +746,7 @@ pub(super) async fn promote_session_in_driver(
     persistence: Option<&Arc<SessionPersistence>>,
     agent_id: &AgentId,
     session_id: &SessionId,
+    bot_home_txn: Option<String>,
 ) -> Result<PromoteOutcome, String> {
     let registration = {
         let state = driver_state.lock();
@@ -781,7 +782,7 @@ pub(super) async fn promote_session_in_driver(
     // missing stash is a driver bug, not a recoverable case — fail loudly
     // rather than registering a cwd-only record that silently loses the
     // project/namespace/worktree metadata.
-    let Some(registration) = registration else {
+    let Some(mut registration) = registration else {
         log::warn!(
             "[acp] {agent_id} session {} promotion failed: ephemeral without a promotable registration (driver bug)",
             crate::logging::redact_session_id(&session_id.0)
@@ -791,6 +792,9 @@ pub(super) async fn promote_session_in_driver(
             crate::logging::redact_session_id(&session_id.0)
         ));
     };
+    if bot_home_txn.is_some() {
+        registration.bot_home_txn = bot_home_txn;
+    }
     let metadata = persistence
         .register_session(registration)
         .await

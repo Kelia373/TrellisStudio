@@ -4,7 +4,7 @@
  */
 
 import { useShallow } from 'zustand/shallow'
-import type { PaneNode } from '@/types/workspace.types'
+import type { LeafNode, PaneNode } from '@/types/workspace.types'
 import { useWorkspaceStore } from './index'
 import { usePaneTree } from './pane-context'
 import { findPaneById, getAllLeafPanes } from './tree'
@@ -141,6 +141,71 @@ export function getActiveFilePathFromTree(state: WorkspaceState): string | null 
 /** Roots of every project's tree: the active one first, then each parked one. */
 export function getAllTreeRoots(state: Pick<WorkspaceState, 'root' | 'parkedTrees'>): PaneNode[] {
   return [state.root, ...Object.values(state.parkedTrees).map((tree) => tree.root)]
+}
+
+export type VisibleChatTree = Pick<
+  WorkspaceState,
+  'root' | 'activePaneId' | 'fullscreenPaneId' | 'agentLauncherPaneId'
+>
+
+/** One pane's chat the user can actually see (not covered by an overlay). */
+export interface VisibleChatPane {
+  paneId: string
+  sessionId: string
+}
+
+/**
+ * The ONE derivation of "which panes are rendered" for a workspace tree:
+ * mobile renders only the active leaf; desktop renders the fullscreen leaf
+ * when one is active, else every leaf.
+ */
+export function renderedWorkspaceLeaves(
+  tree: Pick<WorkspaceState, 'root' | 'activePaneId' | 'fullscreenPaneId'>,
+  mobile: boolean
+): LeafNode[] {
+  if (mobile) {
+    const active = findPaneById(tree.root, tree.activePaneId)
+    if (active?.type === 'leaf') return [active]
+    const first = getAllLeafPanes(tree.root)[0]
+    return first ? [first] : []
+  }
+  const fullscreen = tree.fullscreenPaneId ? findPaneById(tree.root, tree.fullscreenPaneId) : null
+  if (fullscreen?.type === 'leaf') return [fullscreen]
+  return getAllLeafPanes(tree.root)
+}
+
+/**
+ * The chats truly visible on screen, one per rendered pane. A pane covered by
+ * the new-chat launcher overlay (`agentLauncherPaneId`) contributes nothing:
+ * its old chat is behind the overlay and must not count as read/visible.
+ */
+export function selectVisibleChatPanes(tree: VisibleChatTree, mobile = false): VisibleChatPane[] {
+  const visible: VisibleChatPane[] = []
+  for (const leaf of renderedWorkspaceLeaves(tree, mobile)) {
+    if (tree.agentLauncherPaneId === leaf.id) continue
+    const tab = leaf.tabs.find((candidate) => candidate.id === leaf.activeTabId)
+    if (tab?.type === 'agent-chat') {
+      visible.push({ paneId: leaf.id, sessionId: tab.sessionId })
+    }
+  }
+  return visible
+}
+
+/** Session ids of the chats truly visible on screen (overlay-aware). */
+export function selectVisibleChatSessionIds(tree: VisibleChatTree, mobile = false): string[] {
+  return selectVisibleChatPanes(tree, mobile).map((entry) => entry.sessionId)
+}
+
+/** The focused pane's visible chat session (overlay- and fullscreen-aware). */
+export function selectVisibleActiveChatSessionId(
+  tree: VisibleChatTree,
+  mobile = false
+): string | null {
+  const visible = selectVisibleChatPanes(tree, mobile)
+  if (visible.length === 0) return null
+  if (mobile) return visible[0]?.sessionId ?? null
+  const focusedPaneId = tree.fullscreenPaneId ?? tree.activePaneId
+  return visible.find((entry) => entry.paneId === focusedPaneId)?.sessionId ?? null
 }
 
 /** Session ids that have an agent-chat tab in at least one tree (active or parked). */

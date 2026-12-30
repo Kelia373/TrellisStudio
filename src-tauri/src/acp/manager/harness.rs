@@ -332,6 +332,7 @@ pub(crate) fn install_agent(
                     started_by,
                     bot,
                     bot_home,
+                    bot_home_txn,
                     bot_session_kind,
                     ref_id,
                     archived_at,
@@ -378,6 +379,7 @@ pub(crate) fn install_agent(
                                 started_by: started_by.clone(),
                                 bot_slug: bot.as_ref().map(|package| package.slug.clone()),
                                 bot_home: bot.as_ref().map(|_| bot_home),
+                                bot_home_txn: bot.as_ref().and(bot_home_txn),
                                 bot_session_kind,
                                 ref_id: ref_id.clone(),
                                 archived_at,
@@ -460,7 +462,7 @@ pub(crate) fn install_agent(
                     emit_session_closed(&sinks, &task_agent_id, &session_id);
                     let _ = reply.send(Ok(()));
                 }
-                AcpCommand::PromoteSession { session_id, reply } => {
+                AcpCommand::PromoteSession { session_id, reply, .. } => {
                     let mut inner = task_state.lock();
                     if inner.sessions.contains(&session_id.0) {
                         inner.ephemeral.remove(&session_id.0);

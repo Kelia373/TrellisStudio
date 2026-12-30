@@ -2,12 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
   grantFsScope: vi.fn(),
-  logFrontendError: vi.fn()
+  logFrontendError: vi.fn(),
+  clearBotHome: vi.fn()
 }))
 
 vi.mock('@/lib/api', () => ({
   filesystemApi: { grantFsScope: h.grantFsScope }
 }))
+vi.mock('@/lib/bots-api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/bots-api')>()
+  return { ...actual, clearBotHome: h.clearBotHome }
+})
 vi.mock('@/lib/log-api', () => ({
   logFrontendError: h.logFrontendError
 }))
@@ -20,6 +25,7 @@ vi.mock('sonner', () => ({
 
 import { toast } from 'sonner'
 import { chatsOfBot } from '@/lib/bot-chats'
+import { _resetBotHomeTxnForTests } from '@/lib/bot-home-txn'
 import { _resetBotReturnProjectForTests } from '@/lib/bot-workspace-exit'
 import type { BotView } from '@/lib/bots-api'
 import { useAcpStore } from '@/stores/acp-store'
@@ -104,6 +110,8 @@ beforeEach(() => {
   _resetGrantedBotFoldersForTests()
   _resetStartupBotPrewarmForTests()
   _resetBotReturnProjectForTests()
+  _resetBotHomeTxnForTests()
+  h.clearBotHome.mockResolvedValue({ ok: true, data: [] })
   h.grantFsScope.mockResolvedValue({ success: true, data: { granted: [], failed: [] } })
   useProjectStore.setState({
     projects: [PROJECT],
@@ -423,7 +431,7 @@ describe('bot-workspace-store', () => {
     expect(useWorkspaceStore.getState().agentLauncherPaneId).toBe('pane-1')
   })
 
-  it('restartMainChat demotes the old main chat into history and opens a 0ms home draft without starting a chat yet', () => {
+  it('restartMainChat demotes the old main chat into history and opens a 0ms home draft without starting a chat yet', async () => {
     useWorkspaceStore.setState({
       activeProjectId: 'bot:arch',
       parkedTrees: {},
@@ -483,9 +491,14 @@ describe('bot-workspace-store', () => {
     expect(useBotWorkspaceStore.getState().busySlug).toBeNull()
     expect(useBotWorkspaceStore.getState().draftHomeByBot.arch).toBe(true)
     expect(useWorkspaceStore.getState().activeProjectId).toBe('bot:arch')
-    // The old conversation stays in history; only its home pin is dropped.
+    // The old conversation stays in history; its host home pin is cleared by
+    // the one host transaction (the stale host index is hidden by the pending
+    // reset until confirmation, then the local projection follows the host).
     expect(deleteHistorySession).not.toHaveBeenCalled()
-    expect(useAcpStore.getState().sessions['s-old-home']?.botHome).toBeUndefined()
+    expect(h.clearBotHome).toHaveBeenCalledWith('arch', expect.any(String))
+    await vi.waitFor(() =>
+      expect(useAcpStore.getState().sessions['s-old-home']?.botHome).toBeUndefined()
+    )
     const { home, chats } = chatsOfBot(useAcpStore.getState().sessionIndex, 'arch')
     expect(home).toBeNull()
     expect(chats.map((entry) => entry.id)).toEqual(['s-old-home', 's-side'])
@@ -493,7 +506,7 @@ describe('bot-workspace-store', () => {
     expect(tabs.type === 'leaf' ? tabs.tabs.map((tab) => tab.id) : []).toEqual(['term-1'])
   })
 
-  it('restartMainChat switches the active canvas to the bot home draft and removes the old main chat tab from any tree', () => {
+  it('restartMainChat switches the active canvas to the bot home draft and removes the old main chat tab from any tree', async () => {
     // Another bot workspace is on screen; the target bot's old main chat sits
     // in its parked tree and is still marked home in both index and live map.
     useWorkspaceStore.setState({
@@ -557,7 +570,9 @@ describe('bot-workspace-store', () => {
     const tree = useWorkspaceStore.getState().root
     expect(tree.type === 'leaf' ? tree.tabs.map((tab) => tab.id) : []).toEqual(['chat-s-side'])
     expect(useBotWorkspaceStore.getState().draftHomeByBot.arch).toBe(true)
-    expect(useAcpStore.getState().sessions['s-old-home']?.botHome).toBeUndefined()
+    await vi.waitFor(() =>
+      expect(useAcpStore.getState().sessions['s-old-home']?.botHome).toBeUndefined()
+    )
     const { home, chats } = chatsOfBot(useAcpStore.getState().sessionIndex, 'arch')
     expect(home).toBeNull()
     expect(chats.map((entry) => entry.id)).toContain('s-old-home')
@@ -637,8 +652,9 @@ describe('bot-workspace-store', () => {
     const { home, chats } = chatsOfBot(acp.sessionIndex, 'arch')
     expect(home?.id).toBe('s-new-home')
     expect(chats.map((entry) => entry.id)).toEqual(['s-old-home', 's-side'])
-    expect(acp.sessionIndex.find((entry) => entry.id === 's-old-home')?.botHome).toBeUndefined()
-    expect(acp.sessions['s-old-home']?.botHome).toBeUndefined()
+    // No local direct rewrite of the old home's formal index flag: the host
+    // demotes it and the next index merge applies the host truth.
+    expect(acp.sessionIndex.find((entry) => entry.id === 's-old-home')?.botHome).toBe(true)
     expect(useWorkspaceStore.getState().root).toMatchObject({ type: 'leaf' })
   })
 

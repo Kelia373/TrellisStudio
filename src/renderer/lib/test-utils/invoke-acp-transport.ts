@@ -50,7 +50,11 @@ import type {
   McpInstallPlanReply
 } from '@shared/types/mcp-install.types'
 import type { ProjectSummary } from '@shared/types/web-projects.types'
-import type { PersistedSessionSummary, WsAgentSummary } from '@shared/types/web-protocol.types'
+import type {
+  ChatReadMark,
+  PersistedSessionSummary,
+  WsAgentSummary
+} from '@shared/types/web-protocol.types'
 import { WS_ERROR_CODES } from '@shared/types/web-protocol.types'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -405,7 +409,9 @@ export function createInvokeAcpTransport(): AcpTransport {
     // reply); `listAgents` above keeps returning bare ids.
     listAgentDetails: () => invoke<WsAgentSummary[]>('acp_list_agent_details'),
     newSession: (agentId, cwd, mcpServers, options) => {
-      const bot = options as (typeof options & { botSlug?: string; botHome?: boolean }) | undefined
+      const bot = options as
+        | (typeof options & { botSlug?: string; botHome?: boolean; botHomeTxn?: string })
+        | undefined
       return invokeCommand<NewSessionOutcome>(
         'acp_new_session',
         {
@@ -420,6 +426,7 @@ export function createInvokeAcpTransport(): AcpTransport {
           ...(options?.kind ? { kind: options.kind } : {}),
           ...(bot?.botSlug ? { botSlug: bot.botSlug } : {}),
           ...(bot?.botHome ? { botHome: true } : {}),
+          ...(bot?.botHomeTxn ? { botHomeTxn: bot.botHomeTxn } : {}),
           ...(options?.additionalDirectories?.length
             ? { additionalDirectories: options.additionalDirectories }
             : {})
@@ -465,7 +472,15 @@ export function createInvokeAcpTransport(): AcpTransport {
     disposeEphemeralSession: (agentId, sessionId, options) =>
       invokeCommandVoid('acp_dispose_ephemeral_session', { agentId, sessionId }, options),
     promoteSession: (agentId, sessionId, options) =>
-      invokeCommandVoid('acp_promote_session', { agentId, sessionId }, options),
+      invokeCommandVoid(
+        'acp_promote_session',
+        {
+          agentId,
+          sessionId,
+          ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {})
+        },
+        options
+      ),
     // CAP-2: durable agent-switch marker — desktop parity with the WS
     // `record_agent_switch` route. The command validates + persists ONE
     // durable record then fans the synthetic event through its sinks.
@@ -481,6 +496,8 @@ export function createInvokeAcpTransport(): AcpTransport {
         },
         options
       ),
+    markChatRead: (sessionId, seq, logEpoch) =>
+      invoke<ChatReadMark>('mark_chat_read', { sessionId, seq, logEpoch }),
     listSessions: (agentId, cwd, cursor, projectId) =>
       invoke<ListSessionsResponse>('acp_list_sessions', { agentId, cwd, cursor, projectId }),
     registerDiscoveredSession: (input, options) =>

@@ -908,10 +908,10 @@ describe('switchAgent (story 3)', () => {
     await useAcpStore.getState().switchAgent('s-old', 'cfg-new', { pendingText: 'draft' })
     await flushTurnEnd()
 
-    // The session still lands on the new agent; only the tab adoption is
-    // skipped (never add an uninvited tab).
+    // The session still lands on the new agent; the remap is requested but the
+    // workspace store itself no-ops for a missing tab (never adds a tab).
     expect(useAcpStore.getState().sessions['s-new']).toBeDefined()
-    expect(workspaceStateRef.current.remapAgentChatSession).not.toHaveBeenCalled()
+    expect(workspaceStateRef.current.remapAgentChatSession).toHaveBeenCalledWith('s-old', 's-new')
     expect(addAgentChatTabSpy).not.toHaveBeenCalled()
   })
 

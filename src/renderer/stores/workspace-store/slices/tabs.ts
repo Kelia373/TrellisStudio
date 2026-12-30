@@ -438,49 +438,86 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSliceStat
     focusOrAddTab({ get, set }, id, () => ({ type: 'automations', id, projectId }), targetPaneId)
   },
 
-  remapAgentChatSession: (fromSessionId, toSessionId, targetPaneId?: string): void => {
-    if (fromSessionId === toSessionId) {
-      get().addAgentChatTab(toSessionId, targetPaneId)
-      return
-    }
+  remapAgentChatSession: (fromSessionId, toSessionId, _targetPaneId?: string): void => {
+    if (fromSessionId === toSessionId) return
     const fromId = agentChatTabId(fromSessionId)
     const toId = agentChatTabId(toSessionId)
-    const { root, agentLauncherPaneId } = get()
-    const pane = findPaneContainingTab(root, fromId)
-    if (!pane) {
-      get().addAgentChatTab(toSessionId, targetPaneId)
-      return
+    const state = get()
+    const remapTree = (
+      treeRoot: typeof state.root
+    ): { root: typeof state.root; changed: boolean; paneId: string | null } => {
+      const pane = findPaneContainingTab(treeRoot, fromId)
+      if (!pane) return { root: treeRoot, changed: false, paneId: null }
+      const nextRoot = updateLeaf(treeRoot, pane.id, (leaf) => {
+        const tabs = leaf.tabs
+          // Drop a pre-existing destination tab before the swap so the
+          // remapped source (which carries the stable mountKey) is the sole
+          // survivor regardless of tab order.
+          .filter((tab) => !(tab.type === 'agent-chat' && tab.id === toId))
+          .map((tab) => {
+            if (tab.id !== fromId || tab.type !== 'agent-chat') return tab
+            return {
+              type: 'agent-chat' as const,
+              id: toId,
+              sessionId: toSessionId,
+              mountKey: tab.mountKey ?? tab.id
+            }
+          })
+        return {
+          ...leaf,
+          tabs,
+          activeTabId: leaf.activeTabId === fromId ? toId : leaf.activeTabId
+        }
+      })
+      return { root: nextRoot, changed: true, paneId: pane.id }
     }
-    const { fullscreenPaneId } = get()
-    const nextRoot = updateLeaf(root, pane.id, (leaf) => {
-      const tabs = leaf.tabs
-        // Drop a pre-existing destination tab before the swap so the
-        // remapped source (which carries the stable mountKey) is the sole
-        // survivor regardless of tab order.
-        .filter((tab) => !(tab.type === 'agent-chat' && tab.id === toId))
-        .map((tab) => {
-          if (tab.id !== fromId || tab.type !== 'agent-chat') return tab
-          return {
-            type: 'agent-chat' as const,
-            id: toId,
-            sessionId: toSessionId,
-            mountKey: tab.mountKey ?? tab.id
-          }
-        })
-      return {
-        ...leaf,
-        tabs,
-        activeTabId: leaf.activeTabId === fromId ? toId : leaf.activeTabId
-      }
-    })
-    set({
-      root: nextRoot,
-      activePaneId: resolveActivePaneId(fullscreenPaneId, pane.id),
-      agentLauncherPaneId: agentLauncherPaneId === pane.id ? null : agentLauncherPaneId
-    })
-    // The placeholder's route becomes the session's route: replace the entry,
-    // so Back does not land on a launch id that no longer exists.
-    navigateToChatSession(toSessionId, { replace: isChatRouteCurrent(fromSessionId) })
+
+    // 1) The visible tree. The tab id swaps in place in its own pane; focus
+    //    and route change ONLY while the user is still looking at the old
+    //    placeholder (not a background tab, not a covered pane, not another
+    //    workspace).
+    const active = remapTree(state.root)
+    const visiblePaneId = state.fullscreenPaneId ?? state.activePaneId
+    const viewingPlaceholder =
+      active.changed &&
+      active.paneId !== null &&
+      active.paneId === visiblePaneId &&
+      state.agentLauncherPaneId !== active.paneId
+
+    // 2) Parked (visited-but-hidden) workspace trees: silent replacement in
+    //    each workspace, never stealing focus or touching the route.
+    const parkedTrees: typeof state.parkedTrees = { ...state.parkedTrees }
+    let parkedChanged = false
+    for (const [targetId, tree] of Object.entries(state.parkedTrees)) {
+      const remapped = remapTree(tree.root)
+      if (!remapped.changed) continue
+      parkedTrees[targetId] = { ...tree, root: remapped.root }
+      parkedChanged = true
+    }
+
+    if (!active.changed && !parkedChanged) return
+    if (active.changed) {
+      set({
+        root: active.root,
+        ...(parkedChanged ? { parkedTrees } : {}),
+        // The active workspace stays active; a background remap never moves
+        // focus to the placeholder's pane or dismisses an overlay.
+        ...(viewingPlaceholder
+          ? {
+              activePaneId: resolveActivePaneId(state.fullscreenPaneId, active.paneId!),
+              agentLauncherPaneId:
+                state.agentLauncherPaneId === active.paneId ? null : state.agentLauncherPaneId
+            }
+          : {})
+      })
+    } else {
+      set({ parkedTrees })
+    }
+    if (viewingPlaceholder) {
+      // The placeholder's route becomes the session's route: replace the entry,
+      // so Back does not land on a launch id that no longer exists.
+      navigateToChatSession(toSessionId, { replace: isChatRouteCurrent(fromSessionId) })
+    }
   },
 
   renameEditorTab: (fromPath: string, toPath: string): void => {

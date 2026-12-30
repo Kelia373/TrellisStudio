@@ -371,9 +371,13 @@ describe('failed session lifecycle (story 5)', () => {
 
     await useAcpStore.getState().retryFailedLaunch(placeholderId)
 
-    // The session still lands active; only the tab adoption is skipped.
+    // The session still lands active; the remap is requested but the store
+    // no-ops for a closed tab (never adds a tab).
     expect(useAcpStore.getState().sessions['sess-retry-closed'].status).toBe('active')
-    expect(workspaceStateRef.current.remapAgentChatSession).not.toHaveBeenCalled()
+    expect(workspaceStateRef.current.remapAgentChatSession).toHaveBeenCalledWith(
+      placeholderId,
+      'sess-retry-closed'
+    )
     expect(addAgentChatTabSpy).not.toHaveBeenCalled()
   })
 

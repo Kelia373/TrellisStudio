@@ -5,8 +5,10 @@ import { useOpenChatSessionId } from '@/components/shell/use-project-chats'
 import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
 import { clipboardApi } from '@/lib/api'
 import { type BotChatEntry, chatsOfBot } from '@/lib/bot-chats'
+import { effectiveBotChatEntries, useBotHomeTxnStore } from '@/lib/bot-home-txn'
 import { showBotSettingsPanelForSlug } from '@/lib/bot-settings-panel'
 import { type BotView, deleteBot, openBotFolder } from '@/lib/bots-api'
+import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
 import { useActiveBotSlug, useBotWorkspaceStore } from '@/stores/bot-workspace-store'
@@ -105,11 +107,15 @@ export function useBotsSection(): UseBotsSectionResult {
     })
   }, [refreshBots])
 
+  const pendingHomeReset = useBotHomeTxnStore((state) => state.pendingReset)
   const chatsBySlug = useMemo(() => {
     const map = new Map<string, { home: BotChatEntry | null; chats: BotChatEntry[] }>()
-    for (const bot of bots) map.set(bot.slug, chatsOfBot(sessionIndex, bot.slug))
+    // Pending resets hide stale host home pins without touching the index.
+    void pendingHomeReset
+    const entries = effectiveBotChatEntries(sessionIndex)
+    for (const bot of bots) map.set(bot.slug, chatsOfBot(entries, bot.slug))
     return map
-  }, [bots, sessionIndex])
+  }, [bots, sessionIndex, pendingHomeReset])
 
   const needle = query.trim().toLowerCase()
   const visible = useMemo(
@@ -207,7 +213,11 @@ export function useBotsSection(): UseBotsSectionResult {
   )
   const createdBot = useCallback(
     (created: BotView) => {
-      void refreshBots().then(() => enterBotWorkspace(created))
+      const intent = projectSwitch.beginIntent()
+      void refreshBots().then(() => {
+        if (!projectSwitch.isIntentCurrent(intent)) return
+        enterBotWorkspace(created)
+      })
     },
     [enterBotWorkspace, refreshBots]
   )

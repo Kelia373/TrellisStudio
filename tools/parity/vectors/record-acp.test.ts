@@ -159,6 +159,9 @@ vi.mock(`${renderer}/stores/workspace-store`, () => ({
           ? emit({ kind: 'closeAgentBrowserTab', tabId: tabId.replace(/^browser-/, '') })
           : emit({ kind: 'closeChatTab', sessionId: tabId.replace(/^chat-/, '') }),
       remapAgentChatSession: (from: string, to: string) => {
+        // Mirror the real store: a missing (closed) placeholder tab or a
+        // same-id remap is a silent no-op — never an added tab or focus grab.
+        if (from === to || !openChatTabs.has(from)) return
         openChatTabs.delete(from)
         openChatTabs.add(to)
         emit({ kind: 'remapChatTab', from, to })

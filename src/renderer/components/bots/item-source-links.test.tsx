@@ -8,7 +8,7 @@ import type { BotGroup, BotGroupHome } from '@/lib/bot-groups-api'
 import type { BotItem } from '@/lib/bot-items-api'
 import type { BotMail, BotMailThread } from '@/lib/bot-mail-api'
 import { resetItemActionLocks } from '@/lib/item-action-locks'
-import { botWorkspaceId, groupWorkspaceId } from '@/lib/workspace-target'
+import { botWorkspaceId, groupWorkspaceId, parseWorkspaceTarget } from '@/lib/workspace-target'
 
 const { itemApi, automationApi, mailApi, sessionApi } = vi.hoisted(() => ({
   itemApi: {
@@ -195,6 +195,9 @@ function bindProjectSwitchWithHydrate(
   return projectSwitch.bind({
     getCommittedProjectId: () => useWorkspaceStore.getState().activeProjectId,
     getActiveProjectId: () => useProjectStore.getState().activeProjectId,
+    isVirtualTarget: (targetId) => parseWorkspaceTarget(targetId).kind !== 'project',
+    leaveForVirtual: (fromProjectId) => rememberBotReturnProject(fromProjectId),
+    commitVirtual: (targetId) => useWorkspaceStore.getState().activateProject(targetId),
     getFocusedPaneId: () => useWorkspaceStore.getState().activePaneId,
     hasTree: (projectId) => useWorkspaceStore.getState().hasProjectTree(projectId),
     leave: async () => undefined,
@@ -1033,10 +1036,10 @@ describe('Home item mail and approval source links', () => {
     fireEvent.click(await screen.findByTestId('bot-home-approval-source-delayed-approval-0'))
     await waitFor(() => expect(hydrate).toHaveBeenCalledWith('p2', expect.any(Function)))
 
-    // leaveBotWorkspace has unmounted Home onto the restored project while
-    // the target project is still hydrating.
-    await waitFor(() => expect(useWorkspaceStore.getState().activeProjectId).toBe('p1'))
-    expect(screen.queryByTestId('bot-home-item-delayed-approval')).toBeNull()
+    // Direct bot -> target project switch: the old project is never restored
+    // in between; Home stays visible while p2 hydrates.
+    expect(useWorkspaceStore.getState().activeProjectId).toBe(botWorkspaceId('arch'))
+    expect(await screen.findByTestId('bot-home-item-delayed-approval')).toBeTruthy()
 
     await act(async () => {
       delayedHydrate.resolve(emptyStagedProject())
@@ -1044,6 +1047,7 @@ describe('Home item mail and approval source links', () => {
       await Promise.resolve()
     })
     await waitFor(() => expect(useWorkspaceStore.getState().activeProjectId).toBe('p2'))
+    expect(screen.queryByTestId('bot-home-item-delayed-approval')).toBeNull()
     expect(activeTabIs('p2', 'automations')).toEqual({
       id: automationsTabId('p2'),
       projectId: 'p2'
@@ -1107,10 +1111,13 @@ describe('Home item mail and approval source links', () => {
     render(<ApprovalHomeHost botSlug="arch" />)
     fireEvent.click(await screen.findByTestId('bot-home-approval-source-switched-approval-0'))
     await waitFor(() => expect(hydrate).toHaveBeenCalledWith('p2', expect.any(Function)))
-    await waitFor(() => expect(useWorkspaceStore.getState().activeProjectId).toBe('p1'))
-    expect(screen.queryByTestId('bot-home-item-switched-approval')).toBeNull()
+    // Direct bot -> target project switch: the Bot stays visible while p2 hydrates.
+    expect(useWorkspaceStore.getState().activeProjectId).toBe(botWorkspaceId('arch'))
+    expect(await screen.findByTestId('bot-home-item-switched-approval')).toBeTruthy()
 
-    act(() => useWorkspaceStore.getState().activateProject(groupWorkspaceId('g2')))
+    act(() => {
+      void projectSwitch.enterVirtual(groupWorkspaceId('g2'))
+    })
     await act(async () => {
       delayedHydrate.resolve(emptyStagedProject())
       await Promise.resolve()
