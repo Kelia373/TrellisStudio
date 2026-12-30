@@ -313,6 +313,7 @@ export async function hotSwitchSession(
         ...(targetAccount ? { accountKey: targetAccount } : {}),
         ...(targetModel ? { modelId: targetModel } : {}),
         ...(targetThinking ? { thinkingLevel: targetThinking } : {}),
+        binding,
         requireNewSession: true
       })
       if (!newSessionId) {
@@ -345,15 +346,10 @@ export async function hotSwitchSession(
           { verify: false }
         )
       }
-      const persisted = await useSessionBindingsStore.getState().setBinding(newSessionId, binding)
-      if (!persisted) {
-        return {
-          ok: false,
-          sessionId: newSessionId,
-          switchedBody: true,
-          error: 'Could not persist the switched session binding'
-        }
-      }
+      // The host committed the binding atomically with the switch; mirror it
+      // into the renderer projection (local only — never a second host write)
+      // in case a caller/stub returned without updating the projection.
+      useSessionBindingsStore.getState().applyHostBinding(newSessionId, binding)
       if (options.autoSwitched) useSessionBindingsStore.getState().markAutoSwitched(newSessionId)
       if (!options.silent) {
         toast.info('已跨智能体切换路由并继续会话')

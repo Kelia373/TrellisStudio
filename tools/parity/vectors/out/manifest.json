@@ -195,7 +195,7 @@
     },
     "settings-routes": {
       "sources": {
-        "src/renderer/lib/acp-transport/ws-transport.ts": "5636519e58e74224ad68297c1596226a79a89e0b",
+        "src/renderer/lib/acp-transport/ws-transport.ts": "899e65ce3becf4ee3079521998b33d8ba5a037e9",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [

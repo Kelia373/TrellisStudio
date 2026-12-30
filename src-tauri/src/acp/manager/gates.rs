@@ -741,12 +741,40 @@ pub(super) struct PromoteOutcome {
 /// persistence failure leaves the session ephemeral (no half-promoted state).
 /// Idempotent no-op for an already-durable session; `Err(unknown session)`
 /// when the driver never created it.
+#[cfg(test)]
 pub(super) async fn promote_session_in_driver(
     driver_state: &Arc<Mutex<DriverState>>,
     persistence: Option<&Arc<SessionPersistence>>,
     agent_id: &AgentId,
     session_id: &SessionId,
     bot_home_txn: Option<String>,
+) -> Result<PromoteOutcome, String> {
+    promote_session_committed_in_driver(
+        driver_state,
+        persistence,
+        agent_id,
+        session_id,
+        bot_home_txn,
+        None,
+        &[],
+        None,
+    )
+    .await
+}
+
+/// `promote_session` with the optional strict hot-switch commit. When `commit`
+/// is present, Home + binding + switch relation are applied under the host's
+/// registration lock; any failure leaves the previous state untouched.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn promote_session_committed_in_driver(
+    driver_state: &Arc<Mutex<DriverState>>,
+    persistence: Option<&Arc<SessionPersistence>>,
+    agent_id: &AgentId,
+    session_id: &SessionId,
+    bot_home_txn: Option<String>,
+    commit: Option<super::PromoteCommit>,
+    sinks: &[Arc<dyn crate::web::EventSink>],
+    bindings: Option<&crate::routing::SessionBindings>,
 ) -> Result<PromoteOutcome, String> {
     let registration = {
         let state = driver_state.lock();
@@ -782,7 +810,7 @@ pub(super) async fn promote_session_in_driver(
     // missing stash is a driver bug, not a recoverable case — fail loudly
     // rather than registering a cwd-only record that silently loses the
     // project/namespace/worktree metadata.
-    let Some(mut registration) = registration else {
+    let Some(registration) = registration else {
         log::warn!(
             "[acp] {agent_id} session {} promotion failed: ephemeral without a promotable registration (driver bug)",
             crate::logging::redact_session_id(&session_id.0)
@@ -792,24 +820,153 @@ pub(super) async fn promote_session_in_driver(
             crate::logging::redact_session_id(&session_id.0)
         ));
     };
-    if bot_home_txn.is_some() {
-        registration.bot_home_txn = bot_home_txn;
-    }
-    let metadata = persistence
-        .register_session(registration)
-        .await
-        .map_err(|error| {
-            log::warn!(
-                "[acp] {agent_id} session {} promotion failed: durable registration write failed: {error}",
-                crate::logging::redact_session_id(&session_id.0)
-            );
-            format!("failed to persist promoted session: {error}")
-        })?;
+    let metadata = commit_ephemeral_registration(
+        persistence,
+        registration,
+        session_id,
+        bot_home_txn,
+        commit,
+        sinks,
+        bindings,
+    )
+    .await?;
     converge_promoted_session(driver_state, persistence, agent_id, session_id).await?;
     Ok(PromoteOutcome {
         promoted: true,
         title: metadata.title,
     })
+}
+
+/// The host-side commit transaction for an ephemeral session: register it
+/// (bot Home demotion included), persist its routing binding, and write the
+/// switch relation (marker + `continued_from`) under the registration lock.
+/// Any failure restores the previous binding/home state.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn commit_ephemeral_registration(
+    persistence: &SessionPersistence,
+    mut registration: crate::acp::session_persistence::SessionRegistration,
+    session_id: &SessionId,
+    bot_home_txn: Option<String>,
+    commit: Option<super::PromoteCommit>,
+    sinks: &[Arc<dyn crate::web::EventSink>],
+    bindings: Option<&crate::routing::SessionBindings>,
+) -> Result<crate::acp::session_persistence::SessionMetadata, String> {
+    if bot_home_txn.is_some() {
+        registration.bot_home_txn = bot_home_txn;
+    }
+    let Some(commit) = commit else {
+        return persistence.register_session(registration).await.map_err(|error| {
+            log::warn!(
+                "[acp] session {} promotion failed: durable registration write failed: {error}",
+                crate::logging::redact_session_id(&session_id.0)
+            );
+            format!("failed to persist promoted session: {error}")
+        });
+    };
+    if let Some(bot_home) = commit.bot_home {
+        registration.bot_home = Some(bot_home);
+    }
+    let guard = persistence.registration_guard().await;
+    let previous_binding = match (&commit.binding, bindings) {
+        (Some(binding), Some(store)) => {
+            let previous = store
+                .get(&session_id.0)
+                .map_err(|error| format!("failed to read the previous session binding: {error}"))?;
+            if let Err(error) = store.set(&session_id.0, binding.clone()) {
+                log::warn!(
+                    "[acp] session {} hot-switch commit failed: binding persistence failed: {error}",
+                    crate::logging::redact_session_id(&session_id.0)
+                );
+                return Err(format!(
+                    "failed to persist the switched session binding: {error}"
+                ));
+            }
+            Some(previous)
+        }
+        (Some(_), None) => {
+            return Err("session bindings store unavailable".to_string());
+        }
+        (None, _) => None,
+    };
+    let restore_binding = || {
+        if let (Some(previous), Some(store)) = (previous_binding.as_ref(), bindings) {
+            match previous {
+                Some(binding) => {
+                    let _ = store.set(&session_id.0, binding.clone());
+                }
+                None => {
+                    let _ = store.delete(&session_id.0);
+                }
+            }
+        }
+    };
+    let slug = registration.bot_slug.clone();
+    let previous_home_ids = match (&registration.bot_home, slug.as_deref()) {
+        (Some(true), Some(slug)) => persistence.bot_home_ids(slug),
+        _ => Vec::new(),
+    };
+    let switch_record = commit.switch_record.clone();
+    let continued_from = match &switch_record {
+        Some(record) => {
+            if record.new_session_id != session_id.0 {
+                restore_binding();
+                return Err(
+                    "switch record newSessionId does not match the promoted session".to_string(),
+                );
+            }
+            Some(record.session_id.clone())
+        }
+        None => None,
+    };
+    let metadata = match persistence
+        .register_session_locked(registration.clone(), None, continued_from)
+        .await
+    {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            restore_binding();
+            log::warn!(
+                "[acp] session {} promotion failed: durable registration write failed: {error}",
+                crate::logging::redact_session_id(&session_id.0)
+            );
+            return Err(format!("failed to persist promoted session: {error}"));
+        }
+    };
+    if let Some(record) = switch_record {
+        let old_agent_id = persistence
+            .metadata(&record.session_id)
+            .ok()
+            .and_then(|metadata| metadata.runtime_agent_id)
+            .map(AgentId)
+            .unwrap_or_default();
+        if let Err(error) = super::history::record_agent_switch_marker_only(
+            persistence,
+            sinks,
+            old_agent_id,
+            record.session_id.clone(),
+            record,
+        )
+        .await
+        {
+            if let Err(rollback_error) = persistence
+                .rollback_registered_session_locked(
+                    &session_id.0,
+                    slug.as_deref(),
+                    &previous_home_ids,
+                )
+                .await
+            {
+                log::warn!(
+                    "[acp] session {} hot-switch rollback failed: {rollback_error}",
+                    crate::logging::redact_session_id(&session_id.0)
+                );
+            }
+            restore_binding();
+            return Err(format!("failed to commit the switch relation: {error}"));
+        }
+    }
+    drop(guard);
+    Ok(metadata)
 }
 
 /// Story 8: post-register convergence for a promoted session. The register

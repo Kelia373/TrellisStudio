@@ -63,6 +63,7 @@ use crate::acp::session_persistence::{
 use crate::web::EventSink;
 
 mod bot_agent;
+pub(crate) use bot_agent::ensure_extra_args;
 pub(crate) use bot_agent::is_opencode_agent_config;
 mod command_loop;
 mod driver;
@@ -313,6 +314,21 @@ pub struct ChildOrigin {
     pub auto_approve: bool,
 }
 
+/// Optional strict commit attached to `promote_session`: the host registration
+/// lock atomically commits the new bot Home pin, the session binding and the
+/// agent-switch relation (marker + `continued_from`). Any failure leaves the
+/// old Home/binding untouched and the ephemeral session un-promoted.
+#[derive(Debug, Clone, Default)]
+pub struct PromoteCommit {
+    /// Override the create-time bot-home flag (`Some(true)` claims home).
+    pub bot_home: Option<bool>,
+    /// Session active binding persisted in the same host transaction.
+    pub binding: Option<crate::routing::SessionActiveBinding>,
+    /// Agent-switch marker written on the SOURCE session and mirrored as the
+    /// new session's `continued_from` edge.
+    pub switch_record: Option<crate::acp::session_persistence::AgentSwitchRecord>,
+}
+
 /// Commands sent from Tauri command handlers to an agent's driver thread.
 ///
 /// Every variant that expects a result carries a `oneshot::Sender`; the driver
@@ -483,6 +499,9 @@ enum AcpCommand {
         /// Home-chat launch transaction id supplied at promotion (overrides
         /// the create-time one when present).
         bot_home_txn: Option<String>,
+        /// Strict hot-switch commit (home + binding + switch relation).
+        commit: Option<PromoteCommit>,
+        bindings: Option<crate::routing::SessionBindings>,
         reply: oneshot::Sender<Result<(), String>>,
     },
     IsTurnActive {
@@ -779,6 +798,10 @@ pub struct AcpManager {
     /// npx cache recovery to Trellis's own cache directory.
     acp_install: Option<Arc<crate::acp::install::AcpInstallService>>,
     launches: Mutex<HashMap<AgentId, AgentLaunch>>,
+    /// Host session-binding store used by the atomic hot-switch commit.
+    /// `None` lets the manager derive it from the persistence root's parent
+    /// (desktop/server/test harness app-data dir).
+    session_bindings: Option<crate::routing::SessionBindings>,
     recipes: Mutex<HashMap<SessionId, LaunchRecipe>>,
     /// Chats whose launch recipe must survive an idle reap. Both the Claude
     /// and the Codex limit supervisors hold a chat here while it waits for
@@ -856,6 +879,7 @@ impl AcpManager {
             ),
             acp_install: None,
             launches: Mutex::new(HashMap::new()),
+            session_bindings: None,
             recipes: Mutex::new(HashMap::new()),
             kept_recipes: Mutex::new(std::collections::HashSet::new()),
             claude_limit: std::sync::OnceLock::new(),
@@ -928,6 +952,7 @@ impl AcpManager {
             ),
             acp_install: None,
             launches: Mutex::new(HashMap::new()),
+            session_bindings: None,
             recipes: Mutex::new(HashMap::new()),
             kept_recipes: Mutex::new(std::collections::HashSet::new()),
             claude_limit: std::sync::OnceLock::new(),
@@ -940,6 +965,16 @@ impl AcpManager {
             session_agents: Mutex::new(HashMap::new()),
             session_access: Arc::new(crate::acp::session::SessionAccessRegistry::default()),
         }
+    }
+
+    /// Use an explicit host session-binding store for atomic commits.
+    #[must_use]
+    pub fn with_session_bindings(
+        mut self,
+        session_bindings: crate::routing::SessionBindings,
+    ) -> Self {
+        self.session_bindings = Some(session_bindings);
+        self
     }
 
     /// [`with_persistence_and_claude_agent`](Self::with_persistence_and_claude_agent)
@@ -1146,14 +1181,30 @@ impl AcpManager {
         command_id: Option<String>,
         scope: SpawnScope,
     ) -> Result<SpawnOutcome, String> {
-        // Headless test harness: configs named `harness-agent:<id>` resolve to
-        // the already-registered in-process fake agent instead of launching a
-        // real subprocess. Compiled only for tests / the opt-in feature.
+        let launch_config = config.clone();
+        let launch_project_id = scope.project_id.clone();
+        let launch_account_key = scope.account_key.clone();
+        // Headless test harness: configs named `harness-agent:<id>` (or a
+        // registered process/factory config identity) resolve to an in-process
+        // fake agent instead of launching a real subprocess. The launch record
+        // is written exactly as for a real spawn, including base/derived config
+        // identity and account scope, so tests exercise the same verification.
         #[cfg(any(test, feature = "test-harness"))]
         if let Some(result) = harness::intercept_spawn(self, &config) {
-            return result;
+            let outcome = result?;
+            self.record_agent_launch(
+                &outcome.agent_id,
+                AgentLaunch::recorded(
+                    launch_config,
+                    launch_project_id,
+                    launch_account_key,
+                    crate::acp::claude_agent::ClaudeLaunchAuth::Unmanaged,
+                    crate::acp::codex_agent::CodexLaunchAuth::Unmanaged,
+                    crate::acp::antigravity_agent::AntigravityLaunchAuth::Unmanaged,
+                ),
+            );
+            return Ok(outcome);
         }
-        let launch_config = config.clone();
         let (host_auth_ready, claude, codex, antigravity) =
             self.prepare_spawn_config(&mut config, &scope).await?;
         // A plain OpenCode start picks up the user's enabled API providers
@@ -1193,19 +1244,21 @@ impl AcpManager {
                 bot_agent::BotEntry {
                     slug: String::new(),
                     key: "opencode-providers".to_string(),
+                    account_key: None,
                     _overlay: bot_agent::BotOverlayGuard::OpenCode(overlay),
                 },
             );
         }
         self.record_agent_launch(
             &outcome.agent_id,
-            AgentLaunch {
-                config: launch_config,
-                project_id: scope.project_id,
+            AgentLaunch::recorded(
+                launch_config,
+                launch_project_id,
+                launch_account_key,
                 claude,
                 codex,
                 antigravity,
-            },
+            ),
         );
         Ok(outcome)
     }
@@ -2718,13 +2771,44 @@ impl AcpManager {
         session_id: SessionId,
         bot_home_txn: Option<String>,
     ) -> Result<(), String> {
+        self.promote_session_with_commit(
+            agent_id,
+            session_id,
+            bot_home_txn,
+            None,
+        )
+        .await
+    }
+
+    /// Promote an ephemeral session with an optional strict atomic commit
+    /// (bot Home + binding + switch relation) under the host registration lock.
+    pub async fn promote_session_with_commit(
+        &self,
+        agent_id: &AgentId,
+        session_id: SessionId,
+        bot_home_txn: Option<String>,
+        commit: Option<PromoteCommit>,
+    ) -> Result<(), String> {
         let tx = self.command_tx(agent_id)?;
+        let bindings = self.session_bindings_store();
         send_command(&tx, |reply| AcpCommand::PromoteSession {
             session_id,
             bot_home_txn,
+            commit,
+            bindings,
             reply,
         })
         .await
+    }
+
+    fn session_bindings_store(&self) -> Option<crate::routing::SessionBindings> {
+        self.session_bindings.clone().or_else(|| {
+            let persistence = self.persistence.as_ref()?;
+            let root = persistence.root();
+            Some(crate::routing::SessionBindings::new(
+                root.parent().unwrap_or(root),
+            ))
+        })
     }
 
     /// Stop an agent that has no live session left. An idle process left by a

@@ -1271,6 +1271,17 @@ export interface AcpState {
       thinkingLevel?: string
       /** Allow a same-config switch to create a fresh session/process. */
       requireNewSession?: boolean
+      /**
+       * Hot-switch target binding committed atomically with the new session's
+       * Home + switch relation under the host registration lock.
+       */
+      binding?: {
+        accountId?: string | null
+        agentId: string
+        modelId?: string | null
+        thinkingLevel?: string | null
+        poolId?: string | null
+      }
     }
   ) => Promise<SessionId | null>
 

@@ -59,6 +59,8 @@ pub enum ReapAfter {
     FinishPrepare(PrepareId),
     /// Stop the agent when no live work remains.
     Reclaim { agent_id: String, reason: String },
+    /// Finish a failed hot-switch commit after its temporary session is reaped.
+    SwitchRollback(super::switch_run::SwitchId),
 }
 
 /// A reap whose dispose was refused: waiting on the fallback `closeSession`
@@ -463,6 +465,7 @@ impl State {
                 fx.push(Effect::PromoteSession {
                     agent_id: session.agent_id.clone(),
                     session_id: session_id.to_owned(),
+                    switch: None,
                 });
             }
             session.rest.insert("projectId".into(), json!(project_id));
@@ -579,6 +582,23 @@ impl State {
         drop_prepared_warm: bool,
         fx: &mut Vec<Effect>,
     ) -> bool {
+        self.reclaim_agent_if_unused_with(
+            agent_id,
+            reason,
+            drop_prepared_warm,
+            super::agent_commands::Killer::Reclaim(reason.to_owned()),
+            fx,
+        )
+    }
+
+    pub(crate) fn reclaim_agent_if_unused_with(
+        &mut self,
+        agent_id: &str,
+        reason: &str,
+        drop_prepared_warm: bool,
+        killer: super::agent_commands::Killer,
+        fx: &mut Vec<Effect>,
+    ) -> bool {
         if self.agent_has_live_work(agent_id, drop_prepared_warm) {
             return false;
         }
@@ -619,7 +639,7 @@ impl State {
         ));
         fx.push(Effect::KillAgent {
             agent_id: agent_id.to_owned(),
-            by: Killer::Quiet,
+            by: killer,
         });
         true
     }
@@ -827,6 +847,7 @@ impl State {
                     self.reclaim_agent_if_unused(&agent_id, &reason, true, fx);
                 }
             }
+            ReapAfter::SwitchRollback(id) => self.finish_switch_promote_rollback(id, fx),
         }
     }
 

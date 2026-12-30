@@ -25,7 +25,30 @@ use crate::acp::session_persistence::SessionRegistration;
 /// `config_id` prefix that identifies a harness fake agent spawn config.
 pub const HARNESS_CONFIG_PREFIX: &str = "harness-agent:";
 
+/// Env marker carried by a harness template launch config: a spawn of any
+/// host-derived config that preserves the base env (instruction overlays,
+/// bot processes) creates a fresh fake process from the registered factory.
+pub const HARNESS_TEMPLATE_ENV: &str = "TRELLIS_TEST_HARNESS_TEMPLATE";
+
 static SPAWN_FAILURES: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Explicit full config id -> fixed fake process id. Used by tests that keep
+/// the process UUID, base config id and derived config id distinct.
+static PROCESS_BY_CONFIG: LazyLock<Mutex<HashMap<String, AgentId>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Registered spawn factories: a spawn carrying this token (direct config id
+/// or `HARNESS_TEMPLATE_ENV`) mints a fresh process UUID from the script.
+static FACTORY_SCRIPTS: LazyLock<Mutex<HashMap<String, HarnessAgentScript>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Number of successful factory spawns per token/config id.
+static SPAWN_COUNTS: LazyLock<Mutex<HashMap<String, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Handles of processes minted by a factory token, oldest first.
+static FACTORY_SPAWNS: LazyLock<Mutex<HashMap<String, Vec<HarnessAgent>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Scripted outcome of one accepted prompt.
@@ -163,6 +186,9 @@ struct HarnessAgentState {
     disposed_sessions: Vec<String>,
     full_access_calls: Vec<(String, bool)>,
     mode_calls: Vec<(String, String)>,
+    /// Captured durable metadata for a promotable ephemeral session, consumed
+    /// by the real host promotion/commit transaction.
+    registrations: HashMap<String, SessionRegistration>,
     shut_down: bool,
 }
 
@@ -246,17 +272,78 @@ pub(crate) fn fail_next_spawn(config_id: &str, message: &str) {
 }
 
 /// Resolve a harness spawn config against the manager's registered fake
-/// agents. Returns `None` for ordinary (non-harness) configs.
+/// agents and factories. Returns `None` for ordinary configs.
 pub(crate) fn intercept_spawn(
     manager: &AcpManager,
     config: &AgentConfig,
 ) -> Option<Result<SpawnOutcome, String>> {
-    let config_id = config.config_id.as_deref()?;
-    let agent_key = config_id.strip_prefix(HARNESS_CONFIG_PREFIX)?;
-    if let Some(message) = SPAWN_FAILURES.lock().remove(config_id) {
-        return Some(Err(message));
+    let config_id = config.config_id.as_deref();
+    if let Some(config_id) = config_id {
+        if let Some(message) = SPAWN_FAILURES.lock().remove(config_id) {
+            return Some(Err(message));
+        }
     }
-    let agent_id = AgentId(agent_key.to_string());
+    let template_token = config
+        .env
+        .get(HARNESS_TEMPLATE_ENV)
+        .filter(|token| !token.is_empty())
+        .cloned();
+    let factory_key = template_token
+        .clone()
+        .or_else(|| config_id.map(str::to_string));
+    if let Some(key) = factory_key.as_deref() {
+        let script = FACTORY_SCRIPTS.lock().get(key).cloned();
+        if let Some(script) = script {
+            let agent_id = AgentId::new();
+            let handle = spawn_fake_process(
+                manager,
+                agent_id.clone(),
+                config_id.map(str::to_string),
+                script,
+            );
+            *SPAWN_COUNTS.lock().entry(key.to_string()).or_default() += 1;
+            if let Some(config_id) = config_id {
+                if config_id != key {
+                    *SPAWN_COUNTS
+                        .lock()
+                        .entry(config_id.to_string())
+                        .or_default() += 1;
+                }
+            }
+            FACTORY_SPAWNS
+                .lock()
+                .entry(key.to_string())
+                .or_default()
+                .push(handle);
+            let capabilities = manager
+                .agents
+                .lock()
+                .get(&agent_id)
+                .map(|entry| entry.capabilities.clone())
+                .unwrap_or_default();
+            return Some(Ok(SpawnOutcome {
+                agent_id,
+                capabilities,
+                auth_methods: Vec::new(),
+                host_auth_ready: false,
+                stable_namespace: None,
+            }));
+        }
+        if template_token.is_some() {
+            return Some(Err(format!(
+                "harness factory {key} is not installed; call TestHarness::register_harness_factory first"
+            )));
+        }
+    }
+    let config_id = config_id?;
+    let mapped = PROCESS_BY_CONFIG.lock().get(config_id).cloned();
+    let (agent_id, agent_label) = match mapped {
+        Some(agent_id) => (agent_id, config_id.to_string()),
+        None => {
+            let agent_key = config_id.strip_prefix(HARNESS_CONFIG_PREFIX)?;
+            (AgentId(agent_key.to_string()), agent_key.to_string())
+        }
+    };
     let entry = manager
         .agents
         .lock()
@@ -264,9 +351,13 @@ pub(crate) fn intercept_spawn(
         .map(|entry| (entry.capabilities.clone(), entry.name.clone()));
     let Some((capabilities, _name)) = entry else {
         return Some(Err(format!(
-            "harness agent {agent_key} is not installed; call TestHarness::install_agent first"
+            "harness agent {agent_label} is not installed; call TestHarness::install_agent first"
         )));
     };
+    *SPAWN_COUNTS
+        .lock()
+        .entry(config_id.to_string())
+        .or_default() += 1;
     Some(Ok(SpawnOutcome {
         agent_id,
         capabilities,
@@ -274,6 +365,32 @@ pub(crate) fn intercept_spawn(
         host_auth_ready: false,
         stable_namespace: None,
     }))
+}
+
+/// Register a fixed full config id -> process id mapping.
+pub(crate) fn register_process_config(config_id: &str, agent_id: &AgentId) {
+    PROCESS_BY_CONFIG
+        .lock()
+        .insert(config_id.to_string(), agent_id.clone());
+}
+
+/// Register a spawn factory token that mints a fresh process UUID per spawn.
+pub(crate) fn register_factory(key: &str, script: HarnessAgentScript) {
+    FACTORY_SCRIPTS.lock().insert(key.to_string(), script);
+}
+
+/// Handles minted by a factory token, oldest first.
+pub(crate) fn factory_spawns(key: &str) -> Vec<HarnessAgent> {
+    FACTORY_SPAWNS
+        .lock()
+        .get(key)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Successful spawn count for a config id / factory token.
+pub(crate) fn spawn_count(key: &str) -> usize {
+    SPAWN_COUNTS.lock().get(key).copied().unwrap_or(0)
 }
 
 /// Snapshot the manager's live agent registry and launch/recipe tables.
@@ -287,10 +404,32 @@ pub(crate) fn snapshot(manager: &AcpManager) -> HarnessAcpSnapshot {
     }
 }
 
-/// Install one programmable fake ACP agent process into `manager`.
+/// Install one programmable fake ACP agent process into `manager` with the
+/// legacy config id derived from the process id.
 pub(crate) fn install_agent(
     manager: &AcpManager,
     agent_id: AgentId,
+    script: HarnessAgentScript,
+) -> HarnessAgent {
+    let config_id = Some(format!("{HARNESS_CONFIG_PREFIX}{}", agent_id.0));
+    spawn_fake_process(manager, agent_id, config_id, script)
+}
+
+/// Install one programmable fake ACP agent process with an explicit launch
+/// config id, so the process UUID and config identity can differ.
+pub(crate) fn install_process(
+    manager: &AcpManager,
+    agent_id: AgentId,
+    config_id: Option<String>,
+    script: HarnessAgentScript,
+) -> HarnessAgent {
+    spawn_fake_process(manager, agent_id, config_id, script)
+}
+
+fn spawn_fake_process(
+    manager: &AcpManager,
+    agent_id: AgentId,
+    config_id: Option<String>,
     script: HarnessAgentScript,
 ) -> HarnessAgent {
     let state = Arc::new(Mutex::new(HarnessAgentState::default()));
@@ -367,6 +506,26 @@ pub(crate) fn install_agent(
                             format!("{}-session-{auto_session_counter}", task_agent_id.0)
                         }),
                     };
+                    let registration = SessionRegistration {
+                        session_id: session_id.clone(),
+                        stable_agent_namespace: stable_agent_namespace.clone(),
+                        runtime_agent_id: Some(runtime_agent_id.clone()),
+                        project_id: project_id.clone(),
+                        cwd: PathBuf::from(&cwd),
+                        worktree_path: worktree_path.clone(),
+                        worktree_branch: worktree_branch.clone(),
+                        model: None,
+                        worktree_created: false,
+                        command_id: command_id.clone(),
+                        started_by: started_by.clone(),
+                        bot_slug: bot.as_ref().map(|package| package.slug.clone()),
+                        bot_home: bot.as_ref().map(|_| bot_home),
+                        bot_home_txn: bot.as_ref().and(bot_home_txn),
+                        bot_session_kind,
+                        ref_id: ref_id.clone(),
+                        archived_at,
+                    };
+                    let mut durable_registration = Some(registration);
                     {
                         let mut inner = task_state.lock();
                         inner.sessions.insert(session_id.clone());
@@ -375,29 +534,15 @@ pub(crate) fn install_agent(
                             .insert(session_id.clone(), PathBuf::from(&cwd));
                         if ephemeral {
                             inner.ephemeral.insert(session_id.clone());
+                            if let Some(registration) = durable_registration.take() {
+                                inner.registrations.insert(session_id.clone(), registration);
+                            }
                         }
                     }
                     if !ephemeral {
-                        if let Some(persistence) = persistence.as_ref() {
-                            let registration = SessionRegistration {
-                                session_id: session_id.clone(),
-                                stable_agent_namespace: stable_agent_namespace.clone(),
-                                runtime_agent_id: Some(runtime_agent_id.clone()),
-                                project_id: project_id.clone(),
-                                cwd: PathBuf::from(&cwd),
-                                worktree_path: worktree_path.clone(),
-                                worktree_branch: worktree_branch.clone(),
-                                model: None,
-                                worktree_created: false,
-                                command_id: command_id.clone(),
-                                started_by: started_by.clone(),
-                                bot_slug: bot.as_ref().map(|package| package.slug.clone()),
-                                bot_home: bot.as_ref().map(|_| bot_home),
-                                bot_home_txn: bot.as_ref().and(bot_home_txn),
-                                bot_session_kind,
-                                ref_id: ref_id.clone(),
-                                archived_at,
-                            };
+                        if let (Some(persistence), Some(registration)) =
+                            (persistence.as_ref(), durable_registration)
+                        {
                             if let Err(error) = persistence.register_session(registration).await {
                                 let mut inner = task_state.lock();
                                 inner.sessions.remove(&session_id);
@@ -477,16 +622,57 @@ pub(crate) fn install_agent(
                     let _ = reply.send(Ok(()));
                 }
                 AcpCommand::PromoteSession {
-                    session_id, reply, ..
+                    session_id,
+                    bot_home_txn,
+                    commit,
+                    bindings,
+                    reply,
                 } => {
-                    let mut inner = task_state.lock();
-                    if inner.sessions.contains(&session_id.0) {
-                        inner.ephemeral.remove(&session_id.0);
-                        drop(inner);
-                        let _ = reply.send(Ok(()));
-                    } else {
-                        drop(inner);
-                        let _ = reply.send(Err(format!("unknown session: {}", session_id.0)));
+                    let registration = {
+                        let mut inner = task_state.lock();
+                        if !inner.sessions.contains(&session_id.0) {
+                            drop(inner);
+                            let _ = reply
+                                .send(Err(format!("unknown session: {}", session_id.0)));
+                            continue;
+                        }
+                        if !inner.ephemeral.contains(&session_id.0) {
+                            drop(inner);
+                            let _ = reply.send(Ok(()));
+                            continue;
+                        }
+                        inner.registrations.remove(&session_id.0)
+                    };
+                    let Some(registration) = registration else {
+                        let _ = reply.send(Err(format!(
+                            "session {} is ephemeral but has no promotable registration (driver bug)",
+                            session_id.0
+                        )));
+                        continue;
+                    };
+                    let result = match persistence.as_deref() {
+                        Some(persistence) => {
+                            super::gates::commit_ephemeral_registration(
+                                persistence,
+                                registration,
+                                &session_id,
+                                bot_home_txn,
+                                commit,
+                                &sinks,
+                                bindings.as_ref(),
+                            )
+                            .await
+                        }
+                        None => Err("session persistence unavailable".to_string()),
+                    };
+                    match result {
+                        Ok(_) => {
+                            task_state.lock().ephemeral.remove(&session_id.0);
+                            let _ = reply.send(Ok(()));
+                        }
+                        Err(error) => {
+                            let _ = reply.send(Err(error));
+                        }
                     }
                 }
                 AcpCommand::OwnsSession { session_id, reply } => {
@@ -584,7 +770,7 @@ pub(crate) fn install_agent(
             capabilities,
             stable_namespace: None,
             name: format!("harness {}", agent_id.0),
-            config_id: Some(format!("{HARNESS_CONFIG_PREFIX}{}", agent_id.0)),
+            config_id,
             join_handle: None,
             exit: Default::default(),
             stamp: SpawnStamp::default(),

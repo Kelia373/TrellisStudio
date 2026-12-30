@@ -426,11 +426,31 @@ impl SessionPersistence {
         registration: SessionRegistration,
         quick_chat_id: Option<String>,
     ) -> Result<SessionMetadata> {
+        let _guard = self.inner.registration_lock.lock().await;
+        self.register_session_locked(registration, quick_chat_id, None)
+            .await
+    }
+
+    /// Acquire the host registration lock for an atomic promotion/commit
+    /// transaction. The caller must only call `*_locked` persistence methods
+    /// while holding it.
+    pub(crate) async fn registration_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.inner.registration_lock.lock().await
+    }
+
+    /// Register a session while the caller already holds `registration_guard`.
+    /// `continued_from` is the durable switch-chain edge stamped on the new
+    /// session in the same metadata write (atomic with its home pin).
+    pub(crate) async fn register_session_locked(
+        &self,
+        registration: SessionRegistration,
+        quick_chat_id: Option<String>,
+        continued_from: Option<String>,
+    ) -> Result<SessionMetadata> {
         // Idempotent catalog check BEFORE path validation: a duplicate
         // registration must return the existing entry even when its cwd is
         // unavailable (deleted between calls). Canonicalizing first would
         // surface an `Io` error for a path the session was never going to use.
-        let _guard = self.inner.registration_lock.lock().await;
         if self
             .inner
             .catalog
@@ -518,7 +538,7 @@ impl SessionPersistence {
             log_epoch: Some(mint_log_epoch()),
             head_ahead_of_durable: false,
             sweep_checkpoint: None,
-            continued_from: None,
+            continued_from,
             kind,
             quick_chat_id,
             started_by: registration.started_by,
@@ -570,6 +590,79 @@ impl SessionPersistence {
             crate::logging::redact_session_id(&metadata.session_id)
         );
         Ok(metadata)
+    }
+
+    /// Current home session ids of a bot (read under the caller's
+    /// `registration_guard`), used to roll back an atomic commit that fails
+    /// after the new home was registered.
+    pub(crate) fn bot_home_ids(&self, slug: &str) -> Vec<String> {
+        let catalog = self.inner.catalog.lock();
+        catalog
+            .iter()
+            .filter(|(_, entry)| {
+                let metadata = entry.lock();
+                metadata.bot_slug.as_deref() == Some(slug) && metadata.bot_home == Some(true)
+            })
+            .map(|(session_id, _)| session_id.clone())
+            .collect()
+    }
+
+    /// Undo a just-registered promoted session while the caller holds
+    /// `registration_guard`: remove its catalog row/runtime directory and
+    /// restore the bot's previous home pins, then rewrite the index. Used when
+    /// the atomic switch commit fails after registration (for example the
+    /// switch-marker write fails) so the old home/binding stay authoritative.
+    pub(crate) async fn rollback_registered_session_locked(
+        &self,
+        session_id: &str,
+        slug: Option<&str>,
+        previous_home_ids: &[String],
+    ) -> Result<()> {
+        let storage_key = {
+            let catalog = self.inner.catalog.lock();
+            catalog
+                .get(session_id)
+                .map(|entry| entry.lock().storage_key.clone())
+        };
+        self.inner.sessions.lock().remove(session_id);
+        self.remove_catalog_entry(session_id);
+        if let Some(storage_key) = storage_key {
+            if let Ok(dir) = self.session_dir(&storage_key) {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+        if let Some(slug) = slug {
+            let targets: Vec<(String, Arc<Mutex<SessionMetadata>>)> = {
+                let catalog = self.inner.catalog.lock();
+                catalog
+                    .iter()
+                    .filter(|(_, entry)| entry.lock().bot_slug.as_deref() == Some(slug))
+                    .map(|(id, entry)| (id.clone(), Arc::clone(entry)))
+                    .collect()
+            };
+            for (id, entry) in targets {
+                let should_be_home = previous_home_ids.iter().any(|home| home == &id);
+                let changed = {
+                    let mut metadata = entry.lock();
+                    let before = metadata.bot_home;
+                    if should_be_home {
+                        metadata.bot_home = Some(true);
+                    } else if before == Some(true) {
+                        metadata.bot_home = None;
+                    }
+                    before != metadata.bot_home
+                };
+                if changed {
+                    if let Some(error) = self.persist_mark_inline(&id, &entry) {
+                        log::warn!(
+                            "[acp-history] rollback could not restore home metadata for session {}: {error}",
+                            crate::logging::redact_session_id(&id)
+                        );
+                    }
+                }
+            }
+        }
+        self.persist_index().await
     }
 
     /// Register metadata for an agent-owned session discovered via

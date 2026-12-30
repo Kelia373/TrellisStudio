@@ -46,17 +46,22 @@ use crate::web::sink::{AcpEvent, EventSink};
 
 pub use crate::acp::manager::harness::{
     HarnessAcpSnapshot, HarnessAgent, HarnessAgentScript, HarnessNewSession, HarnessTurn,
-    HARNESS_CONFIG_PREFIX,
+    HARNESS_CONFIG_PREFIX, HARNESS_TEMPLATE_ENV,
 };
 
 static HARNESS_LAUNCH_CONFIGS: LazyLock<Mutex<HashMap<String, AgentConfig>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Launch config registered by [`TestHarness::install_agent`], used by
-/// `AcpBotDriver::launch_config` in place of the orchestrator agent registry.
+/// Launch config registered by [`TestHarness::install_agent`] /
+/// [`TestHarness::install_agent_process`], used by `AcpBotDriver::launch_config`
+/// in place of the orchestrator agent registry.
 #[must_use]
 pub fn lookup_harness_launch_config(agent_key: &str) -> Option<AgentConfig> {
-    HARNESS_LAUNCH_CONFIGS.lock().get(agent_key).cloned()
+    let configs = HARNESS_LAUNCH_CONFIGS.lock();
+    configs.get(agent_key).cloned().or_else(|| {
+        let full = format!("{HARNESS_CONFIG_PREFIX}{agent_key}");
+        configs.get(&full).cloned()
+    })
 }
 
 fn harness_agent_config(agent_key: &str) -> AgentConfig {
@@ -284,11 +289,93 @@ impl TestHarness {
     /// Install one programmable fake ACP agent and register its synthetic
     /// launch config for `AcpBotDriver` / `AcpManager::spawn`.
     pub fn install_agent(&self, agent_key: &str, script: HarnessAgentScript) -> HarnessAgent {
+        let config = harness_agent_config(agent_key);
         HARNESS_LAUNCH_CONFIGS
             .lock()
-            .insert(agent_key.to_string(), harness_agent_config(agent_key));
+            .insert(agent_key.to_string(), config.clone());
+        HARNESS_LAUNCH_CONFIGS
+            .lock()
+            .insert(
+                config.config_id.clone().unwrap_or_default(),
+                config,
+            );
         let agent_id = AgentId(agent_key.to_string());
         crate::acp::manager::harness::install_agent(self.acp.as_ref(), agent_id, script)
+    }
+
+    /// Install one fake ACP process with explicit identities:
+    /// `config_id` is the actual launch config id recorded on spawn, while
+    /// `process_id` is the process UUID the manager uses for the agent. They
+    /// are deliberately independent so tests cannot mistake a config id for an
+    /// agent id (or the reverse).
+    pub fn install_agent_process(
+        &self,
+        config_id: &str,
+        process_id: &str,
+        args: Vec<String>,
+        script: HarnessAgentScript,
+    ) -> HarnessAgent {
+        let config = AgentConfig {
+            config_id: Some(config_id.to_string()),
+            name: format!("Harness {config_id}"),
+            command: "troupe-test-harness-acp".to_string(),
+            args,
+            env: HashMap::new(),
+            allow_terminal: false,
+        };
+        HARNESS_LAUNCH_CONFIGS
+            .lock()
+            .insert(config_id.to_string(), config);
+        let agent_id = AgentId(process_id.to_string());
+        crate::acp::manager::harness::register_process_config(config_id, &agent_id);
+        crate::acp::manager::harness::install_process(
+            self.acp.as_ref(),
+            agent_id,
+            Some(config_id.to_string()),
+            script,
+        )
+    }
+
+    /// Register a spawn factory token: every spawn whose launch config carries
+    /// this token (directly or via `HARNESS_TEMPLATE_ENV`) mints a fresh fake
+    /// process UUID from the script. Returns a template launch config whose
+    /// command/args resolve as Command Code so the host instruction-overlay
+    /// path runs for it.
+    pub fn register_command_code_factory(
+        &self,
+        token: &str,
+        script: HarnessAgentScript,
+    ) -> AgentConfig {
+        crate::acp::manager::harness::register_factory(token, script);
+        let mut env = HashMap::new();
+        env.insert(HARNESS_TEMPLATE_ENV.to_string(), token.to_string());
+        AgentConfig {
+            config_id: Some(format!("harness-template:{token}")),
+            name: format!("Harness Command Code {token}"),
+            command: "cmdc".to_string(),
+            args: vec!["acp".to_string()],
+            env,
+            allow_terminal: false,
+        }
+    }
+
+    /// Handles of fake processes minted by a factory token, oldest first.
+    #[must_use]
+    pub fn factory_spawns(&self, token: &str) -> Vec<HarnessAgent> {
+        crate::acp::manager::harness::factory_spawns(token)
+    }
+
+    /// Number of successful spawns for a config id / factory token.
+    #[must_use]
+    pub fn spawn_count(&self, key: &str) -> usize {
+        crate::acp::manager::harness::spawn_count(key)
+    }
+
+    /// Make the next session-binding persistence write for `session_id` fail
+    /// (rollback tests).
+    #[cfg(test)]
+    pub fn fail_next_binding_write(&self, session_id: &str) {
+        crate::routing::session_bindings::fail_next_write_for_test(session_id);
     }
 
     /// Make the next spawn of `agent_key` fail (initialize-stage failure).
@@ -351,6 +438,18 @@ impl TestHarness {
         self.bots
             .save(Self::save_request(None, name, binding, true, None, None))
             .map_err(|error| error.to_string())
+    }
+
+    /// Create a bot with extra launch flags through the real `Bots` store.
+    pub fn create_bot_with_extra_args(
+        &self,
+        name: &str,
+        binding: EngineBinding,
+        extra_args: Vec<String>,
+    ) -> Result<BotView, String> {
+        let mut request = Self::save_request(None, name, binding, true, None, None);
+        request.extra_args = extra_args;
+        self.bots.save(request).map_err(|error| error.to_string())
     }
 
     /// Change a bot's default engine/routing binding through the real store,
@@ -839,3 +938,6 @@ mod home_tests;
 
 #[path = "hotswitch_tests.rs"]
 mod hotswitch_tests;
+
+#[path = "item243_tests.rs"]
+mod item243_tests;

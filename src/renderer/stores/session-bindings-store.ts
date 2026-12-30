@@ -41,6 +41,11 @@ interface SessionBindingsState {
   loadBinding: (sessionId: string) => Promise<SessionActiveBinding | null>
   /** Persist on the host first; publish locally only after the host succeeds. */
   setBinding: (sessionId: string, binding: SessionActiveBinding) => Promise<boolean>
+  /**
+   * Mirror a binding the host already committed atomically (e.g. inside the
+   * `promote_session` hot-switch transaction) without a second IPC write.
+   */
+  applyHostBinding: (sessionId: string, binding: SessionActiveBinding) => void
   clearBinding: (sessionId: string) => void
 
   setPendingConfirm: (confirm: PendingPoolConfirm) => void
@@ -97,6 +102,11 @@ export const useSessionBindingsStore = create<SessionBindingsState>((set, get) =
     if (!ok) return false
     set((state) => ({ bindings: { ...state.bindings, [sessionId]: binding } }))
     return true
+  },
+
+  applyHostBinding: (sessionId, binding) => {
+    if (!sessionId.trim()) return
+    set((state) => ({ bindings: { ...state.bindings, [sessionId]: binding } }))
   },
 
   clearBinding: (sessionId) => {

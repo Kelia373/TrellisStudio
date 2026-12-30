@@ -321,10 +321,12 @@ pub(crate) async fn handle_create_session(
     if let (Some(decision), Some(package)) = (route_decision.as_ref(), bot.as_mut()) {
         decision.apply_to_bot_package(package);
     }
-    // A decision whose agent differs from the live agent the caller named must
-    // launch the target agent's config itself (for example a project-bound bot
-    // first launched from the host). When the frontend already spawned the
-    // target config with the slot's account key, the ids match and it is reused.
+    // A routed session names the process the client spawned (a UUID) or a
+    // session-agent handle. Resolve it against the actual launch record: the
+    // base config id, derived-config relationship and account identity must
+    // all match the route decision; only a genuinely stale/missing process is
+    // replaced, preserving derived `extraArgs` and reclaiming the unused old
+    // process. Never compare a base config id directly with a process UUID.
     let mut session_agent_id = parsed.agent_id.clone();
     if let Some(target_key) = route_decision
         .as_ref()
@@ -332,46 +334,29 @@ pub(crate) async fn handle_create_session(
         .map(str::trim)
         .filter(|key| !key.is_empty())
     {
-        if target_key != session_agent_id.0 {
-            #[cfg(any(test, feature = "test-harness"))]
-            let launch_config = crate::test_harness::lookup_harness_launch_config(target_key);
-            #[cfg(not(any(test, feature = "test-harness")))]
-            let launch_config: Option<crate::acp::config::AgentConfig> = None;
-            let launch_config = launch_config.or_else(|| {
-                crate::acp::orchestrator::installed()
-                    .and_then(|engine| engine.launch_config(target_key))
-            });
-            let Some(config) = launch_config else {
+        let extra_args = bot
+            .as_ref()
+            .map(|package| package.extra_args.as_slice())
+            .unwrap_or(&[]);
+        match acp
+            .resolve_route_agent(
+                &session_agent_id,
+                target_key,
+                route_decision
+                    .as_ref()
+                    .and_then(|decision| decision.account_key.as_deref()),
+                Some(&project_id),
+                bot.as_ref().map(|package| package.slug.as_str()),
+                extra_args,
+            )
+            .await
+        {
+            Ok(agent_id) => session_agent_id = agent_id,
+            Err(error) => {
                 if let Some((chat_id, _)) = &prepared_quick {
                     let _ = crate::acp::quick_chat::remove_chat_dir(chat_id);
                 }
-                return WsReply::err(
-                    id,
-                    WsErrorCode::Unsupported,
-                    format!("agent {target_key} is not configured"),
-                );
-            };
-            match acp
-                .spawn_with_command_id(
-                    config,
-                    None,
-                    crate::acp::SpawnScope {
-                        project_id: Some(project_id.clone()),
-                        account_key: route_decision
-                            .as_ref()
-                            .and_then(|decision| decision.account_key.clone()),
-                        ..crate::acp::SpawnScope::default()
-                    },
-                )
-                .await
-            {
-                Ok(outcome) => session_agent_id = outcome.agent_id,
-                Err(error) => {
-                    if let Some((chat_id, _)) = &prepared_quick {
-                        let _ = crate::acp::quick_chat::remove_chat_dir(chat_id);
-                    }
-                    return WsReply::err(id, WsErrorCode::Unsupported, error);
-                }
+                return WsReply::err(id, WsErrorCode::Unsupported, error);
             }
         }
     }

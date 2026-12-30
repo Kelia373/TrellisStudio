@@ -1901,7 +1901,8 @@ pub fn run() {
                             Arc::clone(&codex_agent_service),
                         )
                         .with_antigravity_agent(Arc::clone(&antigravity_agent_service))
-                        .with_optional_acp_install(acp_install_service.clone()),
+                        .with_optional_acp_install(acp_install_service.clone())
+                        .with_session_bindings(crate::routing::SessionBindings::new(&app_data_dir)),
                     );
                     (relay, manager)
                 }
@@ -1920,7 +1921,8 @@ pub fn run() {
                             Arc::clone(&codex_agent_service),
                         )
                         .with_antigravity_agent(Arc::clone(&antigravity_agent_service))
-                        .with_optional_acp_install(acp_install_service.clone()),
+                        .with_optional_acp_install(acp_install_service.clone())
+                        .with_session_bindings(crate::routing::SessionBindings::new(&app_data_dir)),
                     );
                     (relay, manager)
                 }

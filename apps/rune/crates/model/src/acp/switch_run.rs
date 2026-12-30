@@ -309,6 +309,9 @@ impl State {
             None,
             run.project_id,
             Some(CreateOptions {
+                ephemeral: true,
+                backend_ephemeral: true,
+                promotable: true,
                 worktree_path: run.worktree_path,
                 worktree_branch: run.worktree_branch,
                 ..CreateOptions::default()
@@ -319,7 +322,7 @@ impl State {
     }
 
     /// `createSession` answered the switch: the armed picks go to the new
-    /// session before anything else.
+    /// session before the atomic promotion/commit.
     pub(crate) fn on_switch_session(
         &mut self,
         id: SwitchId,
@@ -350,8 +353,67 @@ impl State {
                 LauncherCaller::Switch(id),
                 fx,
             ),
-            None => self.record_switch_marker(id, fx),
+            None => self.promote_switch(id, fx),
         }
+    }
+
+    /// Promote the ephemeral target session with the atomic switch commit.
+    pub(crate) fn promote_switch(&mut self, id: SwitchId, fx: &mut Vec<Effect>) {
+        let Some(run) = self.switch_run(id) else {
+            return;
+        };
+        let (Some(agent_id), Some(session_id)) = (
+            run.new_agent_id.clone(),
+            run.new_session_id.clone(),
+        ) else {
+            return;
+        };
+        fx.push(Effect::PromoteSession {
+            agent_id,
+            session_id,
+            switch: Some(id),
+        });
+    }
+
+    /// The target session is durable: publish its index row, then record the
+    /// durable switch marker on the source session.
+    pub(crate) fn on_switch_promoted(&mut self, id: SwitchId, fx: &mut Vec<Effect>) {
+        let Some(run) = self.switch_run(id).cloned() else {
+            return;
+        };
+        let Some(target) = run.new_session_id.clone() else {
+            return;
+        };
+        self.book.ephemeral_sessions.remove(&target);
+        fx.push(Effect::PersistSession {
+            session_id: target,
+        });
+        self.record_switch_marker(id, fx);
+    }
+
+    /// The atomic commit failed: recycle the ephemeral target, keep the old
+    /// session's Home/binding untouched, and finish the rollback.
+    pub(crate) fn on_switch_promote_failed(
+        &mut self,
+        id: SwitchId,
+        message: String,
+        fx: &mut Vec<Effect>,
+    ) {
+        let Some(run) = self.switch_run(id).cloned() else {
+            return;
+        };
+        let Some(target) = run.new_session_id.clone() else {
+            return self.roll_back_switch(id, message, fx);
+        };
+        if let Some(run) = self.book.switch.runs.get_mut(&id) {
+            run.failure = Some(message);
+        }
+        self.reap_orphan_prepared_session(
+            &target,
+            None,
+            Some(super::warm::ReapAfter::SwitchRollback(id)),
+            fx,
+        );
     }
 
     /// The durable marker goes on the old session's log.
@@ -626,6 +688,24 @@ impl State {
             }
         }
         self.end_rollback(id, &message, fx);
+    }
+
+    /// The reaped temporary session finished; complete the failed-commit
+    /// rollback on the original chat.
+    pub(crate) fn finish_switch_promote_rollback(&mut self, id: SwitchId, fx: &mut Vec<Effect>) {
+        let Some(run) = self.switch_run(id) else {
+            return;
+        };
+        let message = run.failure.clone().unwrap_or_default();
+        let session_id = run.session_id.clone();
+        self.reject_switch(&session_id, &message);
+        fx.push(Effect::warn(
+            ROLLBACK,
+            format!(
+                "Hot switch for session {session_id} rolled back before commit: {message}"
+            ),
+        ));
+        self.end_switch(id, None, fx);
     }
 
     /// The rollback's kill is over; `failure` is its error.

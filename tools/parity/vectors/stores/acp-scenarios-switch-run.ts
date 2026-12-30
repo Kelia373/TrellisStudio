@@ -209,7 +209,10 @@ export const switchRunScenarios: Scenario[] = [
   },
   {
     name: 'switch_agent_marker_failure_does_not_stop_the_switch',
-    context: { projects: PROJECTS, agentReplies: [SPAWNED, OPENED, { reject: 'disk full' }] },
+    context: {
+      projects: PROJECTS,
+      agentReplies: [SPAWNED, OPENED, null, { reject: 'disk full' }]
+    },
     initial: armed(),
     steps: [switchTo({ pendingText: 'go' })]
   },
@@ -217,7 +220,7 @@ export const switchRunScenarios: Scenario[] = [
     name: 'switch_agent_survives_its_source_chat_closing_mid_switch',
     context: {
       projects: PROJECTS,
-      agentReplies: [SPAWNED, OPENED, { hold: true, release: null }]
+      agentReplies: [SPAWNED, OPENED, null, { hold: true, release: null }]
     },
     initial: armed(),
     steps: [switchTo({ pendingText: 'go' }), ev('closeSession', S), ev('releaseHeld')]
@@ -226,7 +229,7 @@ export const switchRunScenarios: Scenario[] = [
     name: 'switch_agent_survives_its_source_chat_deleted_mid_switch',
     context: {
       projects: PROJECTS,
-      agentReplies: [SPAWNED, OPENED, { hold: true, release: null }, null]
+      agentReplies: [SPAWNED, OPENED, null, { hold: true, release: null }, null]
     },
     initial: armed(),
     steps: [switchTo({ pendingText: 'go' }), ev('deleteHistorySession', S), ev('releaseHeld')]

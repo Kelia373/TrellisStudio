@@ -31,10 +31,18 @@ const { api } = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/codex-accounts-api', () => ({ codexAccountsApi: api }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
-vi.mock('@/lib/acp-api', async (importActual) => ({
-  ...(await importActual<typeof import('@/lib/acp-api')>()),
-  acpRecordAgentSwitch: vi.fn(async () => undefined)
-}))
+vi.mock('@/lib/acp-api', async (importActual) => {
+  const actual = await importActual<typeof import('@/lib/acp-api')>()
+  return {
+    ...actual,
+    acpRecordAgentSwitch: vi.fn(async () => undefined),
+    acpApi: {
+      ...actual.acpApi,
+      promoteSession: vi.fn(async () => undefined),
+      disposeEphemeralSession: vi.fn(async () => undefined)
+    }
+  }
+})
 
 const realKillAgent = useAcpStore.getState().killAgent
 const killAgent = vi.fn()
