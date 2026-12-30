@@ -315,6 +315,7 @@ impl Bots {
             return Err(BotError::InvalidInput("a bot name is at most 120 characters".into()));
         }
         let update = request.is_update();
+        let explicit_permission_bias = request.permission_bias;
         let slug = if update {
             BotSlug::parse(request.slug.as_deref().unwrap_or_default().trim())?
         } else {
@@ -342,11 +343,10 @@ impl Bots {
             ),
             None => None,
         };
-        let existing_template_id = if update {
-            read_meta(&dir).and_then(|meta| meta.template_id)
-        } else {
-            None
-        };
+        let existing_meta = if update { read_meta(&dir) } else { None };
+        let existing_template_id = existing_meta
+            .as_ref()
+            .and_then(|meta| meta.template_id.clone());
         fs::create_dir_all(&dir)?;
 
         let mut meta = BotMeta::from(request);
@@ -355,16 +355,23 @@ impl Bots {
         if !update {
             if let Some(template) = selected_template {
                 meta.template_id = Some(template.id.clone());
-                // The template's default tier applies unless the caller
-                // already chose an explicit one.
-                if meta.permission_bias == PermissionBias::SameAsChat {
+                // Only an omitted field inherits the template default. An
+                // explicit `SameAsChat` is a real choice and stays as sent.
+                if explicit_permission_bias.is_none() {
                     meta.permission_bias = template.default_permission_bias;
                 }
             }
-        } else if meta.template_id.is_none() {
-            // An older client updating a template-created bot must not lose
-            // the link that drives its empty-chat starter prompt.
-            meta.template_id = existing_template_id;
+        } else {
+            if explicit_permission_bias.is_none() {
+                if let Some(existing) = existing_meta {
+                    meta.permission_bias = existing.permission_bias;
+                }
+            }
+            if meta.template_id.is_none() {
+                // An older client updating a template-created bot must not lose
+                // the link that drives its empty-chat starter prompt.
+                meta.template_id = existing_template_id;
+            }
         }
         write_meta(&dir, &meta)?;
 

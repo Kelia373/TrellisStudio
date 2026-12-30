@@ -15,11 +15,14 @@ use axum::{
 use serde::Deserialize;
 
 use crate::acp::account_availability::{self, AccountAvailabilitySnapshot};
-pub use crate::routing::failure::{RecordFailureOutcome as RecordFailureResponse, RecordFailureRequest};
+pub use crate::routing::failure::{
+    RecordFailureOutcome as RecordFailureResponse, RecordFailureRequest,
+};
 use crate::routing::{
     failure, handle_record_failure, model_pools, provider_cooldown, CreateModelPoolRequest,
-    FailureClass, ModelPool, ModelPoolSlot, ModelPools, ProviderCooldown, ProviderCooldownStore,
-    SessionActiveBinding, SessionBindings, UpdateModelPoolRequest,
+    FailureClass, InitialRouteDecision, ModelPool, ModelPoolSlot, ModelPools, ProviderCooldown,
+    ProviderCooldownStore, ResolveInitialRouteRequest, SessionActiveBinding, SessionBindings,
+    UpdateModelPoolRequest,
 };
 use crate::secrets::SecretService;
 use crate::web::fs_api::{check_local_only, IpcBody};
@@ -312,6 +315,35 @@ pub async fn resolve_slot(
     let accounts = host_account_availability(&state).await;
     match failure::resolve_effective_slot_with_accounts(&pool, &cooldown, now, Some(&accounts)) {
         Ok(slot) => Json(IpcBody::ok(slot.clone())),
+        Err(error) => refused(routing_err(error)),
+    }
+}
+
+/// `POST /routing/resolve-initial` 鈥?the unified initial-route decision
+/// (Item #238). Returns the complete launch binding of the first routable slot
+/// (or the normalized bot binding for the built-in `auto` pool).
+pub async fn resolve_initial_route(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Json<IpcBody<InitialRouteDecision>> {
+    let dir = match app_data(&state) {
+        Ok(dir) => dir,
+        Err(error) => return refused(error),
+    };
+    let request: ResolveInitialRouteRequest = match parse(&body) {
+        Ok(request) => request,
+        Err(error) => return refused(error),
+    };
+    match crate::routing::decide_host_initial_route(
+        state.acp.as_ref(),
+        state.store.as_deref(),
+        SecretService::global(),
+        dir,
+        &request.binding,
+    )
+    .await
+    {
+        Ok(decision) => Json(IpcBody::ok(decision)),
         Err(error) => refused(routing_err(error)),
     }
 }

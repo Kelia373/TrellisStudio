@@ -125,6 +125,30 @@ fn validation_rejects_empty_name_and_incomplete_slots() {
 }
 
 #[test]
+fn concurrent_pool_creates_do_not_lose_edits() {
+    let dir = temp_dir("concurrent");
+    let mut handles = Vec::new();
+    for index in 0..10 {
+        let pools = ModelPools::new(&dir);
+        handles.push(std::thread::spawn(move || {
+            pools
+                .create(CreateModelPoolRequest {
+                    id: None,
+                    name: format!("Pool {index}"),
+                    entries: vec![slot("acct-1", "m1")],
+                    retry_policy: ModelPoolRetryPolicy::default(),
+                })
+                .unwrap();
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let list = ModelPools::new(&dir).list().unwrap();
+    assert_eq!(list.len(), 11, "auto plus every concurrent custom pool");
+}
+
+#[test]
 fn update_reports_not_found_for_unknown_pool() {
     let dir = temp_dir("missing");
     let pools = ModelPools::new(&dir);

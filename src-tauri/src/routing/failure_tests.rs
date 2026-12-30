@@ -78,7 +78,11 @@ fn classifies_quota_transient_and_fatal_errors() {
             "{quota}"
         );
     }
-    for transient in ["overloaded_error", "connection refused", "upstream overloaded"] {
+    for transient in [
+        "overloaded_error",
+        "connection refused",
+        "upstream overloaded",
+    ] {
         assert_eq!(
             classify_failure(transient, None),
             FailureClass::Transient,
@@ -134,8 +138,10 @@ fn failure_plan_serializes_camel_case_contract_fields() {
 
 #[test]
 fn logical_turn_transient_retry_budget_honors_zero_one_and_three() {
-    let dir =
-        std::env::temp_dir().join(format!("trellis-routing-budget-{}", uuid::Uuid::new_v4().simple()));
+    let dir = std::env::temp_dir().join(format!(
+        "trellis-routing-budget-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let pools = ModelPools::new(&dir);
     let store = ProviderCooldownStore::open_in_memory().unwrap();
@@ -319,6 +325,70 @@ fn transient_retries_once_then_reports_only() {
         false,
     );
     assert!(matches!(fatal, FailurePlan::ReportOnly { .. }));
+}
+
+#[test]
+fn initial_route_decision_returns_complete_binding_and_skips_blocked_slots() {
+    let dir =
+        std::env::temp_dir().join(format!("trellis-initial-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pools = ModelPools::new(&dir);
+    let mut first = slot("s1", "claude:default", false);
+    first.agent_id = "claude-acp".into();
+    first.thinking_level = Some("high".into());
+    let mut second = slot("s2", "provider:alpha", false);
+    second.agent_id = "opencode".into();
+    second.model_id = "deepseek-chat".into();
+    second.thinking_level = Some("medium".into());
+    let created = pools
+        .create(crate::routing::CreateModelPoolRequest {
+            id: None,
+            name: "Initial".into(),
+            entries: vec![first, second],
+            retry_policy: ModelPoolRetryPolicy::default(),
+        })
+        .unwrap();
+    let mut cooldowns = HashMap::new();
+    cooldowns.insert(
+        "claude:default".to_string(),
+        cooldown("claude:default", CooldownStatus::Cooldown, Some(99_999)),
+    );
+    let binding = crate::bots::EngineBinding {
+        kind: crate::bots::EngineKind::Acp,
+        agent_id: Some("claude-acp".into()),
+        provider_id: None,
+        model: None,
+        thought_level: None,
+        pool_id: Some(created.id.clone()),
+        account_id: None,
+    };
+    let decision = decide_initial_route(&binding, &pools, &cooldowns, 1_000, None).unwrap();
+    assert_eq!(decision.pool_id, created.id);
+    assert_eq!(decision.slot_id.as_deref(), Some("s2"));
+    assert_eq!(decision.account_key.as_deref(), Some("provider:alpha"));
+    assert_eq!(decision.provider_id.as_deref(), Some("alpha"));
+    assert_eq!(decision.agent_id.as_deref(), Some("opencode"));
+    assert_eq!(decision.model_id.as_deref(), Some("deepseek-chat"));
+    assert_eq!(decision.thinking_level.as_deref(), Some("medium"));
+    let projected = decision.to_session_binding();
+    assert_eq!(projected.account_id.as_deref(), Some("provider:alpha"));
+    assert_eq!(projected.pool_id.as_deref(), Some(created.id.as_str()));
+
+    let auto = crate::bots::EngineBinding {
+        kind: crate::bots::EngineKind::Acp,
+        agent_id: Some("opencode".into()),
+        provider_id: None,
+        model: Some("m".into()),
+        thought_level: Some("low".into()),
+        pool_id: None,
+        account_id: None,
+    };
+    let auto_decision = decide_initial_route(&auto, &pools, &HashMap::new(), 1_000, None).unwrap();
+    assert_eq!(auto_decision.pool_id, AUTO_POOL_ID);
+    assert_eq!(auto_decision.slot_id, None);
+    assert_eq!(auto_decision.agent_id.as_deref(), Some("opencode"));
+    assert_eq!(auto_decision.model_id.as_deref(), Some("m"));
+    assert_eq!(auto_decision.thinking_level.as_deref(), Some("low"));
 }
 
 #[test]

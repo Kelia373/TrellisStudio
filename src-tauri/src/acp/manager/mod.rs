@@ -112,14 +112,14 @@ mod test_driver;
 #[cfg(any(test, feature = "test-harness"))]
 #[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use test_driver::{FakeAuth, FakeDriver, FakeTurn};
-#[cfg(any(test, feature = "test-harness"))]
-pub(crate) mod harness;
-#[cfg(test)]
-mod bot_delivery_tests;
 #[cfg(test)]
 mod agent_tools_loop_tests;
 #[cfg(test)]
 mod background_commands_tests;
+#[cfg(test)]
+mod bot_delivery_tests;
+#[cfg(any(test, feature = "test-harness"))]
+pub(crate) mod harness;
 #[cfg(test)]
 mod legacy_model_switch_tests;
 #[cfg(test)]
@@ -1154,9 +1154,8 @@ impl AcpManager {
             return result;
         }
         let launch_config = config.clone();
-        let (host_auth_ready, claude, codex, antigravity) = self
-            .prepare_spawn_config(&mut config, &scope)
-            .await?;
+        let (host_auth_ready, claude, codex, antigravity) =
+            self.prepare_spawn_config(&mut config, &scope).await?;
         // A plain OpenCode start picks up the user's enabled API providers
         // through an isolated overlay, merged over their own config file. A bot
         // process already carries its overlay, so this leaves it alone.
@@ -1291,30 +1290,37 @@ impl AcpManager {
     /// owns the agent's whole event stream and nothing reaches a renderer.
     pub(crate) async fn spawn_private(
         &self,
+        config: AgentConfig,
+        project_id: Option<&str>,
+        chat: &crate::acp::claude_agent::LaunchChat,
+        sinks: Vec<Arc<dyn EventSink>>,
+    ) -> Result<SpawnOutcome, String> {
+        self.spawn_private_scoped(config, project_id, chat, None, sinks)
+            .await
+    }
+
+    /// [`spawn_private`](Self::spawn_private) with an explicit routing-slot
+    /// account key (used by project-bound bot one-shot sessions).
+    pub async fn spawn_private_scoped(
+        &self,
         mut config: AgentConfig,
         project_id: Option<&str>,
         chat: &crate::acp::claude_agent::LaunchChat,
+        account_key: Option<&str>,
         sinks: Vec<Arc<dyn EventSink>>,
     ) -> Result<SpawnOutcome, String> {
         let scope = SpawnScope {
             project_id: project_id.map(str::to_string),
             chat: chat.clone(),
-            account_key: None,
+            account_key: account_key.map(str::to_string),
         };
-        let (host_auth_ready, claude, codex, antigravity) = self
-            .prepare_spawn_config(&mut config, &scope)
-            .await?;
+        let (host_auth_ready, claude, codex, antigravity) =
+            self.prepare_spawn_config(&mut config, &scope).await?;
         let mut npx_retried = false;
         loop {
             let leases = self.acquire_launch_leases(&claude, &codex, &antigravity)?;
             let attempt = self
-                .spawn_with_sinks(
-                    config.clone(),
-                    host_auth_ready,
-                    sinks.clone(),
-                    None,
-                    leases,
-                )
+                .spawn_with_sinks(config.clone(), host_auth_ready, sinks.clone(), None, leases)
                 .await;
             match attempt {
                 Ok(outcome) => return Ok(outcome),
@@ -1393,20 +1399,12 @@ impl AcpManager {
         // is never treated as usable just because another account is signed in.
         let auto_default = scope.account_key.is_none()
             && scope.project_id.is_none()
-            && matches!(
-                scope.chat,
-                crate::acp::claude_agent::LaunchChat::None
-            );
-        let account_provider = legacy_provider.or(if auto_default {
-            config_provider
-        } else {
-            None
-        });
+            && matches!(scope.chat, crate::acp::claude_agent::LaunchChat::None);
+        let account_provider =
+            legacy_provider.or(if auto_default { config_provider } else { None });
         if let Some(provider) = account_provider {
-            if let Some(account_id) = crate::acp::account_availability::legacy_effective_account(
-                self, provider,
-            )
-            .await
+            if let Some(account_id) =
+                crate::acp::account_availability::legacy_effective_account(self, provider).await
             {
                 let chat = crate::acp::claude_agent::LaunchChat::New {
                     account_id: account_id.clone(),
@@ -1483,9 +1481,8 @@ impl AcpManager {
         if !resolves_to_adapter {
             return Ok(());
         }
-        let local = tokio::task::spawn_blocking(
-            crate::acp::codex_adapter::probe_external_codex_adapter,
-        )
+        let local =
+            tokio::task::spawn_blocking(crate::acp::codex_adapter::probe_external_codex_adapter)
         .await
         .unwrap_or_else(|_| {
             log::warn!("[acp-codex] local adapter probe task failed");
@@ -1557,11 +1554,7 @@ impl AcpManager {
     /// After an initialize failure shaped like damaged npx cache, remove only
     /// matching entries under Trellis's app-owned cache. Returns true when a
     /// caller may retry the spawn exactly once.
-    async fn repair_app_npx_cache_after_failure(
-        &self,
-        config: &AgentConfig,
-        error: &str,
-    ) -> bool {
+    async fn repair_app_npx_cache_after_failure(&self, config: &AgentConfig, error: &str) -> bool {
         if !crate::acp::npx_cache::is_damaged_npx_cache_error(error) {
             return false;
         }
@@ -1571,12 +1564,8 @@ impl AcpManager {
         let Some(cache_root) = self.app_npx_cache_root(config) else {
             return false;
         };
-        let removed = crate::acp::npx_cache::repair_app_owned_npx_cache(
-            &cache_root,
-            &spec,
-            error,
-        )
-        .await;
+        let removed =
+            crate::acp::npx_cache::repair_app_owned_npx_cache(&cache_root, &spec, error).await;
         if removed.is_empty() {
             log::info!("[acp-npx-cache] damaged cache error matched no app-owned entry; no retry");
             false
@@ -2005,10 +1994,9 @@ impl AcpManager {
         mcp_servers: Vec<McpServer>,
         mut context: SessionCreationContext,
     ) -> Result<NewSessionOutcome, String> {
-        if let (Some(bot), Some(account_key)) = (
-            context.bot.as_mut(),
-            context.account_key.as_deref(),
-        ) {
+        if let (Some(bot), Some(account_key)) =
+            (context.bot.as_mut(), context.account_key.as_deref())
+        {
             apply_bot_binding_override(bot, account_key, &agent_id.0, context.model_id.as_deref());
         }
         // A bot bound to the OpenCode channel runs on a host-started process:
@@ -2018,9 +2006,7 @@ impl AcpManager {
         let instructions_in_config;
         let agent_id = match &context.bot {
             Some(bot) if bot.engine_binding.kind == crate::bots::EngineKind::OpenCodeApi => {
-                let launch = self
-                    .ensure_bot_agent(bot, context.bot_background)
-                    .await?;
+                let launch = self.ensure_bot_agent(bot, context.bot_background).await?;
                 bot_agent = launch.agent_id;
                 instructions_in_config = launch.instructions_in_config;
                 &bot_agent
@@ -2372,8 +2358,15 @@ impl AcpManager {
             .route_cards_to_chat(&token, &origin.root_session_id);
         self.host_plan_server
             .bind_reopen_session(&token, &session_id.0);
-        let combined =
-            build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid, false, false, false);
+        let combined = build_internal_plan_stdio(
+            &agent_id.0,
+            port,
+            &token,
+            &provisional_sid,
+            false,
+            false,
+            false,
+        );
         if let Err(error) = gate_mcp_servers(&caps, &combined) {
             self.settle_reopen_plan_token(&session_id.0, Some(&token), false);
             return Err(error);
@@ -2560,8 +2553,8 @@ impl AcpManager {
         };
         let bot_memory = bot.is_some_and(crate::acp::host_mcp::bot_tools::memory_enabled);
         let bot_items = bot.is_some();
-        let bot_composio = bot
-            .is_some_and(|bot| crate::bots::connectors::composio_tools_enabled(&bot.bot_dir));
+        let bot_composio =
+            bot.is_some_and(|bot| crate::bots::connectors::composio_tools_enabled(&bot.bot_dir));
         let mut combined = build_internal_plan_stdio(
             &agent_id.0,
             port,
@@ -2754,9 +2747,7 @@ impl AcpManager {
         if !remaining.is_empty() {
             return false;
         }
-        log::info!(
-            "[acp] stopping agent {agent_id}: {reason} and no session remains"
-        );
+        log::info!("[acp] stopping agent {agent_id}: {reason} and no session remains");
         if let Err(error) = self.kill(agent_id).await {
             log::warn!("[acp] could not stop sessionless agent {agent_id} ({reason}): {error}");
             return false;
@@ -3327,6 +3318,22 @@ impl AcpManager {
         self.claude_agent.forget_chat_account(session_id);
         self.codex_agent.forget_chat_account(session_id);
         self.antigravity_agent.forget_chat_account(session_id);
+        // The session's persisted routing binding is part of the deleted
+        // session's lifecycle: drop it even when the record was already gone
+        // so no orphan binding can be revived by a reopened id.
+        if let Some(app_data) = persistence.root().parent() {
+            match crate::routing::SessionBindings::new(app_data).delete(session_id) {
+                Ok(true) => log::info!(
+                    "[routing] removed session binding for deleted session {}",
+                    crate::logging::redact_session_id(session_id)
+                ),
+                Ok(false) => {}
+                Err(error) => log::warn!(
+                    "[routing] could not remove session binding for deleted session {}: {error}",
+                    crate::logging::redact_session_id(session_id)
+                ),
+            }
+        }
         if let Ok(metadata) = persistence.metadata(session_id) {
             if metadata.kind == crate::acp::session_persistence::SessionKind::Quick {
                 // `runtime_agent_id` is the agent from create. Reopen starts a

@@ -305,6 +305,10 @@ pub fn router(
         .route("/provider-cooldown/pause", post(crate::web::routing_api::pause_cooldown))
         .route("/provider-cooldown/resume", post(crate::web::routing_api::resume_cooldown))
         .route("/routing/resolve-slot", post(crate::web::routing_api::resolve_slot))
+        .route(
+            "/routing/resolve-initial",
+            post(crate::web::routing_api::resolve_initial_route),
+        )
         .route("/routing/record-failure", post(crate::web::routing_api::record_failure))
         .route(
             "/session-bindings",
@@ -882,6 +886,10 @@ pub fn router_with_static(
         .route("/provider-cooldown/pause", post(crate::web::routing_api::pause_cooldown))
         .route("/provider-cooldown/resume", post(crate::web::routing_api::resume_cooldown))
         .route("/routing/resolve-slot", post(crate::web::routing_api::resolve_slot))
+        .route(
+            "/routing/resolve-initial",
+            post(crate::web::routing_api::resolve_initial_route),
+        )
         .route("/routing/record-failure", post(crate::web::routing_api::record_failure))
         .route(
             "/session-bindings",

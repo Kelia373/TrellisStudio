@@ -78,6 +78,10 @@ export interface ChatLaunchRequest {
   botThoughtLevel?: string
   /** Bot permission policy mapped onto the agent's modes once the session exists. */
   botPermissionBias?: PermissionBias
+  /** Routing account key the host resolved for the bot's initial launch. */
+  botAccountKey?: string
+  /** Host-resolved initial-route decision persisted on the new bot session. */
+  botInitialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
   /** The chat is open on the placeholder (runs synchronously inside {@link launchChat}). */
   onOpened?: (placeholderId: SessionId) => void
   onWorktreeCreating?: (creating: boolean) => void
@@ -203,7 +207,8 @@ export function launchChat(request: ChatLaunchRequest): ChatLaunch {
     ...(request.botHome ? { botHome: true } : {}),
     ...(request.botHomeTxn ? { botHomeTxn: request.botHomeTxn } : {}),
     ...(request.botThoughtLevel ? { botThoughtLevel: request.botThoughtLevel } : {}),
-    ...(request.botPermissionBias ? { botPermissionBias: request.botPermissionBias } : {})
+    ...(request.botPermissionBias ? { botPermissionBias: request.botPermissionBias } : {}),
+    ...(request.botInitialRoute ? { initialRoute: request.botInitialRoute } : {})
   })
   ops.open(placeholderId)
   request.onOpened?.(placeholderId)
@@ -267,7 +272,9 @@ export function launchChat(request: ChatLaunchRequest): ChatLaunch {
       ...(request.botHome ? { botHome: true } : {}),
       ...(request.botHomeTxn ? { botHomeTxn: request.botHomeTxn } : {}),
       ...(request.botThoughtLevel ? { botThoughtLevel: request.botThoughtLevel } : {}),
-      ...(request.botPermissionBias ? { botPermissionBias: request.botPermissionBias } : {})
+      ...(request.botPermissionBias ? { botPermissionBias: request.botPermissionBias } : {}),
+      ...(request.botAccountKey ? { accountKey: request.botAccountKey } : {}),
+      ...(request.botInitialRoute ? { initialRoute: request.botInitialRoute } : {})
     })
   })().catch((err: unknown) => {
     const message = err instanceof Error ? err.message : String(err)

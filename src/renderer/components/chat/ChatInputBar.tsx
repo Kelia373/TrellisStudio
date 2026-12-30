@@ -35,7 +35,6 @@ import {
 } from '@/stores/acp-store'
 import type { OptionValues } from '@/stores/acp-store/composer-options'
 import { useAntigravityRestartingStore } from '@/stores/antigravity-account-restart'
-import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useCodexRestartingStore } from '@/stores/codex-account-restart'
 import { useModelPoolsStore } from '@/stores/model-pools-store'
 import { useSessionBindingsStore } from '@/stores/session-bindings-store'
@@ -642,15 +641,20 @@ export function ChatInputBar({
   // before its agent spawns and the reopen window where openHistorySession
   // installs the restored session before its agent reconnects.
   const sessionPoolId = useSessionBindingsStore((state) => state.bindings[session.id]?.poolId)
-  const botPoolId = useBotWorkspaceStore((state) =>
-    session.botSlug
-      ? state.bots.find((item) => item.slug === session.botSlug)?.engineBinding.poolId
-      : undefined
-  )
+  const loadSessionBinding = useSessionBindingsStore((state) => state.loadBinding)
   const pools = useModelPoolsStore((state) => state.pools)
-  const useCustomPoolSelector =
-    Boolean(session.botSlug) &&
-    (isKnownCustomPool(sessionPoolId, pools) || isKnownCustomPool(botPoolId, pools))
+  // Old sessions render strictly from their own persisted binding; a Bot's
+  // later default-pool edit must never change what an existing chat shows.
+  useEffect(() => {
+    if (
+      session.botSlug &&
+      !sessionPoolId &&
+      !useSessionBindingsStore.getState().bindings[session.id]
+    ) {
+      void loadSessionBinding(session.id)
+    }
+  }, [session.id, session.botSlug, sessionPoolId, loadSessionBinding])
+  const useCustomPoolSelector = Boolean(session.botSlug) && isKnownCustomPool(sessionPoolId, pools)
 
   const agentControlMounted = Boolean(session.agentId) || Boolean(currentAgentConfigId)
   const selectorMounted =

@@ -19,7 +19,7 @@ fn request(name: &str) -> SaveBotRequest {
         mcp_server_ids: Vec::new(),
         skill_mode: SkillMode::Inherit,
         skill_names: Vec::new(),
-        permission_bias: PermissionBias::SameAsChat,
+        permission_bias: None,
         enabled: true,
         extra_args: Vec::new(),
         template_id: None,
@@ -258,7 +258,7 @@ fn a_template_create_honours_an_explicit_permission_and_copies_the_avatar() {
     let bots = Bots::new(dir.path());
     let mut body = request("Reviewer");
     body.template_id = Some("reviewer".into());
-    body.permission_bias = PermissionBias::Ask;
+    body.permission_bias = Some(PermissionBias::Ask);
     body.avatar = Some("bottts:flint:d9e1ea".into());
 
     let view = bots.save(body).unwrap();
@@ -291,6 +291,27 @@ fn an_unknown_template_is_refused_and_a_blank_bot_stays_on_the_generic_soul() {
 }
 
 #[test]
+fn explicit_same_as_chat_is_never_overwritten_by_the_template_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let bots = Bots::new(dir.path());
+    let mut body = request("Explicit");
+    body.template_id = Some("developer".into());
+    body.permission_bias = Some(PermissionBias::SameAsChat);
+    let view = bots.save(body).unwrap();
+    assert_eq!(view.meta.permission_bias, PermissionBias::SameAsChat);
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("bots/explicit/bot.json")).unwrap())
+            .unwrap();
+    assert_eq!(stored["permissionBias"], "same-as-chat");
+
+    let mut explicit_accept = request("ExplicitAccept");
+    explicit_accept.template_id = Some("reviewer".into());
+    explicit_accept.permission_bias = Some(PermissionBias::AcceptEdits);
+    let saved = bots.save(explicit_accept).unwrap();
+    assert_eq!(saved.meta.permission_bias, PermissionBias::AcceptEdits);
+}
+
+#[test]
 fn updating_a_template_bot_keeps_its_link_and_authored_soul() {
     let dir = tempfile::tempdir().unwrap();
     let bots = Bots::new(dir.path());
@@ -302,7 +323,7 @@ fn updating_a_template_bot_keeps_its_link_and_authored_soul() {
 
     let mut update = request("Writer Renamed");
     update.slug = Some(created.meta.slug.clone());
-    update.permission_bias = PermissionBias::AcceptEdits;
+    update.permission_bias = Some(PermissionBias::AcceptEdits);
     let saved = bots.save(update).unwrap();
 
     assert_eq!(saved.meta.template_id.as_deref(), Some("tech-writer"));

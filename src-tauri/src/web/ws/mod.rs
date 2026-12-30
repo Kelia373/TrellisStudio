@@ -78,7 +78,7 @@ mod lifecycle;
 mod listeners;
 mod mcp_catalog;
 mod pairing;
-mod projects;
+pub(crate) mod projects;
 mod prompts;
 mod relay;
 mod sessions;

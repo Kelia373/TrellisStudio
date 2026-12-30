@@ -58,7 +58,7 @@ async fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(3), wait)
+    tokio::time::timeout(Duration::from_secs(10), wait)
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }

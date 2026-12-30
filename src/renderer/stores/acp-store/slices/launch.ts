@@ -20,7 +20,9 @@ import { listBots } from '@/lib/bots-api'
 import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-context'
 import { replaceToolTokensWithLabels } from '@/lib/composer/tool-tokens'
 import { logFrontendError } from '@/lib/log-api'
+import { decisionToSessionBinding } from '@/lib/routing-model'
 import { sanitizeDisplayText } from '@/lib/skill-tokens'
+import { useSessionBindingsStore } from '@/stores/session-bindings-store'
 import { QUICK_CHAT_AGENT_CWD } from '../../acp-reuse-keys'
 import { pendingRestartVersionsAfterSpawn } from '../../agent-update-orchestration'
 import { dropPromptQueueForSession } from '../../prompt-queue-orchestration'
@@ -778,39 +780,46 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     const botHomeTxn = opts?.botHomeTxn
     const deferIndexPublish = opts?.deferIndexPublish === true
     const key = prepareChatKey(configId, trimmedCwd, mcpServers, botSlug)
-    // Loop so a cancelled in-flight prepare that returns null can pick up a
-    // newer prepare that started during the await (cancel+reopen race).
-    while (true) {
-      const prepared = reconcilePreparedSlot(key, get, set)
-      if (prepared) {
-        if (!preparedSessionFitsProject(get, prepared, projectId)) {
-          void logFrontendError({
-            level: 'info',
-            source: 'acp-store.startChat',
-            message: `Prepared session ${prepared} for ${configId} at ${trimmedCwd} belongs to another project; starting a separate agent`
+    // A routing-scoped launch (explicit account key / initial route decision)
+    // must not claim a warm session whose process was spawned for another
+    // account; cancel the prepared slot and start a fresh one.
+    if (opts?.accountKey || opts?.initialRoute) {
+      if (get().preparedSessions[key]) cancelPreparedChatEntry(key, set)
+    } else {
+      // Loop so a cancelled in-flight prepare that returns null can pick up a
+      // newer prepare that started during the await (cancel+reopen race).
+      while (true) {
+        const prepared = reconcilePreparedSlot(key, get, set)
+        if (prepared) {
+          if (!preparedSessionFitsProject(get, prepared, projectId)) {
+            void logFrontendError({
+              level: 'info',
+              source: 'acp-store.startChat',
+              message: `Prepared session ${prepared} for ${configId} at ${trimmedCwd} belongs to another project; starting a separate agent`
+            })
+            break
+          }
+          if (Boolean(get().sessions[prepared]?.botHome) !== botHome) {
+            void logFrontendError({
+              level: 'info',
+              source: 'acp-store.startChat',
+              message: `Prepared session ${prepared} for ${configId} at ${trimmedCwd} was prepared for a different bot home state; starting a separate session`
+            })
+            cancelPreparedChatEntry(key, set)
+            void reapOrphanPreparedSession(get, set, prepared).catch(() => undefined)
+            break
+          }
+          void promotePreparedSession(key, prepared, projectId, get, set, {
+            onFailure: 'silent',
+            botHomeTxn,
+            deferIndexPublish
           })
-          break
+          return prepared
         }
-        if (Boolean(get().sessions[prepared]?.botHome) !== botHome) {
-          void logFrontendError({
-            level: 'info',
-            source: 'acp-store.startChat',
-            message: `Prepared session ${prepared} for ${configId} at ${trimmedCwd} was prepared for a different bot home state; starting a separate session`
-          })
-          cancelPreparedChatEntry(key, set)
-          void reapOrphanPreparedSession(get, set, prepared).catch(() => undefined)
-          break
-        }
-        void promotePreparedSession(key, prepared, projectId, get, set, {
-          onFailure: 'silent',
-          botHomeTxn,
-          deferIndexPublish
-        })
-        return prepared
+        const inFlight = inFlightPrepared.get(key)
+        if (!inFlight) break
+        await inFlight
       }
-      const inFlight = inFlightPrepared.get(key)
-      if (!inFlight) break
-      await inFlight
     }
     // A bot's flags reach the process here: the base config plus the bot's
     // flags becomes a derived config for this bot alone. With no flags the
@@ -821,10 +830,19 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     }
     const agentId = await ensureLiveAgent(get, set, effectiveConfigId, trimmedCwd, {
       projectId,
-      holder: 'chat'
+      holder: 'chat',
+      ...(opts?.accountKey ? { accountKey: opts.accountKey } : {})
     })
     if (!agentId) throw new Error(`failed to spawn agent for config ${configId}`)
-    const sessionId = await get().createSession(agentId, trimmedCwd, mcpServers, projectId, opts)
+    const createOpts =
+      opts?.initialRoute && 'accountKey' in opts ? { ...opts, accountKey: undefined } : opts
+    const sessionId = await get().createSession(
+      agentId,
+      trimmedCwd,
+      mcpServers,
+      projectId,
+      createOpts
+    )
     return sessionId
   },
 
@@ -1305,7 +1323,9 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     botHome,
     botHomeTxn,
     botThoughtLevel,
-    botPermissionBias
+    botPermissionBias,
+    accountKey,
+    initialRoute
   }) => {
     // Retained outside the try so a post-create failure (option application /
     // first-prompt send) still targets the real session after the merge has
@@ -1328,6 +1348,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             ...(botSlug ? { botSlug } : {}),
             ...(botHome ? { botHome: true } : {}),
             ...(botHomeTxn ? { botHomeTxn } : {}),
+            ...(accountKey ? { accountKey } : {}),
+            ...(initialRoute ? { initialRoute } : {}),
             // The placeholder row stays the sole index row until the atomic
             // merge below replaces it with the real session's row.
             deferIndexPublish: true
@@ -1550,6 +1572,18 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
               message: `Could not apply thought level ${botThoughtLevel} to ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
             })
           }
+        }
+      }
+
+      if (initialRoute) {
+        const binding = decisionToSessionBinding(initialRoute)
+        const persisted = await useSessionBindingsStore.getState().setBinding(sessionId, binding)
+        if (!persisted) {
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp.finalizeChatLaunch.binding',
+            message: `Could not persist the routed session binding for ${sessionId}`
+          })
         }
       }
 

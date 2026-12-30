@@ -22,7 +22,7 @@ function describe(error: unknown): string {
 
 /** Subscribe the bot store to host bot and bot-file changes. Returns the stop. */
 export function startBotWatchSync(transport: AcpTransport = getAcpTransport()): () => void {
-  useSessionBindingsStore.getState().hydrateFromCache()
+  void useSessionBindingsStore.getState().hydrateFromHost()
   void useModelPoolsStore.getState().refresh()
   const refresh = (): void => {
     void useBotWorkspaceStore.getState().refreshBots()

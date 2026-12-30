@@ -56,7 +56,6 @@ import {
 } from '@/lib/routing-model'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
-import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { poolById, useModelPoolsStore } from '@/stores/model-pools-store'
 import {
   clearPoolCooldownsAndRetry,
@@ -141,11 +140,6 @@ export function PoolComposerSelector({
   const cooldowns = useModelPoolsStore((state) => state.cooldowns)
   const session = useAcpStore((state) => state.sessions[sessionId])
   const agentConfigs = useAcpStore((state) => state.agentConfigs ?? [])
-  const botPoolId = useBotWorkspaceStore((state) =>
-    session?.botSlug
-      ? state.bots.find((item) => item.slug === session.botSlug)?.engineBinding.poolId
-      : undefined
-  )
   const choices = usePoolAccountChoices()
   const accountAvailability = useAccountAvailability().snapshot
 
@@ -166,19 +160,9 @@ export function PoolComposerSelector({
   }, [sessionId])
 
   const sessionPoolId = effectivePoolId(binding?.poolId)
-  const botEffectivePoolId = effectivePoolId(botPoolId)
-  const hasSessionCustomPool =
-    !isAutoPoolId(sessionPoolId) && isKnownCustomPool(sessionPoolId, pools)
-  const hasBotCustomPool =
-    !isAutoPoolId(botEffectivePoolId) && isKnownCustomPool(botEffectivePoolId, pools)
-
-  // If the bot is bound to a custom pool but this session temporarily left it,
-  // keep showing the custom pool panel with the hollow-ring outside indicator.
-  const activePoolId = hasSessionCustomPool
-    ? sessionPoolId
-    : hasBotCustomPool
-      ? botEffectivePoolId
-      : sessionPoolId
+  // Strictly this session's own persisted binding: editing the Bot's default
+  // pool never rewrites or re-scopes an existing session's selector.
+  const activePoolId = sessionPoolId
   const customPoolSelected = !isAutoPoolId(activePoolId) && isKnownCustomPool(activePoolId, pools)
   const usingOutsideModel = customPoolSelected && isAutoPoolId(sessionPoolId)
   const pool = poolById(pools, activePoolId)

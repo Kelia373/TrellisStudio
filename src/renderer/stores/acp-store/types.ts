@@ -814,6 +814,8 @@ export interface AcpState {
       accountKey?: string
       /** Target model for a hot-switched session. */
       modelId?: string
+      /** Host-resolved initial-route decision for a new bot session. */
+      initialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
       /** Defer publishing the real index row until the placeholder is replaced. */
       deferIndexPublish?: boolean
     }
@@ -898,6 +900,10 @@ export interface AcpState {
       botSlug?: string
       botHome?: boolean
       botHomeTxn?: string
+      /** Explicit routing account key for a launched bot session/process. */
+      accountKey?: string
+      /** Host-resolved initial-route decision for a new bot session. */
+      initialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
       deferIndexPublish?: boolean
     }
   ) => Promise<SessionId>
@@ -940,6 +946,8 @@ export interface AcpState {
     botHomeTxn?: string
     botThoughtLevel?: string
     botPermissionBias?: PermissionBias
+    /** Host-resolved initial-route decision for a new bot session. */
+    initialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
   }) => SessionId
   /** Drop a launch placeholder that will not be remapped (e.g. after fatal error). */
   discardLaunchPlaceholder: (sessionId: SessionId) => void
@@ -985,6 +993,10 @@ export interface AcpState {
     botThoughtLevel?: string
     /** Bot permission policy mapped onto the agent's modes after creation. */
     botPermissionBias?: PermissionBias
+    /** Explicit routing account key for the launched bot process. */
+    accountKey?: string
+    /** Host-resolved initial-route decision for a new bot session. */
+    initialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
   }) => Promise<SessionId>
   /** Apply launcher pending model/mode/config selections to a live session. */
   applyPendingLauncherOptions: (

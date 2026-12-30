@@ -23,7 +23,7 @@ fn request(name: &str) -> SaveBotRequest {
         mcp_server_ids: Vec::new(),
         skill_mode: SkillMode::Inherit,
         skill_names: Vec::new(),
-        permission_bias: PermissionBias::SameAsChat,
+        permission_bias: None,
         enabled: true,
         extra_args: Vec::new(),
         template_id: None,
@@ -641,7 +641,7 @@ fn a_manifest_the_renderer_reads_back_is_camel_case_and_keeps_its_enums() {
         account_id: None,
     };
     body.mcp_server_ids = vec!["docs".into()];
-    body.permission_bias = PermissionBias::FullAccess;
+    body.permission_bias = Some(PermissionBias::FullAccess);
     let view = bots.save(body).unwrap();
 
     let wire = serde_json::to_value(&view).unwrap();

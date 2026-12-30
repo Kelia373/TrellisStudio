@@ -135,6 +135,8 @@ import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
 import { type BotView, type EngineBinding, listBots } from '@/lib/bots-api'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
 import { logFrontendError } from '@/lib/log-api'
+import { resolveInitialRoute } from '@/lib/model-pools-api'
+import { isAutoPoolId } from '@/lib/routing-model'
 import { platform as osPlatform } from '@/lib/tauri-os'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
@@ -350,8 +352,10 @@ export function AgentLauncher({
       ? selectedConfigId
       : botBoundConfigId
     : selectedConfigId
+  const botRouteManaged = Boolean(botLauncher && !isAutoPoolId(botLauncher.binding.poolId))
   const botBindingUnavailable = Boolean(
     botLauncher &&
+      !botRouteManaged &&
       !engineBindingAvailability(botLauncher.binding, accountSnapshot, acpConfigs).available
   )
   const saveAgentConfig = useAcpStore((s) => s.saveAgentConfig)
@@ -503,7 +507,7 @@ export function AgentLauncher({
   const composerDisabled =
     Boolean(installingConfigId) ||
     savingManualPath ||
-    selectedEntry?.status !== 'ready' ||
+    (!botRouteManaged && selectedEntry?.status !== 'ready') ||
     botBindingUnavailable
   const { locked: launchLocked, hold: holdComposer } = useComposerSendLock()
   const composerLocked = composerDisabled || launchLocked
@@ -1385,7 +1389,8 @@ export function AgentLauncher({
       toast.error('No active project')
       return
     }
-    if (!selectedConfig || selectedEntry?.status !== 'ready' || launchInFlightRef.current) return
+    if ((!selectedConfig && !place.bot) || launchInFlightRef.current) return
+    if (!place.bot && selectedEntry?.status !== 'ready') return
 
     launchInFlightRef.current = true
     const generation = ++launchGenerationRef.current
@@ -1393,6 +1398,47 @@ export function AgentLauncher({
     const isCurrentLaunch = (): boolean => launchGenerationRef.current === generation
     const releaseLaunch = (): void => {
       if (isCurrentLaunch()) launchInFlightRef.current = false
+    }
+    // A bot launch consumes the host's unified initial-route decision first:
+    // the selected slot decides the agent config, account key, model and
+    // thinking level, and the same decision is persisted as the session
+    // binding by the host.
+    let botInitialRoute: Awaited<ReturnType<typeof resolveInitialRoute>>['data'] | null = null
+    let configSnapshot = selectedConfig
+    if (place.bot) {
+      const routeOutcome = await resolveInitialRoute(place.bot.binding)
+      if (!routeOutcome.ok || !routeOutcome.data) {
+        toast.error('Could not resolve the bot route', {
+          description: routeOutcome.message ?? 'Check the routing pool and its available accounts.'
+        })
+        releaseLaunch()
+        return
+      }
+      botInitialRoute = routeOutcome.data
+      const targetId = botInitialRoute.agentId?.trim()
+      if (targetId) {
+        const stored = (useAcpStore.getState().agentConfigs ?? []).find(
+          (config) => config.id === targetId
+        )
+        if (stored) {
+          configSnapshot = stored
+        } else if (!configSnapshot || targetId !== configSnapshot.id) {
+          toast.error('The routed agent is not configured on this host', {
+            description: `Configure ${targetId} or update the bot routing pool.`
+          })
+          releaseLaunch()
+          return
+        }
+      }
+      if (!configSnapshot) {
+        toast.error('Choose an agent for this bot first')
+        releaseLaunch()
+        return
+      }
+    }
+    if (!configSnapshot) {
+      releaseLaunch()
+      return
     }
     const attachmentsSnapshot = [...attachments]
     const appOwnedPaths = appOwnedTempPaths(attachmentsSnapshot)
@@ -1416,18 +1462,34 @@ export function AgentLauncher({
       modes: baseModes,
       configOptions: baseConfigOptions
     }).modelId
-    const launchSnapshot = launchPending(pendingSnapshot, effectivePendingOptions, {
+    let launchSnapshot = launchPending(pendingSnapshot, effectivePendingOptions, {
       modelId: baseModelId,
       options: configOptionsSnapshot
     })
+    if (botInitialRoute && !isAutoPoolId(botInitialRoute.poolId)) {
+      const routePending = pendingOptionsForBinding(
+        {
+          kind: botInitialRoute.providerId ? 'opencode-api' : 'acp',
+          agentId: botInitialRoute.agentId ?? configSnapshot.id,
+          providerId: botInitialRoute.providerId ?? null,
+          model: botInitialRoute.modelId ?? null,
+          thoughtLevel: botInitialRoute.thinkingLevel ?? null
+        },
+        configOptionsSnapshot
+      )
+      launchSnapshot = {
+        ...launchSnapshot,
+        ...(routePending.modelId ? { modelId: routePending.modelId } : {}),
+        configValues: { ...launchSnapshot.configValues, ...routePending.configValues }
+      }
+    }
     const preparedKeySnapshot = preparedKey
-    const configSnapshot = selectedConfig
     const paneSnapshot = paneId
     const surfaceSnapshot = place.surface
     const quickLauncherSnapshot = surfaceSnapshot.kind === 'quick' ? quickLauncherOnScreen() : null
     const projectIdSnapshot = activeProjectId
     const projectRootSnapshot = place.launchCwd
-    const needsSave = !acpConfigs.some((config) => config.id === selectedConfig.id)
+    const needsSave = !acpConfigs.some((config) => config.id === configSnapshot.id)
 
     // Build the wire text (skills framed by path under `# Agent Skills`, then
     // the user text with tokens replaced by `(name)`) and the display text (the
@@ -1597,10 +1659,16 @@ export function AgentLauncher({
         ...(launchBotSlug ? { botSlug: launchBotSlug } : {}),
         ...(place.bot?.home ? { botHome: true } : {}),
         ...(place.bot?.home && place.bot.homeTxn ? { botHomeTxn: place.bot.homeTxn } : {}),
-        ...(place.bot?.binding.thoughtLevel
-          ? { botThoughtLevel: place.bot.binding.thoughtLevel }
-          : {}),
+        ...(() => {
+          const thoughtLevel =
+            botInitialRoute?.thinkingLevel ?? place.bot?.binding.thoughtLevel ?? undefined
+          return thoughtLevel ? { botThoughtLevel: thoughtLevel } : {}
+        })(),
         ...(place.bot?.permissionBias ? { botPermissionBias: place.bot.permissionBias } : {}),
+        ...(botInitialRoute?.accountKey
+          ? { botAccountKey: botInitialRoute.accountKey ?? undefined }
+          : {}),
+        ...(botInitialRoute ? { botInitialRoute } : {}),
         beforeStart: async () => {
           const { wireBlocks, pendingPayload } = await prepareFirstTurn()
           return { blocks: wireBlocks, pending: pendingPayload }
@@ -1724,8 +1792,7 @@ export function AgentLauncher({
   )
 
   const canLaunch =
-    Boolean(selectedConfig) &&
-    selectedEntry?.status === 'ready' &&
+    Boolean(botRouteManaged || (selectedConfig && selectedEntry?.status === 'ready')) &&
     (prompt.trim().length > 0 || attachments.length > 0) &&
     // CAP-2: worktree mode requires an explicit base branch before launch —
     // covers detached HEAD (no current) and any case where the picker has

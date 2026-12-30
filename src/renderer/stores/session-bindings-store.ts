@@ -1,17 +1,20 @@
 /**
- * Reactive registry of per-session active bindings plus the composer's
- * pending pool-confirm and pool-exhausted notices (Item 222).
+ * Reactive projection of the host's per-session active bindings plus the
+ * composer's pending pool-confirm and pool-exhausted notices (Item 222/238).
+ *
+ * The Rust host is the single source of truth: every load verifies the host,
+ * a host-empty record clears the projection instead of being resurrected from
+ * a local cache, and a failed host write never updates the projection.
  */
 
 import { create } from 'zustand'
 import { logFrontendError } from '@/lib/log-api'
-import type { ModelPoolSlot, SessionActiveBinding } from '@/lib/model-pools-api'
 import {
-  cachedSessionBinding,
-  loadSessionActiveBinding,
-  persistSessionActiveBinding,
-  readBindingCache
-} from '@/lib/session-active-binding'
+  listSessionActiveBindings,
+  type ModelPoolSlot,
+  type SessionActiveBinding
+} from '@/lib/model-pools-api'
+import { loadSessionActiveBinding, persistSessionActiveBinding } from '@/lib/session-active-binding'
 
 export interface PendingPoolConfirm {
   sessionId: string
@@ -33,12 +36,11 @@ interface SessionBindingsState {
   /** Monotonic stamp updated on every auto-switch so the pill can glow amber. */
   autoSwitchedAt: Record<string, number>
 
-  hydrateFromCache: () => void
+  /** Pull the host's binding map (replaces the projection; never resurrects). */
+  hydrateFromHost: () => Promise<void>
   loadBinding: (sessionId: string) => Promise<SessionActiveBinding | null>
-  /** Persist and publish a session's own binding. */
-  setBinding: (sessionId: string, binding: SessionActiveBinding) => Promise<void>
-  /** Update only in-memory state (e.g. a fresh session before persistence). */
-  rememberBinding: (sessionId: string, binding: SessionActiveBinding) => void
+  /** Persist on the host first; publish locally only after the host succeeds. */
+  setBinding: (sessionId: string, binding: SessionActiveBinding) => Promise<boolean>
   clearBinding: (sessionId: string) => void
 
   setPendingConfirm: (confirm: PendingPoolConfirm) => void
@@ -57,34 +59,44 @@ export const useSessionBindingsStore = create<SessionBindingsState>((set, get) =
   exhausted: {},
   autoSwitchedAt: {},
 
-  hydrateFromCache: () => {
-    const cached = readBindingCache()
-    if (Object.keys(cached).length === 0) return
-    set((state) => ({ bindings: { ...cached, ...state.bindings } }))
+  hydrateFromHost: async () => {
+    const outcome = await listSessionActiveBindings()
+    if (!outcome.ok) {
+      void logFrontendError({
+        level: 'warn',
+        source: 'session-bindings-store.hydrateFromHost',
+        message: `Could not read session bindings: ${outcome.code ?? 'error'} ${outcome.message ?? ''}`
+      })
+      return
+    }
+    set({ bindings: { ...(outcome.data ?? {}) } })
   },
 
   loadBinding: async (sessionId) => {
-    const local = get().bindings[sessionId] ?? cachedSessionBinding(sessionId)
-    if (local) {
-      set((state) => ({ bindings: { ...state.bindings, [sessionId]: local } }))
-      return local
+    if (!sessionId.trim()) return null
+    const result = await loadSessionActiveBinding(sessionId)
+    if (!result.ok) return get().bindings[sessionId] ?? null
+    if (result.binding) {
+      set((state) => ({ bindings: { ...state.bindings, [sessionId]: result.binding! } }))
+      return result.binding
     }
-    const loaded = await loadSessionActiveBinding(sessionId)
-    if (loaded) {
-      set((state) => ({ bindings: { ...state.bindings, [sessionId]: loaded } }))
-    }
-    return loaded
+    // The host authoritatively has no binding for this session (deleted or
+    // never created): drop any stale projection entry, never resurrect it.
+    set((state) => {
+      if (!(sessionId in state.bindings)) return {}
+      const bindings = { ...state.bindings }
+      delete bindings[sessionId]
+      return { bindings }
+    })
+    return null
   },
 
   setBinding: async (sessionId, binding) => {
-    if (!sessionId.trim()) return
+    if (!sessionId.trim()) return false
+    const ok = await persistSessionActiveBinding(sessionId, binding)
+    if (!ok) return false
     set((state) => ({ bindings: { ...state.bindings, [sessionId]: binding } }))
-    await persistSessionActiveBinding(sessionId, binding)
-  },
-
-  rememberBinding: (sessionId, binding) => {
-    if (!sessionId.trim()) return
-    set((state) => ({ bindings: { ...state.bindings, [sessionId]: binding } }))
+    return true
   },
 
   clearBinding: (sessionId) => {
@@ -142,7 +154,7 @@ export const useSessionBindingsStore = create<SessionBindingsState>((set, get) =
   }
 }))
 
-/** Non-reactive read of one session's active binding (cache-backed fallback). */
+/** Non-reactive read of one session's host-projected active binding. */
 export function sessionBindingNow(sessionId: string): SessionActiveBinding | undefined {
-  return useSessionBindingsStore.getState().bindings[sessionId] ?? cachedSessionBinding(sessionId)
+  return useSessionBindingsStore.getState().bindings[sessionId]
 }

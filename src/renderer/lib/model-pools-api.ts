@@ -108,6 +108,17 @@ export interface SessionActiveBinding {
   poolId?: string | null
 }
 
+/** Complete launch binding returned by the host's unified initial-route decision. */
+export interface InitialRouteDecision {
+  poolId: string
+  slotId?: string | null
+  accountKey?: string | null
+  agentId?: string | null
+  providerId?: string | null
+  modelId?: string | null
+  thinkingLevel?: string | null
+}
+
 export interface RoutingOutcome<T> {
   ok: boolean
   data?: T
@@ -225,6 +236,18 @@ export async function resumeProviderCooldown(
 export async function resolveRoutingSlot(poolId: string): Promise<RoutingOutcome<ModelPoolSlot>> {
   if (isTauriContext()) return invokeOutcome<ModelPoolSlot>('routing_resolve_slot', { poolId })
   return fromWeb(await postJson<ModelPoolSlot>('/routing/resolve-slot', { poolId }))
+}
+
+/** Unified host initial-route decision for a new bot session (Item #238). */
+export async function resolveInitialRoute(
+  binding: import('@/lib/bots-api').EngineBinding
+): Promise<RoutingOutcome<InitialRouteDecision>> {
+  if (isTauriContext()) {
+    return invokeOutcome<InitialRouteDecision>('routing_resolve_initial', {
+      request: { binding }
+    })
+  }
+  return fromWeb(await postJson<InitialRouteDecision>('/routing/resolve-initial', { binding }))
 }
 
 export async function recordRoutingFailure(
