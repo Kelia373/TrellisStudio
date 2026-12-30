@@ -221,6 +221,10 @@ describe('PoolComposerSelector', () => {
       )
     )
 
+    // A successful hot switch closes the panel; reopen it for the slot toggles.
+    fireEvent.click(screen.getByTestId('agent-model-selector-trigger'))
+    await waitFor(() => expect(screen.getByTestId('pool-composer-panel')).toBeInTheDocument())
+
     // Slot 2 is paused: the one-click global toggle resumes it.
     fireEvent.click(screen.getByTestId('pool-slot-toggle-1'))
     await waitFor(() =>

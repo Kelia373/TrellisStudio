@@ -27,7 +27,7 @@ export function PoolConfirmBar({ sessionId }: { sessionId: string }): React.JSX.
   const binding = useSessionBindingsStore((state) => state.bindings[sessionId])
   const pools = useModelPoolsStore((state) => state.pools)
   const currentConfigId = useAcpStore(
-    (state) => state.sessionIndex.find((entry) => entry.id === sessionId)?.agentConfigId ?? null
+    (state) => state.sessionIndex?.find((entry) => entry.id === sessionId)?.agentConfigId ?? null
   )
   const choices = usePoolAccountChoices()
   const reducedMotion = useReducedMotion() ?? false
