@@ -48,6 +48,13 @@ const APP_PREF_CATEGORIES: SettingsCategory[] = [
     icon: <KeyRound size={RAIL_ICON_SIZE} />
   },
   {
+    id: 'model-pools',
+    group: 'Agents',
+    label: '路由池',
+    description: '自定义模型路由池、优先级槽位、切前确认与全局共享冷却。',
+    icon: <Network size={RAIL_ICON_SIZE} />
+  },
+  {
     id: 'ai-agents',
     group: 'Agents',
     label: 'Agents',

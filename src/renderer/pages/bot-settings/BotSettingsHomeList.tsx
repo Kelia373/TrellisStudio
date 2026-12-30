@@ -22,11 +22,11 @@ import {
 import { SETTINGS_CARD_CLASS } from '@/components/settings/SettingsGroup'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { Switch } from '@/components/ui/switch'
-import { canonicalAgentDisplayName } from '@/lib/agents/acp-registry'
-import type { EngineBinding, PermissionBias } from '@/lib/bots-api'
+import type { PermissionBias } from '@/lib/bots-api'
+import { routeDisplayName } from '@/lib/routing-model'
 import { cn } from '@/lib/utils'
-import { useAcpStore } from '@/stores/acp-store'
 import { useBotConnectorsStore } from '@/stores/bot-connectors-store'
+import { useModelPoolsStore } from '@/stores/model-pools-store'
 import { parseMemoryMarkdown } from './bot-memory-adapter'
 import type { BotSettingsDrillView } from './bot-settings-drill-store'
 import type { useBotSettings } from './use-bot-settings'
@@ -37,24 +37,6 @@ const PERMISSION_LABELS: Record<PermissionBias, string> = {
   'same-as-chat': '与聊天相同',
   ask: '请求批准',
   'full-access': '完全访问'
-}
-
-function summarizeEngineBinding(
-  binding: EngineBinding,
-  agentConfigs: readonly { id: string; name: string; templateId?: string | null }[]
-): string {
-  if (binding.kind === 'opencode-api') {
-    const model = binding.model?.trim()
-    return model ? `API · ${model}` : 'API 账号'
-  }
-  const config = binding.agentId
-    ? agentConfigs.find((entry) => entry.id === binding.agentId)
-    : agentConfigs[0]
-  const agentName = config
-    ? canonicalAgentDisplayName(config.id, config.name)
-    : binding.agentId?.trim() || '未配置'
-  const model = binding.model?.trim()
-  return model ? `${agentName} · ${model}` : agentName
 }
 
 function DrillRow({
@@ -127,7 +109,7 @@ export function BotSettingsHomeList({
   onNavigate: (view: Exclude<BotSettingsDrillView, 'root'>) => void
 }): React.JSX.Element | null {
   const { bot, draft, busy } = settings
-  const agentConfigs = useAcpStore((state) => state.agentConfigs)
+  const pools = useModelPoolsStore((state) => state.pools)
   const slug = bot?.slug
   const connectorsConfig = useBotConnectorsStore((state) =>
     slug ? state.configs[slug] : undefined
@@ -139,8 +121,8 @@ export function BotSettingsHomeList({
   }, [slug])
 
   const agentSummary = useMemo(
-    () => (draft ? summarizeEngineBinding(draft.engineBinding, agentConfigs) : ''),
-    [agentConfigs, draft]
+    () => (draft ? routeDisplayName(draft.engineBinding.poolId, pools) : ''),
+    [draft, pools]
   )
 
   const parsedMemoryCount = useMemo(

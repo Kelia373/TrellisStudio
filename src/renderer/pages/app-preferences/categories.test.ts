@@ -10,6 +10,7 @@ describe('appPrefCategories', () => {
       'preferences',
       'terminal',
       'provider',
+      'model-pools',
       'ai-agents',
       'subagents',
       'skills',

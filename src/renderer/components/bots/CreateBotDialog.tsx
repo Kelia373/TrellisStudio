@@ -10,7 +10,7 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { BotAvatarPicker } from '@/components/bots/BotAvatarPicker'
-import { BotModelPicker } from '@/components/bots/BotModelPicker'
+import { BotRoutingPicker } from '@/components/bots/BotRoutingPicker'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -166,11 +166,12 @@ export function CreateBotDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label className="text-xs">Model</Label>
-            <BotModelPicker
+            <Label className="text-xs">路由策略</Label>
+            <BotRoutingPicker
               value={engineBinding}
               disabled={busy}
               keepInactiveSelection={false}
+              showPoolSummary={false}
               onChange={setEngineBinding}
             />
           </div>

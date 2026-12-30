@@ -148,6 +148,8 @@ wire_enum! {
         BotItemsChanged = "bot_items_changed",
         BotGroupsChanged = "bot_groups_changed",
         BotGroupChanged = "bot_group_changed",
+        ProviderCooldownChanged = "provider_cooldown_changed",
+        ModelPoolsChanged = "model_pools_changed",
     }
 }
 

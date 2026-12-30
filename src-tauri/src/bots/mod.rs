@@ -736,15 +736,20 @@ fn session_fingerprint(instructions: &str, skills: &[SkillRef]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// Whether saving a bot changed the identity of its OpenCode runtime: the
-/// engine binding (provider/model/thought level), the MCP posture/list, or the
-/// extra CLI flags. Only these changes require stopping the old live process.
+/// Whether saving a bot changed the process identity of its *default* runtime
+/// (MCP posture/list or extra CLI flags).
+///
+/// An `engine_binding` change (default model, thought level, provider, or
+/// routing pool) intentionally does NOT stop the old live runtime: existing
+/// sessions own their own active binding and must keep running/resuming on the
+/// process they started with (Item 221). The next new session derives a fresh
+/// runtime key from the updated binding (provider id is part of the OpenCode
+/// overlay key), so no stale process is ever reused by new chats.
 #[must_use]
 pub fn runtime_identity_changed(before: &BotView, after: &BotView) -> bool {
     let left = &before.meta;
     let right = &after.meta;
-    left.engine_binding != right.engine_binding
-        || left.mcp_mode != right.mcp_mode
+    left.mcp_mode != right.mcp_mode
         || left.mcp_server_ids != right.mcp_server_ids
         || left.extra_args != right.extra_args
 }
@@ -1000,3 +1005,7 @@ fn validate_file_manager_path(path: &Path) -> Result<PathBuf, BotError> {
 #[cfg(test)]
 #[path = "reveal_tests.rs"]
 mod reveal_tests;
+
+#[cfg(test)]
+#[path = "binding_tests.rs"]
+mod binding_tests;

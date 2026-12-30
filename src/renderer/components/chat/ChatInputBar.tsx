@@ -38,12 +38,12 @@ import { useCodexRestartingStore } from '@/stores/codex-account-restart'
 import { ModeChip } from './AgentHeader'
 import { AttachmentPreviewGroup } from './AttachmentPreviewGroup'
 import { AgentModelSelector } from './agent-model-selector/AgentModelSelector'
+import { PoolConfirmBar } from './agent-model-selector/pool/PoolConfirmBar'
 import { ComposerBeamShell } from './ComposerBeamShell'
 import { ContextUsageIndicator } from './ContextUsageIndicator'
 import { appOwnedTempPaths } from './chat-attachments'
 import {
   filterDuplicateModeConfigOptions,
-  MODEL_CATEGORY,
   partitionConfigOptions,
   resolveModelOption,
   sessionModelSnapshot,
@@ -386,11 +386,9 @@ export function ChatInputBar({
     scheduleRestoreCaret
   })
 
-  // Bot chats lock the agent/model: keep the model option out of the slash
-  // menu too so the only in-session choice is the current model's effort.
-  const composerConfigOptions = session.botSlug
-    ? configOptions.filter((option) => option.category !== MODEL_CATEGORY)
-    : configOptions
+  // Bot chats are no longer locked (Item 221/222): the model/agent choice is
+  // unlocked here and the routing-pool selector handles it in-session.
+  const composerConfigOptions = configOptions
   const {
     slashOpen: composerSlashOpen,
     slashSections,
@@ -649,7 +647,6 @@ export function ChatInputBar({
   const modelSelector = selectorMounted ? (
     <AgentModelSelector
       sessionId={session.id}
-      lockSelection={Boolean(session.botSlug)}
       busy={busy}
       disabled={controlsDisabled}
       modelOption={modelOption}
@@ -755,6 +752,7 @@ export function ChatInputBar({
             inputRef={composerInputRef}
           />
         )}
+        <PoolConfirmBar sessionId={session.id} />
         <motion.div data-composer-morph="frame" className="relative z-10 w-full" {...morph.frame}>
           <ComposerBeamShell busy={busy} reduced={reduced} radius={20}>
             {/* biome-ignore lint/a11y/noStaticElementInteractions: drop zone for attachments; the file picker button is the accessible path */}
