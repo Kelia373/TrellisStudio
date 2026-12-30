@@ -9,6 +9,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { canonicalAgentId, sameAgentId } from '@/lib/agents/agent-aliases'
 import type { EngineBinding } from '@/lib/bots-api'
 import { getJson } from '@/lib/ipc/http'
+import { AUTO_POOL_ID } from '@/lib/model-pools-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
 
 export type AccountStatus =
@@ -239,6 +240,12 @@ export function engineBindingAvailability(
 ): BindingAvailability {
   if (!binding) {
     return { available: false, reason: 'No default agent is configured', account: null }
+  }
+  const poolId = binding.poolId?.trim()
+  if (poolId && poolId !== AUTO_POOL_ID) {
+    // A custom routing pool resolves the slot's agent/account/model at launch;
+    // the binding itself intentionally carries no default agent fields.
+    return { available: true, reason: null, account: null }
   }
   if (binding.kind === 'opencode-api') {
     const providerId = binding.providerId?.trim()

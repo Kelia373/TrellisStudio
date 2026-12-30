@@ -28,6 +28,7 @@ import {
   getComposerValue,
   setComposerValue
 } from '@/components/chat/composer/chat-composer-test-helpers'
+import { engineBindingAvailability } from '@/lib/account-availability'
 import type { BotView } from '@/lib/bots-api'
 import { listModelPools } from '@/lib/model-pools-api'
 import { useAcpStore } from '@/stores/acp-store'
@@ -447,5 +448,16 @@ describe('Item #238 unified routing launch and session binding', () => {
       expect(trigger).toHaveAccessibleName(/主力路由池/)
     })
     expect(screen.queryByText(/备用路由池/)).toBeNull()
+  })
+})
+
+describe('Item #238 custom-pool binding availability', () => {
+  it('accepts a route-managed Bot binding with cleared default fields', () => {
+    const check = engineBindingAvailability(
+      { kind: 'acp', agentId: null, providerId: null, model: null, poolId: 'pool-a' },
+      null
+    )
+    expect(check.available).toBe(true)
+    expect(check.reason).toBeNull()
   })
 })

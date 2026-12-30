@@ -9,13 +9,7 @@ import {
   resolveSlotAccount,
   slotAccountUnavailableReason
 } from '@/lib/account-availability'
-import type {
-  InitialRouteDecision,
-  ModelPool,
-  ModelPoolSlot,
-  ProviderCooldown,
-  SessionActiveBinding
-} from '@/lib/model-pools-api'
+import type { ModelPool, ModelPoolSlot, ProviderCooldown } from '@/lib/model-pools-api'
 import { AUTO_POOL_ID, AUTO_POOL_NAME } from '@/lib/model-pools-api'
 
 export type SlotAvailabilityState = 'available' | 'disabled' | 'paused' | 'cooldown' | 'unavailable'
@@ -139,42 +133,6 @@ export function resolveEffectiveSlot(
     pool.entries.find(
       (slot) => slotAvailability(slot, cooldowns, nowMs, availability) === 'available'
     ) ?? null
-  )
-}
-
-/** Project the host's initial-route decision onto the session binding shape. */
-export function decisionToSessionBinding(decision: InitialRouteDecision): SessionActiveBinding {
-  return {
-    ...(decision.accountKey ? { accountId: decision.accountKey } : {}),
-    agentId: decision.agentId ?? '',
-    ...(decision.modelId ? { modelId: decision.modelId } : {}),
-    ...(decision.thinkingLevel ? { thinkingLevel: decision.thinkingLevel } : {}),
-    ...(decision.poolId && !isAutoPoolId(decision.poolId) ? { poolId: decision.poolId } : {})
-  }
-}
-
-/** Build the pending launcher options that a route decision applies. */
-export function decisionToPendingBinding(decision: InitialRouteDecision): {
-  accountId: string
-  agentId: string
-  modelId: string
-  thinkingLevel?: string
-  poolId: string
-} | null {
-  const agentId = decision.agentId?.trim()
-  const modelId = decision.modelId?.trim()
-  if (!agentId || !modelId) return null
-  return slotToPendingBinding(
-    {
-      id: decision.slotId ?? '',
-      accountId: decision.accountKey ?? '',
-      agentId,
-      modelId,
-      thinkingLevel: decision.thinkingLevel ?? null,
-      enabled: true,
-      requireConfirm: false
-    },
-    decision.poolId
   )
 }
 

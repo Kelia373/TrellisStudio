@@ -51,9 +51,11 @@ import {
   saveBot,
   writeBotFile
 } from '@/lib/bots-api'
+import { annotatePoolSlots, isAutoPoolId, isKnownCustomPool } from '@/lib/routing-model'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
 import { useAppLanguage } from '@/stores/app-settings-store'
+import { useModelPoolsStore } from '@/stores/model-pools-store'
 import { useQuotaStore } from '@/stores/quota-store'
 
 export type CreateBotDialogMode = 'template' | 'blank'
@@ -69,6 +71,36 @@ export interface CreateBotDialogProps {
 
 function initialAvatar(): string {
   return encodeBotAvatar(defaultBotAvatar(randomAvatarSeed()))
+}
+
+function bindingAvailability(
+  binding: EngineBinding | null | undefined,
+  snapshot: AccountAvailabilitySnapshot | null | undefined,
+  agentConfigs: readonly { id: string; templateId?: string | null; command?: string | null }[],
+  pools: readonly import('@/lib/model-pools-api').ModelPool[],
+  cooldowns: Readonly<Record<string, import('@/lib/model-pools-api').ProviderCooldown>>
+): ReturnType<typeof engineBindingAvailability> {
+  const base = engineBindingAvailability(binding, snapshot, agentConfigs)
+  const poolId = binding?.poolId?.trim()
+  if (!binding || !poolId || isAutoPoolId(poolId)) return base
+  if (!isKnownCustomPool(poolId, pools)) {
+    return {
+      available: false,
+      reason: 'The selected routing pool no longer exists',
+      account: null
+    }
+  }
+  const pool = pools.find((item) => item.id === poolId)!
+  const hasUsableSlot = annotatePoolSlots(pool, cooldowns, Date.now(), snapshot).some(
+    (health) => health.available
+  )
+  return hasUsableSlot
+    ? { available: true, reason: null, account: null }
+    : {
+        available: false,
+        reason: 'The selected routing pool has no available slot',
+        account: null
+      }
 }
 
 function defaultEngineBinding(
@@ -101,6 +133,8 @@ export function CreateBotDialog({
   const agentConfigs = useAcpStore((state) => state.agentConfigs ?? [])
   const availability = useAccountAvailability()
   const snapshot = availability.loaded ? availability.snapshot : null
+  const pools = useModelPoolsStore((state) => state.pools)
+  const cooldowns = useModelPoolsStore((state) => state.cooldowns)
   const language = useAppLanguage()
   const [mode, setMode] = useState<CreateBotDialogMode>(initialMode)
   const {
@@ -172,7 +206,7 @@ export function CreateBotDialog({
     setSoulContent('')
   }
 
-  const bindingCheck = engineBindingAvailability(engineBinding, snapshot, agentConfigs)
+  const bindingCheck = bindingAvailability(engineBinding, snapshot, agentConfigs, pools, cooldowns)
 
   const handleCreate = async (): Promise<void> => {
     const trimmed = name.trim()
@@ -185,13 +219,15 @@ export function CreateBotDialog({
       await useQuotaStore.getState().reloadAccountAvailability()
       availabilityNow = useQuotaStore.getState().availability
     }
-    const currentCheck = engineBindingAvailability(
+    const currentCheck = bindingAvailability(
       engineBinding,
       availabilityNow.loaded ? availabilityNow.snapshot : snapshot,
-      useAcpStore.getState().agentConfigs ?? agentConfigs
+      useAcpStore.getState().agentConfigs ?? agentConfigs,
+      useModelPoolsStore.getState().pools,
+      useModelPoolsStore.getState().cooldowns
     )
     if (!currentCheck.available) {
-      toast.error('Choose an available agent for this bot', {
+      toast.error('Choose an available route for this bot', {
         description: currentCheck.reason ?? undefined
       })
       return

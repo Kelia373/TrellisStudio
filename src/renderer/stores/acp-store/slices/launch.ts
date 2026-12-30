@@ -20,7 +20,6 @@ import { listBots } from '@/lib/bots-api'
 import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-context'
 import { replaceToolTokensWithLabels } from '@/lib/composer/tool-tokens'
 import { logFrontendError } from '@/lib/log-api'
-import { decisionToSessionBinding } from '@/lib/routing-model'
 import { sanitizeDisplayText } from '@/lib/skill-tokens'
 import { useSessionBindingsStore } from '@/stores/session-bindings-store'
 import { QUICK_CHAT_AGENT_CWD } from '../../acp-reuse-keys'
@@ -1576,7 +1575,15 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       }
 
       if (initialRoute) {
-        const binding = decisionToSessionBinding(initialRoute)
+        const binding = {
+          ...(initialRoute.accountKey ? { accountId: initialRoute.accountKey } : {}),
+          agentId: initialRoute.agentId ?? '',
+          ...(initialRoute.modelId ? { modelId: initialRoute.modelId } : {}),
+          ...(initialRoute.thinkingLevel ? { thinkingLevel: initialRoute.thinkingLevel } : {}),
+          ...(initialRoute.poolId && initialRoute.poolId !== 'auto'
+            ? { poolId: initialRoute.poolId }
+            : {})
+        }
         const persisted = await useSessionBindingsStore.getState().setBinding(sessionId, binding)
         if (!persisted) {
           void logFrontendError({
