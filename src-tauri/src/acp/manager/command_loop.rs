@@ -44,6 +44,7 @@ pub(super) async fn run_command_loop(
     persistence: Option<Arc<SessionPersistence>>,
     profile: AgentRuntimeProfile,
     terminals: Arc<Mutex<crate::acp::terminal::TerminalRegistry>>,
+    agent_pid: Arc<AtomicU32>,
 ) -> Result<(), agent_client_protocol::Error> {
     // Step 1: handshake, bounded by the profile's init budget
     // (`initialize_timeout`: 30s, longer for slow-starting agents) so a silent agent can never
@@ -120,6 +121,7 @@ pub(super) async fn run_command_loop(
             let _ = init_tx.send(Ok(InitOutcome {
                 capabilities: response.agent_capabilities,
                 auth_methods,
+                pid: agent_pid.load(Ordering::Acquire),
             }));
             (supports_session_close, api_key_shapes)
         }

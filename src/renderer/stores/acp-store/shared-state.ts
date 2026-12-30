@@ -638,6 +638,13 @@ export function isEphemeralAcpSession(sessionId: string): boolean {
  */
 export const inFlightPromotions = new Map<SessionId, Promise<void>>()
 
+/**
+ * The last failed promotion error per session, kept beside the in-flight map
+ * so launch code can roll back a prepared session whose promotion never
+ * registered it in the host catalog, instead of leaving a zombie chat.
+ */
+export const promotionFailures = new Map<SessionId, string>()
+
 /** Slow-handoff warning threshold for the warm-pool promotion wait. The first
  * prompt waits for the in-flight promotion to SETTLE — dispatching earlier
  * would run the turn while the session is still backend-ephemeral, so a late
@@ -722,6 +729,7 @@ export function _addEphemeralSessionIdForTesting(sessionId: SessionId): void {
 /** Test-only: clear the in-flight warm-pool promotion map between tests. */
 export function _resetInFlightPromotionsForTesting(): void {
   inFlightPromotions.clear()
+  promotionFailures.clear()
 }
 
 /**

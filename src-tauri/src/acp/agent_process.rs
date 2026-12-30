@@ -27,6 +27,7 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -174,6 +175,7 @@ pub struct TreeKillAgent {
     server: McpServer,
     debug_callback: Option<DebugCallback>,
     exit_grace: Duration,
+    pid_slot: Option<Arc<AtomicU32>>,
 }
 
 impl TreeKillAgent {
@@ -184,7 +186,15 @@ impl TreeKillAgent {
             server,
             debug_callback: None,
             exit_grace: SHUTDOWN_GRACE_PERIOD,
+            pid_slot: None,
         }
+    }
+
+    /// Publish the spawned child's OS pid into `slot` right after `spawn()`.
+    #[must_use]
+    pub fn with_pid_slot(mut self, slot: Arc<AtomicU32>) -> Self {
+        self.pid_slot = Some(slot);
+        self
     }
 
     /// Let the agent exit on its own for up to `grace` once the connection
@@ -216,7 +226,14 @@ impl ConnectTo<Client> for TreeKillAgent {
         self,
         client: impl ConnectTo<<Client as Role>::Counterpart>,
     ) -> Result<(), agent_client_protocol::Error> {
-        connect(self.server, self.debug_callback, self.exit_grace, client).await
+        connect(
+            self.server,
+            self.debug_callback,
+            self.exit_grace,
+            client,
+            self.pid_slot,
+        )
+        .await
     }
 }
 
@@ -704,6 +721,7 @@ async fn connect(
     debug_callback: Option<DebugCallback>,
     exit_grace: Duration,
     client: impl ConnectTo<<Client as Role>::Counterpart>,
+    pid_slot: Option<Arc<AtomicU32>>,
 ) -> Result<(), agent_client_protocol::Error> {
     use futures::io::BufReader;
     use futures::StreamExt as _;
@@ -711,6 +729,9 @@ async fn connect(
     let (child_stdin, child_stdout, child_stderr, mut guard) = process::spawn(&server)?;
     guard.drop_grace = (exit_grace > SHUTDOWN_GRACE_PERIOD).then_some(exit_grace);
     let pid = guard.pid;
+    if let Some(slot) = pid_slot {
+        slot.store(pid, Ordering::Release);
+    }
 
     let (stderr_tx, stderr_rx) = futures::channel::oneshot::channel::<String>();
     let stderr_callback = debug_callback.clone();

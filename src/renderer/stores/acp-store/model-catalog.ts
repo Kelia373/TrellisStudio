@@ -135,7 +135,7 @@ export async function readModelCatalog(configId: string): Promise<PersistedModel
       PersistenceKeys.agentModelCatalog(configId)
     )
     if (result.success) return result.data ?? null
-    if (result.code !== 'KEY_NOT_FOUND') {
+    if (result.code !== 'KEY_NOT_FOUND' && (result.code || result.error)) {
       void logFrontendError({
         level: 'warn',
         source: 'acp-store.readModelCatalog',

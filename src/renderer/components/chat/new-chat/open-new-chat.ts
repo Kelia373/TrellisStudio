@@ -38,7 +38,7 @@ import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useChatStartPickStore } from '@/stores/chat-start-pick-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
-import { useWorkspaceStore } from '@/stores/workspace-store'
+import { agentChatTabId, findPaneContainingTab, useWorkspaceStore } from '@/stores/workspace-store'
 import { chatNotStarted } from './chat-not-started'
 import { rememberNewChatAgent } from './new-chat-agent'
 
@@ -53,6 +53,7 @@ export type NewChatReason =
   | 'new-tab-menu'
   | 'command-palette'
   | 'stopped-chat'
+  | 'discarded-chat'
   | 'github-handoff'
   | 'worktree-failed'
   | 'quick-chats-header'
@@ -117,6 +118,54 @@ export async function discardEmptyChat(sessionId: SessionId): Promise<void> {
       `Could not discard the empty chat ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
     )
   }
+}
+
+/**
+ * Recovery escape hatch for a chat whose last turn is unfinished and has no
+ * live agent to resume: delete that session (host + local index), close its
+ * tab, and open a fresh launcher in the same pane/project instead of trapping
+ * the user in a retry loop.
+ */
+export async function discardAndStartNewChat(
+  sessionId: SessionId,
+  options?: { paneId?: string | null; projectId?: string | null }
+): Promise<void> {
+  const store = useAcpStore.getState()
+  const session = store.sessions[sessionId]
+  const entry = store.sessionIndex.find((item) => item.id === sessionId)
+  const botSlug = session?.botSlug ?? entry?.botSlug
+  const projectId = options?.projectId ?? session?.projectId ?? entry?.projectId ?? null
+  const paneId =
+    options?.paneId ??
+    findPaneContainingTab(useWorkspaceStore.getState().root, agentChatTabId(sessionId))?.id
+  log(
+    'info',
+    `Discarding chat ${sessionId} and opening a new chat (bot=${botSlug ?? 'none'}, project=${projectId ?? 'none'})`
+  )
+  try {
+    if (session?.agentId && session.status !== 'closed') {
+      await store.closeSession(sessionId).catch(() => undefined)
+    }
+    await useAcpStore.getState().deleteHistorySession(sessionId)
+  } catch (err) {
+    log(
+      'warn',
+      `Could not fully delete discarded chat ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
+    )
+  }
+  useWorkspaceStore.getState().removeTab(agentChatTabId(sessionId))
+  if (botSlug) {
+    const bot = useBotWorkspaceStore.getState().bots.find((item) => item.slug === botSlug)
+    if (bot) {
+      useBotWorkspaceStore.getState().openBotDraft(bot, paneId ?? undefined)
+      return
+    }
+  }
+  await openNewChat({
+    paneId,
+    ...(projectId ? { projectId } : {}),
+    reason: 'discarded-chat'
+  })
 }
 
 /** The saved composer picks of an agent, checked against its cached options. */

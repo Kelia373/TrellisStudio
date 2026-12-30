@@ -28,17 +28,23 @@ import { dropPromptQueueForSession } from '../../prompt-queue-orchestration'
 import { botAgentConfigId, derivedBotConfig } from '../bot-agent-config'
 import { isScopedOption, userPickedDuringRestore } from '../composer-options'
 import {
+  advertisedModelIds,
   cacheOptionsFromSession,
+  configIdForAgentId,
   currentSessionModel,
+  dropEphemeralSessionState,
   dropPreparedSlots,
   dropRecordKey,
   isLivePreparedSession,
+  matchModelId,
   newId,
   plainLastError,
   prepareChatKey,
   reapOrphanPreparedSession,
+  usesNativeModelRoute,
   waitForReadvertisedOptions
 } from '../helpers'
+import { readModelCatalog } from '../model-catalog'
 import { clearQuickDraftSession, markQuickDraftSession } from '../quick-draft-marker'
 import {
   forgetRegistryMcpServers,
@@ -52,6 +58,7 @@ import {
   inFlightPromotions,
   nextSeq,
   persistSession,
+  promotionFailures,
   reclaimAgentIfUnused,
   releaseWarmAgent,
   runsCurrentLaunch
@@ -229,31 +236,46 @@ function promotePreparedSession(
   sessionId: SessionId,
   projectId: string,
   get: () => AcpState,
-  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void
-): void {
+  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void,
+  opts?: { onFailure?: 'remark' | 'silent' }
+): Promise<void> {
   // Promoted: no longer an un-promoted pooled session — remove from the
   // ephemeral set so a later disconnect/close persists (not drops) it.
   ephemeralSessionIds.delete(sessionId)
   // Story 8: the session was created backend-ephemeral + promotable — fire
   // the backend promote (registers persistence metadata + clears the
-  // ephemeral mark) and track it so `runPromptTurn` can await durability
-  // before dispatching the first prompt. A failed promote is warn-logged and
-  // non-fatal: the chat works, just non-durable.
+  // ephemeral mark) and track it so `applyPendingLauncherOptions` and
+  // `runPromptTurn` can await catalog registration before touching it.
   const promoteAgentId = get().sessions[sessionId]?.agentId
-  if (promoteAgentId && !inFlightPromotions.has(sessionId)) {
-    const promotion = acpApi
+  let promotion = promoteAgentId ? inFlightPromotions.get(sessionId) : undefined
+  if (promoteAgentId && !promotion) {
+    const onFailure = opts?.onFailure ?? 'remark'
+    promotion = acpApi
       .promoteSession(promoteAgentId, sessionId)
+      .then(() => {
+        promotionFailures.delete(sessionId)
+      })
       .catch((err) => {
-        console.warn('[acp] warm-pool session promotion failed (chat stays non-durable)', err)
-        // Visible, not just logged: the chat works but its history will not
-        // survive a reload, and the user deserves to know.
-        toast.error('Chat history will not be saved for this session', {
-          description: err instanceof Error ? err.message : String(err)
-        })
-        // Keep renderer behavior consistent with the backend reality: the
-        // session is STILL backend-ephemeral, so close/disconnect must drop
-        // (never persist) it — same as an un-promoted pooled session.
-        remarkEphemeralAndNotify(sessionId, set)
+        const message = err instanceof Error ? err.message : String(err)
+        promotionFailures.set(sessionId, message)
+        console.warn('[acp] warm-pool session promotion failed', err)
+        if (onFailure === 'remark') {
+          // Visible, not just logged: the chat works but its history will not
+          // survive a reload, and the user deserves to know.
+          toast.error('Chat history will not be saved for this session', {
+            description: message
+          })
+          // Keep renderer behavior consistent with the backend reality: the
+          // session is STILL backend-ephemeral, so close/disconnect must drop
+          // (never persist) it — same as an un-promoted pooled session.
+          remarkEphemeralAndNotify(sessionId, set)
+        } else {
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp.promotePreparedSession',
+            message: `Promoting prepared session ${sessionId} failed: ${message}`
+          })
+        }
       })
       .finally(() => {
         inFlightPromotions.delete(sessionId)
@@ -288,6 +310,63 @@ function promotePreparedSession(
     !kMcp
   ) {
     void state.prepareChat(kConfig, kCwd, undefined, projectId, { silent: true })
+  }
+  return promotion ?? Promise.resolve()
+}
+
+/**
+ * A prepared session's promotion failed before the host catalog registered
+ * it. Tear down every trace (host session, local index row, state, owning
+ * process) so Retry starts clean instead of inheriting a zombie `ses_*` chat
+ * with a half-written launch.
+ */
+async function rollbackFailedPromotion(
+  sessionId: SessionId,
+  get: () => AcpState,
+  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void
+): Promise<void> {
+  promotionFailures.delete(sessionId)
+  const session = get().sessions[sessionId]
+  const agentId = session?.agentId
+  void logFrontendError({
+    level: 'warn',
+    source: 'acp.rollbackFailedPromotion',
+    message: `Rolling back prepared session ${sessionId} after its promotion failed`
+  })
+  set((s) => ({
+    ...(s.activeSessionId === sessionId ? { activeSessionId: null } : {}),
+    sessionIndex: s.sessionIndex.filter((entry) => entry.id !== sessionId),
+    preparedSessions: dropPreparedSlots(s.preparedSessions, (sid) => sid === sessionId)
+  }))
+  if (agentId) {
+    try {
+      await acpApi.disposeEphemeralSession(agentId, sessionId)
+    } catch (error) {
+      try {
+        await acpApi.closeSession(agentId, sessionId)
+      } catch (closeError) {
+        void logFrontendError({
+          level: 'warn',
+          source: 'acp.rollbackFailedPromotion',
+          message: `Could not close failed prepared session ${sessionId}: ${
+            closeError instanceof Error ? closeError.message : String(closeError)
+          } (dispose error: ${error instanceof Error ? error.message : String(error)})`
+        })
+      }
+    }
+  }
+  try {
+    await get().deleteHistorySession(sessionId)
+  } finally {
+    ephemeralSessionIds.delete(sessionId)
+    forgetRegistryMcpServers(sessionId)
+    set((s) => (s.sessions[sessionId] ? dropEphemeralSessionState(s, sessionId) : s))
+  }
+  if (agentId) {
+    await reclaimAgentIfUnused(get, set, agentId, {
+      reason: 'prepared session promotion failed',
+      dropPreparedWarm: true
+    })
   }
 }
 
@@ -411,14 +490,14 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
   preparingChatKeys: {},
   prepareChatErrors: {},
 
-  cancelPreparedChat: (key, options) => {
+  cancelPreparedChat: (key) => {
     // A prepared session was created via `createSession` — a live backend
     // session that is backend-EPHEMERAL since story 8 (nothing persisted).
     // When the user abandons it (dialog closed / inputs changed) we must tear
-    // it down, not just drop the lookup entry.
+    // it down, not just drop the lookup entry. The reap also reclaims the
+    // owning process when no live work remains.
     const sessionId = get().preparedSessions[key]
     const session = sessionId ? get().sessions[sessionId] : undefined
-    const agentId = session?.agentId
     cancelPreparedChatEntry(key, set)
     const quick = session?.kind === 'quick'
     if (sessionId && quick) {
@@ -431,14 +510,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     if (!sessionId) return
     // If the user already navigated to this session, don't reap it.
     if (get().activeSessionId === sessionId) return
-    const shouldReclaim = options?.reclaim === true || quick
-    void reapOrphanPreparedSession(get, set, sessionId)
-      .catch(() => undefined)
-      .then(() =>
-        shouldReclaim && agentId
-          ? reclaimAgentIfUnused(get, set, agentId, { reason: 'warm prepare cancelled' })
-          : undefined
-      )
+    void reapOrphanPreparedSession(get, set, sessionId).catch(() => undefined)
   },
 
   prepareChat: (configId, cwd, mcpServers, projectId, opts) => {
@@ -453,17 +525,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       // creation, so a mismatch has to be prepared again).
       const existing = get().preparedSessions[key]
       if (existing && Boolean(get().sessions[existing]?.botHome) !== (opts?.botHome === true)) {
-        const existingAgentId = get().sessions[existing]?.agentId
         cancelPreparedChatEntry(key, set)
-        void reapOrphanPreparedSession(get, set, existing)
-          .catch(() => undefined)
-          .then(() =>
-            existingAgentId
-              ? reclaimAgentIfUnused(get, set, existingAgentId, {
-                  reason: 'warm session bot-home mismatch'
-                })
-              : undefined
-          )
+        void reapOrphanPreparedSession(get, set, existing).catch(() => undefined)
       }
     }
     if (reconcilePreparedSlot(key, get, set) || inFlightPrepared.has(key)) return
@@ -490,6 +553,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     inFlightPrepared.set(key, task)
     let outdated = false
     let heldAgentId: AgentId | null = null
+    let createdSessionId: SessionId | null = null
     // Interactive auth failures keep the live agent so the launcher can offer
     // its advertised sign-in methods; every other failed warm prepare releases
     // and stops an agent that has no remaining live work.
@@ -560,10 +624,15 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
                 ...(opts?.botHome ? { botHome: true } : {})
               }
         )
+        createdSessionId = sessionId
+        // A bot session can be routed to a host-managed process whose agent id
+        // differs from the config id we asked with; liveness must follow the
+        // agent the session actually landed on.
+        const sessionAgentId = get().sessions[sessionId]?.agentId ?? agentId
         // Disconnect race: if the agent died mid-prepare, don't register a dead
         // session — drop it (createSession added it to `ephemeralSessionIds`) and
         // bail so the pool re-seeds lazily on the next chat (re-spawn + refill).
-        if (get().agentStatus[agentId] !== 'connected') {
+        if (get().agentStatus[sessionAgentId] !== 'connected') {
           forgetRegistryMcpServers(sessionId)
           // A durable quick draft must also be removed from host history.
           if (quick) {
@@ -595,7 +664,15 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           settle(null)
           return
         }
-        if (!runsCurrentLaunch(get(), agentId, effectiveConfigId, trimmedCwd, effectiveProjectId)) {
+        if (
+          !runsCurrentLaunch(
+            get(),
+            sessionAgentId,
+            effectiveConfigId,
+            trimmedCwd,
+            effectiveProjectId
+          )
+        ) {
           // The Project's Claude account changed while this warm session was
           // prepared: it sits on the old account. Prepare it again.
           void logFrontendError({
@@ -649,6 +726,16 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         }
         settle(null)
       } finally {
+        // Any session created by this prepare that never reached the published
+        // pool slot is an orphan: reap it before a retry can spawn another set
+        // of processes beside it.
+        if (
+          createdSessionId &&
+          get().preparedSessions[key] !== createdSessionId &&
+          get().sessions[createdSessionId]
+        ) {
+          await reapOrphanPreparedSession(get, set, createdSessionId).catch(() => undefined)
+        }
         if (heldAgentId) releaseWarmAgent(heldAgentId)
         if (heldAgentId && !keepAgentForSignIn) {
           await reclaimAgentIfUnused(get, set, heldAgentId, {
@@ -700,7 +787,9 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           void reapOrphanPreparedSession(get, set, prepared).catch(() => undefined)
           break
         }
-        promotePreparedSession(key, prepared, projectId, get, set)
+        void promotePreparedSession(key, prepared, projectId, get, set, {
+          onFailure: 'silent'
+        })
         if (botSlug && botHome) {
           set((s) => demoteOtherBotHomesInState(s, botSlug, prepared))
         }
@@ -787,12 +876,13 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     if (!agentId) throw new Error(`failed to spawn agent for config ${configId}`)
     const sessionId = await get().createSession(agentId, '', undefined, '', { kind: 'quick' })
     const cwd = get().sessions[sessionId]?.cwd ?? ''
+    const actualAgentId = get().sessions[sessionId]?.agentId ?? agentId
     const now = Date.now()
     set((state) => ({
       sessionIndex: [
         {
           id: sessionId,
-          agentId,
+          agentId: actualAgentId,
           agentConfigId: configId,
           title: state.sessions[sessionId]?.title ?? 'Untitled Chat',
           cwd,
@@ -1002,6 +1092,18 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     // may have changed the advertised options, and the session may have closed.
     const live = (): AcpSession | undefined => get().sessions[sessionId]
     if (!live() || live()?.status === 'closed') return
+    // A claimed warm session becomes durable (and enters the host catalog)
+    // only when its promote settles. Never push model/options while that
+    // registration is still in flight: the host/agent can reject them as an
+    // unknown session and strand a zombie chat.
+    const pendingPromotion = inFlightPromotions.get(sessionId)
+    if (pendingPromotion) await pendingPromotion
+    const promotionFailure = promotionFailures.get(sessionId)
+    if (promotionFailure) {
+      await rollbackFailedPromotion(sessionId, get, set)
+      throw new Error(`failed to promote prepared session ${sessionId}: ${promotionFailure}`)
+    }
+    if (pendingPromotion && (!live() || live()?.status === 'closed')) return
     // Per-option failure isolation: a rejected option logs a warn and the
     // remaining options still apply — one bad pick must never abort the rest
     // or fail the launch/switch that called this.
@@ -1035,27 +1137,64 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       }
     }
     const sessionAfterMode = live()
-    const modelConfigOption = sessionAfterMode?.configOptions.find((o) => o.category === 'model')
+    const modelConfigOption = sessionAfterMode?.configOptions.find(
+      (o) => o.category === 'model' || o.id === 'model'
+    )
     let modelConfigIdHandled: string | null = null
+    let resolvedTargetModel: string | null = null
     // Scoped values (effort, Fast) belong to the requested model: none of them
     // apply when the session falls back to its default model.
     let modelMissed = false
     if (pending.modelId) {
+      const sessionConfigId = sessionAfterMode
+        ? configIdForAgentId(get(), sessionAfterMode.agentId)
+        : null
+      const cachedEntry = sessionConfigId ? get().agentOptionsCache[sessionConfigId] : undefined
+      const advertisedIds = advertisedModelIds({
+        models: sessionAfterMode?.models,
+        configOptions: sessionAfterMode?.configOptions
+      })
+      const cachedIds = advertisedModelIds({
+        models: cachedEntry?.models,
+        configOptions: cachedEntry?.configOptions
+      })
+      let targetModelId = matchModelId([...advertisedIds, ...cachedIds], pending.modelId)
+      if (!targetModelId && sessionConfigId) {
+        // The live session can lag behind the saved agent model catalog (for
+        // example a fresh bot process that only reports its default option
+        // list). Resolve the normalized catalog id before giving up.
+        const persisted = await readModelCatalog(sessionConfigId).catch(() => null)
+        if (persisted) {
+          targetModelId = matchModelId(
+            [
+              ...advertisedIds,
+              ...cachedIds,
+              ...(persisted.models?.availableModels.map((model) => model.modelId) ?? []),
+              ...(persisted.modelOption?.options.map((option) => option.value) ?? [])
+            ],
+            pending.modelId
+          )
+        }
+      }
+      resolvedTargetModel = targetModelId ?? pending.modelId
       // Already-current fast path, keyed on the DISPLAYED model
       // (`resolveModelOption` precedence: the model config option when one is
-      // advertised, else the native models state). A config-option match is
-      // authoritative for display, so a divergent `models` projection alone
-      // doesn't re-trigger the wire call.
-      const displayedModel = modelConfigOption
-        ? modelConfigOption.currentValue
-        : sessionAfterMode?.models?.currentModelId
-      let applied = displayedModel === pending.modelId
+      // advertised, else the native models state). A prefixed/unprefixed
+      // suffix match counts as the same model.
+      const displayedModel =
+        typeof modelConfigOption?.currentValue === 'string'
+          ? modelConfigOption.currentValue
+          : sessionAfterMode?.models?.currentModelId
+      let applied =
+        displayedModel != null &&
+        (displayedModel === resolvedTargetModel ||
+          matchModelId([displayedModel], resolvedTargetModel) === displayedModel)
       if (applied && modelConfigOption) modelConfigIdHandled = modelConfigOption.id
       if (!applied && sessionAfterMode && sessionAfterMode.status !== 'closed') {
-        if (sessionAfterMode.models) {
+        if (usesNativeModelRoute(sessionAfterMode, modelConfigOption)) {
           try {
             const before = sessionAfterMode.configOptions
-            await get().setModel(sessionId, pending.modelId, setOpts)
+            await get().setModel(sessionId, resolvedTargetModel, setOpts)
             applied = true
             // `models` can be a projection of the same config option. When so,
             // applying the model above already handled this launcher value.
@@ -1070,7 +1209,12 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         }
         if (!applied && modelConfigOption) {
           try {
-            await get().setConfigOption(sessionId, modelConfigOption.id, pending.modelId, setOpts)
+            await get().setConfigOption(
+              sessionId,
+              modelConfigOption.id,
+              resolvedTargetModel,
+              setOpts
+            )
             applied = true
             modelConfigIdHandled = modelConfigOption.id
           } catch (err) {
@@ -1080,9 +1224,12 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         if (!applied) {
           if (restore) return // the values belong to the model that did not apply
           modelMissed = true
-          toast.error('Selected model is not available in this session', {
-            description: `The model "${pending.modelId}" is not advertised by the agent and no model config option exists. Falling back to the agent's default model.`
-          })
+          const description = modelConfigOption
+            ? `The model "${pending.modelId}" is not offered by the agent's model option "${modelConfigOption.id}". Falling back to the agent's default model.`
+            : sessionAfterMode.models
+              ? `The model "${pending.modelId}" is not advertised by the agent. Falling back to the agent's default model.`
+              : `The model "${pending.modelId}" is not advertised by the agent and the agent has no model config option. Falling back to the agent's default model.`
+          toast.error('Selected model is not available in this session', { description })
         }
       }
     }
@@ -1090,7 +1237,11 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       if (configId === modelConfigIdHandled) continue
       const session = live()
       if (!session || session.status === 'closed') return
-      if (restore && pending.modelId && currentSessionModel(session) !== pending.modelId) return
+      if (restore && pending.modelId) {
+        const current = currentSessionModel(session)
+        const wanted = resolvedTargetModel ?? pending.modelId
+        if (!current || (current !== wanted && matchModelId([current], wanted) !== current)) return
+      }
       const option = session.configOptions.find((o) => o.id === configId)
       // Skip ids the session doesn't advertise — stale/retired values in the
       // snapshot must not fire a doomed wire call on every launch.
@@ -1181,6 +1332,18 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         await get().closeSession(sessionId)
         await get().deleteHistorySession(sessionId)
         throw new ChatLaunchCancelledError(placeholderId)
+      }
+
+      // A claimed warm session enters the host catalog only when its promotion
+      // settles. Wait for that before merging the chat / sending any options:
+      // a failed promotion rolls the half-created session back cleanly and
+      // leaves the placeholder as the single retryable error surface.
+      const pendingPromotion = inFlightPromotions.get(sessionId)
+      if (pendingPromotion) await pendingPromotion
+      const promotionFailure = promotionFailures.get(sessionId)
+      if (promotionFailure) {
+        await rollbackFailedPromotion(sessionId, get, set)
+        throw new Error(`failed to promote prepared session ${sessionId}: ${promotionFailure}`)
       }
 
       // Move optimistic UI onto the real session, then remap the tab before send

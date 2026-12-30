@@ -43,6 +43,22 @@ export function isOpenCodeConfig(config: BotAgentConfigRef | null | undefined): 
 }
 
 /**
+ * The model id a bot binding advertises to an agent: custom API providers
+ * expose their models as `<providerId>/<model>`, while the persisted binding
+ * keeps `providerId` and the bare `model` in separate fields. An already
+ * prefixed model id is kept as-is.
+ */
+export function canonicalBindingModelId(
+  binding: Pick<EngineBinding, 'providerId' | 'model'> | null | undefined
+): string | null {
+  const model = binding?.model?.trim()
+  if (!model) return null
+  const providerId = binding?.providerId?.trim()
+  if (!providerId || model.includes('/')) return model
+  return `${providerId}/${model}`
+}
+
+/**
  * Map a chat model-selector pick `(configId, modelId, thoughtLevel)` into a
  * persisted `EngineBinding`. Preserves custom API provider bindings
  * automatically when an OpenCode model matches a configured API provider.
@@ -107,11 +123,12 @@ export function engineBindingToSelection(
   if (!binding) {
     return { configId: agentConfigs[0]?.id ?? null, modelId: null }
   }
+  const modelId = canonicalBindingModelId(binding)
   if (binding.kind === 'opencode-api') {
     const openCode = agentConfigs.find((config) => isOpenCodeConfig(config))
     return {
       configId: openCode?.id ?? agentConfigs[0]?.id ?? null,
-      modelId: binding.model ?? null,
+      modelId,
       ...(binding.thoughtLevel ? { thoughtLevel: binding.thoughtLevel } : {})
     }
   }
@@ -120,7 +137,7 @@ export function engineBindingToSelection(
     : false
   return {
     configId: hasConfig ? (binding.agentId ?? null) : (agentConfigs[0]?.id ?? null),
-    modelId: binding.model ?? null,
+    modelId,
     ...(binding.thoughtLevel ? { thoughtLevel: binding.thoughtLevel } : {})
   }
 }
@@ -143,7 +160,7 @@ export function pendingOptionsForBinding(
   configOptions: readonly SessionConfigOption[] | null | undefined
 ): BotChatLaunchOptions {
   const configValues: Record<string, string> = {}
-  const modelId = binding.model?.trim() || undefined
+  const modelId = canonicalBindingModelId(binding) ?? undefined
   const wanted = binding.thoughtLevel?.trim()
   const thought =
     configOptions?.find(
@@ -157,6 +174,14 @@ export function pendingOptionsForBinding(
     }
   }
   return { ...(modelId ? { modelId } : {}), configValues }
+}
+
+/** Alias naming the launcher-options projection explicitly. */
+export function engineBindingToLauncherOptions(
+  binding: EngineBinding,
+  configOptions: readonly SessionConfigOption[] | null | undefined
+): BotChatLaunchOptions {
+  return pendingOptionsForBinding(binding, configOptions)
 }
 
 /** Readable summary label for a bot's engine binding (e.g. `Claude Code · claude-sonnet-4`). */

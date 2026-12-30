@@ -26,6 +26,7 @@ pub(super) fn run_agent(
     stderr_ring: Arc<StderrRing>,
     persistence: Option<Arc<SessionPersistence>>,
     session_access: Arc<crate::acp::session::SessionAccessRegistry>,
+    agent_pid: Arc<AtomicU32>,
 ) {
     warn_if_pidfd_reaper();
     // True once `initialize` succeeded and the agent was surfaced to the
@@ -65,6 +66,7 @@ pub(super) fn run_agent(
         persistence.clone(),
         profile,
         stderr_ring.clone(),
+        agent_pid.clone(),
     ));
 
     let was_spawned = spawned.load(Ordering::Acquire);
@@ -550,6 +552,7 @@ pub(super) async fn drive_connection(
     persistence: Option<Arc<SessionPersistence>>,
     profile: AgentRuntimeProfile,
     stderr_ring: Arc<StderrRing>,
+    agent_pid: Arc<AtomicU32>,
 ) -> Result<(), events::AcpErrorDetail> {
     // Forward the agent subprocess's stdio to the log at `debug` (opt-in via
     // `RUST_LOG`). stderr is where agents print auth/login prompts and runtime
@@ -604,6 +607,7 @@ pub(super) async fn drive_connection(
     // kill-on-close Job Object so killing it also reaps self-spawned workers.
     let agent = TreeKillAgent::new(config.to_mcp_server(shim_dir.as_deref()))
         .with_exit_grace(profile.exit_grace)
+        .with_pid_slot(agent_pid.clone())
         .with_debug(
             move |line: &str, direction: LineDirection| match direction {
                 LineDirection::Stderr => {
@@ -1342,6 +1346,7 @@ pub(super) async fn drive_connection(
                 persistence,
                 profile,
                 loop_terminals.clone(),
+                agent_pid,
             )
             .await;
             // Driver thread is winding down — kill any live terminal children so

@@ -22,6 +22,9 @@ interface ChatErrorNoticeProps {
   onRetry?: () => void
   /** Visible label for `onRetry`. Process stop uses “Resume chat”. */
   retryLabel?: string
+  /** Discard this broken chat and open a fresh one; omitted when unavailable. */
+  onNewChat?: () => void
+  newChatLabel?: string
   onDismiss: () => void
 }
 
@@ -36,6 +39,8 @@ export function ChatErrorNotice({
   data,
   onRetry,
   retryLabel = 'Retry',
+  onNewChat,
+  newChatLabel = 'New chat',
   onDismiss
 }: ChatErrorNoticeProps): React.JSX.Element {
   const reduced = useReducedMotion() ?? false
@@ -67,6 +72,17 @@ export function ChatErrorNotice({
                     className={COMPOSER_DOCK_TEXT_ACTION_CLASS}
                   >
                     {showDetails ? 'Hide details' : 'Details'}
+                  </Button>
+                )}
+                {onNewChat && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={onNewChat}
+                    className={COMPOSER_DOCK_TEXT_ACTION_CLASS}
+                  >
+                    {newChatLabel}
                   </Button>
                 )}
                 {onRetry && (

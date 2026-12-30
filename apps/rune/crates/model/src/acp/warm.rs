@@ -61,6 +61,15 @@ pub enum ReapAfter {
     Reclaim { agent_id: String, reason: String },
 }
 
+/// A reap whose dispose was refused: waiting on the fallback `closeSession`
+/// before the delete + reclaim continuation runs.
+#[derive(Clone, Debug, PartialEq)]
+struct ReapClose {
+    agent_id: Option<String>,
+    then_stop: Option<String>,
+    after_delete: Option<ReapAfter>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WarmBook {
     seq: PrepareId,
@@ -69,6 +78,10 @@ pub(crate) struct WarmBook {
     in_flight: BTreeMap<String, PrepareId>,
     /// Continuations waiting for a reaped session's history delete to finish.
     after_delete: BTreeMap<String, ReapAfter>,
+    /// The agent each reaped session reclaims once its history delete settles.
+    reap_reclaim: BTreeMap<String, String>,
+    /// Reaps waiting on the fallback close after a refused dispose.
+    reap_close: BTreeMap<String, ReapClose>,
 }
 
 /// `mcpServersFingerprint`: the list in any order.
@@ -387,13 +400,8 @@ impl State {
         self.cancel_prepared_chat_with(key, true, fx);
     }
 
-    fn cancel_prepared_chat_with(&mut self, key: &str, reclaim: bool, fx: &mut Vec<Effect>) {
+    fn cancel_prepared_chat_with(&mut self, key: &str, _reclaim: bool, fx: &mut Vec<Effect>) {
         let session_id = self.prepared_sessions.get(key).cloned();
-        let agent_id = session_id.as_ref().and_then(|session_id| {
-            self.sessions
-                .get(session_id)
-                .map(|session| session.agent_id.clone())
-        });
         self.cancel_prepared_entry(key);
         let Some(session_id) = session_id else {
             return;
@@ -401,11 +409,7 @@ impl State {
         if self.active_session_id.as_deref() == Some(&session_id) {
             return;
         }
-        let after = reclaim.then(|| ReapAfter::Reclaim {
-            agent_id: agent_id.unwrap_or_default(),
-            reason: "warm prepare cancelled".into(),
-        });
-        self.reap_orphan_prepared_session(&session_id, None, after, fx);
+        self.reap_orphan_prepared_session(&session_id, None, None, fx);
     }
 
     /// The keys whose prepare is in flight (`inFlightPrepared`).
@@ -716,11 +720,78 @@ impl State {
         else {
             return;
         };
+        let agent_id = self
+            .sessions
+            .get(&session_id)
+            .map(|session| session.agent_id.clone())
+            .filter(|agent_id| !agent_id.is_empty());
         if let Some(message) = failure {
             fx.push(Effect::warn(
                 REAP_SOURCE,
                 format!("Failed to dispose warm session {session_id}: {message}"),
             ));
+            // Disposal refused (often because the session was already
+            // promoted): close it directly before deleting + reclaiming.
+            if let Some(agent_id) = agent_id.clone() {
+                fx.push(Effect::CloseAgentSession {
+                    agent_id: agent_id.clone(),
+                    session_id: session_id.clone(),
+                });
+                self.book.warm.reap_close.insert(
+                    session_id,
+                    ReapClose {
+                        agent_id: Some(agent_id),
+                        then_stop,
+                        after_delete,
+                    },
+                );
+                return;
+            }
+        }
+        self.finish_reap(session_id, agent_id, then_stop, after_delete, fx);
+    }
+
+    /// The fallback close of a refused dispose settled: continue the reap.
+    pub(crate) fn on_reap_close_answered(
+        &mut self,
+        session_id: &str,
+        failure: Option<String>,
+        fx: &mut Vec<Effect>,
+    ) -> bool {
+        let Some(pending) = self.book.warm.reap_close.remove(session_id) else {
+            return false;
+        };
+        if let Some(message) = failure {
+            fx.push(Effect::warn(
+                REAP_SOURCE,
+                format!(
+                    "Failed to close orphaned session {session_id} after dispose refusal: {message}"
+                ),
+            ));
+        }
+        self.finish_reap(
+            session_id.to_owned(),
+            pending.agent_id,
+            pending.then_stop,
+            pending.after_delete,
+            fx,
+        );
+        true
+    }
+
+    fn finish_reap(
+        &mut self,
+        session_id: String,
+        agent_id: Option<String>,
+        then_stop: Option<String>,
+        after_delete: Option<ReapAfter>,
+        fx: &mut Vec<Effect>,
+    ) {
+        if let Some(agent_id) = agent_id {
+            self.book
+                .warm
+                .reap_reclaim
+                .insert(session_id.clone(), agent_id);
         }
         if let Some(after) = after_delete {
             self.book.warm.after_delete.insert(session_id.clone(), after);
@@ -735,6 +806,14 @@ impl State {
 
     /// Run a continuation queued after a reaped session's delete completed.
     pub(crate) fn flush_reap_after(&mut self, session_id: &str, fx: &mut Vec<Effect>) {
+        if let Some(agent_id) = self.book.warm.reap_reclaim.remove(session_id) {
+            self.reclaim_agent_if_unused(
+                &agent_id,
+                "orphan prepared session reaped",
+                true,
+                fx,
+            );
+        }
         if let Some(after) = self.book.warm.after_delete.remove(session_id) {
             self.run_reap_after(after, fx);
         }
@@ -745,7 +824,7 @@ impl State {
             ReapAfter::FinishPrepare(id) => self.finish_prepare(id, false, fx),
             ReapAfter::Reclaim { agent_id, reason } => {
                 if !agent_id.is_empty() {
-                    self.reclaim_agent_if_unused(&agent_id, &reason, false, fx);
+                    self.reclaim_agent_if_unused(&agent_id, &reason, true, fx);
                 }
             }
         }

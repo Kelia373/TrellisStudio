@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  canonicalBindingModelId,
+  engineBindingToLauncherOptions,
   engineBindingToSelection,
   formatBotModelSummary,
   pendingOptionsForBinding,
@@ -86,9 +88,17 @@ describe('bot-model-binding', () => {
     })
     expect(engineBindingToSelection(custom, AGENTS)).toEqual({
       configId: 'cfg-opencode',
-      modelId: 'gpt-5',
+      modelId: 'apip-relay/gpt-5',
       thoughtLevel: 'max'
     })
+    // Saving the selection back keeps the canonical provider + model pair.
+    expect(
+      selectionToEngineBinding(
+        { configId: 'cfg-opencode', modelId: 'apip-relay/gpt-5', thoughtLevel: 'max' },
+        AGENTS,
+        PROVIDERS
+      )
+    ).toEqual(custom)
   })
 
   it('translates a binding into pending options scoped to the advertised thought_level option', () => {
@@ -126,8 +136,12 @@ describe('bot-model-binding', () => {
       )
     ).toEqual({
       configId: 'cfg-opencode',
-      modelId: 'gpt-5'
+      modelId: 'apip-relay/gpt-5'
     })
+    // An already-prefixed stored id is not prefixed twice.
+    expect(canonicalBindingModelId({ providerId: 'apip-relay', model: 'apip-relay/gpt-5' })).toBe(
+      'apip-relay/gpt-5'
+    )
 
     expect(
       formatBotModelSummary(
@@ -144,5 +158,36 @@ describe('bot-model-binding', () => {
         PROVIDERS
       )
     ).toBe('Work relay · gpt-5')
+  })
+
+  it('builds launcher options with the provider-prefixed model for custom API providers', () => {
+    const binding = {
+      kind: 'opencode-api' as const,
+      agentId: null,
+      providerId: 'apip-77b664cb-1234',
+      model: 'gpt-5.2',
+      thoughtLevel: 'high'
+    }
+    const options = [
+      {
+        id: 'thinking',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: 'low',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' }
+        ]
+      }
+    ]
+    expect(pendingOptionsForBinding(binding, options)).toEqual({
+      modelId: 'apip-77b664cb-1234/gpt-5.2',
+      configValues: { thinking: 'high' }
+    })
+    expect(engineBindingToLauncherOptions(binding, options)).toEqual({
+      modelId: 'apip-77b664cb-1234/gpt-5.2',
+      configValues: { thinking: 'high' }
+    })
   })
 })

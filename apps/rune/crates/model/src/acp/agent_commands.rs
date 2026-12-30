@@ -276,6 +276,23 @@ impl State {
                 reap @ Disposer::Reap { .. } => self.on_reaped(reap, None, fx),
             },
             Effect::SpawnAgent { config, ensure, .. } => {
+                // `spawnAgent` reads `result.agentId`; a null reply throws
+                // the engine's TypeError before any agent is registered.
+                if reply.is_null() {
+                    let name = super::js::string_of(config.get("name"));
+                    self.agent_status.insert(name, json!("error"));
+                    if let Some(ensure) = ensure {
+                        self.finish_spawn(
+                            ensure,
+                            Err(HostError::new(
+                                "null is not an object (evaluating 'result.agentId')".into(),
+                                None,
+                            )),
+                            fx,
+                        );
+                    }
+                    return;
+                }
                 let agent_id = self.on_agent_spawn_reply(&config, &reply);
                 if let Some(ensure) = ensure {
                     self.on_ensure_spawned(ensure, agent_id, fx);

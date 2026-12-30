@@ -81,6 +81,7 @@ import {
   lastErrorFromPersistedTurn,
   lastOwnUserPromptBlocks,
   mergeSessionIndexEntries,
+  modelsFromModelConfigOption,
   normalizeUserMessages,
   openTurnPromptSeq,
   partitionTranscriptTurns,
@@ -1842,6 +1843,11 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         })
       )
       const sessionId = outcome.sessionId
+      // A bot session may be routed by the host to a dedicated process whose
+      // agent id differs from the config id we asked with. Every follow-up
+      // command (set model/config, promote, prompt, close) must use the live
+      // agent the host actually bound the session to.
+      const actualAgentId = outcome.agentId?.trim() || agentId
       if (mcpServers === undefined) recordRegistryMcpServers(sessionId, sessionMcpServers)
       // AD-5/AD-6: a RESEND answered by the host's entity lookup (`lookup`) is a
       // receipt for a session an earlier, reply-lost attempt created. It carries
@@ -1877,13 +1883,15 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         const existing = s.sessions[sessionId]
         // Warm-pool prepares stay ephemeral and must not hide Restart. Clear
         // the pending marker only after a user-facing chat is created.
-        const configId = !opts?.ephemeral ? configIdForAgentId(s, agentId) : null
+        const configId = !opts?.ephemeral
+          ? (configIdForAgentId(s, actualAgentId) ?? configIdForAgentId(s, agentId))
+          : null
         return {
           sessions: {
             ...s.sessions,
             [sessionId]: {
               id: sessionId,
-              agentId,
+              agentId: actualAgentId,
               cwd: outcome.cwd || cwd,
               projectId: opts?.kind === 'quick' ? '__unassigned__' : projectId,
               status: existing?.status === 'closed' ? 'closed' : 'active',
@@ -1891,7 +1899,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
               activeTurn: existing?.activeTurn ?? false,
               // An `agent_working` report can land between `session_created`
               // and this reply; the rebuilt record keeps it.
-              agentWorking: latestHostReport(sessionId, agentId, 'working')?.value ?? false,
+              agentWorking: latestHostReport(sessionId, actualAgentId, 'working')?.value ?? false,
               mcpServerCount: sessionMcpServers.length,
               openTurnId: existing?.openTurnId ?? null,
               ...addAdvertisedOptionsKeepingCurrent(
@@ -2898,7 +2906,10 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
             mcpServerCount: 0,
             openTurnId: null,
             modes: e.modes ?? null,
-            models: e.models ?? null,
+            models:
+              e.models && e.models.availableModels.length > 0
+                ? e.models
+                : (modelsFromModelConfigOption(e.configOptions) ?? e.models ?? null),
             configOptions: e.configOptions ?? [],
             // The stub's option values ARE the creation payload — they are
             // the echo-guard baseline until `createSession` merges over it.

@@ -86,6 +86,7 @@ import type { SelectionContextInsertRequest } from './composer/insert-selection-
 import { ElicitationPrompt } from './ElicitationPrompt'
 import { InterruptedSessionBanner } from './InterruptedSessionBanner'
 import { McpInstallCard } from './McpInstallCard'
+import { discardAndStartNewChat } from './new-chat/open-new-chat'
 import { sendFromChatStart } from './new-chat/send-from-chat-start'
 import { PendingRestartBanner } from './PendingRestartBanner'
 import { PermissionPrompt } from './PermissionPrompt'
@@ -284,6 +285,18 @@ export function AgentChatPanel({
   const agentRetired = useAcpStore((s) =>
     session ? s.agentStatus[session.agentId] === 'error' : false
   )
+  // A restored/errored chat with no live connected agent cannot recover by
+  // retrying its last turn; offer an explicit discard-and-new-chat exit.
+  const hasLiveAgent = useAcpStore((s) =>
+    session?.agentId ? s.agentStatus[session.agentId] === 'connected' : false
+  )
+  const discardAndNewChat = useCallback(() => {
+    void discardAndStartNewChat(sessionId).catch((err) => {
+      toast.error('Could not discard this chat. Try again.', {
+        description: errorDetail(err)
+      })
+    })
+  }, [sessionId])
   const markResumeFailed = useAcpStore((s) => s.markResumeFailed)
   const retryFailedLaunch = useAcpStore((s) => s.retryFailedLaunch)
   const promptQueue = usePromptQueue(sessionId)
@@ -1215,6 +1228,8 @@ export function AgentChatPanel({
           ? 'Resume chat'
           : 'Retry'
       }
+      onNewChat={activeError && !hasLiveAgent ? discardAndNewChat : undefined}
+      newChatLabel="Discard & new chat"
       onDismiss={() => setDismissedError(session.lastError)}
     />
   )

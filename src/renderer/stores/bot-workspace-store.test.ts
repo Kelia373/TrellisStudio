@@ -786,6 +786,98 @@ describe('bot-workspace-store', () => {
     expect(useBotWorkspaceStore.getState().busySlug).toBeNull()
   })
 
+  it('startBotChat with no bound model keeps the agent default model', async () => {
+    startChatMock.mockImplementation(async () => {
+      useAcpStore.setState({
+        sessions: {
+          'sess-default': {
+            id: 'sess-default',
+            configOptions: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                currentValue: 'agent-default',
+                options: [{ value: 'agent-default', name: 'Default' }]
+              }
+            ]
+          } as never
+        }
+      })
+      return 'sess-default'
+    })
+
+    const id = await useBotWorkspaceStore.getState().startBotChat(BOT_A, false)
+    expect(id).toBe('sess-default')
+    expect(startChatMock).toHaveBeenCalledWith('agent-1', BOT_A.folderPath, undefined, '', {
+      botSlug: 'arch',
+      botHome: false
+    })
+    expect(applyPendingMock).toHaveBeenCalledWith('sess-default', { configValues: {} })
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('startBotChat applies a custom API provider binding with its canonical provider-prefixed model', async () => {
+    const providerBot: BotView = {
+      ...BOT_BOUND,
+      engineBinding: {
+        kind: 'opencode-api',
+        agentId: null,
+        providerId: 'apip-77b664cb',
+        model: 'gpt-5.2',
+        thoughtLevel: 'high'
+      }
+    }
+    useAcpStore.setState({
+      agentConfigs: [
+        {
+          id: 'agent-1',
+          name: 'OpenCode',
+          templateId: 'opencode',
+          command: 'opencode',
+          args: [],
+          env: {}
+        }
+      ]
+    })
+    startChatMock.mockImplementation(async () => {
+      useAcpStore.setState({
+        sessions: {
+          'sess-new': {
+            id: 'sess-new',
+            configOptions: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                currentValue: 'apip-77b664cb/gpt-5.2',
+                options: [{ value: 'apip-77b664cb/gpt-5.2', name: 'gpt-5.2' }]
+              },
+              {
+                id: 'thinking',
+                name: 'Thinking',
+                category: 'thought_level',
+                type: 'select',
+                currentValue: 'high',
+                options: [{ value: 'high', name: 'High' }]
+              }
+            ]
+          }
+        }
+      })
+      return 'sess-new'
+    })
+
+    const id = await useBotWorkspaceStore.getState().startBotChat(providerBot, false)
+    expect(id).toBe('sess-new')
+    expect(applyPendingMock).toHaveBeenCalledWith('sess-new', {
+      modelId: 'apip-77b664cb/gpt-5.2',
+      configValues: { thinking: 'high' }
+    })
+  })
+
   it('shows busy immediately and releases it with a toast when starting the chat fails', async () => {
     let rejectStart!: (error: Error) => void
     startChatMock.mockReturnValue(

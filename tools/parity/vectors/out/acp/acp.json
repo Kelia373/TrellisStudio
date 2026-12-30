@@ -211916,6 +211916,16 @@
      {
       "kind": "deleteSessionTempFiles",
       "sessionId": "w1"
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (orphan prepared session reaped)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
      }
     ],
     "state": {
@@ -211931,26 +211941,16 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {},
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -213751,6 +213751,16 @@
      {
       "kind": "deleteSessionTempFiles",
       "sessionId": "w1"
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (orphan prepared session reaped)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
      }
     ],
     "state": {
@@ -213766,9 +213776,7 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
@@ -213788,19 +213796,11 @@
        "updatedAt": 1700000001000
       }
      },
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {},
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -214095,6 +214095,11 @@
       "message": "Failed to dispose warm session w1: dispose refused"
      },
      {
+      "kind": "closeAgentSession",
+      "agentId": "agent-1",
+      "sessionId": "w1"
+     },
+     {
       "kind": "deleteSessionPayload",
       "sessionId": "w1"
      },
@@ -214105,6 +214110,16 @@
      {
       "kind": "deleteSessionTempFiles",
       "sessionId": "w1"
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (orphan prepared session reaped)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
      }
     ],
     "state": {
@@ -214120,9 +214135,7 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
@@ -214142,19 +214155,11 @@
        "updatedAt": 1700000001000
       }
      },
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {},
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -216649,6 +216654,16 @@
      {
       "kind": "deleteSessionTempFiles",
       "sessionId": "w1"
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (orphan prepared session reaped)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
      }
     ],
     "state": {
@@ -216668,9 +216683,7 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
@@ -216690,21 +216703,11 @@
        "updatedAt": 1700000001000
       }
      },
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {
-        "loadSession": true
-       },
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -216738,18 +216741,20 @@
       "sessionId": "s1"
      },
      {
-      "kind": "log",
-      "level": "info",
-      "source": "acp.openHistorySession.mcpAttach",
-      "message": "Reopen of session s1 attaches 0 mcp server(s)"
+      "kind": "spawnAgent",
+      "config": {
+       "configId": "gemini",
+       "name": "Gemini",
+       "command": "gemini-acp",
+       "env": {}
+      },
+      "projectId": "p1"
      },
      {
-      "kind": "loadSession",
-      "agentId": "agent-1",
-      "sessionId": "s1",
-      "cwd": "/work",
-      "additionalDirectories": [],
-      "mcpServers": []
+      "kind": "log",
+      "level": "warn",
+      "source": "acp-store.ensureLiveAgent",
+      "message": "Silent spawn failure for config gemini (gemini\u0000/work\u0000project\u0000p1): null is not an object (evaluating 'result.agentId')"
      },
      {
       "kind": "actionResolved",
@@ -216763,7 +216768,7 @@
        "agentId": "agent-1",
        "cwd": "/work",
        "projectId": "p1",
-       "status": "active",
+       "status": "closed",
        "title": "Old chat",
        "activeTurn": false,
        "openTurnId": null,
@@ -216796,7 +216801,7 @@
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
      "agentStatus": {
-      "agent-1": "connected"
+      "Gemini": "error"
      },
      "turnEndNotices": {},
      "promptQueues": {},
@@ -216817,23 +216822,13 @@
        "updatedAt": 1700000001000
       }
      },
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s1": []
      },
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {
-        "loadSession": true
-       },
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -219003,6 +218998,16 @@
      {
       "kind": "deleteSessionTempFiles",
       "sessionId": "w1"
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (orphan prepared session reaped)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
      }
     ],
     "state": {
@@ -219018,9 +219023,7 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
@@ -219040,19 +219043,11 @@
        "updatedAt": 1700000001000
       }
      },
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {},
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},

@@ -97,9 +97,10 @@ import {
 } from './composer-options'
 import { ephemeralSessionIds, stoppingAgentIds } from './ephemeral-ids'
 import { isIndexedRealSession } from './live-turn'
-import { modelCatalogFromOptions, persistModelCatalog } from './model-catalog'
+import { modelCatalogFromOptions, persistModelCatalog, readModelCatalog } from './model-catalog'
 import { clearQuickDraftSession, isQuickDraftMarkedInMemory } from './quick-draft-marker'
 import { forgetRegistryMcpServers, mcpServersFingerprint } from './registry-mcp-fingerprints'
+import { reclaimAgentIfUnused } from './shared-state'
 
 // Re-export so the transcript/session slices can consult turn-busy state via
 // the shared helpers surface they already import (issue #838/#846 wiring).
@@ -1527,6 +1528,92 @@ function appendUnseenConfigValues(
   return options === option.options ? option : { ...option, options }
 }
 
+/**
+ * Resolve a requested model id against the ids an agent or its saved catalog
+ * advertises. Exact ids win; otherwise a single provider-prefixed/unprefixed
+ * suffix match is accepted (`apip-x/gpt-5` ↔ `gpt-5`). Two competing prefixed
+ * ids stay ambiguous (returns null) rather than switching to the wrong model.
+ */
+export function matchModelId(
+  candidates: readonly (string | null | undefined)[],
+  wanted: string | null | undefined
+): string | null {
+  const target = wanted?.trim()
+  if (!target) return null
+  const unique = [...new Set(candidates.filter((id): id is string => Boolean(id?.trim())))]
+  if (unique.includes(target)) return target
+  if (target.includes('/')) {
+    const bare = unique.filter((id) => !id.includes('/') && target.endsWith(`/${id}`))
+    return bare.length === 1 ? bare[0] : null
+  }
+  const prefixed = unique.filter((id) => id.includes('/') && id.endsWith(`/${target}`))
+  return prefixed.length === 1 ? prefixed[0] : null
+}
+
+/** Model ids an options/config-option snapshot advertises. */
+export function advertisedModelIds(input: {
+  models?: SessionModelState | null
+  configOptions?: readonly SessionConfigOption[] | null
+}): string[] {
+  const ids: string[] = []
+  for (const option of input.configOptions ?? []) {
+    if (option.category !== MODEL_CATEGORY && option.id !== MODEL_CATEGORY) continue
+    for (const entry of flattenConfigOptionValues(option)) ids.push(entry.value)
+  }
+  for (const model of input.models?.availableModels ?? []) ids.push(model.modelId)
+  const current = input.models?.currentModelId
+  if (current) ids.push(current)
+  return ids
+}
+
+/**
+ * Derive the native model list from the advertised model config option when a
+ * `session/new` (or `session_created`) payload has no usable `models` field.
+ * OpenCode 2.x advertises `configOptions[id=model]` with `category: 'model'`,
+ * and the composer/launcher and model matching both read either source.
+ */
+export function modelsFromModelConfigOption(
+  configOptions: readonly SessionConfigOption[] | null | undefined
+): SessionModelState | null {
+  const option = configOptions?.find(
+    (o) => o.category === MODEL_CATEGORY || o.id === MODEL_CATEGORY
+  )
+  if (!option) return null
+  const values = flattenConfigOptionValues(option)
+  if (values.length === 0) return null
+  const current =
+    typeof option.currentValue === 'string' && option.currentValue.length > 0
+      ? option.currentValue
+      : values[0].value
+  return {
+    currentModelId: current,
+    availableModels: values.map((entry) => ({
+      modelId: entry.value,
+      name: entry.name || entry.value,
+      ...(entry.description ? { description: entry.description } : {})
+    }))
+  }
+}
+
+/**
+ * Whether a model switch should use the native `session/set_model` route.
+ * A session created with only a model config option has no native models
+ * list: its `models` projection is derived from that option for display and
+ * caching, so switches must still go through the option's
+ * `session/set_config_option`. Sessions created with native models (and
+ * legacy/seeded records without creation defaults) keep the native route.
+ */
+export function usesNativeModelRoute(
+  session: Pick<AcpSession, 'models' | 'creationOptionDefaults'> | null | undefined,
+  modelConfigOption: SessionConfigOption | null | undefined
+): boolean {
+  if (!session?.models) return false
+  if (!modelConfigOption) return true
+  const defaults = session.creationOptionDefaults
+  if (!defaults) return true
+  return defaults.modelId !== undefined
+}
+
 export function addAdvertisedOptionsKeepingCurrent(
   current: Pick<AcpSession, 'modes' | 'models' | 'configOptions'>,
   payload: {
@@ -1546,15 +1633,20 @@ export function addAdvertisedOptionsKeepingCurrent(
       modes = { ...current.modes, availableModes }
     }
   }
-  let models = current.models ?? payload.models ?? null
-  if (current.models && payload.models) {
+  const currentModels =
+    current.models && current.models.availableModels.length > 0 ? current.models : null
+  const payloadModels =
+    (payload.models && payload.models.availableModels.length > 0 ? payload.models : null) ??
+    modelsFromModelConfigOption(payload.configOptions)
+  let models = currentModels ?? payloadModels ?? current.models ?? payload.models ?? null
+  if (currentModels && payloadModels) {
     const availableModels = appendUnseen(
-      current.models.availableModels,
-      payload.models.availableModels,
+      currentModels.availableModels,
+      payloadModels.availableModels,
       (model) => model.modelId
     )
-    if (availableModels !== current.models.availableModels) {
-      models = { ...current.models, availableModels }
+    if (availableModels !== currentModels.availableModels) {
+      models = { ...currentModels, availableModels }
     }
   }
   return {
@@ -1850,14 +1942,38 @@ export async function reapplyPersistedComposerOptions(
     // A reopened chat keeps its own model and values.
     if (reopenRestores.has(sessionId)) return await applyValues(agentWide, current)
     const target = saved.modelId
-    if (target && target !== current) {
+    if (target) {
       // Advertised via a model-category config option (flattened for groups)
-      // or through the native session.models state when no option exists.
-      const modelOption = live?.configOptions.find((o) => o.category === MODEL_CATEGORY)
-      const advertised = modelOption
-        ? flattenConfigOptionValues(modelOption).some((v) => v.value === target)
-        : (live?.models?.availableModels.some((m) => m.modelId === target) ?? false)
-      if (!advertised) {
+      // or through the native session.models state; match a prefixed or bare
+      // id through the live options and the saved model catalog.
+      const modelOption = live?.configOptions.find(
+        (o) => o.category === MODEL_CATEGORY || o.id === MODEL_CATEGORY
+      )
+      const liveIds = advertisedModelIds({
+        models: live?.models,
+        configOptions: live?.configOptions
+      })
+      const cached = get().agentOptionsCache[configId]
+      const cachedIds = advertisedModelIds({
+        models: cached?.models,
+        configOptions: cached?.configOptions
+      })
+      let resolved = matchModelId([...liveIds, ...cachedIds], target)
+      if (!resolved) {
+        const persisted = await readModelCatalog(configId).catch(() => null)
+        if (persisted) {
+          resolved = matchModelId(
+            [
+              ...liveIds,
+              ...cachedIds,
+              ...(persisted.models?.availableModels.map((model) => model.modelId) ?? []),
+              ...(persisted.modelOption?.options.map((option) => option.value) ?? [])
+            ],
+            target
+          )
+        }
+      }
+      if (!resolved) {
         warnOnce(
           sessionId,
           `model\0${target}`,
@@ -1866,33 +1982,35 @@ export async function reapplyPersistedComposerOptions(
         )
         return await applyValues(agentWide, current)
       }
-      try {
-        // Same route as the launcher apply: the native model state when the
-        // session has one, else the model option.
-        if (live?.models || !modelOption) {
-          const before = live?.configOptions ?? []
-          await get().setModel(sessionId, target, { persist: false })
-          if (Object.keys(savedModelValues(saved, target)).length > 0) {
-            await waitForReadvertisedOptions(get, sessionId, before)
+      if (resolved !== current) {
+        try {
+          // Same route as the launcher apply: the native model state when the
+          // session has one, else the model option.
+          if (usesNativeModelRoute(live, modelOption) || !modelOption) {
+            const before = live?.configOptions ?? []
+            await get().setModel(sessionId, resolved, { persist: false })
+            if (Object.keys(savedModelValues(saved, resolved)).length > 0) {
+              await waitForReadvertisedOptions(get, sessionId, before)
+            }
+          } else {
+            await get().setConfigOption(sessionId, modelOption.id, resolved, { persist: false })
           }
-        } else {
-          await get().setConfigOption(sessionId, modelOption.id, target, { persist: false })
+          void logFrontendError({
+            level: 'info',
+            source: 'acp.reapplyComposerOptions',
+            message: `re-applied persisted model on session ${sessionId} (#1486/#1479)`
+          })
+        } catch {
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp.reapplyComposerOptions',
+            message: 'failed to re-apply persisted model (details withheld)'
+          })
+          return
         }
-        void logFrontendError({
-          level: 'info',
-          source: 'acp.reapplyComposerOptions',
-          message: `re-applied persisted model on session ${sessionId} (#1486/#1479)`
-        })
-      } catch {
-        void logFrontendError({
-          level: 'warn',
-          source: 'acp.reapplyComposerOptions',
-          message: 'failed to re-apply persisted model (details withheld)'
-        })
-        return
+        // The switch re-advertised the options; compare later changes to that.
+        baseline = optionValueBaseline(get().sessions[sessionId])
       }
-      // The switch re-advertised the options; compare later changes to that.
-      baseline = optionValueBaseline(get().sessions[sessionId])
     }
     const model = currentSessionModel(get().sessions[sessionId])
     await applyValues({ ...agentWide, ...savedModelValues(saved, model) }, model)
@@ -1905,7 +2023,7 @@ export async function reapplyPersistedComposerOptions(
 }
 
 /** Best-effort tear-down for a session created by a cancelled/stale prepare. */
-export function reapOrphanPreparedSession(
+export async function reapOrphanPreparedSession(
   get: AcpGet,
   set: AcpSet,
   sessionId: SessionId
@@ -1919,7 +2037,7 @@ export function reapOrphanPreparedSession(
       source: 'acp.reapOrphanPreparedSession',
       message: `Skipped teardown of indexed session ${sessionId}; orphan reap must not close or delete a persisted chat`
     })
-    return Promise.resolve()
+    return
   }
   // createSession may have set activeSessionId as a side effect; that must not
   // block reaping a session that never became a published preparedSessions entry.
@@ -1927,26 +2045,53 @@ export function reapOrphanPreparedSession(
   const currentSession = get().sessions[sessionId]
   const agentId = currentSession?.agentId
   const quickDraft = currentSession?.kind === 'quick' || isQuickDraftMarkedInMemory(sessionId)
+  let disposeFailed = false
   // Quick drafts are durable host sessions: dispose_ephemeral_session refuses
   // them. Their history delete stops the owning agent and removes the folder.
-  const disposed =
-    agentId && currentSession?.kind !== 'quick' && !stoppingAgentIds.has(agentId)
-      ? acpApi.disposeEphemeralSession(agentId, sessionId).catch((error) => {
-          void logFrontendError({
-            level: 'warn',
-            source: 'acp.reapOrphanPreparedSession',
-            message: `Failed to dispose warm session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
-          })
-        })
-      : Promise.resolve()
-  return disposed
-    .then(() => get().deleteHistorySession(sessionId))
-    .finally(() => {
-      if (quickDraft) void clearQuickDraftSession(sessionId)
-      ephemeralSessionIds.delete(sessionId)
-      forgetRegistryMcpServers(sessionId)
-      set((s) => (s.sessions[sessionId] ? dropEphemeralSessionState(s, sessionId) : s))
+  if (agentId && currentSession?.kind !== 'quick' && !stoppingAgentIds.has(agentId)) {
+    try {
+      await acpApi.disposeEphemeralSession(agentId, sessionId)
+    } catch (error) {
+      disposeFailed = true
+      void logFrontendError({
+        level: 'warn',
+        source: 'acp.reapOrphanPreparedSession',
+        message: `Failed to dispose warm session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+      })
+    }
+  }
+  if (disposeFailed && agentId) {
+    // Disposal can refuse a session that was already promoted (or a host that
+    // lost the ephemeral mark). Close it directly before deleting the history
+    // so the engine releases the session and the owning process can be
+    // reclaimed instead of lingering as an orphan.
+    try {
+      await acpApi.closeSession(agentId, sessionId)
+    } catch (error) {
+      void logFrontendError({
+        level: 'warn',
+        source: 'acp.reapOrphanPreparedSession',
+        message: `Failed to close orphaned session ${sessionId} after dispose refusal: ${error instanceof Error ? error.message : String(error)}`
+      })
+    }
+  }
+  try {
+    await get().deleteHistorySession(sessionId)
+  } finally {
+    if (quickDraft) void clearQuickDraftSession(sessionId)
+    ephemeralSessionIds.delete(sessionId)
+    forgetRegistryMcpServers(sessionId)
+    set((s) => (s.sessions[sessionId] ? dropEphemeralSessionState(s, sessionId) : s))
+  }
+  if (agentId) {
+    // Every orphan reap ends by reclaiming an agent left with zero live work:
+    // failed/cancelled prepares and refused disposals must never leave a
+    // sessionless process behind.
+    await reclaimAgentIfUnused(get, set, agentId, {
+      reason: 'orphan prepared session reaped',
+      dropPreparedWarm: true
     })
+  }
 }
 
 /** True when cache has model-relevant content (native models or model config option). */
