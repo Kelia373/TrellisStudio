@@ -164,7 +164,7 @@ import {
   useAcpStore
 } from '@/stores/acp-store'
 import { useProjectStore } from '@/stores/project-store'
-import { inFlightWarms } from './shared-state'
+import { _resetDefiniteSpawnRejectionsForTesting, inFlightWarms } from './shared-state'
 import { FRESH, flushTurnEnd, seedSession } from './testkit'
 
 describe('acp-store', () => {
@@ -181,6 +181,7 @@ describe('acp-store', () => {
     _resetAcpTransportForTests(null)
     _resetInFlightHistoryOpensForTesting()
     _resetAcpAuthForTesting()
+    _resetDefiniteSpawnRejectionsForTesting()
     _resetInFlightPreparedForTesting()
     _resetCoalesceForTesting()
     _resetEphemeralSessionIdsForTesting()

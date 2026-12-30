@@ -129,7 +129,12 @@ describe('CreateBotDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
 
     await waitFor(() =>
-      expect(acpState.prewarmAgent).toHaveBeenCalledWith('agent-1', CREATED_BOT.folderPath)
+      expect(acpState.prewarmAgent).toHaveBeenCalledWith(
+        'agent-1',
+        CREATED_BOT.folderPath,
+        undefined,
+        { slug: CREATED_BOT.slug, extraArgs: CREATED_BOT.extraArgs }
+      )
     )
   })
 })
