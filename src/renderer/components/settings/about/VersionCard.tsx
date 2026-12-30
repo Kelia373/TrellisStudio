@@ -21,12 +21,15 @@ export const APP_VERSION = `v${import.meta.env.PACKAGE_VERSION || '0.1.0'}`
 
 const ERROR_COPY: Record<UpdaterErrorSource, string> = {
   check: 'Trellis could not check for updates. Check your connection, then try again.',
+  backup:
+    'Trellis could not back up your data before the update, so the update was not downloaded. Check free disk space and try again.',
   download: 'Trellis could not download the update. Check your connection, then try again.',
   install: 'Trellis could not install the update. Try again, or download it from the release page.'
 }
 
 const ERROR_STATUS: Record<UpdaterErrorSource, string> = {
   check: 'Could not check',
+  backup: 'Backup failed',
   download: 'Download failed',
   install: 'Install failed'
 }
@@ -136,7 +139,7 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
   }
   const installRetryReady = downloaded || isManualUpdateMode || isPortableInstall
   const retry =
-    errorSource === 'download'
+    errorSource === 'download' || errorSource === 'backup'
       ? download
       : errorSource === 'install'
         ? installRetryReady

@@ -11,7 +11,7 @@ interface FakeState {
   isDownloading: boolean
   isPreparingDownload: boolean
   error: string | null
-  errorSource: 'check' | 'download' | 'install' | null
+  errorSource: 'check' | 'backup' | 'download' | 'install' | null
   lastChecked: Date | null
   releaseNotes: string | null
   releaseNotesI18n: Record<string, string> | null
@@ -236,6 +236,49 @@ describe('VersionCard', () => {
     expect(screen.getByText(/无法下载更新/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '前往手动下载' }))
     expect(openManualDownloadPage).toHaveBeenCalledWith('nightly')
+  })
+
+  it('shows backup failure copy instead of the network copy and retries the download', () => {
+    renderCard({
+      version: '0.5.1',
+      updateAvailable: true,
+      error: 'Failed to create backup: os error 33',
+      errorSource: 'backup'
+    })
+    expect(screen.getByText('Backup failed')).toBeInTheDocument()
+    expect(screen.getByText(/could not back up your data before the update/)).toBeInTheDocument()
+    expect(screen.queryByText(/Check your connection/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Download failed')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(actions.downloadUpdate).toHaveBeenCalled()
+  })
+
+  it('keeps the connection copy for a network download failure', () => {
+    renderCard({
+      version: '0.5.1',
+      updateAvailable: true,
+      error: 'network timeout',
+      errorSource: 'download'
+    })
+    expect(screen.getByText('Download failed')).toBeInTheDocument()
+    expect(screen.getByText(/Check your connection/)).toBeInTheDocument()
+    expect(screen.queryByText('Backup failed')).not.toBeInTheDocument()
+    expect(screen.queryByText(/could not back up your data/)).not.toBeInTheDocument()
+  })
+
+  it('shows Chinese backup failure copy without network wording', () => {
+    act(() => {
+      useAppSettingsStore.getState().updateSetting('language', 'zh-CN')
+    })
+    renderCard({
+      version: '0.5.1',
+      updateAvailable: true,
+      error: 'Failed to create backup: os error 33',
+      errorSource: 'backup'
+    })
+    expect(screen.getByText('备份失败')).toBeInTheDocument()
+    expect(screen.getByText(/无法在更新前备份你的数据/)).toBeInTheDocument()
+    expect(screen.queryByText(/网络/)).not.toBeInTheDocument()
   })
 
   it('retries a failed install through the confirm', () => {

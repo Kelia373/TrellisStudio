@@ -71,9 +71,10 @@ const EXCLUDED_TOP_LEVEL_ENTRIES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Data-lock sidecars (src-tauri/src/data_lock.rs) are held locked while Trellis
- * runs. They carry no data, and on Windows reading a locked file fails, which
- * failed the backup.
+ * Data-lock sidecars (src-tauri/src/data_lock.rs) and any other *.lock files
+ * are held locked while Trellis runs. They carry no data, and on Windows
+ * copying a locked file fails (os error 32/33), which used to abort the whole
+ * backup and block the update (#218). Match case-insensitively for Windows.
  */
 const DATA_LOCK_SIDECARS: ReadonlySet<string> = new Set([
   '.termul.lock',
@@ -81,8 +82,21 @@ const DATA_LOCK_SIDECARS: ReadonlySet<string> = new Set([
   'projects.json.lock'
 ])
 
+const LOCK_FILE_SUFFIX = '.lock'
+
 function isDataLockSidecar(entry: DirEntry): boolean {
-  return entry.isFile && DATA_LOCK_SIDECARS.has(entry.name)
+  if (!entry.isFile) return false
+  const name = entry.name.toLowerCase()
+  return DATA_LOCK_SIDECARS.has(name) || name.endsWith(LOCK_FILE_SUFFIX)
+}
+
+/**
+ * Windows reports a file held open/locked by another process as os error 32
+ * (sharing violation) or 33 (lock violation). Those entries are skipped during
+ * a copy; other failures (permission denied, disk full, ...) still propagate.
+ */
+function isWindowsFileLockError(message: string): boolean {
+  return /\bos error (?:32|33)\b/i.test(message)
 }
 
 // Store file for metadata persistence
@@ -309,7 +323,22 @@ async function copyEntry(
     await copyDirectory(src, dest, relPath, skipped)
     return
   }
-  await copyFile(src, dest)
+  try {
+    await copyFile(src, dest)
+  } catch (err) {
+    const errorMessage = extractErrorMessage(err, 'Unknown error')
+    if (isWindowsFileLockError(errorMessage)) {
+      // Keep paths relative so the home directory never reaches the log.
+      const redactedMessage = errorMessage.replaceAll(src, relPath)
+      void logFrontendError({
+        level: 'warn',
+        source: LOG_SOURCE,
+        message: `[backup] skipped locked file ${relPath}: ${redactedMessage}`
+      })
+      return
+    }
+    throw err
+  }
 }
 
 /**

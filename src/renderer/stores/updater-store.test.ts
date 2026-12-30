@@ -434,12 +434,12 @@ describe('updater-store', () => {
       expect(useUpdaterStore.getState().isPreparingDownload).toBe(false)
     })
 
-    it('stops reporting preparing when the pre-update backup fails', async () => {
+    it('stops reporting preparing and marks a backup failure when the pre-update backup fails', async () => {
       useUpdaterStore.setState({ updateAvailable: true, downloaded: false })
       vi.mocked(tauriUpdaterApi.downloadUpdate).mockResolvedValue({
         success: false,
         error: 'Failed to create backup: disk error',
-        code: 'INSTALL_FAILED'
+        code: 'BACKUP_FAILED'
       })
 
       await useUpdaterStore.getState().downloadUpdate()
@@ -447,7 +447,7 @@ describe('updater-store', () => {
       const state = useUpdaterStore.getState()
       expect(state.isPreparingDownload).toBe(false)
       expect(state.isDownloading).toBe(false)
-      expect(state.errorSource).toBe('download')
+      expect(state.errorSource).toBe('backup')
     })
 
     it('should surface tauri install failure and drop the staged download', async () => {

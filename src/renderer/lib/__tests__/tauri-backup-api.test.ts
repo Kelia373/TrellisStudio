@@ -169,12 +169,15 @@ describe('tauri-backup-api createBackup directory skipping', () => {
     expect(copySrcPaths).toEqual(['/appdata/settings.json'])
   })
 
-  it('leaves re-downloadable data and data-lock sidecars out of the backup (#1431)', async () => {
+  it('leaves re-downloadable data and all *.lock files out of the backup (#1431, #218)', async () => {
     const tree: Record<string, DirEntry[]> = {
       '/appdata': [
         file('.termul.lock'),
+        file('.trellis-cli-credential.lock'),
+        file('UPPER.LOCK'),
         file('store.json'),
         file('store.json.lock'),
+        file('projects.json.lock'),
         dir('acp-sessions'),
         dir('acp-registry-binaries'),
         dir('acp-catalog'),
@@ -183,7 +186,12 @@ describe('tauri-backup-api createBackup directory skipping', () => {
         dir('browser-sessions'),
         dir('browser-artifacts')
       ],
-      '/appdata/acp-sessions': [file('.termul.lock'), file('session-1.json'), file('yarn.lock')],
+      '/appdata/acp-sessions': [
+        file('.termul.lock'),
+        file('session-1.json'),
+        file('yarn.lock'),
+        file('credential.lock')
+      ],
       '/appdata/acp-registry-binaries': [dir('codex')],
       '/appdata/acp-registry-binaries/codex': [file('codex.exe')]
     }
@@ -195,7 +203,6 @@ describe('tauri-backup-api createBackup directory skipping', () => {
     const copySrcPaths = vi.mocked(copyFile).mock.calls.map((c) => String(c[0]))
     expect(copySrcPaths.sort()).toEqual([
       '/appdata/acp-sessions/session-1.json',
-      '/appdata/acp-sessions/yarn.lock',
       '/appdata/store.json'
     ])
     const readPaths = vi.mocked(readDir).mock.calls.map((c) => String(c[0]))
@@ -203,6 +210,57 @@ describe('tauri-backup-api createBackup directory skipping', () => {
     expect(readPaths.some((p) => p.startsWith('/appdata/browser-'))).toBe(false)
     // Lock sidecars are left out on purpose, not reported as skipped links.
     expect(vi.mocked(logFrontendError)).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    32, 33
+  ])('skips a file that Windows reports locked (os error %i) and logs a warning', async (osError) => {
+    vi.mocked(readDir).mockImplementation(async (path: string | URL) =>
+      String(path) === '/appdata' ? [file('locked-cache.dat'), file('settings.json')] : []
+    )
+    vi.mocked(copyFile).mockImplementation(async (src: string | URL) => {
+      if (String(src).endsWith('/locked-cache.dat')) {
+        throw `failed to open file at path: ${String(src)} with error: The process cannot access the file because it is being used by another process. (os error ${osError})`
+      }
+    })
+
+    const result = await createBackup()
+
+    expect(result.success).toBe(true)
+    const copySrcPaths = vi.mocked(copyFile).mock.calls.map((c) => String(c[0]))
+    expect(copySrcPaths).toContain('/appdata/settings.json')
+    const warning = vi
+      .mocked(logFrontendError)
+      .mock.calls.map((c) => c[0])
+      .find((payload) => payload.level === 'warn')
+    expect(warning?.message).toContain('locked-cache.dat')
+    expect(warning?.message).toContain(`os error ${osError}`)
+    expect(warning?.message).not.toContain('/appdata')
+  })
+
+  it.each([
+    13, 28
+  ])('still fails when a copy hits a non-lock I/O error (os error %i)', async (osError) => {
+    vi.mocked(readDir).mockImplementation(async (path: string | URL) =>
+      String(path) === '/appdata' ? [file('settings.json')] : []
+    )
+    vi.mocked(copyFile).mockRejectedValueOnce(
+      `failed to open file at path: /appdata/settings.json with error: I/O error (os error ${osError})`
+    )
+
+    const result = await createBackup()
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error).toContain(`os error ${osError}`)
+    }
+    const warning = vi
+      .mocked(logFrontendError)
+      .mock.calls.map((c) => c[0])
+      .find(
+        (payload) => payload.level === 'warn' && payload.message.includes('skipped locked file')
+      )
+    expect(warning).toBeUndefined()
   })
 
   it('still fails the backup when a regular file cannot be copied', async () => {

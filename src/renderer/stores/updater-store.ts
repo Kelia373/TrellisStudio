@@ -1,4 +1,9 @@
-import type { DownloadProgress, UpdateInfo, UpdateState } from '@shared/types/updater.types'
+import {
+  type DownloadProgress,
+  type UpdateInfo,
+  UpdaterErrorCodes,
+  type UpdateState
+} from '@shared/types/updater.types'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/shallow'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -35,7 +40,7 @@ import {
 } from '@/lib/tauri-version-skip'
 
 /** The updater step that produced the current error. */
-export type UpdaterErrorSource = 'check' | 'download' | 'install'
+export type UpdaterErrorSource = 'check' | 'backup' | 'download' | 'install'
 
 const RETRY_DELAYS_MS = [5000, 30000, 300000] as const
 const BASE_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000
@@ -340,9 +345,12 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
           error: null
         })
       } else {
+        const isBackupFailure =
+          result.code === UpdaterErrorCodes.BACKUP_FAILED ||
+          result.code === UpdaterErrorCodes.DISK_SPACE_INSUFFICIENT
         set({
           error: result.error ?? 'Failed to download update',
-          errorSource: 'download',
+          errorSource: isBackupFailure ? 'backup' : 'download',
           downloaded: false,
           downloadProgress: 0
         })
