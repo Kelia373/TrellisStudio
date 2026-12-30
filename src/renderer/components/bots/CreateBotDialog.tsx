@@ -114,6 +114,7 @@ export function CreateBotDialog({
   const [engineBinding, setEngineBinding] = useState<EngineBinding>(() =>
     defaultEngineBinding(agentConfigs, snapshot)
   )
+  const [bindingTouched, setBindingTouched] = useState(false)
   const [permissionBias, setPermissionBias] = useState<PermissionBias>('same-as-chat')
   const [soulContent, setSoulContent] = useState('')
   const [busy, setBusy] = useState(false)
@@ -126,17 +127,27 @@ export function CreateBotDialog({
     setName('')
     setAvatar(initialAvatar())
     setEngineBinding(defaultEngineBinding(useAcpStore.getState().agentConfigs ?? [], snapshot))
+    setBindingTouched(false)
     setPermissionBias('same-as-chat')
     setSoulContent('')
     // Reset only when the dialog opens changes its mode; account resolution
-    // later fills an empty binding through the effect below.
+    // later fills/replaces an untouched binding through the effect below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialMode])
 
   useEffect(() => {
-    if (!open || engineBinding.agentId || !availability.loaded) return
-    setEngineBinding(defaultEngineBinding(agentConfigs, snapshot))
-  }, [open, engineBinding.agentId, availability.loaded, agentConfigs, snapshot])
+    if (!open || !availability.loaded || bindingTouched) return
+    const currentCheck = engineBindingAvailability(engineBinding, snapshot, agentConfigs)
+    if (currentCheck.available) return
+    const next = defaultEngineBinding(agentConfigs, snapshot)
+    if (
+      next.agentId === engineBinding.agentId &&
+      (next.accountId ?? null) === (engineBinding.accountId ?? null)
+    ) {
+      return
+    }
+    setEngineBinding(next)
+  }, [open, bindingTouched, engineBinding, availability.loaded, agentConfigs, snapshot])
 
   const selectedTemplate: BotTemplate | undefined =
     mode === 'template'
@@ -320,7 +331,10 @@ export function CreateBotDialog({
               disabled={busy}
               keepInactiveSelection={false}
               showPoolSummary={false}
-              onChange={setEngineBinding}
+              onChange={(next) => {
+                setBindingTouched(true)
+                setEngineBinding(next)
+              }}
             />
             {!bindingCheck.available ? (
               <p

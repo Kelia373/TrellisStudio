@@ -614,7 +614,8 @@ describe('Item 234 account availability integration', () => {
     unmount()
 
     // With a usable second config the dialog picks that one, never the first
-    // signed-out config.
+    // signed-out config, even when the snapshot resolves after the dialog opens.
+    useQuotaStore.getState().resetForTests()
     const signedInCodex = account({
       accountKey: 'codex:work',
       accountId: 'work',
