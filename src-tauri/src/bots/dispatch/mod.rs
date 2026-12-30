@@ -1183,6 +1183,80 @@ impl BotDispatch {
         Ok(())
     }
 
+    /// A background task whose custom routing pool only has a `requireConfirm`
+    /// fallback after a quota failure: surface the pending route switch on the
+    /// linked Item as `needs_you` so the owner can confirm it.
+    fn escalate_route_confirm_needs_you(
+        &self,
+        mail: &BotMail,
+        reason: &str,
+        slot: &crate::routing::ModelPoolSlot,
+        now: i64,
+    ) {
+        let Some(item_id) = mail.item_id.as_deref() else {
+            return;
+        };
+        let Ok(items) = BotItems::open(&self.app_data) else {
+            log::warn!("[bot-dispatch] cannot open bot items to escalate {item_id}");
+            return;
+        };
+        let item = match items.find_item(item_id) {
+            Ok(Some(item)) if !item.status.is_closed() => item,
+            Ok(_) => return,
+            Err(error) => {
+                log::warn!("[bot-dispatch] cannot read item {item_id} for route confirm: {error}");
+                return;
+            }
+        };
+        let question = truncate_chars(
+            &format!(
+                "Background task \"{}\" hit a limit; switching route to {} · {} requires confirmation: {reason}",
+                mail.subject, slot.account_id, slot.model_id
+            ),
+            500,
+        );
+        let ask = ItemAsk {
+            question,
+            options: vec!["Confirm switch".to_string(), "Stop task".to_string()],
+            recommended: Some(0),
+        };
+        let waiting_note = truncate_chars(
+            &format!(
+                "Route switch pending confirmation: {} · {} ({reason})",
+                slot.account_id, slot.model_id
+            ),
+            1000,
+        );
+        match items.set_status(
+            &item.bot_slug,
+            &item.id,
+            SetStatusRequest {
+                status: ItemStatus::NeedsYou,
+                waiting_note: Some(waiting_note),
+                pending_ask: Some(ask),
+                group_id: None,
+                worktree_path: None,
+                worktree_branch: None,
+                cancel_reason: None,
+                comment: None,
+                snoozed_until: None,
+            },
+            ItemAuthorKind::System,
+            now,
+        ) {
+            Ok(detail) => {
+                log::info!(
+                    "[bot-dispatch] escalated item {} to needs_you for route confirmation",
+                    detail.item.id
+                );
+                self.publish_slugs(&[detail.item.bot_slug.as_str()]);
+            }
+            Err(error) => log::warn!(
+                "[bot-dispatch] could not escalate item {item_id} for route confirm: {error}"
+            ),
+        }
+    }
+
     /// A background task parked on a permission nobody can answer within the
     /// unattended grace: surface the stall on the linked Item as `needs_you`
     /// with an ask so the owner sees it and can retry or stop the task.
@@ -1698,6 +1772,52 @@ impl BotDispatch {
         if !completed && !cancelled_externally {
             let reason = failure_reason(&outcome);
             if let JobPayload::Mail(mail) = &payload {
+                // Item 222: an unattended task bound to a custom routing pool
+                // consults the shared circuit breaker first. A slot gated by
+                // `requireConfirm` parks the task as `needs_you` instead of
+                // silently switching to an expensive fallback.
+                let pool_id = bot.engine_binding.effective_pool_id();
+                if pool_id != crate::routing::AUTO_POOL_ID
+                    && crate::routing::classify_failure(reason, None)
+                        == crate::routing::FailureClass::QuotaExhausted
+                {
+                    let current_key = bot_default_account_key(&bot.engine_binding);
+                    if let Ok(cooldowns) =
+                        crate::routing::ProviderCooldownStore::open(&self.app_data)
+                    {
+                        let pools = crate::routing::ModelPools::new(&self.app_data);
+                        match crate::routing::failure::record_and_plan(
+                            &pools,
+                            &cooldowns,
+                            pool_id,
+                            current_key.as_deref(),
+                            crate::routing::FailureClass::QuotaExhausted,
+                            now,
+                            false,
+                        ) {
+                            Ok(crate::routing::FailurePlan::ConfirmSwitch { slot, .. }) => {
+                                if let Some(relay) = self.relay.as_deref() {
+                                    crate::web::watch::publish_provider_cooldown_changed(relay);
+                                }
+                                self.driver.release(&active).await;
+                                self.escalate_route_confirm_needs_you(mail, reason, &slot, now);
+                                self.free_slot(slot_id);
+                                self.publish_slugs(&[&mail.from_bot_slug, &mail.to_bot_slug]);
+                                self.kick_background();
+                                return;
+                            }
+                            Ok(_) => {
+                                if let Some(relay) = self.relay.as_deref() {
+                                    crate::web::watch::publish_provider_cooldown_changed(relay);
+                                }
+                            }
+                            Err(error) => log::warn!(
+                                "[bot-dispatch] routing plan failed for mail {}: {error}",
+                                mail.id
+                            ),
+                        }
+                    }
+                }
                 if let Some(not_before) = quota_resume_at_ms(reason, now) {
                     self.driver.release(&active).await;
                     if self.schedule_quota_resume(&entry, mail, &active.ref_id, not_before, now) {
@@ -3533,6 +3653,31 @@ fn select_action(
     StartAction::Start {
         slot_id,
         old_session,
+    }
+}
+
+/// The shared cooldown account key for a bot's default binding, matching the
+/// renderer's slot keys (`agent:<config>` / `provider:<id>`).
+fn bot_default_account_key(binding: &crate::bots::EngineBinding) -> Option<String> {
+    if let Some(account) = binding
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(account.to_string());
+    }
+    match binding.kind {
+        crate::bots::EngineKind::OpenCodeApi => binding
+            .provider_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("provider:{id}")),
+        crate::bots::EngineKind::Acp => binding
+            .agent_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("agent:{id}")),
     }
 }
 

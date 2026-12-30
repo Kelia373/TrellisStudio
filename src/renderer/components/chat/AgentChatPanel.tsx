@@ -45,6 +45,7 @@ import { useComuControlStore, useSessionDrivesComu } from '@/stores/comu-control
 import { useConnectionStatusStore } from '@/stores/connection-status-store'
 import { useGitSheetStore } from '@/stores/git-sheet-store'
 import { hydrateGithubChatLinks } from '@/stores/github-chat-links-store'
+import { syncSessionBindingFromLive } from '@/stores/pool-routing-actions'
 import { useProjectStore } from '@/stores/project-store'
 import { isAgentDeadError } from '@/stores/prompt-queue-orchestration'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
@@ -664,8 +665,6 @@ export function AgentChatPanel({
   // snapshot, else the ones saved for that model).
   const handleSetModel = useCallback(
     async (modelId: string, values?: OptionValues) => {
-      // Bot sessions lock agent/model; change them in Bot settings instead.
-      if (session?.botSlug) return
       if (switchToConfigId) {
         // Mirror the launcher's dual-write: when the target's model resolves
         // via a config option (not the native models state), record it in
@@ -706,6 +705,7 @@ export function AgentChatPanel({
       }
       try {
         await pickModel(sessionId, modelId, values)
+        if (session?.botSlug) await syncSessionBindingFromLive(sessionId)
       } catch (err) {
         const detail = errorDetail(err)
         void logFrontendError({
@@ -735,7 +735,6 @@ export function AgentChatPanel({
         (o) => o.category === MODEL_CATEGORY
       )
       if (typeof valueId === 'string' && configId === modelConfigOption?.id) {
-        if (session?.botSlug) return
         await handleSetModel(valueId)
         return
       }
@@ -764,6 +763,7 @@ export function AgentChatPanel({
       }
       try {
         await setConfigOption(sessionId, configId, valueId)
+        if (session?.botSlug) await syncSessionBindingFromLive(sessionId)
       } catch (err) {
         const detail = errorDetail(err)
         void logFrontendError({

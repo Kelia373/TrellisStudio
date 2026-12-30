@@ -100,6 +100,7 @@ pub mod misc;
 pub mod notification;
 pub mod project_icon;
 pub mod remote;
+pub mod routing;
 pub mod search;
 pub mod secrets;
 pub(crate) mod search_dirs;

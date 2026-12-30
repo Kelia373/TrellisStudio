@@ -16,7 +16,7 @@
         "src/renderer/stores/acp-store/subagent-transcript.ts": "b5669f195d70dca628699e3b966557a4d26a1bfe",
         "src/renderer/stores/acp-store/child-approvals.ts": "c0f312dcbacdca1535eac1450397a2b6f0410bda",
         "src/renderer/stores/acp-store/slices/prompt.ts": "2cfef869b10e3f31e305e42e1ec98ae98d11c6a2",
-        "src/renderer/stores/acp-store/slices/agent.ts": "91947a79fee04ca4e6a16327516a2bdb2b3999f1",
+        "src/renderer/stores/acp-store/slices/agent.ts": "e6dd2d571433c0b37ee961b8002152992a4b0e02",
         "src/renderer/lib/browser-consent-api.ts": "653bc724d545e28af1b1a4b8e822138534f61acf",
         "src/renderer/stores/acp-store/host-session-reports.ts": "8ae4f30faff5eacf60c377f3e4913395e9d5ba3e",
         "src/renderer/lib/agent-chat-notify.ts": "9645ea1bb78d22fdd27f5f22b70c474b47132c1a",

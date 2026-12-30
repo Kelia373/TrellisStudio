@@ -274,6 +274,11 @@ pub struct ChildOrigin {
 /// Every variant that expects a result carries a `oneshot::Sender`; the driver
 /// thread fulfills it after performing the protocol exchange. All payloads are
 /// `Send`, so the awaiting command future stays `Send`.
+///
+/// `NewSession` carries the routing-extended `SessionPackage` (Item 222), which
+/// nudges this enum just over clippy's size-difference threshold; it lives on a
+/// single in-flight command, so the variant size is not a hot-path concern.
+#[allow(clippy::large_enum_variant)]
 enum AcpCommand {
     NewSession {
         cwd: String,

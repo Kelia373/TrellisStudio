@@ -154,6 +154,14 @@ export interface EngineBinding {
   model?: string | null
   /** Reasoning effort (`thought_level` config value, e.g. `high`) a chat starts on. */
   thoughtLevel?: string | null
+  /**
+   * Routing pool id (`auto` or a custom pool id). Absent on older bot.json
+   * manifests, which are interpreted as the built-in `auto` pool while keeping
+   * `agentId`/`providerId`/`model`/`thoughtLevel` as the new-session defaults.
+   */
+  poolId?: string | null
+  /** Optional default account key for the auto pool. */
+  accountId?: string | null
 }
 
 export type MemoryMode = 'trellis' | 'native' | 'off'

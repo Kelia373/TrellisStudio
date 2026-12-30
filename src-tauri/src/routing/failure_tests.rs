@@ -1,0 +1,240 @@
+use super::*;
+use crate::routing::model_pools::{ModelPoolRetryPolicy, ModelPoolSlot, ModelPools};
+use crate::routing::provider_cooldown::{CooldownStatus, ProviderCooldownStore};
+use std::collections::HashMap;
+
+fn slot(id: &str, account: &str, require_confirm: bool) -> ModelPoolSlot {
+    ModelPoolSlot {
+        id: id.into(),
+        account_id: account.into(),
+        agent_id: "opencode".into(),
+        model_id: format!("model-{id}"),
+        thinking_level: None,
+        enabled: true,
+        require_confirm,
+    }
+}
+
+fn pool(entries: Vec<ModelPoolSlot>) -> ModelPool {
+    ModelPool {
+        id: "p1".into(),
+        name: "Pool".into(),
+        entries,
+        retry_policy: ModelPoolRetryPolicy {
+            transient_retries: 1,
+            backoff_ms: 250,
+            cooldown_secs: 120,
+        },
+        built_in: false,
+    }
+}
+
+fn cooldown(account: &str, status: CooldownStatus, until: Option<i64>) -> ProviderCooldown {
+    ProviderCooldown {
+        account_key: account.into(),
+        status,
+        reason: None,
+        until_ts: until,
+        updated_at: 0,
+    }
+}
+
+#[test]
+fn classifies_quota_transient_and_fatal_errors() {
+    assert_eq!(
+        classify_failure("HTTP 429 Too Many Requests", None),
+        FailureClass::QuotaExhausted
+    );
+    assert_eq!(
+        classify_failure("weekly pool limit reached", None),
+        FailureClass::QuotaExhausted
+    );
+    assert_eq!(
+        classify_failure("whatever", Some("provider_quota_exceeded")),
+        FailureClass::QuotaExhausted
+    );
+    assert_eq!(
+        classify_failure("HTTP 503 Service Unavailable", None),
+        FailureClass::Transient
+    );
+    assert_eq!(
+        classify_failure("request timed out", None),
+        FailureClass::Transient
+    );
+    assert_eq!(
+        classify_failure("invalid model id", None),
+        FailureClass::Fatal
+    );
+}
+
+#[test]
+fn resolve_skips_disabled_paused_and_cooling_slots() {
+    let mut first = slot("s1", "a", false);
+    first.enabled = false;
+    let second = slot("s2", "b", false);
+    let third = slot("s3", "c", false);
+    let p = pool(vec![first, second.clone(), third.clone()]);
+    let mut cd = HashMap::new();
+    cd.insert("b".into(), cooldown("b", CooldownStatus::Paused, None));
+    cd.insert(
+        "c".into(),
+        cooldown("c", CooldownStatus::Cooldown, Some(10_000)),
+    );
+    let error = resolve_effective_slot(&p, &cd, 5_000).unwrap_err();
+    assert_eq!(error.code, "POOL_EXHAUSTED");
+    assert_eq!(error.pool_id.as_deref(), Some("p1"));
+
+    // Once c's cooldown expires it becomes routable again.
+    let picked = resolve_effective_slot(&p, &cd, 10_000).unwrap();
+    assert_eq!(picked.id, "s3");
+}
+
+#[test]
+fn auto_pool_never_resolves_to_a_slot() {
+    let cd = HashMap::new();
+    let error = resolve_effective_slot(&ModelPool::auto(), &cd, 0).unwrap_err();
+    assert_eq!(error.code, "ROUTING_INVALID_INPUT");
+}
+
+#[test]
+fn quota_failure_switches_to_next_available_slot() {
+    let mut first = slot("s1", "a", false);
+    first.enabled = true;
+    let p = pool(vec![first, slot("s2", "b", false), slot("s3", "c", false)]);
+    let cd = HashMap::new();
+    let plan = plan_after_failure(
+        "p1",
+        Some(&p),
+        Some("a"),
+        FailureClass::QuotaExhausted,
+        &cd,
+        1_000,
+        false,
+    );
+    match plan {
+        FailurePlan::Switch {
+            slot,
+            cooled_account_key,
+            ..
+        } => {
+            assert_eq!(slot.id, "s2");
+            assert_eq!(cooled_account_key.as_deref(), Some("a"));
+        }
+        other => panic!("expected switch, got {other:?}"),
+    }
+}
+
+#[test]
+fn require_confirm_gate_returns_confirm_switch() {
+    let p = pool(vec![slot("s1", "a", false), slot("s2", "b", true)]);
+    let plan = plan_after_failure(
+        "p1",
+        Some(&p),
+        Some("a"),
+        FailureClass::QuotaExhausted,
+        &HashMap::new(),
+        1_000,
+        false,
+    );
+    assert!(matches!(plan, FailurePlan::ConfirmSwitch { slot, .. } if slot.id == "s2"));
+}
+
+#[test]
+fn exhausted_when_no_next_slot_or_auto_pool() {
+    let p = pool(vec![slot("s1", "a", false), slot("s2", "b", false)]);
+    let mut cd = HashMap::new();
+    cd.insert("b".into(), cooldown("b", CooldownStatus::Paused, None));
+    let plan = plan_after_failure(
+        "p1",
+        Some(&p),
+        Some("a"),
+        FailureClass::QuotaExhausted,
+        &cd,
+        1_000,
+        false,
+    );
+    assert!(matches!(plan, FailurePlan::Exhausted { .. }));
+
+    let auto = plan_after_failure(
+        "auto",
+        None,
+        Some("a"),
+        FailureClass::QuotaExhausted,
+        &cd,
+        1_000,
+        false,
+    );
+    assert!(matches!(auto, FailurePlan::Exhausted { pool_id, .. } if pool_id == "auto"));
+}
+
+#[test]
+fn transient_retries_once_then_reports_only() {
+    let p = pool(vec![slot("s1", "a", false), slot("s2", "b", false)]);
+    let first = plan_after_failure(
+        "p1",
+        Some(&p),
+        Some("a"),
+        FailureClass::Transient,
+        &HashMap::new(),
+        1_000,
+        false,
+    );
+    assert!(matches!(
+        first,
+        FailurePlan::RetrySame {
+            backoff_ms: 250,
+            ..
+        }
+    ));
+    let second = plan_after_failure(
+        "p1",
+        Some(&p),
+        Some("a"),
+        FailureClass::Transient,
+        &HashMap::new(),
+        1_000,
+        true,
+    );
+    assert!(matches!(second, FailurePlan::ReportOnly { .. }));
+    let fatal = plan_after_failure(
+        "p1",
+        Some(&p),
+        Some("a"),
+        FailureClass::Fatal,
+        &HashMap::new(),
+        1_000,
+        false,
+    );
+    assert!(matches!(fatal, FailurePlan::ReportOnly { .. }));
+}
+
+#[test]
+fn record_and_plan_persists_cooldown_and_picks_next_slot() {
+    let dir =
+        std::env::temp_dir().join(format!("trellis-routing-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pools = ModelPools::new(&dir);
+    let created = pools
+        .create(crate::routing::CreateModelPoolRequest {
+            id: None,
+            name: "Pool".into(),
+            entries: vec![slot("s1", "a", false), slot("s2", "b", false)],
+            retry_policy: ModelPoolRetryPolicy::default(),
+        })
+        .unwrap();
+    let store = ProviderCooldownStore::open_in_memory().unwrap();
+    let plan = record_and_plan(
+        &pools,
+        &store,
+        &created.id,
+        Some("a"),
+        FailureClass::QuotaExhausted,
+        10_000,
+        false,
+    )
+    .unwrap();
+    assert!(matches!(plan, FailurePlan::Switch { slot, .. } if slot.id == "s2"));
+    let row = store.get("a").unwrap().unwrap();
+    assert_eq!(row.status, CooldownStatus::Cooldown);
+    assert_eq!(row.until_ts, Some(10_000 + 300_000));
+}

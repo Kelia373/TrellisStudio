@@ -548,6 +548,59 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::post("/bots/duplicate", Tag::Host, "Copy a bot's files into a new bot")
         .json::<crate::bots::DuplicateBotRequest>()
         .ipc::<crate::bots::BotView>(),
+    ApiRoute::get("/model-pools", Tag::Host, "List routing pools, built-in auto first")
+        .ipc::<Vec<crate::routing::ModelPool>>(),
+    ApiRoute::post("/model-pools", Tag::Host, "Create a custom routing pool")
+        .json::<crate::routing::CreateModelPoolRequest>()
+        .ipc::<crate::routing::ModelPool>(),
+    ApiRoute::post("/model-pools/update", Tag::Host, "Update a custom routing pool")
+        .json::<crate::routing::UpdateModelPoolRequest>()
+        .ipc::<crate::routing::ModelPool>(),
+    ApiRoute::post("/model-pools/delete", Tag::Host, "Delete a custom routing pool")
+        .json::<crate::web::routing_api::DeletePoolRequest>()
+        .ipc::<bool>(),
+    ApiRoute::get(
+        "/provider-cooldown",
+        Tag::Host,
+        "List shared provider cooldown and pause states",
+    )
+    .ipc::<Vec<crate::routing::ProviderCooldown>>(),
+    ApiRoute::post("/provider-cooldown/pause", Tag::Host, "Manually pause an account")
+        .json::<crate::web::routing_api::CooldownAccountRequest>()
+        .ipc::<crate::routing::ProviderCooldown>(),
+    ApiRoute::post("/provider-cooldown/resume", Tag::Host, "Immediately resume an account")
+        .json::<crate::web::routing_api::CooldownAccountRequest>()
+        .ipc::<crate::routing::ProviderCooldown>(),
+    ApiRoute::post("/routing/resolve-slot", Tag::Host, "Resolve the next usable pool slot")
+        .json::<crate::web::routing_api::ResolveSlotRequest>()
+        .ipc::<crate::routing::ModelPoolSlot>(),
+    ApiRoute::post(
+        "/routing/record-failure",
+        Tag::Host,
+        "Classify a failure, record cooldown and plan the next route",
+    )
+    .json::<crate::web::routing_api::RecordFailureRequest>()
+    .ipc::<crate::web::routing_api::RecordFailureResponse>(),
+    ApiRoute::get(
+        "/session-bindings",
+        Tag::Host,
+        "List persisted per-session active bindings",
+    )
+    .ipc::<std::collections::BTreeMap<String, crate::routing::SessionActiveBinding>>(),
+    ApiRoute::post(
+        "/session-bindings",
+        Tag::Host,
+        "Persist a session's own active binding",
+    )
+    .json::<crate::web::routing_api::SessionBindingRequest>()
+    .ipc::<crate::routing::SessionActiveBinding>(),
+    ApiRoute::get(
+        "/session-bindings/get",
+        Tag::Host,
+        "Read one session's active binding",
+    )
+    .query::<crate::web::routing_api::SessionBindingQuery>()
+    .ipc::<Option<crate::routing::SessionActiveBinding>>(),
     ApiRoute::get("/bots/profile", Tag::Host, "Read the shared user profile")
         .ipc::<crate::bots::BotFile>(),
     ApiRoute::post("/bots/profile", Tag::Host, "Write the shared user profile")

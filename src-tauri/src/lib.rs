@@ -13,6 +13,8 @@ pub mod api_providers;
 pub mod brand_env;
 // Engine-agnostic bot assets: the files a persona runs on, under app data.
 pub mod bots;
+// Model pools, shared provider cooldown and per-session active bindings.
+pub mod routing;
 mod browser_automation;
 #[cfg(unix)]
 mod browser_host;
@@ -2697,6 +2699,19 @@ pub fn run() {
             commands::bot_groups::bots_groups_retry,
             commands::bot_groups::bots_groups_items,
             commands::bot_groups::bots_set_group_hop_limit,
+            // Model pools, shared provider cooldown, routing and session bindings.
+            commands::routing::model_pools_list,
+            commands::routing::model_pools_create,
+            commands::routing::model_pools_update,
+            commands::routing::model_pools_delete,
+            commands::routing::provider_cooldown_list,
+            commands::routing::provider_cooldown_pause,
+            commands::routing::provider_cooldown_resume,
+            commands::routing::routing_resolve_slot,
+            commands::routing::routing_record_failure,
+            commands::routing::session_bindings_get,
+            commands::routing::session_bindings_set,
+            commands::routing::session_bindings_list,
             // One-way import of the MCP servers another CLI configured.
             commands::mcp_import::mcp_import_preview,
             commands::mcp_import::mcp_import_commit,

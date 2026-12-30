@@ -39,6 +39,33 @@ pub struct EngineBinding {
     /// with this bot starts on. Optional: older manifests load as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thought_level: Option<String>,
+    /// Routing pool id. Absent or `auto` means the built-in `自动路由` pool;
+    /// a custom id points at a user-authored pool. Older `bot.json` files load
+    /// as `None`, which keeps their existing single-model binding intact as the
+    /// auto pool's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_id: Option<String>,
+    /// Account id of the default channel (optional; older manifests have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+}
+
+impl EngineBinding {
+    /// Effective routing pool id: absent or blank means the built-in `auto`.
+    #[must_use]
+    pub fn effective_pool_id(&self) -> &str {
+        self.pool_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(crate::routing::AUTO_POOL_ID)
+    }
+
+    /// Whether this bot uses the built-in `auto` pool.
+    #[must_use]
+    pub fn is_auto_pool(&self) -> bool {
+        self.effective_pool_id() == crate::routing::AUTO_POOL_ID
+    }
 }
 
 /// Who owns the bot's memory.

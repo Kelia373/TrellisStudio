@@ -1,4 +1,4 @@
-import { BotModelPicker } from '@/components/bots/BotModelPicker'
+import { BotRoutingPicker } from '@/components/bots/BotRoutingPicker'
 import { Check, FileEdit, MessageSquare, ShieldCheck, Zap } from '@/components/icons'
 import { SettingsGroup } from '@/components/settings/SettingsGroup'
 import { SettingsSection } from '@/components/settings/SettingsLayout'
@@ -77,14 +77,17 @@ export function BotModelSection({
   return (
     <SettingsSection id="model" className={flat ? 'gap-5' : undefined}>
       {showAgent ? (
-        <SettingsGroup title="默认模型" description="与该 Bot 发起新对话时默认使用的智能体和模型。">
+        <SettingsGroup
+          title="智能体 & 模型"
+          description="决定新建会话与后续派单的默认路由。修改只影响新会话，不会破坏已有历史会话。"
+        >
           <BotSettingsSurfaceBox>
             <SettingsRow
-              label="智能体与模型"
-              description="与对话输入框共享同一套模型选择器。"
+              label="路由策略"
+              description="默认「自动路由」；创建自定义路由池后可按优先级与切前确认自动切流。"
               className={flat ? 'px-0 py-2' : undefined}
             >
-              <BotModelPicker
+              <BotRoutingPicker
                 value={engineBinding}
                 cwd={folderPath}
                 disabled={busy}

@@ -151,12 +151,15 @@ afterEach(() => {
 })
 
 describe('CreateBotDialog', () => {
-  it('omits engine-kind and launch-flag jargon, embeds BotModelPicker, and writes optional SOUL.md on create', async () => {
+  it('omits engine-kind, vendor model names and launch-flag jargon, embeds the routing picker, and writes optional SOUL.md on create', async () => {
     const onCreated = vi.fn()
     const onClose = vi.fn()
     render(<CreateBotDialog open onClose={onClose} onCreated={onCreated} />)
 
-    expect(screen.getByTestId('mock-bot-model-picker')).toBeTruthy()
+    expect(screen.getByTestId('bot-routing-select')).toHaveTextContent('自动路由')
+    expect(screen.getByTestId('bot-routing-auto-note')).toBeInTheDocument()
+    expect(screen.queryByTestId('mock-bot-model-picker')).toBeNull()
+    expect(screen.queryByText('Claude Code')).toBeNull()
     expect(screen.queryByText('Runs on')).toBeNull()
     expect(screen.queryByText('Launch flags')).toBeNull()
 

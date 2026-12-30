@@ -1025,6 +1025,33 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
     ) {
       persistSession(get(), e.sessionId, (entries) => set({ sessionIndex: entries }))
     }
+    // Item 222 circuit breaker: classify provider failures for routed sessions
+    // (quota cooldown + auto-switch / confirm gate, transient one-shot retry).
+    // Loaded lazily so the store slice never introduces a module cycle.
+    if (e.sessionId) {
+      const sessionId = e.sessionId
+      const code = detail.providerCode ?? null
+      const message = e.message ?? ''
+      const maybeRoutable =
+        code === 'provider_quota_exceeded' ||
+        code === 'provider_session_limit' ||
+        /(429|quota|rate limit|usage limit|too many requests|timeout|timed out|network|5\d\d)/i.test(
+          message
+        )
+      if (maybeRoutable) {
+        void import('@/stores/pool-routing-actions')
+          .then(({ handlePoolTurnFailure }) =>
+            handlePoolTurnFailure(sessionId, { message, code, retried: false })
+          )
+          .catch((error) => {
+            void logFrontendError({
+              level: 'warn',
+              source: 'acp._onAgentError.poolRouting',
+              message: `Pool routing failure handler failed for ${sessionId}: ${String(error)}`
+            })
+          })
+      }
+    }
   },
 
   // Story 1.9 FR26: the agent subprocess crashed mid-turn. Sets
