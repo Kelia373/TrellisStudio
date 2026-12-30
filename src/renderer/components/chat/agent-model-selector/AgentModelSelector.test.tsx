@@ -16,7 +16,6 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type { SessionConfigOption } from '@/lib/acp-api'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
-import { MODEL_PICKER_V2_KEY } from '@/lib/model-picker-flag'
 import {
   armMobileOverlayBackStack,
   pressSystemBack,
@@ -28,7 +27,6 @@ import { prepareChatKey } from '@/stores/acp-store/helpers'
 import { useOverlayStackStore } from '@/stores/overlay-stack-store'
 import { AgentModelSelector, type PhoneSelectorControls } from './AgentModelSelector'
 import { createFavoritesStore, memoryFavoritesAdapter } from './favorite-models'
-import { SelectorFooter } from './SelectorFooter'
 import type { SelectorSource } from './selector-source'
 import { AUTO_LOAD_SETTLE_MS } from './use-model-catalog'
 
@@ -388,7 +386,9 @@ describe('AgentModelSelector agent capabilities', () => {
     renderSelector()
     open()
 
-    expect(await tooltipOnFocus(screen.getByRole('button', { name: 'Opus 5.5' }))).toBeNull()
+    expect(await tooltipOnFocus(screen.getByRole('button', { name: 'Opus 5.5' }))).not.toContain(
+      'Accepts'
+    )
   })
 
   it('shows the capabilities under the message when the chat agent gives no model choice', () => {
@@ -411,7 +411,9 @@ describe('AgentModelSelector agent capabilities', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Claude Agent' }))
 
-    expect(await tooltipOnFocus(screen.getByRole('button', { name: 'Claude Haiku' }))).toBeNull()
+    expect(
+      await tooltipOnFocus(screen.getByRole('button', { name: 'Claude Haiku' }))
+    ).not.toContain('Accepts')
   })
 
   it('with a switch armed, leaves the profile off the armed agent models', async () => {
@@ -424,7 +426,9 @@ describe('AgentModelSelector agent capabilities', () => {
       'aria-selected',
       'true'
     )
-    expect(await tooltipOnFocus(screen.getByRole('button', { name: 'Opus 5.5' }))).toBeNull()
+    expect(await tooltipOnFocus(screen.getByRole('button', { name: 'Opus 5.5' }))).not.toContain(
+      'Accepts'
+    )
   })
 
   it('keeps the tooltip on the chat agent models in search results', async () => {
@@ -436,406 +440,9 @@ describe('AgentModelSelector agent capabilities', () => {
     })
 
     const results = screen.getByTestId('selector-list')
-    expect(await tooltipOnFocus(within(results).getByRole('button', { name: /Opus 5\.5/ }))).toBe(
+    expect(await tooltipOnFocus(within(results).getByRole('button', { name: /^Opus 5\.5/ }))).toBe(
       'Accepts: Text · Images · Embedded context\nMCP servers: stdio · HTTP'
     )
-  })
-})
-
-describe('AgentModelSelector panel', () => {
-  it('opens to the model list with search focused; a model pick keeps the panel open', () => {
-    const onSetConfig = vi.fn()
-    renderSelector({ onSetConfig })
-    open()
-
-    expect(screen.getByLabelText('Search models and agents')).toHaveFocus()
-    expect(screen.getByRole('button', { name: 'Opus 5.5' })).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.click(screen.getByRole('button', { name: 'Sonnet 5.5' }))
-
-    expect(onSetConfig).toHaveBeenCalledWith('model', 'sonnet')
-    // Effort levels and Fast depend on the model, so the panel stays open to
-    // set them next.
-    expect(screen.getByTestId('agent-model-selector-panel')).toBeInTheDocument()
-  })
-
-  it('changes effort in one click and keeps the panel open', () => {
-    const onSetConfig = vi.fn()
-    renderSelector({ onSetConfig })
-    open()
-
-    const effort = screen.getByRole('group', { name: 'Effort' })
-    expect(within(effort).getByRole('button', { name: 'High' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    fireEvent.click(within(effort).getByRole('button', { name: 'Medium' }))
-
-    expect(onSetConfig).toHaveBeenCalledWith('reasoning', 'medium')
-    expect(screen.getByTestId('agent-model-selector-panel')).toBeInTheDocument()
-  })
-
-  it('toggles Fast with the icon toggle at the end of the effort row', () => {
-    const onSetConfig = vi.fn()
-    renderSelector({ onSetConfig })
-    open()
-
-    const fast = screen.getByRole('button', { name: 'Fast Mode' })
-    expect(fast).toHaveAttribute('aria-pressed', 'false')
-    expect(
-      within(screen.getByRole('group', { name: 'Effort' })).queryByRole('button', {
-        name: 'Fast Mode'
-      })
-    ).toBeNull()
-    fireEvent.click(fast)
-    expect(onSetConfig).toHaveBeenCalledWith('fast_mode', 'on')
-  })
-
-  it('fills the Fast icon in the warning color while Fast mode is on', () => {
-    renderSelector({
-      fastMode: option('fast_mode', 'Fast Mode', 'model_config', 'on', [
-        { value: 'on', name: 'On' },
-        { value: 'off', name: 'Off' }
-      ])
-    })
-    open()
-
-    const fast = screen.getByRole('button', { name: 'Fast Mode' })
-    expect(fast).toHaveAttribute('aria-pressed', 'true')
-    expect(fast).toHaveClass('text-warning')
-    expect(fast.querySelector('svg')).toHaveAttribute('fill', 'currentColor')
-  })
-
-  it('shows an outline Fast icon while Fast mode is off', () => {
-    renderSelector()
-    open()
-
-    const fast = screen.getByRole('button', { name: 'Fast Mode' })
-    expect(fast).not.toHaveClass('text-warning')
-    expect(fast.querySelector('svg')).toHaveAttribute('fill', 'none')
-  })
-
-  describe('a boolean Fast mode option', () => {
-    const booleanFast = (currentValue: boolean): SessionConfigOption => ({
-      id: 'fast_mode',
-      name: 'Fast mode',
-      category: 'other',
-      type: 'boolean',
-      currentValue
-    })
-
-    it('turns Fast on with the one bolt toggle and sends a boolean', () => {
-      const onSetConfig = vi.fn()
-      renderSelector({ onSetConfig, fastMode: booleanFast(false) })
-      open()
-
-      const fast = screen.getByTestId('selector-fast')
-      expect(screen.getAllByTestId('selector-fast')).toHaveLength(1)
-      expect(screen.queryByRole('switch')).toBeNull()
-      expect(fast).toBeEnabled()
-      expect(fast).toHaveAttribute('aria-pressed', 'false')
-      fireEvent.click(fast)
-      expect(onSetConfig).toHaveBeenCalledWith('fast_mode', true)
-    })
-
-    it('turns Fast off and shows the filled bolt while it is on', () => {
-      const onSetConfig = vi.fn()
-      renderSelector({ onSetConfig, fastMode: booleanFast(true) })
-      open()
-
-      const fast = screen.getByTestId('selector-fast')
-      expect(fast).toHaveAttribute('aria-pressed', 'true')
-      expect(fast).toHaveClass('text-warning')
-      fireEvent.click(fast)
-      expect(onSetConfig).toHaveBeenCalledWith('fast_mode', false)
-    })
-  })
-
-  it('keeps the Fast slot (disabled) when the model has no Fast mode', () => {
-    renderSelector({ fastMode: null })
-    open()
-
-    const fast = screen.getByRole('button', { name: 'Fast mode is not available for this model' })
-    expect(fast).toBeDisabled()
-  })
-
-  it.each([
-    [true, 'with Fast'],
-    [false, 'without Fast']
-  ])('shows six effort levels as a two-row switcher, never a dropdown (%s %s)', (withFast) => {
-    const onSetConfig = vi.fn()
-    const levels = ['default', 'low', 'medium', 'high', 'xhigh', 'max']
-    renderSelector({
-      onSetConfig,
-      fastMode: withFast
-        ? option('fast_mode', 'Fast Mode', 'model_config', 'off', [
-            { value: 'on', name: 'On' },
-            { value: 'off', name: 'Off' }
-          ])
-        : null,
-      thoughtLevel: option(
-        'effort',
-        'Effort',
-        'thought_level',
-        'high',
-        levels.map((value) => ({ value, name: value[0].toUpperCase() + value.slice(1) }))
-      )
-    })
-    open()
-
-    expect(screen.queryByRole('combobox')).toBeNull()
-    const effort = screen.getByRole('group', { name: 'Effort' })
-    expect(within(effort).getAllByRole('button')).toHaveLength(6)
-    expect(effort.style.gridTemplateColumns).toBe('repeat(3, minmax(0, 1fr))')
-    fireEvent.click(within(effort).getByRole('button', { name: 'Max' }))
-    expect(onSetConfig).toHaveBeenCalledWith('effort', 'max')
-  })
-
-  it('wraps five effort levels into rows of three and two that fill the width', () => {
-    renderSelector({
-      thoughtLevel: option(
-        'effort',
-        'Effort',
-        'thought_level',
-        'low',
-        ['minimal', 'low', 'medium', 'high', 'xhigh'].map((value) => ({ value, name: value }))
-      )
-    })
-    open()
-
-    const effort = screen.getByRole('group', { name: 'Effort' })
-    expect(effort.style.gridTemplateColumns).toBe('repeat(6, minmax(0, 1fr))')
-    const spans = within(effort)
-      .getAllByRole('button')
-      .map((b) => b.style.gridColumn)
-    expect(spans).toEqual([
-      'span 2 / span 2',
-      'span 2 / span 2',
-      'span 2 / span 2',
-      'span 3 / span 3',
-      'span 3 / span 3'
-    ])
-  })
-
-  it('shows a short agent option (Cursor Context) as a labelled track', () => {
-    const onSetConfig = vi.fn()
-    renderSelector({
-      onSetConfig,
-      genericOptions: [
-        option('context', 'Context', 'other', '256k', [
-          { value: '256k', name: '256K' },
-          { value: '500k', name: '500K' }
-        ])
-      ]
-    })
-    open()
-
-    const context = screen.getByRole('group', { name: 'Context' })
-    expect(within(context).getByRole('button', { name: '256K' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    fireEvent.click(within(context).getByRole('button', { name: '500K' }))
-    expect(onSetConfig).toHaveBeenCalledWith('context', '500k')
-  })
-
-  it('shows Codex collaboration mode as "Mode" with a caption column sized to its text', () => {
-    const onSetConfig = vi.fn()
-    renderSelector({
-      onSetConfig,
-      genericOptions: [
-        option('collaboration_mode', 'Collaboration mode', 'collaboration_mode', 'default', [
-          { value: 'default', name: 'Default' },
-          { value: 'plan', name: 'Plan' }
-        ])
-      ]
-    })
-    open()
-
-    const mode = screen.getByRole('group', { name: 'Collaboration mode' })
-    expect(within(mode).getByText('Mode')).toBeInTheDocument()
-    expect(within(mode).queryByText('Collaboration mode')).toBeNull()
-    // The caption takes only its text width; the values share the rest.
-    expect(mode.style.gridTemplateColumns).toBe('max-content repeat(2, minmax(0, 1fr))')
-    fireEvent.click(within(mode).getByRole('button', { name: 'Plan' }))
-    expect(onSetConfig).toHaveBeenCalledWith('collaboration_mode', 'plan')
-  })
-
-  it('holds a boolean switch until the config set settles, then follows the store', async () => {
-    let resolveSet: () => void = () => {}
-    const onSetConfig = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveSet = resolve
-        })
-    )
-    renderSelector({
-      onSetConfig,
-      genericOptions: [
-        { id: 'web_search', name: 'Web search', type: 'boolean', currentValue: false }
-      ]
-    })
-    open()
-
-    const toggle = screen.getByRole('switch', { name: 'Web search' })
-    expect(toggle).toHaveAttribute('aria-checked', 'false')
-    fireEvent.click(toggle)
-    await act(async () => {
-      await Promise.resolve()
-    })
-    expect(toggle).toHaveAttribute('aria-checked', 'true')
-
-    await act(async () => {
-      resolveSet()
-    })
-    expect(toggle).toHaveAttribute('aria-checked', 'false')
-  })
-
-  it('reverts a boolean switch when the config set fails', async () => {
-    const onSetConfig = vi.fn().mockRejectedValue(new Error('rejected'))
-    renderSelector({
-      onSetConfig,
-      genericOptions: [
-        { id: 'web_search', name: 'Web search', type: 'boolean', currentValue: false }
-      ]
-    })
-    open()
-
-    const toggle = screen.getByRole('switch', { name: 'Web search' })
-    fireEvent.click(toggle)
-    await act(async () => {
-      await Promise.resolve()
-    })
-    expect(toggle).toHaveAttribute('aria-checked', 'false')
-    expect(onSetConfig).toHaveBeenCalledWith('web_search', true)
-  })
-
-  it('filters on search; Escape clears the search, then closes the popover', async () => {
-    renderSelector()
-    open()
-
-    const search = screen.getByLabelText('Search models and agents')
-    fireEvent.change(search, { target: { value: 'sonn' } })
-    const list = screen.getByTestId('selector-list')
-    expect(within(list).getByRole('button', { name: /Sonnet 5\.5/ })).toBeInTheDocument()
-    expect(within(list).queryByRole('button', { name: /Opus 5\.5/ })).not.toBeInTheDocument()
-
-    fireEvent.change(search, { target: { value: 'zzz' } })
-    expect(screen.getByText('No models or agents match.')).toBeInTheDocument()
-
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
-    await waitFor(() => expect(search).toHaveValue(''))
-    expect(screen.getByTestId('agent-model-selector-panel')).toBeInTheDocument()
-
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
-    await waitFor(() => {
-      expect(screen.queryByTestId('agent-model-selector-panel')).not.toBeInTheDocument()
-    })
-  })
-
-  it('lists, finds, and names a model inside a grouped select option', () => {
-    renderSelector({
-      modelOption: {
-        id: 'model',
-        name: 'Model',
-        category: 'model',
-        type: 'select',
-        currentValue: 'gemini-flash',
-        options: [
-          { value: 'gemini-flash', name: 'Gemini Flash' },
-          {
-            group: 'anthropic',
-            name: 'Anthropic',
-            options: [{ value: 'claude-sonnet', name: 'Claude Sonnet' }]
-          }
-        ]
-      }
-    })
-    open()
-
-    const list = screen.getByTestId('selector-list')
-    expect(within(list).getByRole('button', { name: 'Gemini Flash' })).toBeInTheDocument()
-    expect(within(list).getByRole('button', { name: 'Claude Sonnet' })).toBeInTheDocument()
-
-    const pill = screen.getByTestId('agent-model-selector-trigger')
-    expect(pill).toHaveTextContent('Gemini Flash')
-    fireEvent.click(within(list).getByRole('button', { name: 'Claude Sonnet' }))
-    expect(pill).toHaveTextContent('Claude Sonnet')
-
-    fireEvent.change(screen.getByLabelText('Search models and agents'), {
-      target: { value: 'claude' }
-    })
-    const results = screen.getByTestId('selector-list')
-    expect(within(results).getByRole('button', { name: /Claude Sonnet/ })).toBeInTheDocument()
-    expect(within(results).queryByRole('button', { name: /Gemini Flash/ })).not.toBeInTheDocument()
-  })
-
-  it('opens with the shared dropdown motion (same as the mode menu)', () => {
-    renderSelector()
-    open()
-    expect(
-      screen.getByTestId('agent-model-selector-panel').closest('[data-menu-motion]')
-    ).toHaveAttribute('data-menu-motion', 'dropdown')
-  })
-
-  it('dismisses the popover on an outside pointer', async () => {
-    renderSelector()
-    open()
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-    fireEvent.pointerDown(document.body, { button: 0 })
-    fireEvent.click(document.body)
-    await waitFor(() => {
-      expect(screen.queryByTestId('agent-model-selector-panel')).not.toBeInTheDocument()
-    })
-  })
-
-  it('caps the popover to the room the browser leaves above the pill', () => {
-    renderSelector()
-    open()
-
-    const surface = screen.getByTestId('agent-model-selector-panel').parentElement
-    expect(surface).toHaveClass('max-h-[var(--radix-popper-available-height,70vh)]')
-    expect(surface).toHaveClass('overflow-y-auto')
-  })
-
-  it('caps the mobile sheet to the dynamic viewport', () => {
-    mockIsMobile.current = true
-    renderSelector()
-    open()
-
-    expect(screen.getByRole('dialog')).toHaveClass('max-h-[85dvh]')
-  })
-
-  it('renders the Select model bottom sheet on mobile web', () => {
-    mockIsMobile.current = true
-    renderSelector()
-    open()
-
-    const sheet = screen.getByRole('dialog', { name: 'Select model' })
-    expect(within(sheet).getByRole('button', { name: 'Opus 5.5' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    expect(within(sheet).getByRole('button', { name: 'Sonnet 5.5' })).toHaveAttribute(
-      'aria-pressed',
-      'false'
-    )
-  })
-
-  it('opens the mobile sheet with focus on the sheet, so no keyboard comes up', () => {
-    mockIsMobile.current = true
-    renderSelector()
-    open()
-
-    expect(screen.getByRole('dialog')).toHaveFocus()
-  })
-
-  it('renders without a crash against a partial store state', () => {
-    acpStateRef.current = {}
-    renderSelector()
-    open()
-    expect(screen.getByTestId('agent-model-selector-panel')).toBeInTheDocument()
   })
 })
 
@@ -848,7 +455,7 @@ describe('AgentModelSelector agent tabs (switch logic moved from AgentSwitchPick
     open()
 
     fireEvent.click(screen.getByRole('tab', { name: 'Claude Agent' }))
-    expect(screen.getByText('Starts this chat on Claude Agent')).toBeInTheDocument()
+    expect(screen.getByText(/Starts this chat on Claude Agent\.?/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Claude Haiku' }))
 
     await waitFor(() => {
@@ -868,12 +475,10 @@ describe('AgentModelSelector agent tabs (switch logic moved from AgentSwitchPick
     open()
 
     fireEvent.click(screen.getByRole('tab', { name: 'Claude Agent' }))
-    expect(screen.getByText('Switches to Claude Agent on the next send')).toBeInTheDocument()
-    // The chat's own agent's options never show under another agent's tab.
+    expect(screen.getByText(/Switches to Claude Agent on the next send/)).toBeInTheDocument()
+    // The old footer and English "Choose a model…" hint are gone.
     expect(screen.queryByTestId('selector-footer')).toBeNull()
-    expect(
-      screen.getByText('Choose a model to set Effort and Fast for Claude Agent.')
-    ).toBeInTheDocument()
+    expect(screen.queryByText(/Choose a model to set/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Claude Haiku' }))
     // The panel stays open so effort and Fast can be set for the new agent.
     expect(screen.getByTestId('agent-model-selector-panel')).toBeInTheDocument()
@@ -1005,28 +610,23 @@ describe('AgentModelSelector agent tabs (switch logic moved from AgentSwitchPick
     const others = ['gemini', 'codex', 'amp'].map((id) =>
       readyEntry({ ...CLAUDE, id: `custom-${id}`, configId: `acp-registry:${id}`, name: id })
     )
-    localStorage.setItem(MODEL_PICKER_V2_KEY, '1')
-    try {
-      seed(others)
-      renderSelector()
-      open()
-      // Let the saved-list reads settle, so an open tab may start its agent at once.
-      await act(async () => {})
-      const tabs = screen.getAllByRole('tab')
-      expect(tabs).toHaveLength(4)
-      tabs[0]?.focus()
-      for (const tab of tabs.slice(0, -1)) fireEvent.keyDown(tab, { key: 'ArrowRight' })
-      expect(tabs[3]).toHaveAttribute('aria-selected', 'true')
+    seed(others)
+    renderSelector()
+    open()
+    // Let the saved-list reads settle, so an open tab may start its agent at once.
+    await act(async () => {})
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs).toHaveLength(4)
+    tabs[0]?.focus()
+    for (const tab of tabs.slice(0, -1)) fireEvent.keyDown(tab, { key: 'ArrowRight' })
+    expect(tabs[3]).toHaveAttribute('aria-selected', 'true')
 
-      await waitFor(() => expect(mockPrepareChat).toHaveBeenCalled())
-      await new Promise((resolve) => setTimeout(resolve, AUTO_LOAD_SETTLE_MS))
-      // V2 tabs run A to Z, so the last tab is whichever name sorts last.
-      const last = others.find((e) => e.config?.name === tabs[3]?.getAttribute('aria-label'))
-      expect(last).toBeDefined()
-      expect(mockPrepareChat.mock.calls.map(([configId]) => configId)).toEqual([last?.config?.id])
-    } finally {
-      localStorage.removeItem(MODEL_PICKER_V2_KEY)
-    }
+    await waitFor(() => expect(mockPrepareChat).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, AUTO_LOAD_SETTLE_MS))
+    // V2 tabs run A to Z, so the last tab is whichever name sorts last.
+    const last = others.find((e) => e.config?.name === tabs[3]?.getAttribute('aria-label'))
+    expect(last).toBeDefined()
+    expect(mockPrepareChat.mock.calls.map(([configId]) => configId)).toEqual([last?.config?.id])
   })
 
   it('busy turn: Cancel turn and switch runs cancel → wait → arm with the model', async () => {
@@ -1160,18 +760,6 @@ describe('AgentModelSelector agent tabs (switch logic moved from AgentSwitchPick
     expect(mockSaveAgentConfig).not.toHaveBeenCalled()
   })
 
-  it('disables a ready agent that has no stored config (the store would reject the arm)', () => {
-    seed([readyEntry(CLAUDE)])
-    acpStateRef.current.agentConfigs = [CURSOR]
-    renderSelector()
-    open()
-    fireEvent.click(screen.getByRole('tab', { name: 'More agents' }))
-
-    const row = screen.getByTestId('selector-agent-acp-registry:claude-acp')
-    expect(row).toBeDisabled()
-    expect(row).toHaveTextContent('Not set up')
-  })
-
   it('shows the reason and no install button for a manual-install agent', () => {
     seed([readyEntry(CLAUDE), installEntry('manual-install')])
     renderSelector()
@@ -1227,98 +815,80 @@ describe('desktop: signing in to another agent from its tab', () => {
     }
   }
 
-  it.each([
-    ['v1', '0'],
-    ['v2', '1']
-  ])('%s: offers its sign-in methods, signs in with ChatGPT, then reads its models again', async (_variant, flag) => {
-    localStorage.setItem(MODEL_PICKER_V2_KEY, flag)
-    try {
-      seedSignedOutCodex()
-      let finishSignIn: () => void = () => {}
-      mockAuthenticateAgent.mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            finishSignIn = resolve
-          })
-      )
-      renderSelector()
-      open()
-      fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+  it('offers its sign-in methods, signs in with ChatGPT, then reads its models again', async () => {
+    seedSignedOutCodex()
+    let finishSignIn: () => void = () => {}
+    mockAuthenticateAgent.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSignIn = resolve
+        })
+    )
+    renderSelector()
+    open()
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
 
-      expect(screen.getByText('Could not load Codex models.')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'API key' })).toBeEnabled()
-      expect(screen.getByRole('button', { name: 'ChatGPT (device code)' })).toBeEnabled()
-      fireEvent.click(screen.getByRole('button', { name: 'ChatGPT' }))
+    expect(screen.getByText('Could not load Codex models.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'API key' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'ChatGPT (device code)' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'ChatGPT' }))
 
-      expect(mockAuthenticateAgent).toHaveBeenCalledWith('agent-codex', 'chat-gpt')
-      expect(await screen.findByRole('button', { name: 'Signing in with ChatGPT…' })).toBeDisabled()
-      expect(screen.queryByRole('button', { name: 'API key' })).toBeNull()
-      expect(mockPrepareChat).not.toHaveBeenCalled()
+    expect(mockAuthenticateAgent).toHaveBeenCalledWith('agent-codex', 'chat-gpt')
+    expect(await screen.findByRole('button', { name: 'Signing in with ChatGPT…' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'API key' })).toBeNull()
+    expect(mockPrepareChat).not.toHaveBeenCalled()
 
-      await act(async () => finishSignIn())
-      expect(mockCancelPreparedChat).toHaveBeenCalledWith(CODEX_KEY)
-      expect(mockPrepareChat).toHaveBeenCalledWith(CODEX.id, '/work', undefined, 'p1', {
-        silent: true
-      })
-    } finally {
-      localStorage.removeItem(MODEL_PICKER_V2_KEY)
-    }
+    await act(async () => finishSignIn())
+    expect(mockCancelPreparedChat).toHaveBeenCalledWith(CODEX_KEY)
+    expect(mockPrepareChat).toHaveBeenCalledWith(CODEX.id, '/work', undefined, 'p1', {
+      silent: true
+    })
   })
 
   it('keeps the methods and reads nothing again when the sign-in fails', async () => {
-    localStorage.setItem(MODEL_PICKER_V2_KEY, '1')
-    try {
-      seedSignedOutCodex()
-      mockAuthenticateAgent.mockRejectedValueOnce(new Error('Sign-in was cancelled'))
-      renderSelector()
-      open()
-      fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
-      fireEvent.click(screen.getByRole('button', { name: 'API key' }))
+    seedSignedOutCodex()
+    mockAuthenticateAgent.mockRejectedValueOnce(new Error('Sign-in was cancelled'))
+    renderSelector()
+    open()
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+    fireEvent.click(screen.getByRole('button', { name: 'API key' }))
 
-      await waitFor(() => expect(mockToastError).toHaveBeenCalledWith('Sign-in was cancelled'))
-      expect(mockAuthenticateAgent).toHaveBeenCalledWith('agent-codex', 'api-key')
-      expect(screen.getByRole('button', { name: 'ChatGPT' })).toBeEnabled()
-      expect(mockPrepareChat).not.toHaveBeenCalled()
-    } finally {
-      localStorage.removeItem(MODEL_PICKER_V2_KEY)
-    }
+    await waitFor(() => expect(mockToastError).toHaveBeenCalledWith('Sign-in was cancelled'))
+    expect(mockAuthenticateAgent).toHaveBeenCalledWith('agent-codex', 'api-key')
+    expect(screen.getByRole('button', { name: 'ChatGPT' })).toBeEnabled()
+    expect(mockPrepareChat).not.toHaveBeenCalled()
   })
 
   it('signs in with a typed API key, then reads its models again, and never logs the key', async () => {
     const apiKey = 'sk-termul-test-not-real'
-    localStorage.setItem(MODEL_PICKER_V2_KEY, '1')
-    try {
-      seedSignedOutCodex()
-      const agent = (acpStateRef.current.agents as Record<string, { authMethods: unknown[] }>)[
-        'agent-codex'
-      ]
-      agent.authMethods = [
-        { id: 'api-key', name: 'API key', type: 'agent', takesApiKey: true },
-        { id: 'chat-gpt', name: 'ChatGPT', type: 'agent' }
-      ]
-      renderSelector()
-      open()
-      fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+    seedSignedOutCodex()
+    const agent = (acpStateRef.current.agents as Record<string, { authMethods: unknown[] }>)[
+      'agent-codex'
+    ]
+    agent.authMethods = [
+      { id: 'api-key', name: 'API key', type: 'agent', takesApiKey: true },
+      { id: 'chat-gpt', name: 'ChatGPT', type: 'agent' }
+    ]
+    renderSelector()
+    open()
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
 
-      const input = screen.getByLabelText('Key for API key')
-      expect(input).toHaveAttribute('type', 'password')
-      fireEvent.change(input, { target: { value: apiKey } })
-      fireEvent.click(screen.getByRole('button', { name: 'API key' }))
+    const input = screen.getByLabelText('Key for API key')
+    expect(input).toHaveAttribute('type', 'password')
+    fireEvent.change(input, { target: { value: apiKey } })
+    fireEvent.click(screen.getByRole('button', { name: 'API key' }))
 
-      await waitFor(() =>
-        expect(mockAuthenticateAgent).toHaveBeenCalledWith('agent-codex', 'api-key', { apiKey })
-      )
-      await waitFor(() => expect(mockCancelPreparedChat).toHaveBeenCalledWith(CODEX_KEY))
-      expect(mockPrepareChat).toHaveBeenCalledWith(CODEX.id, '/work', undefined, 'p1', {
-        silent: true
-      })
-      expect(mockLogFrontendError).toHaveBeenCalledWith(
-        expect.objectContaining({ source: 'agentSignIn.authenticate' })
-      )
-      expect(JSON.stringify(mockLogFrontendError.mock.calls)).not.toContain(apiKey)
-    } finally {
-      localStorage.removeItem(MODEL_PICKER_V2_KEY)
-    }
+    await waitFor(() =>
+      expect(mockAuthenticateAgent).toHaveBeenCalledWith('agent-codex', 'api-key', { apiKey })
+    )
+    await waitFor(() => expect(mockCancelPreparedChat).toHaveBeenCalledWith(CODEX_KEY))
+    expect(mockPrepareChat).toHaveBeenCalledWith(CODEX.id, '/work', undefined, 'p1', {
+      silent: true
+    })
+    expect(mockLogFrontendError).toHaveBeenCalledWith(
+      expect.objectContaining({ source: 'agentSignIn.authenticate' })
+    )
+    expect(JSON.stringify(mockLogFrontendError.mock.calls)).not.toContain(apiKey)
   })
 })
 
@@ -1349,11 +919,9 @@ describe('desktop: setting up a Needs setup agent from the picker (#1949)', () =
   }
 
   beforeEach(() => {
-    localStorage.setItem(MODEL_PICKER_V2_KEY, '1')
     seed([readyEntry(CLAUDE), { ...readyEntry(GEMINI), id: 'gemini' }])
     acpStateRef.current.agentConfigs = [CURSOR, CLAUDE]
   })
-  afterEach(() => localStorage.removeItem(MODEL_PICKER_V2_KEY))
 
   function patchStore(patch: Record<string, unknown>): void {
     acpStateRef.current = { ...acpStateRef.current, ...patch }
@@ -1518,35 +1086,6 @@ describe('desktop: setting up a Needs setup agent from the picker (#1949)', () =
     await waitFor(() =>
       expect(screen.queryByTestId('agent-model-selector-panel')).not.toBeInTheDocument()
     )
-  })
-})
-
-describe('AgentModelSelector desktop markup', () => {
-  it.each([
-    ['v1', '0'],
-    ['v2', '1']
-  ])('keeps the desktop pill and %s popover markup unchanged', (_variant, flag) => {
-    localStorage.setItem(MODEL_PICKER_V2_KEY, flag)
-    try {
-      renderSelector({
-        genericOptions: [
-          { id: 'web_search', name: 'Web search', type: 'boolean', currentValue: true },
-          option('agent', 'Agent', 'other', 'default', [
-            { value: 'default', name: 'Default' },
-            { value: 'review', name: 'Review' }
-          ])
-        ]
-      })
-      expect(
-        stableMarkup(screen.getByTestId('agent-model-selector-trigger').outerHTML)
-      ).toMatchSnapshot()
-      open()
-      expect(
-        stableMarkup(screen.getByTestId('agent-model-selector-panel').outerHTML)
-      ).toMatchSnapshot()
-    } finally {
-      localStorage.setItem(MODEL_PICKER_V2_KEY, '0')
-    }
   })
 })
 
@@ -2202,35 +1741,21 @@ describe('phone Select model sheet', () => {
     expect(pill).toHaveAccessibleName('Opus 5.5. High. Plan mode. Switch agent. Currently Cursor')
   })
 
-  it('toggles Fast and the agent options from the sheet', () => {
-    const onSetConfig = vi.fn()
+  it('omits Fast mode, collaboration and generic agent options from the sheet', () => {
     renderSelector({
-      onSetConfig,
       genericOptions: [
         { id: 'web_search', name: 'Web search', type: 'boolean', currentValue: false },
-        option('agent', 'Agent', 'other', 'default', [
+        option('collaboration_mode', 'Collaboration mode', 'collaboration_mode', 'default', [
           { value: 'default', name: 'Default' },
-          { value: 'review', name: 'Review' }
+          { value: 'plan', name: 'Plan' }
         ])
       ]
     })
     open()
 
-    expect(
-      within(sheet())
-        .getAllByRole('switch')
-        .map((toggle) => toggle.getAttribute('aria-checked'))
-    ).toEqual(['false', 'false'])
-    fireEvent.click(within(sheet()).getByRole('switch', { name: 'Fast' }))
-    expect(onSetConfig).toHaveBeenCalledWith('fast_mode', 'on')
-    fireEvent.click(within(sheet()).getByRole('switch', { name: 'Web search' }))
-    expect(onSetConfig).toHaveBeenCalledWith('web_search', true)
-
-    fireEvent.click(within(sheet()).getByRole('button', { name: 'Agent Default' }))
-    fireEvent.click(
-      within(screen.getByRole('dialog', { name: 'Agent' })).getByRole('radio', { name: 'Review' })
-    )
-    expect(onSetConfig).toHaveBeenCalledWith('agent', 'review')
+    expect(within(sheet()).queryByRole('switch', { name: 'Fast' })).toBeNull()
+    expect(within(sheet()).queryByText(/Collaboration mode/)).toBeNull()
+    expect(within(sheet()).queryByRole('button', { name: /Agent Default/ })).toBeNull()
   })
 
   it('shows the context used with a Compact action', () => {
@@ -2351,179 +1876,6 @@ describe('AgentModelSelector on the mobile overlay back stack', () => {
     open()
     expect(screen.getByTestId('agent-model-selector-panel')).toBeInTheDocument()
     expect(stackIds()).toEqual([])
-  })
-})
-
-describe('agent-rejected option values (#1480)', () => {
-  it('hides a segment the agent rejects instead of leaving a dead end', async () => {
-    const onSetConfig = vi.fn((_configId: string, valueId: string | boolean) => {
-      // The agent accepts `default` but rejects the tool-as-segment value.
-      return valueId === 'web-fetch'
-        ? Promise.reject(new Error('invalid value'))
-        : Promise.resolve()
-    })
-    renderSelector({
-      onSetConfig,
-      genericOptions: [
-        option('agent', 'Agent', 'other', 'default', [
-          { value: 'default', name: 'Default' },
-          { value: 'web-fetch', name: 'web-fetch' }
-        ])
-      ]
-    })
-    open()
-
-    // Regex: the accessible name gains the "Not available" suffix once rejected.
-    const segment = screen.getByRole('button', { name: /web-fetch/ })
-    expect(segment).toBeEnabled()
-    expect(segment).toHaveAccessibleName('web-fetch')
-
-    // First rejection: the value disappears from the row (maintainer request
-    // on #1489 — hidden, not just disabled) and the sibling stays usable.
-    fireEvent.click(segment)
-    await waitFor(() => {
-      expect(onSetConfig).toHaveBeenCalledWith('agent', 'web-fetch')
-    })
-    await waitFor(() => {
-      expect(screen.queryByRole('button', { name: /web-fetch/ })).not.toBeInTheDocument()
-    })
-    expect(screen.getByRole('button', { name: 'Default' })).toBeEnabled()
-  })
-
-  it('keeps boolean-switch failure behavior unchanged (revert, no stuck optimistic)', async () => {
-    const onSetConfig = vi.fn().mockRejectedValue(new Error('rejected'))
-    renderSelector({
-      onSetConfig,
-      genericOptions: [
-        { id: 'web_search', name: 'Web search', type: 'boolean', currentValue: false }
-      ]
-    })
-    open()
-
-    const toggle = screen.getByRole('switch', { name: 'Web search' })
-    fireEvent.click(toggle)
-    await act(async () => {
-      await Promise.resolve()
-    })
-    // Settled failure reverts to the advertised value.
-    expect(toggle).toHaveAttribute('aria-checked', 'false')
-  })
-})
-
-describe('agent-rejected option values — review hardening (#1489)', () => {
-  it('does not hide a value when the transport failed (outcome uncertain)', async () => {
-    const { AcpTransportError } = await import('@/lib/acp-transport/types')
-    const onSetConfig = vi.fn(() =>
-      Promise.reject(new AcpTransportError('closed', 'WebSocket closed'))
-    )
-    renderSelector({
-      onSetConfig,
-      genericOptions: [
-        option('agent', 'Agent', 'other', 'default', [
-          { value: 'default', name: 'Default' },
-          { value: 'web-fetch', name: 'web-fetch' }
-        ])
-      ]
-    })
-    open()
-
-    const segment = screen.getByRole('button', { name: /web-fetch/ })
-    fireEvent.click(segment)
-    await waitFor(() => {
-      expect(onSetConfig).toHaveBeenCalledWith('agent', 'web-fetch')
-    })
-    // The transport failure is not an explicit rejection: the value stays
-    // visible and clickable so the user can retry once reconnected.
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(screen.getByRole('button', { name: /web-fetch/ })).toBeEnabled()
-  })
-
-  it('sizes the track grid from the visible values after a rejection', async () => {
-    const onSetConfig = vi.fn((_c: string, v: string | boolean) =>
-      v === 'web-fetch' ? Promise.reject(new Error('invalid value')) : Promise.resolve()
-    )
-    renderSelector({
-      onSetConfig,
-      genericOptions: [
-        option('agent', 'Agent', 'other', 'default', [
-          { value: 'default', name: 'Default' },
-          { value: 'web-fetch', name: 'web-fetch' }
-        ])
-      ]
-    })
-    open()
-
-    fireEvent.click(screen.getByRole('button', { name: /web-fetch/ }))
-    await waitFor(() => {
-      expect(screen.queryByRole('button', { name: /web-fetch/ })).not.toBeInTheDocument()
-    })
-    // One visible value → the Default segment stretches across the freed
-    // column instead of leaving an empty gap (grid template sized 1fr).
-    const track = screen.getByRole('button', { name: 'Default' }).parentElement
-    expect(track).toBeTruthy()
-  })
-})
-
-describe('agent-rejected option values — agent scoping & write chain (#1489 round 3)', () => {
-  afterEach(() => {
-    mockPersistenceApi.read.mockReset()
-    mockPersistenceApi.read.mockImplementation(async () => ({ success: false }))
-    mockPersistenceApi.write.mockReset()
-    mockPersistenceApi.write.mockImplementation(async () => ({ success: true }))
-  })
-
-  it("does not leak one agent's rejections into another agent on switch", async () => {
-    // Agent A rejects web-fetch; agent B never did. Switching the footer's
-    // agent (panel stays mounted) must show web-fetch for B again.
-    const store: Record<string, unknown> = {
-      'agents/rejected-option-values/agent-a': { agent: ['web-fetch'] }
-    }
-    mockPersistenceApi.read.mockImplementation(async (key: string) => ({
-      success: true,
-      data: store[key] ?? {}
-    }))
-    mockPersistenceApi.write.mockImplementation(async (key: string, value: unknown) => {
-      store[key] = value
-      return { success: true }
-    })
-
-    const onSetConfig = vi.fn((_c: string, v: string | boolean) =>
-      v === 'web-fetch' ? Promise.reject(new Error('nope')) : Promise.resolve()
-    )
-    const footer = (agentConfigId: string) => (
-      <SelectorFooter
-        thoughtLevel={null}
-        effortValue={undefined}
-        onEffort={vi.fn()}
-        fastMode={null}
-        fastOn={false}
-        onToggleFast={null}
-        genericOptions={[
-          option('agent', 'Agent', 'other', 'default', [
-            { value: 'default', name: 'Default' },
-            { value: 'web-fetch', name: 'web-fetch' }
-          ])
-        ]}
-        onSetConfig={onSetConfig}
-        disabled={false}
-        touch={false}
-        agentConfigId={agentConfigId}
-      />
-    )
-    const { rerender } = render(footer('agent-a'), { wrapper: TooltipProvider })
-    // Agent A: web-fetch hidden from the persisted record.
-    await waitFor(() => {
-      expect(screen.queryByRole('button', { name: /web-fetch/ })).not.toBeInTheDocument()
-    })
-
-    // Switch to agent B: fresh state, value visible again.
-    rerender(footer('agent-b'))
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /web-fetch/ })).toBeEnabled()
-    })
   })
 })
 

@@ -2,12 +2,12 @@ import { useReducedMotion } from 'framer-motion'
 import { useRef, useState } from 'react'
 import { AttachFilesButton } from '@/components/chat/AttachFilesButton'
 import { AgentModelSelector } from '@/components/chat/agent-model-selector/AgentModelSelector'
+
 import {
   createFavoritesStore,
   type FavoriteModel,
   memoryFavoritesAdapter
 } from '@/components/chat/agent-model-selector/favorite-models'
-import { SelectorPanel } from '@/components/chat/agent-model-selector/SelectorPanel'
 import { SelectorPanelV2 } from '@/components/chat/agent-model-selector/SelectorPanelV2'
 import { favoriteFor } from '@/components/chat/agent-model-selector/selector-model'
 import { ComposerBeamShell } from '@/components/chat/ComposerBeamShell'
@@ -40,49 +40,6 @@ const NOOP = (): void => {}
 function panelProps(state: MockSelectorState) {
   const { draft, agentTemplateId: _, ...rest } = state
   return { ...rest, source: draft.source, touch: false, disabled: false, onClose: NOOP }
-}
-
-function V1Column({ id, label, model }: { id: string; label: string; model: string }) {
-  const state = useMockSelector(id, model)
-  const escapeRef = useRef<(() => boolean) | null>(null)
-  return (
-    <div className="flex w-80 flex-col gap-3">
-      <Caption>{label}</Caption>
-      <div className={SURFACE}>
-        <SelectorPanel {...panelProps(state)} escapeRef={escapeRef} />
-      </div>
-      <div className="flex justify-end">
-        <AgentModelSelector
-          draft={state.draft}
-          disabled={false}
-          busy={false}
-          modelOption={state.modelOption}
-          modelSource="config"
-          thoughtLevel={state.thoughtLevel}
-          fastMode={state.fastMode}
-          agentTemplateId={state.agentTemplateId}
-          agentIcon={null}
-          genericOptions={state.genericOptions}
-          onSetConfig={state.onSetConfig}
-          onSetModel={state.onPickModel}
-        />
-      </div>
-    </div>
-  )
-}
-
-/** The current picker, unchanged, open on mock data through the draft path. */
-export function ModelSelectorV1() {
-  return (
-    <div className="flex gap-6 p-5">
-      <V1Column id="model-selector-v1-a" label="Context 300K · 1M" model={MOCK_DEFAULT_MODEL} />
-      <V1Column
-        id="model-selector-v1-b"
-        label="Context 256K · 500K"
-        model={MOCK_NARROW_CONTEXT_MODEL}
-      />
-    </div>
-  )
 }
 
 /**
@@ -138,9 +95,9 @@ function V2Column({
 }
 
 /**
- * Model picker v2, view only: same source and mock as v1. In the app it is
- * the default; `localStorage['termul.modelPickerV2'] = '0'` brings back v1. Visual direction after
- * volt (MIT, github.com/LeulAria/volt), on Troupe tokens.
+ * Model picker v2, view only: the single shared desktop picker skeleton.
+ * Visual direction after volt (MIT, github.com/LeulAria/volt), on Troupe
+ * tokens.
  */
 export function ModelSelectorV2() {
   return (

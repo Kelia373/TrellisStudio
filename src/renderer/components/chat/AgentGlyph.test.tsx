@@ -1,7 +1,7 @@
 import { act, render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import bundledOverlay from '@/assets/agent-icons/acp/troupe.json'
-import { EntryGlyph } from '@/components/agents/launcher/pickers'
+import { EntryGlyph } from '@/components/chat/agent-model-selector/EntryGlyph'
 import { getAgentIconCatalog } from '@/lib/agents/agent-icon-catalog'
 import { setAgentOverlay } from '@/lib/agents/agent-overlay'
 import { AgentGlyph } from './AgentGlyph'

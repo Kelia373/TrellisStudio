@@ -33,7 +33,7 @@ function link(sessionId: string, action: GithubChatLink['action'], headSha?: str
 
 describe('GithubLinkedChats', () => {
   it("shows each chat's live state the way its tab does, and nothing when idle", () => {
-    liveStates.set('run', 'running').set('ask', 'needs-you').set('done', 'done')
+    liveStates.set('run', 'running').set('ask', 'needs-you').set('done', 'unread')
     render(
       <GithubLinkedChats
         chats={[

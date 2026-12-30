@@ -39,6 +39,8 @@ export function DenseModelRow({
   disabled,
   touch,
   reduced,
+  testId,
+  showTooltip = true,
   onPick
 }: {
   name: string
@@ -63,6 +65,8 @@ export function DenseModelRow({
   touch: boolean
   /** Prefers reduced motion: Edit neither enters nor leaves, and the star does not move. */
   reduced: boolean
+  testId?: string
+  showTooltip?: boolean
   onPick: () => void
 }): React.JSX.Element {
   const name = rawName.trim()
@@ -112,6 +116,7 @@ export function DenseModelRow({
       <button
         ref={handle?.ref}
         type="button"
+        data-testid={testId}
         data-selector-row=""
         data-row-key={rowKey}
         data-search-highlight={highlighted ? '' : undefined}
@@ -167,28 +172,29 @@ export function DenseModelRow({
     )
     // Leads with the full name, which a long one truncates in the row.
     const tip = rowTooltip({ name, agentName, details: tooltip })
-    const withTip = touch ? (
-      button
-    ) : (
-      <Tooltip
-        open={tipOpen}
-        onOpenChange={(next) => {
-          if (next && handle?.suppressNextTooltip.current) return
-          setTipOpen(next)
-        }}
-      >
-        <TooltipTrigger asChild>{button}</TooltipTrigger>
-        <TooltipContent
-          side="right"
-          className="max-w-64 whitespace-pre-line"
-          // Visual only for the name: the description skips it, so a screen
-          // reader does not hear the row's name twice.
-          aria-label={description}
+    const withTip =
+      touch || !showTooltip ? (
+        button
+      ) : (
+        <Tooltip
+          open={tipOpen}
+          onOpenChange={(next) => {
+            if (next && handle?.suppressNextTooltip.current) return
+            setTipOpen(next)
+          }}
         >
-          {tip}
-        </TooltipContent>
-      </Tooltip>
-    )
+          <TooltipTrigger asChild>{button}</TooltipTrigger>
+          <TooltipContent
+            side="right"
+            className="max-w-64 whitespace-pre-line"
+            // Visual only for the name: the description skips it, so a screen
+            // reader does not hear the row's name twice.
+            aria-label={description}
+          >
+            {tip}
+          </TooltipContent>
+        </Tooltip>
+      )
     if (!favorite) return withTip
     // The star is the row button's sibling, laid over its reserved slot
     // (right of the name, left of the check slot or flush with Edit), never nested in it.

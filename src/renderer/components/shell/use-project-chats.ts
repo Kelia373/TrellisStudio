@@ -14,9 +14,11 @@ import { buildChatCards, type ChatCardData, hasChatCards } from './chat-cards'
 
 /** Accessible status word of each live state; idle has none. */
 const CHAT_STATUS_WORD: Record<ProjectChatLiveState, string | null> = {
+  error: 'Error',
   'needs-you': 'Needs you',
   running: 'Running',
-  done: 'New activity',
+  unread: 'New activity',
+  closed: 'Closed',
   idle: null
 }
 
@@ -86,13 +88,21 @@ export function useProjectHasChats(project: Project): boolean {
   return useAcpStore((s) => hasChatCards({ sessionIndex: s.sessionIndex, project, pick }))
 }
 
-/** Maps the host-owned chat signals to one row state, needs-you first. */
+/**
+ * Maps the host-owned chat signals to one row state:
+ * error → needs-you → running → unread → closed → idle.
+ */
 export function liveStateOf(
-  signals: Pick<AgentChatStatusSignals, 'needsAttention' | 'turnBusy' | 'unread'>
+  signals: Pick<AgentChatStatusSignals, 'needsAttention' | 'turnBusy' | 'unread'> & {
+    error?: boolean
+    closed?: boolean
+  }
 ): ProjectChatLiveState {
+  if (signals.error) return 'error'
   if (signals.needsAttention) return 'needs-you'
   if (signals.turnBusy) return 'running'
-  if (signals.unread) return 'done'
+  if (signals.unread) return 'unread'
+  if (signals.closed) return 'closed'
   return 'idle'
 }
 

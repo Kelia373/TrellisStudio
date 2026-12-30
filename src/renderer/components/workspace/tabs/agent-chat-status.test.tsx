@@ -50,7 +50,9 @@ describe('useAgentChatStatusSignals', () => {
       session: undefined,
       needsAttention: true,
       turnBusy: false,
-      unread: true
+      unread: true,
+      error: false,
+      closed: false
     })
     expect(result.current.remoteBusy).toMatchObject({ turnBusy: true })
   })
@@ -216,7 +218,9 @@ describe('useAgentChatStatusSignals', () => {
       session: undefined,
       needsAttention: false,
       turnBusy: false,
-      unread: false
+      unread: false,
+      error: false,
+      closed: false
     })
   })
 })

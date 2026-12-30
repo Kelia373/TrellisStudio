@@ -2241,7 +2241,6 @@ describe('AgentLauncher ACP new thread', () => {
   /** The launcher with one favorite: Model Two at low thinking. */
   function renderLauncherWithFavorite(): void {
     // Favorites live in the v2 picker.
-    localStorage.setItem('termul.modelPickerV2', '1')
     const favorites = createFavoritesStore(
       memoryFavoritesAdapter([
         {
@@ -2350,7 +2349,8 @@ describe('AgentLauncher ACP new thread', () => {
     renderLauncher()
 
     fireEvent.click(await screen.findByRole('button', { name: /Medium/ }))
-    clickMenuOption('Low')
+    fireEvent.click(await screen.findByTestId('selector-edit'))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Low' }))
     // Every reader of the record (the restore, the open panel) gets it now.
     await waitFor(() => expect(held.length).toBeGreaterThan(0))
     await act(async () => {
@@ -2383,7 +2383,8 @@ describe('AgentLauncher ACP new thread', () => {
     renderLauncher()
 
     fireEvent.click(await screen.findByRole('button', { name: /Medium/ }))
-    clickMenuOption('Low')
+    fireEvent.click(await screen.findByTestId('selector-edit'))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Low' }))
 
     await waitFor(() =>
       expect(mockPersistComposerOptions).toHaveBeenCalledWith(ACP_CONFIG.id, {
@@ -2511,7 +2512,7 @@ describe('AgentLauncher ACP new thread', () => {
     fireEvent.click(await screen.findByRole('button', { name: /OpenAI\/GPT-5\.4 mini Fast/ }))
 
     expect(screen.getByLabelText('Search models and agents')).toBeInTheDocument()
-    expect(screen.getByTestId('selector-list')).toHaveClass('max-h-64', 'overflow-y-auto')
+    expect(screen.getByTestId('selector-list')).toHaveClass('max-h-72', 'overflow-y-auto')
 
     fireEvent.change(screen.getByLabelText('Search models and agents'), {
       target: { value: 'grok 4.3' }

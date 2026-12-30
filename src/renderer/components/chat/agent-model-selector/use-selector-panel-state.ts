@@ -11,6 +11,7 @@ import {
   type OptionValues,
   readComposerOptions
 } from '@/stores/acp-store/composer-options'
+import { useQuotaStore } from '@/stores/quota-store'
 import { shouldShowSessionUsage } from '../context-usage-utils'
 import {
   type FavoriteKey,
@@ -18,7 +19,6 @@ import {
   favoriteKey,
   optionsSignature
 } from './favorite-models'
-import type { SelectorPanelProps } from './SelectorPanel'
 import {
   type AgentGroup,
   type AgentTab,
@@ -26,6 +26,7 @@ import {
   agentGroup,
   agentTabSelected,
   agentTabViewId,
+  baseAgentConfigId,
   buildAgentTabs,
   type CatalogModel,
   capabilitySummary,
@@ -35,12 +36,13 @@ import {
   MORE_AGENTS_VIEW,
   type ModelCatalog,
   modelMatches,
+  resolveAgentCatalog,
   resolveFavorites,
   snapshotMatches,
   stableAgentTabs
 } from './selector-model'
+import type { SelectorPanelProps } from './selector-panel-props'
 import type { SelectorModelStatus } from './selector-source'
-import { filterActivatedAgentEntries, useActivatedAgents } from './use-activated-agents'
 import type { SwitchModelPick } from './use-agent-switch'
 import { loadPersistedCatalog, useKnownCatalogs, useOtherAgentCatalog } from './use-model-catalog'
 import { useProviderAgentSync } from './use-provider-agent-sync'
@@ -204,14 +206,10 @@ export function useSelectorPanelState(
 ): SelectorPanelState {
   const { source: sw, modelOption, onClose, escapeRef } = props
   useProviderAgentSync(sw.entries, sw.agentConfigs)
-  const activation = useActivatedAgents()
-  const activatedEntries = useMemo(
-    () =>
-      filterActivatedAgentEntries(sw.entries, activation, sw.currentConfigId, {
-        purpose: sw.selectionPurpose ?? 'history'
-      }),
-    [sw.entries, activation, sw.currentConfigId, sw.selectionPurpose]
-  )
+  // Agent availability is filtered once at the selector root (AgentModelSelector
+  // / BotModelPicker) before entries reach this state machine.
+  const activatedEntries = sw.entries
+  const apiProviders = useQuotaStore((s) => s.api.providers)
   const favorites = options.favorites ?? NO_FAVORITES
   const [query, setQueryState] = useState('')
   const [view, setView] = useState<string | null>(null)
@@ -422,10 +420,20 @@ export function useSelectorPanelState(
   }
 
   const capabilities = capabilitySummary(props.capabilities)
-  const modelChoices = modelOption ? catalogModels(modelOption) : []
-  const effectiveCatalog: ModelCatalog | null = modelOption
-    ? { id: modelOption.id, source: 'config', options: modelChoices, currentValue: null }
+  const effectiveConfig =
+    sw.agentConfigs.find((config) => config.id === baseAgentConfigId(effectiveId)) ??
+    tabOf(effectiveId)?.config ??
+    null
+  const rawCatalog: ModelCatalog | null = modelOption
+    ? {
+        id: modelOption.id,
+        source: 'config',
+        options: catalogModels(modelOption),
+        currentValue: null
+      }
     : null
+  const effectiveCatalog = resolveAgentCatalog(rawCatalog, effectiveConfig, apiProviders)
+  const modelChoices = effectiveCatalog?.options ?? []
 
   const installView = (
     entry: SupportedAcpAgentEntry,

@@ -14,8 +14,13 @@
  */
 
 import { toast } from 'sonner'
+import {
+  matchModelId,
+  sessionModelSnapshot,
+  sessionThinkingSnapshot
+} from '@/components/chat/agent-model-selector/selector-model'
 import { slotAccountUnavailableReason } from '@/lib/account-availability'
-import type { ContentBlock, SessionConfigOption } from '@/lib/acp-api'
+import type { ContentBlock } from '@/lib/acp-api'
 import { gitApi } from '@/lib/api'
 import { logFrontendError } from '@/lib/log-api'
 import {
@@ -90,30 +95,6 @@ function currentSessionConfigId(sessionId: string): string | null {
   return state.sessionIndex.find((entry) => entry.id === sessionId)?.agentConfigId ?? null
 }
 
-function currentModelIdFromSession(sessionId: string): string | null {
-  const session = useAcpStore.getState().sessions[sessionId]
-  if (!session) return null
-  if (session.models?.currentModelId) return session.models.currentModelId
-  const modelOption = session.configOptions.find((option) => option.category === 'model')
-  if (modelOption && typeof modelOption.currentValue === 'string') return modelOption.currentValue
-  return null
-}
-
-function thoughtOptionOf(
-  options: readonly SessionConfigOption[] | undefined
-): SessionConfigOption | null {
-  return (
-    options?.find(
-      (option) => option.category === 'thought_level' || option.id === 'thought_level'
-    ) ?? null
-  )
-}
-
-function currentThinkingFromSession(sessionId: string): string | null {
-  const option = thoughtOptionOf(useAcpStore.getState().sessions[sessionId]?.configOptions)
-  return option && typeof option.currentValue === 'string' ? option.currentValue : null
-}
-
 /**
  * Capture the live session's actual channel and persist it as its own active
  * binding. Called after a manual model/thought pick so the snapshot always
@@ -123,16 +104,15 @@ export async function syncSessionBindingFromLive(sessionId: string): Promise<voi
   const configId = currentSessionConfigId(sessionId)
   if (!configId) return
   const base = sessionBindingNow(sessionId)
+  const session = useAcpStore.getState().sessions[sessionId]
+  const liveModelId = sessionModelSnapshot(session)?.modelId ?? null
+  const liveThinking = sessionThinkingSnapshot(session).current
   const next: SessionActiveBinding = {
     ...(base?.accountId ? { accountId: base.accountId } : {}),
     agentId: configId,
-    ...(currentModelIdFromSession(sessionId)
-      ? { modelId: currentModelIdFromSession(sessionId) as string }
-      : base?.modelId
-        ? { modelId: base.modelId }
-        : {}),
-    ...(currentThinkingFromSession(sessionId)
-      ? { thinkingLevel: currentThinkingFromSession(sessionId) as string }
+    ...(liveModelId ? { modelId: liveModelId } : base?.modelId ? { modelId: base.modelId } : {}),
+    ...(liveThinking
+      ? { thinkingLevel: liveThinking }
       : base?.thinkingLevel
         ? { thinkingLevel: base.thinkingLevel }
         : {}),
@@ -172,11 +152,7 @@ async function applyModelAndThought(
     const resolved =
       advertised.size === 0
         ? wantedModel
-        : advertised.has(wantedModel)
-          ? wantedModel
-          : bare && advertised.has(bare)
-            ? bare
-            : wantedModel
+        : (matchModelId([...advertised], wantedModel) ?? wantedModel)
     try {
       await store.pickModel(sessionId, resolved)
     } catch (error) {
@@ -188,7 +164,7 @@ async function applyModelAndThought(
     }
     if (options.verify !== false) {
       const after = useAcpStore.getState().sessions[sessionId]
-      const actual = after ? currentModelIdFromSession(sessionId) : null
+      const actual = after ? (sessionModelSnapshot(after)?.modelId ?? null) : null
       if (
         after &&
         actual &&
@@ -201,9 +177,11 @@ async function applyModelAndThought(
     }
   }
   if (target.thinkingLevel) {
-    const option = thoughtOptionOf(useAcpStore.getState().sessions[sessionId]?.configOptions)
-    if (option && String(option.currentValue) !== target.thinkingLevel) {
-      await useAcpStore.getState().setConfigOption(sessionId, option.id, target.thinkingLevel)
+    const thinking = sessionThinkingSnapshot(useAcpStore.getState().sessions[sessionId])
+    if (thinking.optionId && thinking.current !== target.thinkingLevel) {
+      await useAcpStore
+        .getState()
+        .setConfigOption(sessionId, thinking.optionId, target.thinkingLevel)
     }
   }
 }
@@ -349,14 +327,15 @@ export async function hotSwitchSession(
       // thinking level BEFORE the handoff prompt. Only when a session still
       // reports a different value (for example a stubbed switchAgent in tests)
       // do we reconcile it here; the first handoff already saw the target.
-      const appliedModel = currentModelIdFromSession(newSessionId)
+      const switchedSession = useAcpStore.getState().sessions[newSessionId]
+      const appliedModel = sessionModelSnapshot(switchedSession)?.modelId ?? null
       const bareTarget =
         targetModel && targetModel.includes('/')
           ? targetModel.slice(targetModel.indexOf('/') + 1)
           : null
       const modelApplied =
         !targetModel || !appliedModel || appliedModel === targetModel || appliedModel === bareTarget
-      const appliedThinking = currentThinkingFromSession(newSessionId)
+      const appliedThinking = sessionThinkingSnapshot(switchedSession).current
       const thinkingApplied =
         !targetThinking || !appliedThinking || appliedThinking === targetThinking
       if (!modelApplied || !thinkingApplied) {

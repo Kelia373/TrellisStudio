@@ -1,20 +1,77 @@
-import type { ReactNode } from 'react'
-import { EntryGlyph } from '@/components/agents/launcher/pickers'
-import { ArrowRightLeft, Check, Download } from '@/components/icons'
+import type { KeyboardEvent, ReactNode, RefObject } from 'react'
+import { ArrowRightLeft, Check, Download, Search } from '@/components/icons'
 import { Button } from '@/components/ui/button'
+import { BAND_FOCUS_CLASS, INNER_FIELD_FOCUS_CLASS } from '@/components/ui/panel-styles'
 import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import type { SessionUsage } from '@/lib/acp-api'
 import { cn } from '@/lib/utils'
-import {
-  conversationUsageMetrics,
-  formatReportedCost,
-  formatTokenCount,
-  isMeaningfulReportedCost
-} from '../context-usage-utils'
+import { EntryGlyph } from './EntryGlyph'
 import type { AgentTab } from './selector-model'
 import type { SelectorModelStatus } from './selector-source'
 import { pickerRowHeight } from './selector-tokens'
+
+/** Shared search band used by the model selector and the pool picker. */
+export function SelectorSearchBand({
+  inputRef,
+  value,
+  onChange,
+  onKeyDown,
+  onFocus,
+  onBlur,
+  placeholder = 'Search models…',
+  ariaLabel = 'Search models and agents',
+  touch = false,
+  autoFocus = false,
+  end,
+  className
+}: {
+  inputRef?: RefObject<HTMLInputElement>
+  value: string
+  onChange: (value: string) => void
+  onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
+  onFocus?: () => void
+  onBlur?: () => void
+  placeholder?: string
+  ariaLabel?: string
+  touch?: boolean
+  autoFocus?: boolean
+  end?: ReactNode
+  className?: string
+}): React.JSX.Element {
+  return (
+    <div
+      className={cn(
+        'flex items-center gap-2 border-b-[0.5px] border-border transition-colors duration-150 ease-out',
+        BAND_FOCUS_CLASS,
+        touch ? 'h-12 px-5' : 'h-9 pr-3 pl-3',
+        className
+      )}
+    >
+      <Search
+        size={touch ? 16 : 14}
+        aria-hidden="true"
+        className="shrink-0 text-muted-foreground"
+      />
+      <input
+        ref={inputRef}
+        // biome-ignore lint/a11y/noAutofocus: the selector opens to search, like a command list
+        autoFocus={autoFocus && !touch}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={onKeyDown}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        className={cn(
+          `min-w-0 flex-1 bg-transparent text-foreground placeholder:text-muted-foreground ${INNER_FIELD_FOCUS_CLASS}`,
+          touch ? 'text-base' : 'text-xs'
+        )}
+      />
+      {end}
+    </div>
+  )
+}
 
 export const ROW =
   'group flex w-full items-center gap-2 rounded-md px-2 text-left text-xs text-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.06] focus-visible:bg-foreground/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-60'
@@ -373,32 +430,3 @@ export function StatusActions({
  * reported cost) in the tooltip. The composer's ring (ContextUsageIndicator)
  * stays the primary meter; this repeats it where options are set.
  */
-export function ContextSummary({
-  usage,
-  touch
-}: {
-  usage: SessionUsage
-  touch: boolean
-}): React.JSX.Element {
-  const metrics = conversationUsageMetrics(usage)
-  const cost = usage.cost
-  const costTitle =
-    cost && isMeaningfulReportedCost(cost)
-      ? ` Reported cost: ${formatReportedCost(cost.amount, cost.currency)}.`
-      : ''
-  return (
-    <div
-      className={cn(
-        'flex items-center justify-between gap-2 px-3 text-xs tabular-nums',
-        rowSize(touch)
-      )}
-      title={`Context window: ${formatTokenCount(metrics.totalSize)} tokens. ${formatTokenCount(metrics.remaining)} remaining.${costTitle}`}
-    >
-      <span className="shrink-0 text-muted-foreground">Context</span>
-      <span className="min-w-0 truncate text-muted-foreground">
-        {formatTokenCount(metrics.conversationUsed)} / {formatTokenCount(metrics.conversationSize)}
-        <span className="text-foreground"> · {Math.round(metrics.percent)}%</span>
-      </span>
-    </div>
-  )
-}

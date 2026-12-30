@@ -102,9 +102,9 @@ Renderer UI rules: `DESIGN.md` (entry) and `docs/design/` (topics). Use semantic
 | **ACP 进程托管** | `src-tauri/src/acp/manager/mod.rs` | Agent 启动/复用、预热、失败回收与跨智能体切换 |
 | **Bot 元数据与模板** | 后端真源：`src-tauri/src/bots/`（`mod.rs` / `templates.rs`）；前端唯一投影：`src/renderer/stores/bot-workspace-store.ts` | Bot CRUD、模板真源、权限解析与前端唯一 Bot 清单投影 |
 | **Worktree 生命周期与归属** | `src-tauri/src/worktree/`（`manager.rs` / `ownership.rs`） | Worktree 创建/路径合法性校验与 Git 归属验证 |
-| **工作区切换与会话打开导航** | `src/renderer/lib/project-switch/coordinator.ts` + `src/renderer/lib/open-agent-chat.ts` | 项目/Bot/群组唯一切换协调、过期请求取消与会话归属打开 |
+| **工作区切换与会话打开导航** | `src/renderer/lib/project-switch/coordinator.ts` + `src/renderer/lib/open-agent-chat.ts` + `src/renderer/components/sidebar/workspace-row.tsx` | 项目/Bot/群组唯一切换协调、过期请求取消、共享工作区行（头像恢复工作区 / 箭头仅折叠）与会话归属打开 |
 | **主画布分屏与可见会话** | `src/renderer/stores/workspace-store/selectors.ts` + `src/renderer/components/workspace/PaneContent.tsx` | 唯一已提交画布树、跨树占位替换、分屏可见会话与已读派生 |
-| **高频模型选择器** | `src/renderer/components/chat/agent-model-selector/AgentModelSelector.tsx` | 统一模型/思考档选择骨架，各入口通过 props/adapter 注入动作 |
+| **高频模型选择器** | `src/renderer/components/chat/agent-model-selector/AgentModelSelector.tsx` + `SelectorPanelV2.tsx` + `selector-model.ts` | 统一模型/思考档选择骨架与唯一模型目录/身份解析（`sessionModelSnapshot` / `catalogFromSessionState` / `matchModelId`），各入口通过 props/adapter 注入动作 |
 | **聊天启动器与对话主容器** | `src/renderer/components/agents/AgentLauncher.tsx` + `src/renderer/components/chat/AgentChatPanel.tsx` | 统一新建/首发启动器与正式对话时间线/输入栏骨架 |
-| **活动状态信号与账号胶囊** | `src/renderer/components/workspace/tabs/agent-chat-status.tsx` + `src/renderer/components/chat/UnifiedAccountChip.tsx` | 统一会话活动状态信号与多账号顶部状态胶囊 |
+| **活动状态信号与账号胶囊** | `src/renderer/components/workspace/tabs/agent-chat-status.tsx` + `src/renderer/components/sidebar/project-chat-row.tsx` + `src/renderer/components/bots/chats/BotChatRow.tsx` + `src/renderer/components/chat/UnifiedAccountChip.tsx` | 统一会话活动状态信号（running/needs-you/unread/error/closed/idle）、共享聊天行与状态徽章、多账号顶部状态胶囊 |
 | **设置项布局与危险确认** | `src/renderer/components/settings/SettingsLayout.tsx` + `src/renderer/components/ConfirmDialog.tsx` | 统一设置分区容器与危险操作二次确认（`variant="danger"`） |

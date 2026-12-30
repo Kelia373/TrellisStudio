@@ -31,27 +31,45 @@ export interface AgentChatStatusSignals {
    * Survives a stopped (`closed`) or crashed chat until the chat is read.
    */
   unread: boolean
+  /** The session or its index row ended in an error state. */
+  error: boolean
+  /** The chat stopped / closed cleanly and has no live work. */
+  closed: boolean
 }
 
 export function useAgentChatStatusSignals(sessionId: string): AgentChatStatusSignals {
   // `?.` guards: some suites mock the acp-store as a partial shape (see
   // `use-agent-chat-attention`). They are no-ops against the real store.
   const session = useAcpStore((s) => s.sessions?.[sessionId])
+  const entry = useAcpStore((s) => s.sessionIndex?.find((item) => item.id === sessionId))
   const agentStatus = useAcpStore((s) => (session ? s.agentStatus?.[session.agentId] : undefined))
   const activity = useChatActivityStore((s) => s.sessions[sessionId])
   const viewing = useChatActivityStore((s) => s.viewing.includes(sessionId))
   // Warm-pool sessions are not chats.
   if (isEphemeralAcpSession(sessionId)) {
-    return { session, needsAttention: false, turnBusy: false, unread: false }
+    return {
+      session,
+      needsAttention: false,
+      turnBusy: false,
+      unread: false,
+      error: false,
+      closed: false
+    }
   }
   // A live chat this renderer drives knows its turn before the host echoes it
   // back, and its own settled idle state is authoritative after a turn ends.
   // Only a chat without a local session record falls back to the host record.
   const turnBusy = resolveChatTurnBusy(session, activity?.busy)
+  const error = session?.status === 'error' || entry?.status === 'error'
+  // `closed` means a live session that stopped/closed here; a historical
+  // index row whose last status was `closed` is simply `idle` until resumed.
+  const closed = session?.status === 'closed'
   return {
     session,
     needsAttention: chatNeedsYou(activity, session, agentStatus),
     turnBusy,
-    unread: Boolean(activity?.unread) && !viewing
+    unread: Boolean(activity?.unread) && !viewing,
+    error,
+    closed
   }
 }

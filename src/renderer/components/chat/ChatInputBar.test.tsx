@@ -618,7 +618,7 @@ describe('ChatInputBar config controls', () => {
     expect(mockSetConfig).not.toHaveBeenCalled()
   })
 
-  it('shows a boolean Fast mode option as the one bolt toggle, not a second switch', () => {
+  it('does not render the removed Fast/Speed toggle in the shared selector', () => {
     const s = session()
     const configOptions: SessionConfigOption[] = [
       option('model', 'Model', 'model', 'opus', [
@@ -652,11 +652,9 @@ describe('ChatInputBar config controls', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: /Opus 5\.5/ }))
 
-    expect(screen.getAllByTestId('selector-fast')).toHaveLength(1)
-    expect(screen.getByTestId('selector-fast')).toBeEnabled()
+    expect(screen.queryByTestId('selector-fast')).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Fast mode' })).toBeNull()
-    fireEvent.click(screen.getByTestId('selector-fast'))
-    expect(mockSetConfig).toHaveBeenCalledWith('fast_mode', true)
+    expect(screen.queryByText(/Fast mode/)).toBeNull()
   })
 
   it('searches and scroll-limits large active-chat model menus', async () => {
@@ -696,7 +694,7 @@ describe('ChatInputBar config controls', () => {
     fireEvent.click(screen.getByRole('button', { name: /OpenAI\/GPT-5\.4 mini Fast/ }))
 
     expect(screen.getByLabelText('Search models and agents')).toBeInTheDocument()
-    expect(screen.getByTestId('selector-list')).toHaveClass('max-h-64', 'overflow-y-auto')
+    expect(screen.getByTestId('selector-list')).toHaveClass('max-h-72', 'overflow-y-auto')
 
     fireEvent.change(screen.getByLabelText('Search models and agents'), {
       target: { value: 'grok 4.3' }
@@ -868,7 +866,7 @@ describe('ChatInputBar agent switch chip (Story 4, spec-in-chat-agent-switch)', 
     renderInputBar()
     fireEvent.click(await screen.findByRole('button', { name: /Switch agent\. Currently Cursor/ }))
     fireEvent.click(await screen.findByRole('tab', { name: 'Claude Agent' }))
-    expect(screen.getByText('Switches to Claude Agent on the next send')).toBeInTheDocument()
+    expect(screen.getByText(/Switches to Claude Agent on the next send/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Sonnet 5\.5/ }))
 
     await waitFor(() => {

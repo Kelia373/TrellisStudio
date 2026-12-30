@@ -171,27 +171,25 @@ describe('RailProjectChats', () => {
     expect(screen.getByRole('button', { name: 'Chat solo' })).toBeInTheDocument()
   })
 
-  it('names each row with its status and shows it as a dot on the trail', () => {
+  it('names each row with its status and shows the shared status mark on the trail', () => {
     useAcpStore.setState({ sessionIndex: [entry('a', 2), entry('b', 1)] })
     seedChatActivity({ a: { needsYou: true } })
     render(<RailProjectChats project={project} isOpenProject />)
     const needsYou = screen.getByRole('button', { name: 'Chat a, Needs you' })
-    // The word lives in the name and the tooltip; the row shows an amber dot.
+    // The word lives in the name and the tooltip; the row shows the shared mark.
     expect(needsYou).not.toHaveTextContent('Needs you')
-    expect(needsYou.querySelector('[data-rail-status-dot="needs-you"] > span')).toHaveClass(
-      'bg-warning'
-    )
+    expect(needsYou.querySelector('[data-status-mark="needs_attention"]')).toBeTruthy()
     const idle = screen.getByRole('button', { name: 'Chat b' })
     expect(idle).not.toHaveTextContent('Closed')
   })
 
-  it('shows a blue dot for a finished chat the user has not opened yet', () => {
+  it('shows the shared unread mark for a finished chat the user has not opened yet', () => {
     useAcpStore.setState({ sessionIndex: [entry('d', 1)] })
     seedChatActivity({ d: { unread: true } })
     render(<RailProjectChats project={project} isOpenProject />)
     const row = screen.getByRole('button', { name: 'Chat d, Finished · not opened yet' })
     expect(row).not.toHaveTextContent('New')
-    expect(row.querySelector('[data-rail-status-dot="done"] > span')).toHaveClass('bg-primary')
+    expect(row.querySelector('[data-live-state="unread"] [data-status-mark="done"]')).toBeTruthy()
   })
 
   it('marks the open chat with the keycap and aria-current', () => {

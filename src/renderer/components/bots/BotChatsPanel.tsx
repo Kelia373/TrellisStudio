@@ -9,19 +9,18 @@
 
 import { useMemo, useState } from 'react'
 import { BotSidePanelShell } from '@/components/bots/BotSidePanelShell'
-import { type BotChatLiveState, BotChatRow } from '@/components/bots/chats/BotChatRow'
+import {
+  BOT_CHAT_MENU_LABELS,
+  BotChatMenuItems,
+  BotChatRow
+} from '@/components/bots/chats/BotChatRow'
 import { RestartMainChatDialog } from '@/components/bots/RestartMainChatDialog'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { deleteConversation } from '@/components/chat/delete-conversation'
-import { Chat, Home, MessageSquare, Plus, RotateCcw, Search, Trash2, X } from '@/components/icons'
+import { Chat, Home, Plus, RotateCcw, Search, X } from '@/components/icons'
 import { useOpenChatSessionId } from '@/components/shell/use-project-chats'
 import { Button } from '@/components/ui/button'
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuTrigger
-} from '@/components/ui/context-menu'
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import {
   FOCUS_RING_CLASS,
   PANEL_FIELD_CLASS,
@@ -51,7 +50,6 @@ function isCollabKind(entry: BotChatEntry): boolean {
 
 export function BotChatsPanel({ botSlug }: { botSlug: string }): React.JSX.Element {
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
-  const sessions = useAcpStore((state) => state.sessions)
   const bots = useBotWorkspaceStore((state) => state.bots)
   const openBotChat = useBotWorkspaceStore((state) => state.openBotChat)
   const openBotDraft = useBotWorkspaceStore((state) => state.openBotDraft)
@@ -69,14 +67,6 @@ export function BotChatsPanel({ botSlug }: { botSlug: string }): React.JSX.Eleme
     return chatsOfBot(effectiveBotChatEntries(sessionIndex), botSlug)
   }, [sessionIndex, botSlug, pendingHomeReset])
   const trimmedQuery = query.trim().toLowerCase()
-
-  const liveStateOf = (sessionId: string): BotChatLiveState => {
-    const live = sessions?.[sessionId]
-    const entry = sessionIndex.find((item) => item.id === sessionId)
-    if (live?.status === 'error' || entry?.status === 'error') return 'error'
-    if (entry?.turnActive) return 'running'
-    return 'idle'
-  }
 
   const homeMatches = useMemo(() => {
     if (!home) return false
@@ -129,54 +119,36 @@ export function BotChatsPanel({ botSlug }: { botSlug: string }): React.JSX.Eleme
   }
 
   const mainChatMenu = home ? (
-    <>
-      <ContextMenuItem
-        onSelect={() => {
-          if (bot) openBotChat(bot, home.id)
-        }}
-      >
-        <MessageSquare className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
-        打开会话
-      </ContextMenuItem>
-      <ContextMenuItem onSelect={requestRestartMainChat}>
-        <RotateCcw className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
-        重新开始
-      </ContextMenuItem>
-    </>
+    <BotChatMenuItems
+      kind="main"
+      labels={BOT_CHAT_MENU_LABELS.panel}
+      onOpen={() => {
+        if (bot) openBotChat(bot, home.id)
+      }}
+      onRestart={requestRestartMainChat}
+    />
   ) : null
 
   const chatMenu = (entry: BotChatEntry): React.JSX.Element => (
-    <>
-      <ContextMenuItem
-        onSelect={() => {
-          if (bot) openBotChat(bot, entry.id)
-        }}
-      >
-        <MessageSquare className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
-        打开会话
-      </ContextMenuItem>
-      <ContextMenuItem variant="destructive" onSelect={() => requestDelete(entry)}>
-        <Trash2 className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
-        删除会话
-      </ContextMenuItem>
-    </>
+    <BotChatMenuItems
+      kind="chat"
+      labels={BOT_CHAT_MENU_LABELS.panel}
+      onOpen={() => {
+        if (bot) openBotChat(bot, entry.id)
+      }}
+      onDelete={() => requestDelete(entry)}
+    />
   )
 
   const placeholderMainChatMenu = (
-    <>
-      <ContextMenuItem
-        onSelect={() => {
-          if (bot) void openMainChat(bot)
-        }}
-      >
-        <MessageSquare className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
-        打开会话
-      </ContextMenuItem>
-      <ContextMenuItem onSelect={requestRestartMainChat}>
-        <RotateCcw className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
-        重新开始
-      </ContextMenuItem>
-    </>
+    <BotChatMenuItems
+      kind="main"
+      labels={BOT_CHAT_MENU_LABELS.panel}
+      onOpen={() => {
+        if (bot) void openMainChat(bot)
+      }}
+      onRestart={requestRestartMainChat}
+    />
   )
 
   const headerActions = bot ? (
@@ -281,9 +253,9 @@ export function BotChatsPanel({ botSlug }: { botSlug: string }): React.JSX.Eleme
                         title="主聊天"
                         subtitle={displayChatTitle(home)}
                         isHome
+                        sessionId={home.id}
                         lastActivityAt={home.lastActivityAt}
                         active={openChatId === home.id}
-                        liveState={liveStateOf(home.id)}
                         onOpen={() => {
                           if (bot) openBotChat(bot, home.id)
                         }}
@@ -349,9 +321,9 @@ export function BotChatsPanel({ botSlug }: { botSlug: string }): React.JSX.Eleme
                         key={entry.id}
                         title={displayChatTitle(entry)}
                         kind={entry.botSessionKind}
+                        sessionId={entry.id}
                         lastActivityAt={entry.lastActivityAt}
                         active={openChatId === entry.id}
-                        liveState={liveStateOf(entry.id)}
                         onOpen={() => {
                           if (bot) openBotChat(bot, entry.id)
                         }}
@@ -375,9 +347,9 @@ export function BotChatsPanel({ botSlug }: { botSlug: string }): React.JSX.Eleme
                       <BotChatRow
                         key={entry.id}
                         title={displayChatTitle(entry)}
+                        sessionId={entry.id}
                         lastActivityAt={entry.lastActivityAt}
                         active={openChatId === entry.id}
-                        liveState={liveStateOf(entry.id)}
                         onOpen={() => {
                           if (bot) openBotChat(bot, entry.id)
                         }}

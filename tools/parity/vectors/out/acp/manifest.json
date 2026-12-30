@@ -3,7 +3,7 @@
     "acp": {
       "sources": {
         "src/renderer/stores/acp-store/slices/transcript.ts": "604f5bb996dc5e2525dd0fbc50f2c896cfca7a24",
-        "src/renderer/stores/acp-store/helpers.ts": "fdaab488196cf2d8b2d8b2248e2319c943f07154",
+        "src/renderer/stores/acp-store/helpers.ts": "adb98c50c156ff1ae0892741b40b4a579e134ac8",
         "src/renderer/stores/acp-store/shared-state.ts": "211222ee200008a8c7846eb7d3c41cef28fbf9d7",
         "src/renderer/stores/acp-store/rate-limit.ts": "29fce98761782e12f4d2ac499bb3788453d50124",
         "src/renderer/stores/prompt-queue-orchestration.ts": "2ebe2b07b8c9d4f60fdfce5e74af2de8f8281810",
@@ -22,7 +22,7 @@
         "src/renderer/lib/agent-chat-notify.ts": "9645ea1bb78d22fdd27f5f22b70c474b47132c1a",
         "src/renderer/components/chat/background-commands.ts": "a3b2fed0cbddc14463d2cc8c628672ac6a284147",
         "src/renderer/components/chat/chat-input-bar-config.ts": "59774f5aa55f2b02b967f069902679af61beda1d",
-        "src/renderer/components/chat/agent-model-selector/selector-model.ts": "9a131cd9e353b0c837905ef0a109f08e1d86a305",
+        "src/renderer/components/chat/agent-model-selector/selector-model.ts": "3ba3962854bf08d7033745923ae258bea92bdf48",
         "src/renderer/stores/acp-store/model-catalog.ts": "99aee7c7a5002f043c54f334f0185678a4556bdf",
         "src/renderer/stores/acp-reuse-keys.ts": "c1a2366a2d0a8bb686a4f3f937af608265c68d3f",
         "src/renderer/lib/command-engine.ts": "edaa16577ceace3a0ea18f69ff74091e7ed176be",

@@ -14,19 +14,12 @@
  * - auto route: all available accounts/models with search & hot-switch.
  */
 
+import { useReducedMotion } from 'framer-motion'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { AgentGlyph } from '@/components/chat/AgentGlyph'
 import { ComposerPill } from '@/components/chat/ComposerPill'
-import { flattenConfigOptionValues } from '@/components/chat/chat-input-bar-config'
-import {
-  AlertTriangle,
-  ChevronDown,
-  Pause,
-  Search,
-  Settings,
-  ShieldAlert
-} from '@/components/icons'
+import { AlertTriangle, ChevronDown, Pause, Settings, ShieldAlert } from '@/components/icons'
 import { usePoolAccountChoices } from '@/components/settings/model-pools/pool-choices'
 import {
   formatCountdown,
@@ -35,12 +28,7 @@ import {
 } from '@/components/settings/model-pools/pool-ui-helpers'
 import { AnimatedMenuContent } from '@/components/ui/animated-menu-content'
 import { Button } from '@/components/ui/button'
-import {
-  FOCUS_RING_CLASS,
-  PANEL_FIELD_CLASS,
-  PANEL_FIELD_ICON_CLASS,
-  PANEL_ICON_BUTTON_CLASS
-} from '@/components/ui/panel-styles'
+import { FOCUS_RING_CLASS, PANEL_ICON_BUTTON_CLASS } from '@/components/ui/panel-styles'
 import { Popover, PopoverAnchor, PopoverTrigger } from '@/components/ui/popover'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useAccountAvailability } from '@/hooks/use-account-availability'
@@ -66,6 +54,10 @@ import {
 } from '@/stores/pool-routing-actions'
 import { useSessionBindingsStore } from '@/stores/session-bindings-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { DenseModelRow } from '../DenseModelRow'
+import { OptionRow } from '../SelectorOptionRows'
+import { SelectorSearchBand } from '../SelectorRows'
+import { sessionModelSnapshot, sessionThinkingSnapshot } from '../selector-model'
 import { PICKER_ROW_SELECTED } from '../selector-tokens'
 import { OPEN_OUTSIDE_MODELS_EVENT } from './PoolConfirmBar'
 
@@ -74,47 +66,6 @@ export interface PoolComposerSelectorProps {
   disabled?: boolean
   busy?: boolean
   compact?: boolean
-}
-
-function modelDisplayName(
-  session: ReturnType<typeof useAcpStore.getState>['sessions'][string] | undefined,
-  fallbackModelId: string | null | undefined
-): string {
-  if (!session) return fallbackModelId ?? '模型'
-  const modelOption = session.configOptions.find((option) => option.category === 'model')
-  const modelValue =
-    session.models?.currentModelId ??
-    (typeof modelOption?.currentValue === 'string' ? modelOption.currentValue : null)
-  const match = modelOption
-    ? flattenConfigOptionValues(modelOption).find((item) => item.value === modelValue)
-    : null
-  if (match?.name) return match.name
-  if (modelValue) {
-    const available = session.models?.availableModels.find((m) => m.modelId === modelValue)
-    return available?.name || fallbackModelId || modelValue
-  }
-  return fallbackModelId ?? '模型'
-}
-
-function thinkingInfo(
-  session: ReturnType<typeof useAcpStore.getState>['sessions'][string] | undefined
-): {
-  optionId: string | null
-  current: string | null
-  options: { value: string; name: string }[]
-} {
-  const option = session?.configOptions.find(
-    (item) => item.category === 'thought_level' || item.id === 'thought_level'
-  )
-  if (!option) return { optionId: null, current: null, options: [] }
-  return {
-    optionId: option.id,
-    current: typeof option.currentValue === 'string' ? option.currentValue : null,
-    options: flattenConfigOptionValues(option).map((item) => ({
-      value: String(item.value),
-      name: item.name || String(item.value)
-    }))
-  }
 }
 
 export function PoolComposerSelector({
@@ -129,6 +80,7 @@ export function PoolComposerSelector({
   const [switching, setSwitching] = useState<string | null>(null)
   const outsideSearchRef = useRef<HTMLInputElement>(null)
   const isMobile = useMobileWebShell()
+  const reduced = useReducedMotion() ?? false
 
   const binding = useSessionBindingsStore((state) => state.bindings[sessionId])
   const autoSwitchedAt = useSessionBindingsStore((state) => state.autoSwitchedAt[sessionId] ?? null)
@@ -181,8 +133,8 @@ export function PoolComposerSelector({
   const summary = useMemo(() => summarizePoolHealth(slots), [slots])
   const isExhausted = customPoolSelected && (summary.exhausted || exhaustedNotice !== null)
 
-  const thinking = thinkingInfo(session)
-  const modelName = modelDisplayName(session, binding?.modelId)
+  const thinking = sessionThinkingSnapshot(session)
+  const modelName = sessionModelSnapshot(session)?.modelName ?? binding?.modelId ?? '模型'
   const thinkingName =
     thinking.options.find((option) => option.value === thinking.current)?.name ?? null
   const routeName = routeDisplayName(activePoolId, pools)
@@ -296,18 +248,15 @@ export function PoolComposerSelector({
 
   const renderAccountModelList = (targetPool: 'auto' | 'outside'): React.JSX.Element => (
     <div className="flex flex-col gap-2" data-testid={`pool-models-${targetPool}`}>
-      <div className="relative px-1">
-        <Search size={13} className={PANEL_FIELD_ICON_CLASS} aria-hidden="true" />
-        <input
-          ref={targetPool === 'outside' ? outsideSearchRef : undefined}
-          type="text"
-          value={outsideQuery}
-          onChange={(event) => setOutsideQuery(event.target.value)}
-          placeholder="搜索账户或模型…"
-          aria-label="搜索账户或模型"
-          className={cn(PANEL_FIELD_CLASS, 'h-7 w-full pl-7 pr-2')}
-        />
-      </div>
+      <SelectorSearchBand
+        inputRef={targetPool === 'outside' ? outsideSearchRef : undefined}
+        value={outsideQuery}
+        onChange={setOutsideQuery}
+        placeholder="搜索账户或模型…"
+        ariaLabel="搜索账户或模型"
+        touch={isMobile}
+        className="rounded-md border-0 px-1"
+      />
       <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto px-0.5">
         {filteredChoices.length === 0 ? (
           <p className="px-2 py-3 text-center text-2xs text-muted-foreground">没有匹配的模型</p>
@@ -324,32 +273,30 @@ export function PoolComposerSelector({
                   const selected =
                     binding?.modelId === model.id && binding?.agentId === choice.agentId
                   const cfg = agentConfigs.find((item) => item.id === choice.agentId)
+                  const rowKey = `${choice.key}/${model.id}`
                   return (
-                    <button
+                    <DenseModelRow
                       key={`${choice.key}:${model.id}`}
-                      type="button"
+                      name={model.label}
+                      selected={selected}
+                      glyph={
+                        <AgentGlyph
+                          templateId={cfg?.templateId ?? choice.agentId}
+                          icon={cfg?.icon}
+                          size={14}
+                        />
+                      }
+                      agentId={choice.agentId}
+                      rowKey={rowKey}
                       disabled={disabled || busy || switching !== null}
-                      data-testid={`pool-model-${targetPool}-${choice.key}-${model.id}`}
-                      aria-pressed={selected}
-                      onClick={() =>
+                      touch={isMobile}
+                      reduced={reduced}
+                      showTooltip={false}
+                      testId={`pool-model-${targetPool}-${choice.key}-${model.id}`}
+                      onPick={() =>
                         switchToAccountModel(choice.key, choice.agentId, model.id, thinking.current)
                       }
-                      className={cn(
-                        'flex w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors duration-150 ease-out disabled:opacity-50',
-                        isMobile ? 'min-h-11' : 'h-7',
-                        FOCUS_RING_CLASS,
-                        selected
-                          ? cn(PICKER_ROW_SELECTED, 'font-medium text-foreground')
-                          : 'text-secondary-foreground hover:bg-foreground/[0.06] hover:text-foreground'
-                      )}
-                    >
-                      <AgentGlyph
-                        templateId={cfg?.templateId ?? choice.agentId}
-                        icon={cfg?.icon}
-                        size={14}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{model.label}</span>
-                    </button>
+                    />
                   )
                 })
               )}
@@ -686,35 +633,21 @@ export function PoolComposerSelector({
         )}
       </div>
 
-      {/* Section 3: Footer (Thinking tuning + Collapsible out-of-pool escape) */}
+      {/* Section 3: Footer (shared thinking option row + Collapsible out-of-pool escape) */}
       <div className="flex flex-col gap-1 border-t-[0.5px] border-border p-1">
-        {thinking.options.length > 0 ? (
-          <div className="flex items-center justify-between gap-2 px-2 py-1">
-            <span className="shrink-0 text-2xs font-medium text-muted-foreground">思考档</span>
-            <div className="flex flex-wrap justify-end gap-0.5">
-              {thinking.options.map((option) => {
-                const selected = option.value === thinking.current
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    disabled={disabled}
-                    aria-pressed={selected}
-                    onClick={() => void pickThinking(option.value)}
-                    className={cn(
-                      'rounded-md px-2 py-0.5 text-2xs transition-colors duration-150 ease-out',
-                      FOCUS_RING_CLASS,
-                      selected
-                        ? cn(PICKER_ROW_SELECTED, 'font-medium text-foreground')
-                        : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
-                    )}
-                  >
-                    {option.name}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
+        {thinking.options.length > 0 && thinking.optionId ? (
+          <OptionRow
+            id="thinking"
+            label="思考档"
+            value={thinking.current ?? undefined}
+            choices={thinking.options.map((option) => ({
+              value: option.value,
+              name: option.name
+            }))}
+            disabled={disabled}
+            touch={isMobile}
+            onSelect={(value) => void pickThinking(value)}
+          />
         ) : null}
 
         {customPoolSelected ? (

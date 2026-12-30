@@ -49,7 +49,7 @@ export const RailProjectItem = memo(function RailProjectItem(
           diffStat={diffStat}
         />
       ) : (
-        <ChatsToggleRailProjectItem
+        <ExpandedRailProjectItem
           {...props}
           worktree={picked ? <RailWorktreeBranch project={props.project} /> : undefined}
         />
@@ -119,50 +119,44 @@ function openOutsideNeedsYou(
 }
 
 /**
- * A project's row with the chevron that collapses or expands its chat list
- * (only when it has chats). Every project keeps its own collapse state, so a
- * project switch leaves each list as the user left it. A click on the open
- * project's row also toggles it; a click on another project's row only opens
- * that project. While the chats show, each visible row carries its own
- * needs-you dot. The row count then keeps only requests those rows do not
- * show. A hidden list keeps the full project count.
+ * Expanded project row with a separate chat-list chevron when the project has
+ * chats. Clicking the avatar/name always restores the project workspace; only
+ * the chevron toggles the list (never the active row's activation click).
+ * While chats show, visible rows carry their own needs-you dot and the row
+ * count keeps only requests those rows do not show; a hidden list keeps the
+ * full project count.
  */
-function ChatsToggleRailProjectItem(props: ProjectItemProps): React.JSX.Element {
+function ExpandedRailProjectItem(props: ProjectItemProps): React.JSX.Element {
   const { project, onClick, isActive, status, onOpenNeedsYou } = props
   const hasChats = useProjectHasChats(project)
   const hidden = useProjectChatsHidden(project.id)
   const { cards, openChatId } = useProjectChats(project)
   const listExpanded = useRailChatListExpanded(project.id)
   const needsYouChats = useAgentChatProjectSignals().needsYouChats
-  if (!hasChats) return <ProjectItem {...props} />
-  const toggle = (): void => {
-    logRailEvent(`${hidden ? 'expand' : 'collapse'} chats ${project.id}`)
-    useShellLayoutStore.getState().setProjectChatsHidden(project.id, !hidden)
-  }
-  const outside = hidden
-    ? null
-    : attentionOutsideRows(project.id, needsYouChats, cards, openChatId, listExpanded)
+  const toggle = hasChats
+    ? (): void => {
+        logRailEvent(`${hidden ? 'expand' : 'collapse'} chats ${project.id}`)
+        useShellLayoutStore.getState().setProjectChatsHidden(project.id, !hidden)
+      }
+    : undefined
+  const outside =
+    !hasChats || hidden
+      ? null
+      : attentionOutsideRows(project.id, needsYouChats, cards, openChatId, listExpanded)
   const outsideSessionId = outside?.sessionId
   return (
     <ProjectItem
       {...props}
       status={outside === null ? status : { ...status, attentionCount: outside.count }}
-      chatsExpanded={!hidden}
-      chatsListId={railChatsListId(project.id)}
+      chatsExpanded={hasChats ? !hidden : undefined}
+      chatsListId={hasChats ? railChatsListId(project.id) : undefined}
       onToggleChats={toggle}
       onOpenNeedsYou={
         outsideSessionId
           ? () => openOutsideNeedsYou(project.id, outsideSessionId, isActive, onClick)
           : onOpenNeedsYou
       }
-      onClick={
-        isActive
-          ? () => {
-              toggle()
-              onClick()
-            }
-          : onClick
-      }
+      onClick={onClick}
     />
   )
 }

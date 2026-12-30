@@ -353,12 +353,11 @@ describe('Story 5.1 responsive chat layout', () => {
     ).not.toBeInTheDocument()
 
     fireEvent.click(within(row1 as HTMLElement).getByTestId('agent-model-selector-trigger'))
-    // Generic options are footer tracks: the option name labels the track.
-    const tools = screen.getByRole('group', { name: 'Tools' })
-    expect(within(tools).getByRole('button', { name: 'Alpha' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
+    // The shared selector is model + thinking only: generic option tracks
+    // (Tools/Alpha) are not rendered in its footer.
+    expect(screen.getByTestId('agent-model-selector-panel')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Tools' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Alpha' })).toBeNull()
     expect(
       within(toolbar as HTMLElement).getByRole('button', { name: 'Add to chat' })
     ).toBeInTheDocument()

@@ -528,8 +528,8 @@ describe('SubagentSettingsGroup', () => {
       })
     })
 
-    const thinking = screen.getByRole('group', { name: /Thinking|Effort/ })
-    fireEvent.click(within(thinking).getByRole('button', { name: 'High' }))
+    fireEvent.click(await screen.findByTestId('selector-edit'))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'High' }))
     await waitFor(() =>
       expect(lastUpsert()?.profile).toEqual(
         expect.objectContaining({
