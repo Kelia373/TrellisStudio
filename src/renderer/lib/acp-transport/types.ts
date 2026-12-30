@@ -562,7 +562,8 @@ export interface AcpTransport {
     config: AgentConfig,
     options?: CommandCallOptions,
     projectId?: string | null,
-    sessionId?: string | null
+    sessionId?: string | null,
+    accountKey?: string | null
   ): Promise<SpawnAgentResult>
   killAgent(agentId: AgentId): Promise<void>
   listAgents(): Promise<AgentId[]>
@@ -612,6 +613,10 @@ export interface AcpTransport {
       botHome?: boolean
       /** Home-chat launch transaction id (additive; correlates placeholder/real). */
       botHomeTxn?: string
+      /** Explicit routing-slot account key for a hot-switched session. */
+      accountKey?: string
+      /** Target model for a hot-switched session. */
+      modelId?: string
     } & CommandCallOptions
   ): Promise<NewSessionOutcome>
   loadSession(

@@ -9,13 +9,7 @@ import {
   resolveSlotAccount,
   slotAccountUnavailableReason
 } from '@/lib/account-availability'
-import type {
-  FailureClass,
-  FailurePlan,
-  ModelPool,
-  ModelPoolSlot,
-  ProviderCooldown
-} from '@/lib/model-pools-api'
+import type { ModelPool, ModelPoolSlot, ProviderCooldown } from '@/lib/model-pools-api'
 import { AUTO_POOL_ID, AUTO_POOL_NAME } from '@/lib/model-pools-api'
 
 export type SlotAvailabilityState = 'available' | 'disabled' | 'paused' | 'cooldown' | 'unavailable'
@@ -159,121 +153,6 @@ export function slotToPendingBinding(
     modelId: slot.modelId,
     ...(slot.thinkingLevel ? { thinkingLevel: slot.thinkingLevel } : {}),
     poolId
-  }
-}
-
-/**
- * Classify a provider/gateway failure message; mirrors Rust
- * `routing::failure::classify_failure`.
- */
-export function classifyFailure(message: string, code?: string | null): FailureClass {
-  const lower = message.toLowerCase()
-  const codeLower = (code ?? '').toLowerCase()
-  if (
-    codeLower.includes('provider_quota_exceeded') ||
-    codeLower.includes('provider_session_limit')
-  ) {
-    return 'quota_exhausted'
-  }
-  if (codeLower.includes('provider_request_rejected')) return 'fatal'
-
-  const quotaWords = [
-    '429',
-    'too many requests',
-    'rate limit',
-    'rate-limit',
-    'ratelimit',
-    'quota',
-    'usage limit',
-    'plan limit',
-    'weekly limit',
-    'weekly pool',
-    'insufficient credit',
-    'credit balance',
-    'insufficient balance',
-    'billing',
-    '套餐',
-    '额度',
-    '周池',
-    '上限'
-  ]
-  if (quotaWords.some((word) => lower.includes(word))) return 'quota_exhausted'
-
-  const transientWords = [
-    'timeout',
-    'timed out',
-    'temporarily unavailable',
-    'overloaded',
-    'connection reset',
-    'connection refused',
-    'connection closed',
-    'network',
-    'econnreset',
-    'econnrefused',
-    'etimedout',
-    'socket hang up',
-    'service unavailable',
-    'bad gateway',
-    'gateway timeout',
-    ' 500'
-  ]
-  if (transientWords.some((word) => lower.includes(word))) return 'transient'
-  for (const status of ['500', '502', '503', '504']) {
-    const pattern = new RegExp(`(^|[^0-9a-z])${status}([^0-9a-z]|$)`)
-    if (pattern.test(lower)) return 'transient'
-  }
-  return 'fatal'
-}
-
-/**
- * Plan the next step after a failure; mirrors Rust
- * `routing::failure::plan_after_failure`. `auto` never auto-switches.
- */
-export function planAfterFailure(args: {
-  poolId: string
-  pool: ModelPool | null | undefined
-  currentAccountKey?: string | null
-  failureClass: FailureClass
-  cooldowns: Readonly<Record<string, ProviderCooldown>>
-  nowMs: number
-  retried?: boolean
-  availability?: AccountAvailabilitySnapshot | null
-}): FailurePlan {
-  const { poolId, pool, currentAccountKey, failureClass, cooldowns, nowMs, retried, availability } =
-    args
-  if (failureClass === 'fatal') return { action: 'reportOnly' }
-  if (failureClass === 'transient') {
-    if (!retried) {
-      return {
-        action: 'retrySame',
-        backoffMs: pool?.retryPolicy.backoffMs ?? 750,
-        reason: 'Temporary network or server error; retrying the same channel once'
-      }
-    }
-    return { action: 'reportOnly' }
-  }
-  const cooled = currentAccountKey ?? null
-  if (isAutoPoolId(poolId) || !pool) {
-    return { action: 'exhausted', poolId: effectivePoolId(poolId), cooledAccountKey: cooled }
-  }
-  const next = pool.entries.find((slot) => {
-    if (currentAccountKey && slot.accountId === currentAccountKey) return false
-    return slotAvailability(slot, cooldowns, nowMs, availability) === 'available'
-  })
-  if (!next) return { action: 'exhausted', poolId: pool.id, cooledAccountKey: cooled }
-  if (next.requireConfirm) {
-    return {
-      action: 'confirmSwitch',
-      slot: next,
-      cooledAccountKey: cooled,
-      reason: 'Quota exhausted on the current account'
-    }
-  }
-  return {
-    action: 'switch',
-    slot: next,
-    cooledAccountKey: cooled,
-    reason: 'Quota exhausted on the current account'
   }
 }
 

@@ -30,6 +30,10 @@ pub(super) struct SpawnAgentPayload {
     /// the Project's.
     #[serde(default)]
     session_id: Option<crate::acp::SessionId>,
+    /// Explicit routing-slot account key (`claude:<id>`, `codex:<id>`,
+    /// `antigravity:<id>`, `commandcode:<id>`) for a hot-switched process.
+    #[serde(default)]
+    account_key: Option<String>,
 }
 
 pub(super) async fn handle_spawn_agent(
@@ -62,7 +66,7 @@ pub(super) async fn handle_spawn_agent(
                 chat: parsed
                     .session_id
                     .map_or(crate::acp::LaunchChat::None, crate::acp::LaunchChat::Existing),
-                account_key: None,
+                account_key: parsed.account_key,
             },
         )
         .await

@@ -1,23 +1,25 @@
 /**
- * Circuit-breaker + hot-switch orchestration for Bot sessions (Item 222).
+ * Circuit-breaker + hot-switch orchestration for Bot sessions (Item #239).
  *
- * The shared host service classifies failures and writes the global cooldown
- * table; this module translates its plan into renderer actions:
- * - transient network/5xx: retry the same channel once after backoff;
- * - quota/429: cool the account, then auto-switch (or ask first when the slot
- *   has `requireConfirm`);
- * - exhausted: publish the structured `POOL_EXHAUSTED` escape notice;
- * - cross-body switches reuse `switchAgent` with a structured breakpoint
- *   anchor; same-body switches pick the model/thought in place.
+ * The shared Rust host service (`routing::failure`) owns failure
+ * classification, the per-logical-turn `transient_retries` budget, cooldowns
+ * and the switch decision. This module only translates the host plan into
+ * renderer actions and enforces the transactional hot-switch order:
+ *
+ *   resolve target account availability → prepare process/session with Bot
+ *   identity → apply + verify model/thinking → commit binding → handoff.
+ *
+ * Any failure rolls back cleanly: the old binding is untouched and no success
+ * toast is shown.
  */
 
 import { toast } from 'sonner'
+import { slotAccountUnavailableReason } from '@/lib/account-availability'
 import type { ContentBlock, SessionConfigOption } from '@/lib/acp-api'
 import { gitApi } from '@/lib/api'
 import { logFrontendError } from '@/lib/log-api'
 import {
   AUTO_POOL_ID,
-  type FailureClass,
   type FailurePlan,
   type RecordFailureResult,
   recordRoutingFailure,
@@ -26,10 +28,8 @@ import {
 import {
   annotatePoolSlots,
   buildBreakpointAnchor,
-  classifyFailure,
   effectivePoolId,
   isAutoPoolId,
-  planAfterFailure,
   routeDisplayName,
   slotToPendingBinding,
   summarizeCompletedSteps
@@ -37,17 +37,27 @@ import {
 import { useAcpStore } from '@/stores/acp-store'
 import { configIdForAgentId } from '@/stores/acp-store/helpers'
 import { poolById, useModelPoolsStore } from '@/stores/model-pools-store'
+import {
+  cancelTransientRetry,
+  hasPendingTransientRetry,
+  isRetryCancelled,
+  resetPoolRetryState,
+  routingTurnIdFor,
+  scheduleTransientRetry
+} from '@/stores/pool-retry-state'
 import { useQuotaStore } from '@/stores/quota-store'
 import { sessionBindingNow, useSessionBindingsStore } from '@/stores/session-bindings-store'
 
 const SOURCE = 'pool-routing-actions'
 
-/** Sessions with a transient retry already queued (one retry per failure). */
-const transientRetryQueued = new Set<string>()
-
 /** Reset transient retry bookkeeping between unit tests. */
 export function _resetPoolRetryStateForTests(): void {
-  transientRetryQueued.clear()
+  resetPoolRetryState()
+}
+
+/** Cancel any pending automatic retry for a session (cancel/delete). */
+export function cancelPoolRetry(sessionId: string): void {
+  cancelTransientRetry(sessionId)
 }
 
 function messageText(message: { role: string; blocks?: readonly ContentBlock[] }): string {
@@ -57,13 +67,14 @@ function messageText(message: { role: string; blocks?: readonly ContentBlock[] }
     .trim()
 }
 
-function lastUserPromptText(sessionId: string): string | null {
+/** Original blocks of the last real user turn (attachments and text blocks). */
+function lastUserBlocks(sessionId: string): ContentBlock[] | null {
   const messages = useAcpStore.getState().messages[sessionId] ?? []
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i]
     if (message?.role !== 'user' || message.handoffBoundary) continue
-    const text = messageText(message)
-    if (text) return text
+    const blocks = message.blocks ?? []
+    if (blocks.length > 0) return blocks.map((block) => ({ ...block }))
   }
   return null
 }
@@ -132,22 +143,53 @@ export async function syncSessionBindingFromLive(sessionId: string): Promise<voi
 
 async function applyModelAndThought(
   sessionId: string,
-  target: { modelId?: string | null; thinkingLevel?: string | null }
+  target: { modelId?: string | null; thinkingLevel?: string | null },
+  options: { verify?: boolean } = {}
 ): Promise<void> {
   const store = useAcpStore.getState()
   const live = store.sessions[sessionId]
-  if (!live) return
-  if (target.modelId) {
+  if (!live) throw new Error(`unknown session ${sessionId}`)
+  const wantedModel = target.modelId?.trim() || null
+  if (wantedModel) {
+    const configOption = live.configOptions.find((option) => option.category === 'model')
+    const advertised = new Set<string>()
+    for (const model of live.models?.availableModels ?? []) advertised.add(model.modelId)
+    if (configOption && typeof configOption.currentValue === 'string') {
+      advertised.add(configOption.currentValue)
+    }
+    for (const entry of configOption?.options ?? []) {
+      if (typeof entry.value === 'string') advertised.add(entry.value)
+    }
+    const slash = wantedModel.indexOf('/')
+    const bare = slash > 0 ? wantedModel.slice(slash + 1) : null
+    const resolved =
+      advertised.size === 0
+        ? wantedModel
+        : advertised.has(wantedModel)
+          ? wantedModel
+          : bare && advertised.has(bare)
+            ? bare
+            : wantedModel
     try {
-      await store.pickModel(sessionId, target.modelId)
+      await store.pickModel(sessionId, resolved)
     } catch (error) {
-      // A provider-prefixed model can be rejected by a body that expects the
-      // bare id; try the bare id once before surfacing the error.
-      const slash = target.modelId.indexOf('/')
-      if (slash > 0) {
-        await store.pickModel(sessionId, target.modelId.slice(slash + 1))
+      if (bare) {
+        await store.pickModel(sessionId, bare)
       } else {
         throw error
+      }
+    }
+    if (options.verify !== false) {
+      const after = useAcpStore.getState().sessions[sessionId]
+      const actual = after ? currentModelIdFromSession(sessionId) : null
+      if (
+        after &&
+        actual &&
+        actual !== resolved &&
+        actual !== wantedModel &&
+        (advertised.size === 0 || advertised.has(resolved))
+      ) {
+        throw new Error(`model ${resolved} was not applied (session still reports ${actual})`)
       }
     }
   }
@@ -217,10 +259,34 @@ export interface HotSwitchResult {
   error?: string
 }
 
+/** Why a target account cannot be used right now, or null when available. */
+function targetAccountUnavailableReason(accountKey: string | null | undefined): string | null {
+  const key = accountKey?.trim()
+  if (!key) return null
+  const availability = useQuotaStore.getState().availability
+  if (availability.loaded) {
+    const reason = slotAccountUnavailableReason(availability.snapshot, key)
+    if (reason) return reason
+  }
+  const row = useModelPoolsStore.getState().cooldowns[key]
+  if (row?.status === 'paused') return row.reason ?? 'account is paused'
+  if (row?.status === 'cooldown' && (row.untilTs ?? 0) > Date.now()) {
+    return row.reason ?? 'account is cooling down'
+  }
+  return null
+}
+
 /**
- * Hot-switch one session to a target channel:
- * - same body: switch model/thought level in place;
- * - cross body: build the structured breakpoint anchor and reuse `switchAgent`.
+ * Hot-switch one session to a target channel.
+ *
+ * - same agent + same account: apply model/thinking in place (strict, verified);
+ * - cross agent OR cross account: `switchAgent` prepares the target process /
+ *   session (carrying the Bot identity and target account key), applies and
+ *   verifies model/thinking BEFORE remap/handoff, and only then do we commit
+ *   the session binding.
+ *
+ * Any failure leaves the original session and its binding untouched and never
+ * reports success.
  */
 export async function hotSwitchSession(
   sessionId: string,
@@ -233,21 +299,36 @@ export async function hotSwitchSession(
   if (!targetAgent) {
     return { ok: false, sessionId, switchedBody: false, error: 'No agent to switch to' }
   }
+  const targetAccount = target.accountId?.trim() || null
+  const unavailable = targetAccountUnavailableReason(targetAccount)
+  if (unavailable) {
+    return { ok: false, sessionId, switchedBody: false, error: unavailable }
+  }
   const poolId = target.poolId === undefined ? base?.poolId : target.poolId
   const binding: SessionActiveBinding = {
-    ...(target.accountId ? { accountId: target.accountId } : {}),
+    ...(targetAccount ? { accountId: targetAccount } : {}),
     agentId: targetAgent,
     ...(target.modelId ? { modelId: target.modelId } : {}),
     ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}),
     ...(poolId && !isAutoPoolId(poolId) ? { poolId } : {})
   }
+  const targetModel = target.modelId ?? binding.modelId ?? null
+  const targetThinking = target.thinkingLevel ?? null
+  const currentAgent = currentConfigId ?? base?.agentId ?? null
+  const crossAgent = Boolean(currentAgent && targetAgent !== currentAgent)
+  const crossAccount = Boolean(targetAccount && targetAccount !== (base?.accountId?.trim() || null))
+  const needsNewSession = crossAgent || crossAccount || !base
 
   try {
-    if (currentConfigId && targetAgent !== currentConfigId) {
+    if (needsNewSession) {
       const anchor = await buildAnchorFor(sessionId)
       const pendingText = [options.pendingText, anchor].filter(Boolean).join('\n\n')
       const newSessionId = await useAcpStore.getState().switchAgent(sessionId, targetAgent, {
-        pendingText: pendingText || undefined
+        pendingText: pendingText || undefined,
+        ...(targetAccount ? { accountKey: targetAccount } : {}),
+        ...(targetModel ? { modelId: targetModel } : {}),
+        ...(targetThinking ? { thinkingLevel: targetThinking } : {}),
+        requireNewSession: true
       })
       if (!newSessionId) {
         return {
@@ -257,16 +338,27 @@ export async function hotSwitchSession(
           error: 'The agent switch did not create a new session'
         }
       }
-      await applyModelAndThought(newSessionId, {
-        modelId: target.modelId ?? binding.modelId,
-        thinkingLevel: target.thinkingLevel ?? null
-      }).catch((error) => {
-        void logFrontendError({
-          level: 'warn',
-          source: SOURCE,
-          message: `Post-switch model pick on ${newSessionId} failed: ${String(error)}`
-        })
-      })
+      // The real `switchAgent` already applied + verified the target model and
+      // thinking level BEFORE the handoff prompt. Only when a session still
+      // reports a different value (for example a stubbed switchAgent in tests)
+      // do we reconcile it here; the first handoff already saw the target.
+      const appliedModel = currentModelIdFromSession(newSessionId)
+      const bareTarget =
+        targetModel && targetModel.includes('/')
+          ? targetModel.slice(targetModel.indexOf('/') + 1)
+          : null
+      const modelApplied =
+        !targetModel || !appliedModel || appliedModel === targetModel || appliedModel === bareTarget
+      const appliedThinking = currentThinkingFromSession(newSessionId)
+      const thinkingApplied =
+        !targetThinking || !appliedThinking || appliedThinking === targetThinking
+      if (!modelApplied || !thinkingApplied) {
+        await applyModelAndThought(
+          newSessionId,
+          { modelId: targetModel, thinkingLevel: targetThinking },
+          { verify: false }
+        )
+      }
       await useSessionBindingsStore.getState().setBinding(newSessionId, binding)
       if (options.autoSwitched) useSessionBindingsStore.getState().markAutoSwitched(newSessionId)
       if (!options.silent) {
@@ -276,8 +368,8 @@ export async function hotSwitchSession(
     }
 
     await applyModelAndThought(sessionId, {
-      modelId: target.modelId ?? binding.modelId,
-      thinkingLevel: target.thinkingLevel ?? null
+      modelId: targetModel,
+      thinkingLevel: targetThinking
     })
     await useSessionBindingsStore.getState().setBinding(sessionId, binding)
     if (options.autoSwitched) useSessionBindingsStore.getState().markAutoSwitched(sessionId)
@@ -300,36 +392,14 @@ export interface TurnFailureInput {
   message: string
   code?: string | null
   retried?: boolean
-}
-
-function fallbackPlan(
-  poolId: string,
-  binding: SessionActiveBinding,
-  input: TurnFailureInput
-): { class: FailureClass; plan: FailurePlan } {
-  const pools = useModelPoolsStore.getState().pools
-  const cooldowns = useModelPoolsStore.getState().cooldowns
-  const pool = isAutoPoolId(poolId) ? null : poolById(pools, poolId)
-  const failureClass = classifyFailure(input.message, input.code)
-  const availability = useQuotaStore.getState().availability
-  return {
-    class: failureClass,
-    plan: planAfterFailure({
-      poolId,
-      pool,
-      currentAccountKey: binding.accountId ?? null,
-      failureClass,
-      cooldowns,
-      nowMs: Date.now(),
-      retried: input.retried ?? false,
-      availability: availability.loaded ? availability.snapshot : null
-    })
-  }
+  turnId?: string | null
 }
 
 /**
- * Handle one failed turn on a routed session. Returns the host plan for tests
- * and callers that want to surface it.
+ * Handle one failed turn on a routed session by asking the host for the plan.
+ * The host is the single truth for classification/budget/cooldown/switch; if
+ * the host cannot answer we do nothing (no local fallback that might switch
+ * routes or retry on its own).
  */
 export async function handlePoolTurnFailure(
   sessionId: string,
@@ -340,44 +410,56 @@ export async function handlePoolTurnFailure(
   const poolId = effectivePoolId(binding.poolId)
   const pools = useModelPoolsStore.getState().pools
   const fromLabel = routeDisplayName(poolId, pools)
-  const retried =
-    input.retried ??
-    (transientRetryQueued.has(sessionId) && input.code !== 'provider_quota_exceeded')
+  const logicalTurnId =
+    routingTurnIdFor(sessionId) ??
+    input.turnId ??
+    useAcpStore.getState().sessions[sessionId]?.latestPromptTurnId ??
+    null
 
   const outcome = await recordRoutingFailure({
     poolId,
     currentAccountKey: binding.accountId ?? null,
     message: input.message,
     code: input.code ?? null,
-    retried
+    retried: input.retried ?? false,
+    turnId: logicalTurnId
   })
-  const result: RecordFailureResult =
-    outcome.ok && outcome.data ? outcome.data : fallbackPlan(poolId, binding, { ...input, retried })
-
+  if (!outcome.ok || !outcome.data) {
+    void logFrontendError({
+      level: 'warn',
+      source: SOURCE,
+      message: `Routing failure report failed for ${sessionId}: ${outcome.message ?? 'host unavailable'}; keeping the session unchanged`
+    })
+    return null
+  }
+  const result = outcome.data
   const { plan } = result
+
   if (plan.action === 'retrySame') {
-    if (transientRetryQueued.has(sessionId)) {
-      return result
-    }
-    transientRetryQueued.add(sessionId)
-    const prompt = lastUserPromptText(sessionId)
-    if (prompt) {
-      setTimeout(() => {
-        transientRetryQueued.delete(sessionId)
-        void useAcpStore
-          .getState()
-          .sendPrompt(sessionId, prompt)
-          .catch((error) => {
-            void logFrontendError({
-              level: 'warn',
-              source: SOURCE,
-              message: `Transient retry for ${sessionId} failed: ${String(error)}`
-            })
+    if (isRetryCancelled(sessionId) || hasPendingTransientRetry(sessionId)) return result
+    const blocks = lastUserBlocks(sessionId)
+    if (!blocks) return result
+    const scheduled = scheduleTransientRetry(sessionId, logicalTurnId, plan.backoffMs, () => {
+      const live = useAcpStore.getState().sessions[sessionId]
+      if (!live || live.status === 'closed') return
+      if (!sessionBindingNow(sessionId)) return
+      // Preserve every original block (text + attachments) and the logical
+      // routing turn id so the host's retry budget keeps counting.
+      void useAcpStore
+        .getState()
+        .sendPromptBlocks(sessionId, blocks, {
+          displayBlocks: blocks,
+          ...(logicalTurnId ? { routingTurnId: logicalTurnId } : {})
+        })
+        .catch((error) => {
+          void logFrontendError({
+            level: 'warn',
+            source: SOURCE,
+            message: `Transient retry for ${sessionId} failed: ${String(error)}`
           })
-      }, plan.backoffMs)
-    } else {
-      transientRetryQueued.delete(sessionId)
-    }
+        })
+    })
+    if (!scheduled) return result
     return result
   }
 
@@ -421,9 +503,39 @@ export async function handlePoolTurnFailure(
 export async function confirmPendingPoolSwitch(sessionId: string): Promise<boolean> {
   const confirm = useSessionBindingsStore.getState().pendingConfirms[sessionId]
   if (!confirm) return false
-  useSessionBindingsStore.getState().clearPendingConfirm(sessionId)
   const binding = sessionBindingNow(sessionId)
   const poolId = effectivePoolId(binding?.poolId)
+  const pools = useModelPoolsStore.getState().pools
+  const cooldowns = useModelPoolsStore.getState().cooldowns
+  const availability = useQuotaStore.getState().availability
+  const snapshot = availability.loaded ? availability.snapshot : null
+  const pool = poolById(pools, poolId)
+  const targetHealth = annotatePoolSlots(pool, cooldowns, Date.now(), snapshot).find(
+    (entry) =>
+      entry.slot.id === confirm.slot.id ||
+      (entry.slot.accountId === confirm.slot.accountId &&
+        entry.slot.modelId === confirm.slot.modelId)
+  )
+  if (!targetHealth || !targetHealth.available) {
+    useSessionBindingsStore.getState().clearPendingConfirm(sessionId)
+    const reason =
+      targetHealth?.unavailableReason ??
+      (targetHealth?.availability === 'paused'
+        ? '目标账号已暂停'
+        : targetHealth?.availability === 'cooldown'
+          ? '目标账号仍在冷却中'
+          : targetHealth?.availability === 'disabled'
+            ? '目标槽位已停用'
+            : '目标账号已退出或不可用')
+    useSessionBindingsStore.getState().setExhausted({
+      sessionId,
+      poolId,
+      message: `目标账号已不可用，已拦截切换：${reason}`
+    })
+    toast.error('目标账号已不可用，已拦截切换', { description: reason })
+    return false
+  }
+  useSessionBindingsStore.getState().clearPendingConfirm(sessionId)
   const result = await hotSwitchSession(sessionId, slotToPendingBinding(confirm.slot, poolId), {
     autoSwitched: true
   })
@@ -435,8 +547,9 @@ export function cancelPendingPoolSwitch(sessionId: string): void {
 }
 
 /**
- * Escape action `解除冷却重试`: immediately resume every paused/cooling
- * account in the session's pool, then try the first usable slot.
+ * Escape action `解除冷却重试`: clear ONLY automatic cooldowns in the
+ * session's pool (manually paused accounts stay paused), then try the first
+ * genuinely available slot.
  */
 export async function clearPoolCooldownsAndRetry(sessionId: string): Promise<boolean> {
   const binding = sessionBindingNow(sessionId)
@@ -449,12 +562,13 @@ export async function clearPoolCooldownsAndRetry(sessionId: string): Promise<boo
     if (slot.accountId) keys.add(slot.accountId)
   }
   if (binding?.accountId) keys.add(binding.accountId)
+  let anyFailed = false
   for (const key of keys) {
     const row = cooldowns[key]
-    if (!row || row.status === 'active') continue
-    await useModelPoolsStore.getState().resumeAccount(key)
+    if (!row || row.status !== 'cooldown') continue
+    const outcome = await useModelPoolsStore.getState().resumeAccount(key)
+    if (!outcome.ok) anyFailed = true
   }
-  useSessionBindingsStore.getState().clearExhausted(sessionId)
   const availability = useQuotaStore.getState().availability
   const health = annotatePoolSlots(
     pool,
@@ -467,7 +581,9 @@ export async function clearPoolCooldownsAndRetry(sessionId: string): Promise<boo
   const result = await hotSwitchSession(sessionId, slotToPendingBinding(next, poolId), {
     silent: true
   })
-  return result.ok
+  if (!result.ok) return false
+  useSessionBindingsStore.getState().clearExhausted(sessionId)
+  return !anyFailed
 }
 
 /** Escape action `临时选用池外模型`: switch this session to a pick outside the pool. */
@@ -480,12 +596,29 @@ export async function leavePoolTemporarily(
 }
 
 /** Pause/resume an account from the composer's pool slot list. */
-export async function togglePoolAccountPaused(accountKey: string, paused: boolean): Promise<void> {
-  if (paused) await useModelPoolsStore.getState().pauseAccount(accountKey, 'Manually paused')
-  else await useModelPoolsStore.getState().resumeAccount(accountKey)
+export async function togglePoolAccountPaused(
+  accountKey: string,
+  paused: boolean
+): Promise<boolean> {
+  try {
+    const outcome = paused
+      ? await useModelPoolsStore.getState().pauseAccount(accountKey, 'Manually paused')
+      : await useModelPoolsStore.getState().resumeAccount(accountKey)
+    return outcome.ok
+  } catch (error) {
+    void logFrontendError({
+      level: 'warn',
+      source: SOURCE,
+      message: `Pause/resume ${paused ? 'pause' : 'resume'} for ${accountKey} failed: ${String(error)}`
+    })
+    return false
+  }
 }
 
 /** Dismiss the pool-exhausted notice without changing the route. */
 export function dismissPoolExhausted(sessionId: string): void {
   useSessionBindingsStore.getState().clearExhausted(sessionId)
 }
+
+// Keep FailurePlan referenced for downstream type consumers of this module.
+export type { FailurePlan }

@@ -823,6 +823,28 @@ describe('AgentChatPanel restored-tab rehydration', () => {
     expect(mockShowAgentLauncher).not.toHaveBeenCalled()
   })
 
+  it('forwards the Bot identity when New chat is clicked on a stopped Bot main chat', () => {
+    sessionRef.current = mockAcpSession({
+      id: 's1',
+      cwd: 'C:/bots/dev',
+      projectId: '__unassigned__',
+      status: 'closed',
+      botSlug: 'dev',
+      botHome: true,
+      lastError: 'Resume failed: could not reconnect to the agent'
+    })
+    indexRef.current = [{ id: 's1', botSlug: 'dev', botHome: true } as never]
+    render(<AgentChatPanel sessionId="s1" isVisible />)
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
+    expect(mockOpenNewChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botSlug: 'dev',
+        botHome: true,
+        reason: 'stopped-chat'
+      })
+    )
+  })
+
   it('asks for sign-in when the Codex CLI logged out', () => {
     seedLiveSession('s1', CODEX_CLI_SIGNED_OUT_MESSAGE)
     render(<AgentChatPanel sessionId="s1" isVisible />)
@@ -1839,6 +1861,34 @@ describe('AgentChatPanel failed-launch retry (story 5)', () => {
     props?.onRetry?.()
     await waitFor(() => expect(mockRetryCrashed).toHaveBeenCalledWith('s1'))
     expect(mockSendPromptBlocks).not.toHaveBeenCalled()
+  })
+
+  it('never offers retry-resend for a rejected model/agent switch on a live chat', async () => {
+    mockSendPromptBlocks.mockReset().mockResolvedValue(undefined)
+    agentStatusRef.current = { 'agent-1': 'connected' }
+    sessionRef.current = mockAcpSession({
+      id: 's1',
+      agentId: 'agent-1',
+      cwd: 'C:/bots/dev',
+      status: 'active',
+      botSlug: 'dev',
+      lastError: 'Could not switch agent: create_session cwd must be inside a registered project'
+    })
+    messagesRef.current = [
+      { id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'old completed turn' }] }
+    ]
+    render(<AgentChatPanel sessionId="s1" isVisible />)
+    const props = errorNoticePropsRef.current as
+      | (typeof errorNoticePropsRef.current & {
+          title?: string
+        })
+      | null
+    expect(props?.title).toBe('Could not switch the model or agent.')
+    expect(props?.onRetry).toBeUndefined()
+    expect(mockSendPromptBlocks).not.toHaveBeenCalled()
+    expect(mockRetryCrashed).not.toHaveBeenCalled()
+    // The original session stays live and usable.
+    expect(lastComposerProps()?.disabled).toBe(false)
   })
 
   it('re-sends the last prompt after a provider request rejection on a live agent', async () => {

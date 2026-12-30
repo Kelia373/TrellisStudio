@@ -46,6 +46,12 @@ pub(super) struct CreateSessionPayload {
     /// Home-chat launch transaction id (renderer placeholder id).
     #[serde(default)]
     bot_home_txn: Option<String>,
+    /// Explicit routing-slot account key for a hot-switched session.
+    #[serde(default)]
+    account_key: Option<String>,
+    /// Target model for a hot-switched session.
+    #[serde(default)]
+    model_id: Option<String>,
 }
 
 /// The project id a new session is stamped with: the explicit registered id,
@@ -304,6 +310,8 @@ pub(super) async fn handle_create_session(
                 bot,
                 bot_home: parsed.bot_home,
                 bot_home_txn: parsed.bot_home_txn,
+                account_key: parsed.account_key,
+                model_id: parsed.model_id,
                 ..Default::default()
             },
         )

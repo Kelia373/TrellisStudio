@@ -65,6 +65,119 @@ fn classifies_quota_transient_and_fatal_errors() {
         classify_failure("invalid model id", None),
         FailureClass::Fatal
     );
+    // The renderer no longer owns a classification regex: Chinese quota,
+    // billing, overloaded and connection-refused must all classify here.
+    for quota in [
+        "本月额度已用完，请稍后再试",
+        "当前套餐已达到上限",
+        "billing hard limit reached",
+    ] {
+        assert_eq!(
+            classify_failure(quota, None),
+            FailureClass::QuotaExhausted,
+            "{quota}"
+        );
+    }
+    for transient in ["overloaded_error", "connection refused", "upstream overloaded"] {
+        assert_eq!(
+            classify_failure(transient, None),
+            FailureClass::Transient,
+            "{transient}"
+        );
+    }
+}
+
+#[test]
+fn failure_plan_serializes_camel_case_contract_fields() {
+    let retry = serde_json::to_value(FailurePlan::RetrySame {
+        backoff_ms: 750,
+        reason: "backoff".into(),
+    })
+    .unwrap();
+    assert_eq!(retry["action"], "retrySame");
+    assert_eq!(retry["backoffMs"], 750);
+    assert!(retry.get("backoff_ms").is_none());
+
+    let switch = serde_json::to_value(FailurePlan::Switch {
+        slot: slot("s2", "provider:secondary", false),
+        cooled_account_key: Some("provider:primary".into()),
+        reason: Some("quota".into()),
+    })
+    .unwrap();
+    assert_eq!(switch["action"], "switch");
+    assert_eq!(switch["cooledAccountKey"], "provider:primary");
+    assert!(switch.get("cooled_account_key").is_none());
+    assert_eq!(switch["slot"]["accountId"], "provider:secondary");
+
+    let confirm = serde_json::to_value(FailurePlan::ConfirmSwitch {
+        slot: slot("s2", "provider:secondary", true),
+        cooled_account_key: Some("provider:primary".into()),
+        reason: None,
+    })
+    .unwrap();
+    assert_eq!(confirm["action"], "confirmSwitch");
+    assert_eq!(confirm["cooledAccountKey"], "provider:primary");
+
+    let exhausted = serde_json::to_value(FailurePlan::Exhausted {
+        pool_id: "pool_1".into(),
+        cooled_account_key: Some("provider:primary".into()),
+    })
+    .unwrap();
+    assert_eq!(exhausted["action"], "exhausted");
+    assert_eq!(exhausted["poolId"], "pool_1");
+    assert_eq!(exhausted["cooledAccountKey"], "provider:primary");
+
+    // The camelCase wire shape round-trips through the same enum.
+    let decoded: FailurePlan = serde_json::from_value(switch.clone()).unwrap();
+    assert!(matches!(decoded, FailurePlan::Switch { .. }));
+}
+
+#[test]
+fn logical_turn_transient_retry_budget_honors_zero_one_and_three() {
+    let dir =
+        std::env::temp_dir().join(format!("trellis-routing-budget-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pools = ModelPools::new(&dir);
+    let store = ProviderCooldownStore::open_in_memory().unwrap();
+    for budget in [0u32, 1, 3] {
+        let created = pools
+            .create(crate::routing::CreateModelPoolRequest {
+                id: None,
+                name: format!("Budget {budget}"),
+                entries: vec![slot("s1", "acct-budget", false)],
+                retry_policy: ModelPoolRetryPolicy {
+                    transient_retries: budget,
+                    backoff_ms: 123,
+                    cooldown_secs: 60,
+                },
+            })
+            .unwrap();
+        let turn_id = format!("turn-{budget}-{}", uuid::Uuid::new_v4().simple());
+        let request = crate::routing::RecordFailureRequest {
+            pool_id: Some(created.id.clone()),
+            current_account_key: Some("acct-budget".into()),
+            message: "HTTP 503 Service Unavailable".into(),
+            code: None,
+            retried: false,
+            class: None,
+            turn_id: Some(turn_id.clone()),
+        };
+        let mut retries = 0u32;
+        for _ in 0..(budget + 3) {
+            let outcome =
+                crate::routing::handle_record_failure(&request, &pools, &store, 1_000, None)
+                    .unwrap();
+            assert_eq!(outcome.class, FailureClass::Transient);
+            if let FailurePlan::RetrySame { backoff_ms, .. } = outcome.plan {
+                assert_eq!(backoff_ms, 123);
+                retries += 1;
+            }
+        }
+        assert_eq!(
+            retries, budget,
+            "transient_retries={budget} must allow exactly that many retries"
+        );
+    }
 }
 
 #[test]

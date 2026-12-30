@@ -17,9 +17,12 @@ pub mod provider_cooldown;
 pub mod session_bindings;
 
 pub use failure::{
-    classify_failure, plan_after_failure, plan_after_failure_with_accounts,
+    classify_failure, handle_record_failure, plan_after_failure,
+    plan_after_failure_with_accounts, plan_after_failure_with_budget,
+    record_and_plan_for_turn, reset_all_turn_retry_budgets, reset_turn_retry_budget,
     resolve_effective_slot, resolve_effective_slot_with_accounts, slot_availability,
-    slot_availability_with_accounts, FailureClass, FailurePlan, SlotAvailability,
+    slot_availability_with_accounts, FailureClass, FailurePlan, RecordFailureOutcome,
+    RecordFailureRequest, SlotAvailability,
 };
 pub use model_pools::{
     CreateModelPoolRequest, ModelPool, ModelPoolRetryPolicy, ModelPoolSlot, ModelPools,

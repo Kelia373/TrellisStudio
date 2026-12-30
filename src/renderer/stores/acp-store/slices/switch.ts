@@ -58,6 +58,92 @@ import { flushCoalescedSync, trimLiveWindow } from './transcript'
  */
 const inFlightAgentSwitches = new Set<SessionId>()
 
+/** Current model the session advertises (model option or legacy models). */
+function liveModelId(session: import('../types').AcpSession): string | null {
+  if (session.models?.currentModelId) return session.models.currentModelId
+  const option = session.configOptions.find((item) => item.category === 'model')
+  return option && typeof option.currentValue === 'string' ? option.currentValue : null
+}
+
+function advertisedModelIds(session: import('../types').AcpSession): Set<string> {
+  const ids = new Set<string>()
+  for (const model of session.models?.availableModels ?? []) ids.add(model.modelId)
+  for (const option of session.configOptions) {
+    if (option.category !== 'model') continue
+    if (typeof option.currentValue === 'string') ids.add(option.currentValue)
+    for (const entry of option.options ?? []) {
+      if (typeof entry.value === 'string') ids.add(entry.value)
+      for (const nested of entry.options ?? []) {
+        if (typeof nested.value === 'string') ids.add(nested.value)
+      }
+    }
+  }
+  return ids
+}
+
+/**
+ * Apply and verify the target model/thinking level on a freshly-created hot
+ * switch session BEFORE the durable marker, tab remap or first handoff prompt.
+ * Any rejection (or an unapplied advertised model) throws so the caller can
+ * roll back without polluting the session binding.
+ */
+async function applyStrictHotSwitchTarget(
+  get: () => import('../types').AcpState,
+  sessionId: SessionId,
+  target: { modelId?: string | null; thinkingLevel?: string | null }
+): Promise<void> {
+  const wantedModel = target.modelId?.trim() || null
+  if (wantedModel) {
+    const live = get().sessions[sessionId]
+    if (!live) throw new Error(`unknown session ${sessionId}`)
+    const advertised = advertisedModelIds(live)
+    const candidates = [wantedModel]
+    const slash = wantedModel.indexOf('/')
+    if (slash > 0) candidates.push(wantedModel.slice(slash + 1))
+    const resolved =
+      candidates.find((candidate) => advertised.size === 0 || advertised.has(candidate)) ??
+      wantedModel
+    try {
+      await get().pickModel(sessionId, resolved)
+    } catch (error) {
+      if (slash > 0 && resolved !== wantedModel.slice(slash + 1)) {
+        await get().pickModel(sessionId, wantedModel.slice(slash + 1))
+      } else {
+        throw error
+      }
+    }
+    const after = get().sessions[sessionId]
+    if (after) {
+      const actual = liveModelId(after)
+      const stillAdvertised = advertisedModelIds(after)
+      const acceptable = new Set(candidates)
+      if (
+        actual &&
+        !acceptable.has(actual) &&
+        (stillAdvertised.size === 0 || stillAdvertised.has(resolved))
+      ) {
+        throw new Error(`model ${resolved} was not applied (session still reports ${actual})`)
+      }
+    }
+  }
+  const wantedThinking = target.thinkingLevel?.trim() || null
+  if (wantedThinking) {
+    const option = get().sessions[sessionId]?.configOptions.find(
+      (item) => item.category === 'thought_level' || item.id === 'thought_level'
+    )
+    if (option && String(option.currentValue) !== wantedThinking) {
+      await get().setConfigOption(sessionId, option.id, wantedThinking)
+      const after = get().sessions[sessionId]
+      const applied = after?.configOptions.find((item) => item.id === option.id)
+      if (applied && String(applied.currentValue) !== wantedThinking) {
+        throw new Error(
+          `thinking level ${wantedThinking} was not applied (session still reports ${String(applied.currentValue)})`
+        )
+      }
+    }
+  }
+}
+
 type SwitchSliceState = Pick<
   AcpState,
   | 'agentSwitches'
@@ -281,8 +367,14 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
         return null
       }
       // A stopped chat has no owner: a same-config switch continues it in a new
-      // session (a Claude account that cannot resume the old one, #1303).
-      if (toConfigId === oldConfigId && oldSession.status !== 'closed') {
+      // session (a Claude account that cannot resume the old one, #1303). A
+      // routing hot switch to another account/provider on the same agent also
+      // needs a fresh process/session (carrying the target account).
+      if (
+        toConfigId === oldConfigId &&
+        oldSession.status !== 'closed' &&
+        pending?.requireNewSession !== true
+      ) {
         setSwitchRejection(set, sessionId, 'that agent already owns this chat')
         clearSwitching()
         return null
@@ -466,19 +558,31 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
 
       let newAgentId: AgentId | null = null
       let newSessionId: SessionId | null = null
+      let switchCommitted = false
       try {
         // 1. Ensure a live agent for the target config (fresh spawn on a NEW
         //    configId; one-process-per-open-chat detaches same-config cases).
+        //    The explicit routing account key scopes the spawned process's
+        //    credentials/provider overlay to the target slot.
         newAgentId = await ensureLiveAgent(get, set, toConfigId, cwd, {
           projectId: oldSession.projectId,
-          sessionId: pending?.accountChatId
+          sessionId: pending?.accountChatId,
+          ...(pending?.accountKey ? { accountKey: pending.accountKey } : {})
         })
         if (!newAgentId) throw new Error(`failed to spawn agent for config ${toConfigId}`)
 
-        // 2. Create the new session on the new agent's process.
+        // 2. Create the new session on the new agent's process. Bot identity
+        //    (botSlug / botHome / Bot cwd) is restored so the host accepts a
+        //    Bot workspace cwd (not a registered Git project) and the new
+        //    session stays the same bot's chat/home.
         newSessionId = await get().createSession(newAgentId, cwd, undefined, oldSession.projectId, {
           worktreePath: oldSession.worktreePath,
-          worktreeBranch: oldSession.worktreeBranch
+          worktreeBranch: oldSession.worktreeBranch,
+          ...(oldSession.botSlug ? { botSlug: oldSession.botSlug } : {}),
+          ...(oldSession.botHome ? { botHome: true } : {}),
+          ...(oldSession.botHomeTxn ? { botHomeTxn: oldSession.botHomeTxn } : {}),
+          ...(pending?.accountKey ? { accountKey: pending.accountKey } : {}),
+          ...(pending?.modelId ? { modelId: pending.modelId } : {})
         })
 
         // 2b. Composer picks made while the switch was armed belong to the NEW
@@ -494,6 +598,17 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
         if (armedOptions) {
           await get().applyPendingLauncherOptions(newSessionId, armedOptions)
         }
+
+        // 2c. Routing hot-switch target model + thinking level are applied
+        //     STRICTLY and verified before anything is committed or the first
+        //     handoff prompt is sent. A rejection rolls back cleanly.
+        if (pending?.modelId || pending?.thinkingLevel) {
+          await applyStrictHotSwitchTarget(get, newSessionId, {
+            modelId: pending.modelId ?? null,
+            thinkingLevel: pending.thinkingLevel ?? null
+          })
+        }
+        switchCommitted = true
 
         // 3. Record the durable marker on the OLD session (after the new
         //    session id exists). Failure is NON-blocking: the conversation is
@@ -627,6 +742,34 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
         })
         return newSessionId
       } catch (err) {
+        // Pre-commit failure (spawn / session-new / strict model application):
+        // roll back completely — close+delete the fresh session, keep the
+        // original session live and stamp the rejection banner on it. No
+        // binding is committed by the caller and no handoff prompt is sent.
+        if (newSessionId && !switchCommitted) {
+          const orphanSession = newSessionId
+          try {
+            await get().closeSession(orphanSession)
+          } catch {
+            /* best-effort rollback */
+          }
+          try {
+            await get().deleteHistorySession(orphanSession)
+          } catch {
+            /* best-effort rollback */
+          }
+          clearSwitching()
+          setSwitchRejection(set, sessionId, err instanceof Error ? err.message : String(err))
+          if (newAgentId) {
+            await killSpawnedAgentIfUnused(get, newAgentId)
+          }
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp.switchAgent.rollback',
+            message: `Hot switch for session ${sessionId} rolled back before commit: ${err instanceof Error ? err.message : String(err)}`
+          })
+          return null
+        }
         // Dispatch-phase failure (step 5 threw AFTER the marker was recorded
         // and the tab remapped): the switch DURABLY happened — the new session
         // exists and owns the conversation. This is NOT a rollback: banner the

@@ -67,6 +67,10 @@ export interface OpenNewChatRequest {
   paneId?: string | null
   /** The project the chat belongs to; absent means the active project. */
   projectId?: string | null
+  /** The bot whose workspace should host the new chat (for a bot session). */
+  botSlug?: string | null
+  /** Restart the bot's home/main chat instead of opening a side draft. */
+  botHome?: boolean
   reason: NewChatReason
 }
 
@@ -250,6 +254,24 @@ const PROJECT_SWITCH_WAIT_MS = 8_000
 
 export async function openNewChat(request: OpenNewChatRequest): Promise<OpenNewChatResult> {
   const { reason } = request
+  // A Bot session's New chat always targets its own Bot workspace, even when
+  // the session record carries the unassigned project sentinel (restored Bot
+  // chats) or the pane/project snapshot is stale.
+  const explicitBotSlug = request.botSlug?.trim() || null
+  if (explicitBotSlug) {
+    const bot = useBotWorkspaceStore.getState().bots.find((item) => item.slug === explicitBotSlug)
+    if (bot) {
+      leaveQuickChatView(SOURCE)
+      if (request.botHome) {
+        useBotWorkspaceStore.getState().restartMainChat(bot)
+        log('info', `New chat (reason=${reason}) restarted the bot main chat for ${bot.slug}`)
+      } else {
+        useBotWorkspaceStore.getState().openBotDraft(bot, request.paneId ?? undefined)
+        log('info', `New chat (reason=${reason}) opened the bot draft in bot:${bot.slug}`)
+      }
+      return { kind: 'launcher' }
+    }
+  }
   // A Bot workspace's New chat is an instant draft launcher: no project switch
   // and no ACP start until the first message.
   const targetWorkspaceId =
