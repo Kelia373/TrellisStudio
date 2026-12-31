@@ -75,6 +75,31 @@ fn normalize_mode_id(mode_id: &str) -> String {
         .collect()
 }
 
+/// Verified unrestricted mode ids in deterministic preference order.
+const FULL_ACCESS_MODE_IDS: [&str; 21] = [
+    "bypasspermissions",
+    "bypass",
+    "bypasspermission",
+    "dontask",
+    "fullaccess",
+    "yolo",
+    "agentfullaccess",
+    "dangerfullaccess",
+    "fullauto",
+    "unrestricted",
+    "autoapproveall",
+    "approveall",
+    "acceptall",
+    "allowall",
+    "alldangerous",
+    "skipall",
+    "skippermissions",
+    "neverask",
+    "dangerouslyskippermissions",
+    "dangerouslybypasspermissions",
+    "skipapprovals",
+];
+
 /// True when an engine-native mode id is a verified unrestricted mode.
 ///
 /// Only explicitly verified bypass/dont-ask ids qualify. Unverified aliases
@@ -82,30 +107,8 @@ fn normalize_mode_id(mode_id: &str) -> String {
 /// full access.
 #[must_use]
 pub fn is_full_access_mode(mode_id: &str) -> bool {
-    matches!(
-        normalize_mode_id(mode_id).as_str(),
-        "bypasspermissions"
-            | "bypasspermission"
-            | "bypass"
-            | "dontask"
-            | "fullaccess"
-            | "yolo"
-            | "agentfullaccess"
-            | "dangerfullaccess"
-            | "fullauto"
-            | "unrestricted"
-            | "autoapproveall"
-            | "approveall"
-            | "acceptall"
-            | "allowall"
-            | "alldangerous"
-            | "skipall"
-            | "skippermissions"
-            | "neverask"
-            | "dangerouslyskippermissions"
-            | "dangerouslybypasspermissions"
-            | "skipapprovals"
-    )
+    let id = normalize_mode_id(mode_id);
+    FULL_ACCESS_MODE_IDS.contains(&id.as_str())
 }
 
 const ASK_MODE_IDS: [&str; 14] = [
@@ -181,6 +184,36 @@ pub fn conservative_native_mode(
             .find(|(normalized, _)| normalized == wanted)
             .map(|(_, raw)| *raw)
     })
+}
+
+/// Pick the verified native engine mode that expresses `tier`, matching the
+/// renderer's unified permission-tier table: Ask/AcceptEdits use the
+/// conservative priority lookup; FullAccess only matches the verified
+/// unrestricted whitelist. `None` means the host-managed tier must carry it.
+#[must_use]
+pub fn native_mode_for_tier(
+    advertised_modes: &[String],
+    tier: PermissionTier,
+) -> Option<&str> {
+    match tier {
+        PermissionTier::Ask | PermissionTier::AcceptEdits => {
+            conservative_native_mode(advertised_modes, tier)
+        }
+        PermissionTier::FullAccess => {
+            let mut advertised: Vec<(String, &str)> = advertised_modes
+                .iter()
+                .map(|id| (normalize_mode_id(id), id.as_str()))
+                .filter(|(normalized, _)| is_full_access_mode(normalized))
+                .collect();
+            advertised.sort_by(|a, b| a.1.cmp(b.1));
+            FULL_ACCESS_MODE_IDS.iter().find_map(|wanted| {
+                advertised
+                    .iter()
+                    .find(|(normalized, _)| normalized == wanted)
+                    .map(|(_, raw)| *raw)
+            })
+        }
+    }
 }
 
 /// Pure JSON-safe projection of a session's permission state for the renderer.

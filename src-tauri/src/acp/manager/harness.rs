@@ -331,6 +331,9 @@ struct HarnessAgentState {
     disposed_sessions: Vec<String>,
     full_access_calls: Vec<(String, bool)>,
     mode_calls: Vec<(String, String)>,
+    /// Authoritative permission projection of each fake session, updated by
+    /// the same commands the real `DriverState` handles.
+    session_permissions: HashMap<String, crate::acp::session::SessionPermissionDto>,
     /// Captured durable metadata for a promotable ephemeral session, consumed
     /// by the real host promotion/commit transaction.
     registrations: HashMap<String, SessionRegistration>,
@@ -762,6 +765,23 @@ fn spawn_fake_process(
                     } else {
                         (None, None)
                     };
+                    if let Some(tier) = bot
+                        .as_ref()
+                        .and_then(|package| package.permission_bias.explicit_tier())
+                    {
+                        task_state.lock().session_permissions.insert(
+                            session_id.clone(),
+                            crate::acp::session::SessionPermissionDto {
+                                desired_tier: Some(tier),
+                                native_mode: None,
+                                effective_tier: tier,
+                                host_override: Some(tier),
+                                confirmed: true,
+                                scope: "session".to_string(),
+                                blocked_reason: None,
+                            },
+                        );
+                    }
                     events::fan_out(
                         &sinks,
                         Some(session_id.as_str()),
@@ -974,10 +994,39 @@ fn spawn_fake_process(
                     mode_id,
                     reply,
                 } => {
-                    task_state
-                        .lock()
+                    let mut inner = task_state.lock();
+                    inner
                         .mode_calls
-                        .push((session_id.0.clone(), mode_id));
+                        .push((session_id.0.clone(), mode_id.clone()));
+                    let previous_native = inner
+                        .session_permissions
+                        .get(&session_id.0)
+                        .and_then(|dto| dto.native_mode.clone());
+                    let dto = if let Some(tier) =
+                        crate::acp::session::PermissionTier::from_mode_id(&mode_id)
+                    {
+                        crate::acp::session::SessionPermissionDto {
+                            desired_tier: Some(tier),
+                            native_mode: previous_native,
+                            effective_tier: tier,
+                            host_override: Some(tier),
+                            confirmed: true,
+                            scope: "session".to_string(),
+                            blocked_reason: None,
+                        }
+                    } else {
+                        let tier = crate::acp::session::native_mode_tier(&mode_id);
+                        crate::acp::session::SessionPermissionDto {
+                            desired_tier: Some(tier),
+                            native_mode: Some(mode_id),
+                            effective_tier: tier,
+                            host_override: None,
+                            confirmed: true,
+                            scope: "session".to_string(),
+                            blocked_reason: None,
+                        }
+                    };
+                    inner.session_permissions.insert(session_id.0.clone(), dto);
                     let _ = reply.send(Ok(()));
                 }
                 AcpCommand::SetSessionFullAccess {
@@ -985,14 +1034,47 @@ fn spawn_fake_process(
                     enabled,
                     reply,
                 } => {
-                    task_state
-                        .lock()
+                    let mut inner = task_state.lock();
+                    inner
                         .full_access_calls
                         .push((session_id.0.clone(), enabled));
+                    let previous = inner
+                        .session_permissions
+                        .get(&session_id.0)
+                        .cloned()
+                        .unwrap_or_default();
+                    let effective = if enabled {
+                        crate::acp::session::PermissionTier::FullAccess
+                    } else {
+                        previous
+                            .native_mode
+                            .as_deref()
+                            .map(crate::acp::session::native_mode_tier)
+                            .unwrap_or(crate::acp::session::PermissionTier::Ask)
+                    };
+                    let dto = crate::acp::session::SessionPermissionDto {
+                        desired_tier: Some(effective),
+                        native_mode: previous.native_mode,
+                        effective_tier: effective,
+                        host_override: enabled.then_some(crate::acp::session::PermissionTier::FullAccess),
+                        confirmed: true,
+                        scope: "session".to_string(),
+                        blocked_reason: None,
+                    };
+                    inner.session_permissions.insert(session_id.0.clone(), dto);
                     let _ = reply.send(Ok(()));
                 }
-                AcpCommand::SessionPermission { reply, .. } => {
-                    let _ = reply.send(Ok(crate::acp::session::SessionPermissionDto::default()));
+                AcpCommand::SessionPermission { session_id, reply } => {
+                    let dto = task_state
+                        .lock()
+                        .session_permissions
+                        .get(&session_id.0)
+                        .cloned()
+                        .unwrap_or_default();
+                    let _ = reply.send(Ok(dto));
+                }
+                AcpCommand::SessionAdvertisedModes { reply, .. } => {
+                    let _ = reply.send(Ok(Vec::new()));
                 }
                 AcpCommand::LoadSession {
                     session_id, reply, ..

@@ -17,6 +17,7 @@ use crate::acp::config::{AgentConfig, SessionId};
 use crate::acp::manager::{
     AcpManager, PromptAcceptHook, SessionCreationContext, SessionLaunchSnapshot,
 };
+use crate::acp::session::PermissionTier;
 use crate::acp::session_persistence::BotSessionKind;
 use crate::bots::{EngineKind, PermissionBias, SessionPackage};
 
@@ -70,43 +71,27 @@ impl AcpBotDriver {
         }
     }
 
-    /// The bot's permission bias maps to the host-level full-access switch:
-    /// `full-access` auto-approves every permission request. `same-as-chat`
-    /// inherits the permission tier of the chat that dispatched this turn;
-    /// the controlled biases keep approval cards for a human to answer.
-    fn bias_requests_full_access(bias: PermissionBias) -> bool {
-        matches!(bias, PermissionBias::FullAccess)
-    }
-
-    /// Resolve whether this dispatched session runs with host full access.
-    /// `same-as-chat` inherits from the dispatching chat (or item source
-    /// session) when that session is in full access; an explicit `ask` never
-    /// inherits.
-    fn effective_full_access(
+    /// Resolve the unified permission tier a dispatched turn runs under:
+    /// explicit bot policies use their fixed tier; `same-as-chat` inherits the
+    /// confirmed effective tier of the dispatching chat (falling back to this
+    /// session's own confirmed tier when there is no source).
+    async fn resolve_permission_tier(
         manager: &AcpManager,
         bias: PermissionBias,
+        session_id: &SessionId,
         source_session_id: Option<&str>,
-    ) -> bool {
-        Self::effective_full_access_with(bias, source_session_id, |id| {
-            manager.session_has_full_access(id)
-        })
-    }
-
-    fn effective_full_access_with(
-        bias: PermissionBias,
-        source_session_id: Option<&str>,
-        has_full_access: impl Fn(&str) -> bool,
-    ) -> bool {
-        if Self::bias_requests_full_access(bias) {
-            return true;
+    ) -> PermissionTier {
+        if let Some(tier) = bias.explicit_tier() {
+            return tier;
         }
-        if bias != PermissionBias::SameAsChat {
-            return false;
-        }
-        source_session_id
+        let source = source_session_id
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            .is_some_and(&has_full_access)
+            .unwrap_or(session_id.0.as_str());
+        manager
+            .session_permission(&SessionId::new(source.to_string()))
+            .await
+            .effective_tier
     }
 
     /// Background dispatch always opens the bot's dedicated background
@@ -124,27 +109,16 @@ impl AcpBotDriver {
         bot: &SessionPackage,
         source_session_id: Option<&str>,
     ) -> Result<(), String> {
-        let enabled = Self::effective_full_access(
+        let tier = Self::resolve_permission_tier(
             self.manager.as_ref(),
             bot.permission_bias,
-            source_session_id.or(Some(session_id.0.as_str())),
-        );
+            session_id,
+            source_session_id,
+        )
+        .await;
         self.manager
-            .set_session_full_access(agent_id, session_id.clone(), enabled)
-            .await?;
-        if bot.permission_bias == PermissionBias::AcceptEdits && !enabled {
-            // Dispatch has no UI chip to pick the tier after launch: apply
-            // the host-managed accept-edits tier from session creation so
-            // edit tools are auto-approved while commands still surface.
-            self.manager
-                .set_mode(
-                    agent_id,
-                    session_id.clone(),
-                    crate::acp::session::HOST_ACCEPT_EDITS_MODE_ID.to_string(),
-                )
-                .await?;
-        }
-        Ok(())
+            .apply_session_permission_tier(agent_id, session_id.clone(), tier)
+            .await
     }
 
     /// The ACP launch config for this bot, or `None` when the bot runs on the

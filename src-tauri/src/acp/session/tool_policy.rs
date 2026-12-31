@@ -402,17 +402,27 @@ fn is_host_collab_tool_call(
 }
 
 /// The host's allow answer to a request that is approved automatically: the
-/// agent's allow-once option first, then allow-always, never a mode switch.
-/// `None` when the request offers no allow option.
-pub(crate) fn auto_allow_outcome(options: &[PermissionOption]) -> Option<RequestPermissionOutcome> {
+/// agent's allow-once option first, never a mode switch. `allow_always_fallback`
+/// is true only for the explicit host full-access tier (an unrestricted bypass
+/// the user chose); single-call policies (host accept-edits, host bot tools)
+/// must pass false so a request that offers only `allow_always` is never
+/// silently escalated into a persistent/broad grant — it falls back to an
+/// explicit human approval card instead.
+pub(crate) fn auto_allow_outcome(
+    options: &[PermissionOption],
+    allow_always_fallback: bool,
+) -> Option<RequestPermissionOutcome> {
+    let allow_always = if allow_always_fallback {
+        options
+            .iter()
+            .find(|o| o.kind == PermissionOptionKind::AllowAlways)
+    } else {
+        None
+    };
     options
         .iter()
         .find(|o| o.kind == PermissionOptionKind::AllowOnce)
-        .or_else(|| {
-            options
-                .iter()
-                .find(|o| o.kind == PermissionOptionKind::AllowAlways)
-        })
+        .or(allow_always)
         .map(|option| {
             RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
                 option.option_id.clone(),

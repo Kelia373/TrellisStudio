@@ -52,9 +52,9 @@ pub(crate) use unprompted::UnpromptedWork;
 pub(crate) use unprompted::UNPROMPTED_QUIET;
 #[allow(unused_imports)]
 pub use permission::{
-    conservative_native_mode, is_full_access_mode, native_mode_tier, HostPermissionTier,
-    PermissionTier, SessionPermissionDto, HOST_ACCEPT_EDITS_MODE_ID, HOST_ASK_MODE_ID,
-    HOST_FULL_ACCESS_MODE_ID,
+    conservative_native_mode, is_full_access_mode, native_mode_for_tier, native_mode_tier,
+    HostPermissionTier, PermissionTier, SessionPermissionDto, HOST_ACCEPT_EDITS_MODE_ID,
+    HOST_ASK_MODE_ID, HOST_FULL_ACCESS_MODE_ID,
 };
 
 /// A permission request awaiting the user's decision.

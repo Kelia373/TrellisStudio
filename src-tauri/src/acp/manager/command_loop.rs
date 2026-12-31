@@ -408,14 +408,13 @@ pub(super) async fn run_command_loop(
                                 state.set_session_root(session_id.0.clone(), PathBuf::from(&cwd));
                                 if let Some(package) = &bot {
                                     state.mark_bot_session(session_id.0.clone());
-                                    // A bot configured for full access gets
-                                    // the host bypass from session creation:
-                                    // the first tool call can arrive before
-                                    // any frontend mode pick round-trip.
-                                    if package.permission_bias
-                                        == crate::bots::PermissionBias::FullAccess
-                                    {
-                                        state.set_session_full_access(&session_id.0, true);
+                                    // An explicit bot permission policy gets its
+                                    // unified DriverState tier at creation so
+                                    // the first tool call can never race a
+                                    // frontend mode pick round-trip. Same-as-chat
+                                    // keeps the chat's own permission.
+                                    if let Some(tier) = package.permission_bias.explicit_tier() {
+                                        state.set_session_permission_tier(&session_id.0, tier);
                                     }
                                 }
                                 if ephemeral {
@@ -1961,6 +1960,11 @@ pub(super) async fn run_command_loop(
             AcpCommand::SessionPermission { session_id, reply } => {
                 let dto = driver_state.lock().permission_dto(&session_id.0);
                 let _ = reply.send(Ok(dto));
+            }
+
+            AcpCommand::SessionAdvertisedModes { session_id, reply } => {
+                let modes = driver_state.lock().tracked_advertised_modes(&session_id.0);
+                let _ = reply.send(Ok(modes));
             }
 
             AcpCommand::SetModel {

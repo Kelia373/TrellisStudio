@@ -546,6 +546,11 @@ enum AcpCommand {
         session_id: SessionId,
         reply: oneshot::Sender<Result<crate::acp::session::SessionPermissionDto, String>>,
     },
+    /// Read the native modes the engine advertised for a session.
+    SessionAdvertisedModes {
+        session_id: SessionId,
+        reply: oneshot::Sender<Result<Vec<String>, String>>,
+    },
     SetModel {
         session_id: SessionId,
         model_id: String,
@@ -3472,6 +3477,65 @@ impl AcpManager {
             }
         }
         crate::acp::session::SessionPermissionDto::default()
+    }
+
+    /// Native modes advertised by the engine for a session on `agent_id`.
+    pub async fn session_advertised_modes(
+        &self,
+        agent_id: &AgentId,
+        session_id: SessionId,
+    ) -> Result<Vec<String>, String> {
+        let tx = self.command_tx(agent_id)?;
+        send_command(&tx, |reply| AcpCommand::SessionAdvertisedModes {
+            session_id,
+            reply,
+        })
+        .await
+    }
+
+    /// Apply one of the unified permission tiers to a session through the
+    /// same native-mode-or-host-managed contract every chat surface uses,
+    /// then confirm the host's authoritative DTO matches the requested tier.
+    pub async fn apply_session_permission_tier(
+        &self,
+        agent_id: &AgentId,
+        session_id: SessionId,
+        tier: crate::acp::session::PermissionTier,
+    ) -> Result<(), String> {
+        let advertised = self
+            .session_advertised_modes(agent_id, session_id.clone())
+            .await?;
+        let native = crate::acp::session::native_mode_for_tier(&advertised, tier)
+            .map(str::to_string);
+        match (native, tier) {
+            (Some(mode_id), _) => {
+                self.set_mode(agent_id, session_id.clone(), mode_id).await?;
+            }
+            (None, crate::acp::session::PermissionTier::FullAccess) => {
+                self.set_session_full_access(agent_id, session_id.clone(), true)
+                    .await?;
+            }
+            (None, _) => {
+                self.set_mode(agent_id, session_id.clone(), tier.as_mode_id().to_string())
+                    .await?;
+            }
+        }
+        let tx = self.command_tx(agent_id)?;
+        let dto: crate::acp::session::SessionPermissionDto =
+            send_command(&tx, |reply| AcpCommand::SessionPermission {
+                session_id,
+                reply,
+            })
+            .await?;
+        if !dto.confirmed || dto.effective_tier != tier {
+            return Err(format!(
+                "permission tier {} was not confirmed by the host (effective {}, confirmed {})",
+                tier.as_mode_id(),
+                dto.effective_tier.as_mode_id(),
+                dto.confirmed
+            ));
+        }
+        Ok(())
     }
 
     /// Enable or disable full access on the live agent that currently owns

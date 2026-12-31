@@ -68,6 +68,15 @@ export function assertLaunchPermissionConfirmed(input: {
       )
     }
   }
+  if (pending?.permissionTier) {
+    const expectedTier = pending.permissionTier
+    const actualTier = sessionPermissionTier(session)
+    if (actualTier !== expectedTier) {
+      throw new Error(
+        `Could not confirm permission "${expectedTier}" before sending the first message: the session reports "${actualTier}"`
+      )
+    }
+  }
   const expectedMode = pending?.modeId ?? botPick?.modeId
   if (!expectedMode) return
   if (expectedMode === HOST_FULL_ACCESS_MODE_ID || expectedMode === 'full-access') {
@@ -108,6 +117,9 @@ export function assertLaunchPermissionConfirmed(input: {
  */
 export function sessionPermissionTier(session: AcpSession | undefined): PermissionTierId {
   if (!session) return 'ask'
+  if (session.permission?.confirmed && !session.permission.blockedReason) {
+    return session.permission.effectiveTier
+  }
   const selection = resolvePermissionSelection(
     session.modes?.availableModes ?? [],
     currentPermissionModeId({
@@ -148,7 +160,11 @@ export async function reconfirmSwitchedAgentPermission(input: {
 }): Promise<void> {
   const { armedOptions } = input
   const targetBefore = input.getSession()
-  if (armedOptions?.modeId || hasPermissionConfigPick(targetBefore, armedOptions)) {
+  if (
+    armedOptions?.modeId ||
+    armedOptions?.permissionTier ||
+    hasPermissionConfigPick(targetBefore, armedOptions)
+  ) {
     // The user explicitly picked a permission for the NEW agent while the
     // switch was armed: verify that pick was confirmed, never the old one.
     assertLaunchPermissionConfirmed({ session: targetBefore, pending: armedOptions })

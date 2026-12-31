@@ -121,6 +121,22 @@ pub enum PermissionBias {
     FullAccess,
 }
 
+impl PermissionBias {
+    /// The unified host permission tier this explicit policy maps to.
+    /// `SameAsChat` has no fixed tier: callers inherit the dispatching chat's
+    /// confirmed effective tier instead.
+    #[must_use]
+    pub fn explicit_tier(self) -> Option<crate::acp::session::PermissionTier> {
+        use crate::acp::session::PermissionTier;
+        match self {
+            Self::SameAsChat => None,
+            Self::Ask => Some(PermissionTier::Ask),
+            Self::AcceptEdits => Some(PermissionTier::AcceptEdits),
+            Self::FullAccess => Some(PermissionTier::FullAccess),
+        }
+    }
+}
+
 /// `bot.json`. The host owns this file: it is rewritten on every save.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
