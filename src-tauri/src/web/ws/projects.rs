@@ -278,46 +278,122 @@ pub(crate) async fn handle_create_session(
     } else {
         None
     };
-    // Unified initial-route decision (Item #238): every bot session start
-    // consumes the same Rust decision result. An explicit account key is a
-    // hot-switch target (already chosen) and keeps its supplied route; an
-    // initial launch either receives the host-resolved decision from the
-    // renderer or resolves it here from the live routing sources.
-    // The host re-resolves the initial route from its live pools, cooldown and
-    // account availability every time: a renderer-supplied decision is only a
-    // hint and can never bypass a pause / cooldown committed in between.
+    // Unified initial-route decision (Item #238/#246): every bot session start
+    // consumes the same Rust decision result resolved from live host sources.
+    // An explicit hot-switch target (accountKey + ephemeral/promotable) is not
+    // exempt: the host re-resolves its target base agent config, canonical
+    // account key, model/thinking and pause/cooldown state right here.
+    // A renderer-supplied decision is only a hint and can never bypass a pause
+    // or cooldown committed in between.
     if parsed.initial_route.is_some() {
         log::debug!(
             target: "termul::web::ws",
             "create_session: re-resolving the initial route on the host"
         );
     }
-    let route_decision = if let Some(binding) = bot_binding.as_ref() {
-        if parsed.account_key.is_none() {
-            let resolved = crate::routing::decide_host_initial_route(
-                acp.as_ref(),
-                crate::web::store::global().as_deref(),
-                crate::secrets::SecretService::global(),
-                app_data.as_deref().unwrap_or_else(|| Path::new(".")),
-                binding,
-            )
-            .await;
-            match resolved {
-                Ok(decision) => Some(decision),
-                Err(error) => {
-                    if let Some((chat_id, _)) = &prepared_quick {
-                        let _ = crate::acp::quick_chat::remove_chat_dir(chat_id);
-                    }
-                    let code = if error.code == "POOL_EXHAUSTED" {
-                        "POOL_EXHAUSTED"
-                    } else {
-                        "ROUTING_INVALID_INPUT"
-                    };
-                    return WsReply::err_with_code(id, code, error.message);
-                }
+    let explicit_hot_switch = parsed
+        .account_key
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|key| !key.is_empty());
+    let hot_switch_binding = if explicit_hot_switch {
+        let hint = parsed.initial_route.as_ref();
+        let launch_base = acp
+            .agent_launch(&parsed.agent_id)
+            .and_then(|launch| launch.base_config_id);
+        let target_agent = hint
+            .and_then(|route| route.agent_id.as_deref())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                bot_binding
+                    .as_ref()
+                    .and_then(|binding| binding.agent_id.as_deref())
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string)
+            })
+            .or(launch_base);
+        let account_key = parsed
+            .account_key
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        let provider_id = account_key
+            .strip_prefix("provider:")
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        Some(crate::bots::EngineBinding {
+            kind: if provider_id.is_some() {
+                crate::bots::EngineKind::OpenCodeApi
+            } else {
+                crate::bots::EngineKind::Acp
+            },
+            agent_id: target_agent,
+            provider_id,
+            model: parsed
+                .model_id
+                .clone()
+                .or_else(|| hint.and_then(|route| route.model_id.clone()))
+                .or_else(|| {
+                    bot_binding
+                        .as_ref()
+                        .and_then(|binding| binding.model.clone())
+                }),
+            thought_level: hint
+                .and_then(|route| route.thinking_level.clone())
+                .or_else(|| {
+                    bot_binding
+                        .as_ref()
+                        .and_then(|binding| binding.thought_level.clone())
+                }),
+            pool_id: Some(crate::routing::AUTO_POOL_ID.to_string()),
+            account_id: Some(account_key),
+        })
+    } else {
+        None
+    };
+    let effective_route_binding = hot_switch_binding.as_ref().or(bot_binding.as_ref());
+    let route_decision = if let Some(binding) = effective_route_binding {
+        if explicit_hot_switch
+            && hot_switch_binding
+                .as_ref()
+                .and_then(|binding| binding.agent_id.as_deref())
+                .is_none()
+        {
+            if let Some((chat_id, _)) = &prepared_quick {
+                let _ = crate::acp::quick_chat::remove_chat_dir(chat_id);
             }
-        } else {
-            None
+            return WsReply::err_with_code(
+                id,
+                "ROUTING_INVALID_INPUT",
+                "hot switch is missing its target base agent config id",
+            );
+        }
+        let resolved = crate::routing::decide_host_initial_route(
+            acp.as_ref(),
+            crate::web::store::global().as_deref(),
+            crate::secrets::SecretService::global(),
+            app_data.as_deref().unwrap_or_else(|| Path::new(".")),
+            binding,
+        )
+        .await;
+        match resolved {
+            Ok(decision) => Some(decision),
+            Err(error) => {
+                if let Some((chat_id, _)) = &prepared_quick {
+                    let _ = crate::acp::quick_chat::remove_chat_dir(chat_id);
+                }
+                let code = if error.code == "POOL_EXHAUSTED" {
+                    "POOL_EXHAUSTED"
+                } else {
+                    "ROUTING_INVALID_INPUT"
+                };
+                return WsReply::err_with_code(id, code, error.message);
+            }
         }
     } else {
         None
@@ -396,16 +472,14 @@ pub(crate) async fn handle_create_session(
                 bot,
                 bot_home: parsed.bot_home,
                 bot_home_txn: parsed.bot_home_txn,
-                account_key: parsed.account_key.or_else(|| {
-                    route_decision
-                        .as_ref()
-                        .and_then(|decision| decision.account_key.clone())
-                }),
-                model_id: parsed.model_id.or_else(|| {
-                    route_decision
-                        .as_ref()
-                        .and_then(|decision| decision.model_id.clone())
-                }),
+                account_key: route_decision
+                    .as_ref()
+                    .and_then(|decision| decision.account_key.clone())
+                    .or_else(|| parsed.account_key.clone()),
+                model_id: route_decision
+                    .as_ref()
+                    .and_then(|decision| decision.model_id.clone())
+                    .or_else(|| parsed.model_id.clone()),
                 thinking_level: route_decision
                     .as_ref()
                     .and_then(|decision| decision.thinking_level.clone()),
@@ -435,7 +509,11 @@ pub(crate) async fn handle_create_session(
                     format!("project '{project_id}' is being removed or archived"),
                 );
             }
-            if let Some(decision) = route_decision.as_ref() {
+            // A temporary hot-switch session commits its binding atomically
+            // in promote_session; never persist a new binding at create time.
+            let persist_route_binding =
+                route_decision.is_some() && !(explicit_hot_switch && parsed.ephemeral);
+            if let Some(decision) = route_decision.as_ref().filter(|_| persist_route_binding) {
                 let binding = decision.to_session_binding();
                 let persisted = if binding.agent_id.trim().is_empty() {
                     Err(crate::routing::RoutingError::invalid_input(

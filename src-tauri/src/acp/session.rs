@@ -365,6 +365,9 @@ pub(crate) struct DriverState {
     background_commands: BackgroundCommands,
     /// Plan limits reported as turn text (Antigravity).
     quota_hits: quota_hits::QuotaHits,
+    /// Serializes promote commit with close/dispose so a promotion cannot be
+    /// interleaved with the session disappearing mid-commit.
+    lifecycle: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// State of one session's replay window: how many reopens are in flight and
@@ -778,6 +781,12 @@ impl DriverState {
         if let Some(entry) = self.standing.get_mut(session_id) {
             entry.commit(update);
         }
+    }
+
+    /// The shared lifecycle gate for promoted/closed/disposed session
+    /// transitions on this driver.
+    pub(crate) fn lifecycle_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.lifecycle)
     }
 
     pub(crate) fn mark_ephemeral(&mut self, session_id: String) {

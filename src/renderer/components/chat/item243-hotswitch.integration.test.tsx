@@ -17,7 +17,10 @@ const host = vi.hoisted(() => ({
   bindings: {} as Record<string, Record<string, unknown>>,
   homes: { 's-old': true } as Record<string, boolean | undefined>,
   rejectOption: false,
-  rejectPromote: false
+  rejectPromote: false,
+  omitThoughtOption: false,
+  spawnAgentId: 'spawned-live',
+  newSessionAgentId: 'carrier-live'
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -124,14 +127,14 @@ async function hostInvoke(command: string, args?: Record<string, unknown>): Prom
       return []
     case 'acp_spawn_agent':
       return {
-        agentId: 'live-new',
+        agentId: host.spawnAgentId,
         capabilities: { loadSession: false, sessionCapabilities: {}, promptCapabilities: {} },
         authMethods: []
       }
     case 'acp_new_session':
       return {
         sessionId: 'sess-temp',
-        agentId: 'live-new',
+        agentId: host.newSessionAgentId,
         modes: null,
         models: null,
         configOptions: [
@@ -146,17 +149,21 @@ async function hostInvoke(command: string, args?: Record<string, unknown>): Prom
               { value: 'model-b', name: 'Model B' }
             ]
           },
-          {
-            id: 'thought_level',
-            name: 'Thinking',
-            type: 'select',
-            category: 'thought_level',
-            currentValue: 'low',
-            options: [
-              { value: 'low', name: 'Low' },
-              { value: 'high', name: 'High' }
-            ]
-          }
+          ...(host.omitThoughtOption
+            ? []
+            : [
+                {
+                  id: 'thought_level',
+                  name: 'Thinking',
+                  type: 'select',
+                  category: 'thought_level',
+                  currentValue: 'low',
+                  options: [
+                    { value: 'low', name: 'Low' },
+                    { value: 'high', name: 'High' }
+                  ]
+                }
+              ])
         ]
       }
     case 'acp_set_config_option':
@@ -254,6 +261,9 @@ function seed(): void {
   host.homes = { 's-old': true }
   host.rejectOption = false
   host.rejectPromote = false
+  host.omitThoughtOption = false
+  host.spawnAgentId = 'spawned-live'
+  host.newSessionAgentId = 'carrier-live'
   useAcpStore.setState({
     ...FRESH,
     agentConfigs: [
@@ -441,9 +451,12 @@ describe('Item #243 hot-switch rollback', () => {
       expect(host.calls.some((call) => call.command === 'acp_dispose_ephemeral_session')).toBe(true)
     )
     await waitFor(() => expect(useAcpStore.getState().sessions['s-old']?.switching).toBeNull())
+    // spawn and session/new return different carrying agent ids: promote must
+    // target the session's real carrier, not the initially spawned agent.
+    expect(host.spawnAgentId).not.toBe(host.newSessionAgentId)
     const promote = host.calls.find((call) => call.command === 'acp_promote_session')
     expect(promote?.args).toMatchObject({
-      agentId: 'live-new',
+      agentId: 'carrier-live',
       sessionId: 'sess-temp',
       botHome: true,
       binding: {
@@ -471,5 +484,18 @@ describe('Item #243 hot-switch rollback', () => {
     await useSessionBindingsStore.getState().hydrateFromHost()
     expect(useSessionBindingsStore.getState().bindings).toEqual({ 's-old': OLD_BINDING })
     expect(host.homes).toEqual({ 's-old': true })
+  })
+
+  it('blocks hot-switch commit with zero handoff when the thinking option is missing', async () => {
+    host.omitThoughtOption = true
+    await switchToSecondSlot()
+    await waitFor(() =>
+      expect(host.calls.some((call) => call.command === 'acp_dispose_ephemeral_session')).toBe(true)
+    )
+    await waitFor(() => expect(useAcpStore.getState().sessions['s-old']?.switching).toBeNull())
+    expect(host.calls.some((call) => call.command === 'acp_promote_session')).toBe(false)
+    expect(host.calls.some((call) => call.command === 'acp_record_agent_switch')).toBe(false)
+    expect(host.calls.some((call) => call.command === 'acp_send_prompt')).toBe(false)
+    assertRolledBack()
   })
 })

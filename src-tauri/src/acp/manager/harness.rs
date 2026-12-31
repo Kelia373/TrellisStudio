@@ -106,6 +106,9 @@ pub struct HarnessAgentScript {
     model_config: Option<HarnessModelConfig>,
     rejected_models: Vec<String>,
     rejected_thinking: Vec<String>,
+    /// Simulates an agent whose thinking-level update resets the model to a
+    /// default (used by the Item #246 joint-verification regression).
+    thinking_resets_model: Option<String>,
 }
 
 impl Default for HarnessAgentScript {
@@ -119,6 +122,7 @@ impl Default for HarnessAgentScript {
             model_config: None,
             rejected_models: Vec::new(),
             rejected_thinking: Vec::new(),
+            thinking_resets_model: None,
         }
     }
 }
@@ -220,6 +224,13 @@ impl HarnessAgentScript {
     #[must_use]
     pub fn reject_thinking(mut self, level: &str) -> Self {
         self.rejected_thinking.push(level.to_string());
+        self
+    }
+
+    /// Make a thinking-level update reset the advertised model to `model`.
+    #[must_use]
+    pub fn thinking_resets_model_to(mut self, model: &str) -> Self {
+        self.thinking_resets_model = Some(model.to_string());
         self
     }
 }
@@ -635,8 +646,12 @@ fn spawn_fake_process(
     let script_model_config = script.model_config.clone();
     let rejected_models: HashSet<String> = script.rejected_models.iter().cloned().collect();
     let rejected_thinking: HashSet<String> = script.rejected_thinking.iter().cloned().collect();
+    let thinking_resets_model = script.thinking_resets_model.clone();
     let mut new_session_script = script.new_sessions.clone();
     let mut auto_session_counter = 0usize;
+    // Mirrors the real command loop's session lifecycle gate so a promote
+    // commit and close/dispose cannot interleave in the fake driver either.
+    let lifecycle = Arc::new(tokio::sync::Mutex::new(()));
 
     tokio::spawn(async move {
         while let Some(command) = command_rx.recv().await {
@@ -801,26 +816,40 @@ fn spawn_fake_process(
                     let _ = reply.send(Ok(()));
                 }
                 AcpCommand::CloseSession { session_id, reply } => {
-                    let mut inner = task_state.lock();
-                    inner.sessions.remove(&session_id.0);
-                    inner.ephemeral.remove(&session_id.0);
-                    inner.closed_sessions.push(session_id.0.clone());
-                    drop(inner);
-                    emit_session_closed(&sinks, &task_agent_id, &session_id);
-                    let _ = reply.send(Ok(()));
+                    let close_state = Arc::clone(&task_state);
+                    let close_lifecycle = Arc::clone(&lifecycle);
+                    let close_sinks = sinks.clone();
+                    let close_agent = task_agent_id.clone();
+                    tokio::spawn(async move {
+                        let _guard = close_lifecycle.lock().await;
+                        let mut inner = close_state.lock();
+                        inner.sessions.remove(&session_id.0);
+                        inner.ephemeral.remove(&session_id.0);
+                        inner.closed_sessions.push(session_id.0.clone());
+                        drop(inner);
+                        emit_session_closed(&close_sinks, &close_agent, &session_id);
+                        let _ = reply.send(Ok(()));
+                    });
                 }
                 AcpCommand::DisposeEphemeralSession { session_id, reply } => {
-                    let mut inner = task_state.lock();
-                    if !inner.ephemeral.remove(&session_id.0) {
+                    let dispose_state = Arc::clone(&task_state);
+                    let dispose_lifecycle = Arc::clone(&lifecycle);
+                    let dispose_sinks = sinks.clone();
+                    let dispose_agent = task_agent_id.clone();
+                    tokio::spawn(async move {
+                        let _guard = dispose_lifecycle.lock().await;
+                        let mut inner = dispose_state.lock();
+                        if !inner.ephemeral.remove(&session_id.0) {
+                            drop(inner);
+                            let _ = reply.send(Err("session is not ephemeral".to_string()));
+                            return;
+                        }
+                        inner.sessions.remove(&session_id.0);
+                        inner.disposed_sessions.push(session_id.0.clone());
                         drop(inner);
-                        let _ = reply.send(Err("session is not ephemeral".to_string()));
-                        continue;
-                    }
-                    inner.sessions.remove(&session_id.0);
-                    inner.disposed_sessions.push(session_id.0.clone());
-                    drop(inner);
-                    emit_session_closed(&sinks, &task_agent_id, &session_id);
-                    let _ = reply.send(Ok(()));
+                        emit_session_closed(&dispose_sinks, &dispose_agent, &session_id);
+                        let _ = reply.send(Ok(()));
+                    });
                 }
                 AcpCommand::PromoteSession {
                     session_id,
@@ -829,52 +858,63 @@ fn spawn_fake_process(
                     bindings,
                     reply,
                 } => {
-                    let registration = {
-                        let mut inner = task_state.lock();
-                        if !inner.sessions.contains(&session_id.0) {
-                            drop(inner);
-                            let _ = reply
-                                .send(Err(format!("unknown session: {}", session_id.0)));
-                            continue;
+                    let promote_state = Arc::clone(&task_state);
+                    let promote_lifecycle = Arc::clone(&lifecycle);
+                    let promote_persistence = persistence.clone();
+                    let promote_sinks = sinks.clone();
+                    tokio::spawn(async move {
+                        let _guard = promote_lifecycle.lock().await;
+                        let registration = {
+                            let mut inner = promote_state.lock();
+                            if !inner.sessions.contains(&session_id.0) {
+                                drop(inner);
+                                let _ = reply
+                                    .send(Err(format!("unknown session: {}", session_id.0)));
+                                return;
+                            }
+                            if !inner.ephemeral.contains(&session_id.0) {
+                                drop(inner);
+                                let _ = reply.send(Ok(()));
+                                return;
+                            }
+                            inner.registrations.remove(&session_id.0)
+                        };
+                        let Some(registration) = registration else {
+                            let _ = reply.send(Err(format!(
+                                "session {} is ephemeral but has no promotable registration (driver bug)",
+                                session_id.0
+                            )));
+                            return;
+                        };
+                        // Give a concurrent close/dispose a chance to run
+                        // between validation and the async commit; the gate
+                        // must keep it out until the commit settles.
+                        tokio::task::yield_now().await;
+                        let result = match promote_persistence.as_deref() {
+                            Some(persistence) => {
+                                super::gates::commit_ephemeral_registration(
+                                    persistence,
+                                    registration,
+                                    &session_id,
+                                    bot_home_txn,
+                                    commit,
+                                    &promote_sinks,
+                                    bindings.as_ref(),
+                                )
+                                .await
+                            }
+                            None => Err("session persistence unavailable".to_string()),
+                        };
+                        match result {
+                            Ok(_) => {
+                                promote_state.lock().ephemeral.remove(&session_id.0);
+                                let _ = reply.send(Ok(()));
+                            }
+                            Err(error) => {
+                                let _ = reply.send(Err(error));
+                            }
                         }
-                        if !inner.ephemeral.contains(&session_id.0) {
-                            drop(inner);
-                            let _ = reply.send(Ok(()));
-                            continue;
-                        }
-                        inner.registrations.remove(&session_id.0)
-                    };
-                    let Some(registration) = registration else {
-                        let _ = reply.send(Err(format!(
-                            "session {} is ephemeral but has no promotable registration (driver bug)",
-                            session_id.0
-                        )));
-                        continue;
-                    };
-                    let result = match persistence.as_deref() {
-                        Some(persistence) => {
-                            super::gates::commit_ephemeral_registration(
-                                persistence,
-                                registration,
-                                &session_id,
-                                bot_home_txn,
-                                commit,
-                                &sinks,
-                                bindings.as_ref(),
-                            )
-                            .await
-                        }
-                        None => Err("session persistence unavailable".to_string()),
-                    };
-                    match result {
-                        Ok(_) => {
-                            task_state.lock().ephemeral.remove(&session_id.0);
-                            let _ = reply.send(Ok(()));
-                        }
-                        Err(error) => {
-                            let _ = reply.send(Err(error));
-                        }
-                    }
+                    });
                 }
                 AcpCommand::OwnsSession { session_id, reply } => {
                     let _ = reply.send(Ok(task_state.lock().sessions.contains(&session_id.0)));
@@ -1046,6 +1086,11 @@ fn spawn_fake_process(
                                 ))
                             } else {
                                 state.current_thinking = Some(wanted);
+                                if let Some(default_model) = &thinking_resets_model {
+                                    if state.models.iter().any(|model| model == default_model) {
+                                        state.current_model = default_model.clone();
+                                    }
+                                }
                                 let (options, _) = harness_session_options(state);
                                 Ok(Some(options))
                             }

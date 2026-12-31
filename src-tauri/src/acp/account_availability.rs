@@ -132,6 +132,22 @@ pub struct AccountAvailabilitySnapshot {
     pub current_accounts: BTreeMap<String, String>,
 }
 
+fn preferred_account(
+    candidates: Vec<&AccountAvailability>,
+) -> Option<&AccountAvailability> {
+    candidates
+        .iter()
+        .copied()
+        .find(|account| account.is_default && account.can_create_session)
+        .or_else(|| {
+            candidates
+                .iter()
+                .copied()
+                .find(|account| account.can_create_session)
+        })
+        .or_else(|| candidates.first().copied())
+}
+
 impl AccountAvailabilitySnapshot {
     /// All accounts whose legacy keys or canonical key match `key`. For a legacy
     /// `agent:<config>` key several OAuth accounts of the same provider match.
@@ -161,21 +177,42 @@ impl AccountAvailabilitySnapshot {
     /// still explain why it is unavailable.
     #[must_use]
     pub fn resolve_for_slot(&self, key: &str) -> Option<&AccountAvailability> {
-        let candidates = self.candidates_for_slot(key);
-        if candidates.is_empty() {
+        preferred_account(self.candidates_for_slot(key))
+    }
+
+    /// Resolve an agent config id to the real account it currently serves.
+    /// Legacy `agent:` aliases resolve through the account's alias list; a
+    /// custom config id that carries the canonical agent id (`my:claude-acp`)
+    /// still resolves to that provider's preferred real account.
+    #[must_use]
+    pub fn resolve_agent_account(&self, agent_id: &str) -> Option<&AccountAvailability> {
+        let id = agent_id.trim();
+        if id.is_empty() {
             return None;
         }
-        candidates
+        let alias = format!("agent:{id}");
+        let direct = self.candidates_for_slot(&alias);
+        if !direct.is_empty() {
+            return preferred_account(direct);
+        }
+        let lower = id.to_ascii_lowercase();
+        let fallback: Vec<&AccountAvailability> = self
+            .accounts
             .iter()
-            .copied()
-            .find(|account| account.is_default && account.can_create_session)
-            .or_else(|| {
-                candidates
-                    .iter()
-                    .copied()
-                    .find(|account| account.can_create_session)
+            .filter(|account| {
+                let canonical = account.agent_id.trim().to_ascii_lowercase();
+                !canonical.is_empty() && (lower == canonical || lower.contains(&canonical))
             })
-            .or_else(|| candidates.first().copied())
+            .collect();
+        preferred_account(fallback)
+    }
+
+    /// The canonical routing/cooldown key (`commandcode:b`, `provider:x`, ...)
+    /// for a slot key or legacy `agent:` alias, when the snapshot knows it.
+    #[must_use]
+    pub fn canonical_account_key(&self, key: &str) -> Option<String> {
+        self.resolve_for_slot(key)
+            .map(|account| account.account_key.clone())
     }
 
     /// Why a routing slot key cannot be used for credential / account reasons.
@@ -266,16 +303,34 @@ fn known_key_missing_reason(key: &str) -> Option<String> {
     None
 }
 
+/// The blocking cooldown row for an account across its canonical key and any
+/// legacy alias keys. Any paused row or effective cooldown row blocks the
+/// account even when another key has an active / expired row.
 fn cooldown_for(
     cooldowns: &HashMap<String, ProviderCooldown>,
     account_key: &str,
     legacy_keys: &[String],
+    now: i64,
 ) -> Option<ProviderCooldown> {
-    cooldowns.get(account_key).cloned().or_else(|| {
-        legacy_keys
-            .iter()
-            .find_map(|key| cooldowns.get(key).cloned())
-    })
+    let mut blocked: Option<ProviderCooldown> = None;
+    for key in std::iter::once(account_key).chain(legacy_keys.iter().map(String::as_str)) {
+        let Some(row) = cooldowns.get(key) else {
+            continue;
+        };
+        if row.is_available(now) {
+            continue;
+        }
+        if row.status == crate::routing::CooldownStatus::Paused {
+            return Some(row.clone());
+        }
+        if blocked
+            .as_ref()
+            .is_none_or(|current| current.status != crate::routing::CooldownStatus::Paused)
+        {
+            blocked = Some(row.clone());
+        }
+    }
+    blocked
 }
 
 fn cooldown_reason(row: &ProviderCooldown, now: i64) -> Option<String> {
@@ -332,7 +387,7 @@ fn oauth_account(
         ),
     };
     let can_create_session = status == AccountStatus::SignedIn;
-    let row = cooldown_for(cooldowns, &account_key, &legacy_keys);
+    let row = cooldown_for(cooldowns, &account_key, &legacy_keys, now);
     let cooling = row.as_ref().and_then(|row| cooldown_reason(row, now));
     let can_route = can_create_session && cooling.is_none();
     let unavailable_reason = credential_reason.or(cooling);
@@ -391,7 +446,7 @@ fn api_account(
         ));
     }
     let can_create_session = status == AccountStatus::SignedIn;
-    let row = cooldown_for(cooldowns, &account_key, &[]);
+    let row = cooldown_for(cooldowns, &account_key, &[], now);
     let cooling = row.as_ref().and_then(|row| cooldown_reason(row, now));
     let can_route = can_create_session && cooling.is_none();
     let unavailable_reason = credential_reason.or(cooling);
@@ -544,54 +599,6 @@ pub fn provider_for_agent_config(config_id: Option<&str>, command: &str) -> Opti
         return Some(PROVIDER_COMMANDCODE);
     }
     None
-}
-
-/// Resolve a legacy `agent:<configId>` slot to the signed-in real account of
-/// its provider: the default account when it is signed in, otherwise the first
-/// signed-in account. New canonical account keys pin their exact account.
-pub async fn legacy_effective_account(
-    acp: &AcpManager,
-    provider: &str,
-) -> Option<String> {
-    match provider {
-        PROVIDER_CLAUDE => {
-            let snapshot = acp.claude_agent().profile_list().await.ok()?;
-            snapshot
-                .profiles
-                .iter()
-                .find(|row| row.id == snapshot.default_account_id && row.signed_in == Some(true))
-                .or_else(|| snapshot.profiles.iter().find(|row| row.signed_in == Some(true)))
-                .map(|row| row.id.clone())
-        }
-        PROVIDER_CODEX => {
-            let snapshot = acp.codex_agent().profile_list().await.ok()?;
-            snapshot
-                .profiles
-                .iter()
-                .find(|row| row.id == snapshot.default_account_id && row.signed_in == Some(true))
-                .or_else(|| snapshot.profiles.iter().find(|row| row.signed_in == Some(true)))
-                .map(|row| row.id.clone())
-        }
-        PROVIDER_ANTIGRAVITY => {
-            let snapshot = acp.antigravity_agent().profile_list().await.ok()?;
-            snapshot
-                .profiles
-                .iter()
-                .find(|row| row.id == snapshot.default_account_id && row.signed_in == Some(true))
-                .or_else(|| snapshot.profiles.iter().find(|row| row.signed_in == Some(true)))
-                .map(|row| row.id.clone())
-        }
-        PROVIDER_COMMANDCODE => {
-            let snapshot = crate::acp::commandcode_accounts::snapshot();
-            snapshot
-                .accounts
-                .iter()
-                .find(|row| row.id == snapshot.default_account_id && row.signed_in == Some(true))
-                .or_else(|| snapshot.accounts.iter().find(|row| row.signed_in == Some(true)))
-                .map(|row| row.id.clone())
-        }
-        _ => None,
-    }
 }
 
 /// Probe every account source on the host and build the snapshot.

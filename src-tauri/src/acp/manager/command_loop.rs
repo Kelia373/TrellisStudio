@@ -787,6 +787,11 @@ pub(super) async fn run_command_loop(
                 let req_sinks = sinks.clone();
                 let req_agent_id = agent_id.clone();
                 spawn_request(&cx, slot, async move {
+                    // Serialize with PromoteSession's full commit: a promote
+                    // either completes before this close or sees the closed
+                    // session and exits before touching Home/binding/marker.
+                    let lifecycle = req_state.lock().lifecycle_lock();
+                    let _lifecycle_guard = lifecycle.lock_owned().await;
                     if let Err(error) = await_turn_terminator(waiter).await {
                         log::warn!(
                             "[acp] session {} close: {error}; forcing local cleanup",
@@ -1329,6 +1334,9 @@ pub(super) async fn run_command_loop(
                 let dispose_agent_id = agent_id.clone();
                 let close_cx = cx.clone();
                 spawn_request(&cx, slot, async move {
+                    // Serialize disposal with PromoteSession's atomic commit.
+                    let lifecycle = dispose_state.lock().lifecycle_lock();
+                    let _lifecycle_guard = lifecycle.lock_owned().await;
                     if let Some(waiter) = waiter {
                         let timeout = CANCEL_GRACE + Duration::from_millis(250);
                         match tokio::time::timeout(timeout, waiter).await {

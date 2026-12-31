@@ -6,7 +6,9 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 const host = vi.hoisted(() => ({
   invoke: vi.fn(),
   bindings: {} as Record<string, Record<string, unknown>>,
-  calls: [] as Array<{ command: string; args: Record<string, unknown> | undefined }>
+  calls: [] as Array<{ command: string; args: Record<string, unknown> | undefined }>,
+  initialDecision: null as Record<string, unknown> | null,
+  finalDecision: null as Record<string, unknown> | null
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -141,11 +143,13 @@ const DECISION_SLOT2 = {
 function installHost(): void {
   host.bindings = {}
   host.calls = []
+  host.initialDecision = null
+  host.finalDecision = null
   host.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
     host.calls.push({ command, args })
     switch (command) {
       case 'routing_resolve_initial':
-        return DECISION_SLOT2
+        return host.initialDecision ?? DECISION_SLOT2
       case 'session_bindings_set': {
         const sessionId = String(args?.sessionId ?? '')
         host.bindings[sessionId] = args?.binding as Record<string, unknown>
@@ -191,7 +195,10 @@ function installHost(): void {
           authMethods: []
         }
       case 'acp_new_session': {
-        const route = args?.initialRoute as typeof DECISION_SLOT2 | undefined
+        const route = (host.finalDecision ??
+          (args?.initialRoute as typeof DECISION_SLOT2 | undefined)) as
+          | typeof DECISION_SLOT2
+          | undefined
         const binding = route
           ? {
               ...(route.accountKey ? { accountId: route.accountKey } : {}),
@@ -377,6 +384,65 @@ describe('Item #238 unified routing launch and session binding', () => {
       poolId: 'pool-a'
     })
     expect('startBotChat' in useBotWorkspaceStore.getState()).toBe(false)
+  })
+
+  it('verifies the host-recomputed slot from outcome.sessionBinding without re-feeding the old slot options', async () => {
+    // The renderer's pre-launch resolve picked slot 1 (model-1 / low), while
+    // the host re-resolved to slot 2 (model-2 / high) inside create_session.
+    host.initialDecision = {
+      poolId: 'pool-a',
+      slotId: 'slot-1',
+      accountKey: 'acct-1',
+      agentId: 'agent-2',
+      providerId: null,
+      modelId: 'model-1',
+      thinkingLevel: 'low'
+    }
+    host.finalDecision = {
+      poolId: 'pool-a',
+      slotId: 'slot-2',
+      accountKey: 'acct-2',
+      agentId: 'agent-2',
+      providerId: null,
+      modelId: 'model-2',
+      thinkingLevel: 'high'
+    }
+
+    render(
+      <TooltipProvider>
+        <MemoryRouter>
+          <BotWorkspaceWelcome botSlug="arch" paneId="pane-1" />
+        </MemoryRouter>
+      </TooltipProvider>
+    )
+
+    await screen.findByLabelText('Agent prompt')
+    setComposerValue('host recomputed the slot')
+    fireEvent.click(screen.getByLabelText('Start agent chat'))
+
+    await waitFor(() =>
+      expect(host.calls.some((call) => call.command === 'acp_send_prompt')).toBe(true)
+    )
+    // The old slot model/thinking are never re-fed to the new session.
+    expect(
+      host.calls.some(
+        (call) => call.command === 'acp_set_model' || call.command === 'acp_set_config_option'
+      )
+    ).toBe(false)
+    const session = useAcpStore.getState().sessions['sess-slot2']
+    expect(session).toBeDefined()
+    const modelOption = session?.configOptions.find((option) => option.category === 'model')
+    const thoughtOption = session?.configOptions.find(
+      (option) => option.category === 'thought_level'
+    )
+    expect(modelOption?.currentValue).toBe('model-2')
+    expect(thoughtOption?.currentValue).toBe('high')
+    expect(useSessionBindingsStore.getState().bindings['sess-slot2']).toMatchObject({
+      accountId: 'acct-2',
+      agentId: 'agent-2',
+      modelId: 'model-2',
+      thinkingLevel: 'high'
+    })
   })
 
   it('keeps an old session strictly on its persisted pool after the bot default pool changes', async () => {
