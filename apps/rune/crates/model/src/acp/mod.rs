@@ -41,6 +41,8 @@ mod import;
 #[cfg(test)]
 mod import_tests;
 mod index;
+#[cfg(test)]
+mod index_tests;
 pub mod js;
 #[cfg(test)]
 mod js_tests;

@@ -6,10 +6,11 @@
 //! `adoptIndexTitles` and `normalizeIndexTitle` in `helpers.ts`, and
 //! `pruneRestoredChatTabs` (`chat-tab-prune.ts`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
+use super::discovery::normalize_cwd;
 use super::transcript::strip_handoff_preamble;
 use super::types::Object;
 use super::{Effect, State};
@@ -162,11 +163,93 @@ fn normalize_title(title: &str) -> String {
     title.to_owned()
 }
 
+fn str_field<'a>(entry: &'a Object, key: &str) -> &'a str {
+    entry.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn normalized_bot_kind(entry: &Object) -> &str {
+    match str_field(entry, "botSessionKind") {
+        "" => "chat",
+        kind => kind,
+    }
+}
+
+/// `hostEntryMatchesLaunchPlaceholder`: whether a host index row is the durable
+/// session of an in-flight launch that a local `launch-*` placeholder already
+/// projects. The host cannot name the placeholder, so the two rows are matched
+/// on the identity both carry (bot/project/cwd/kind/home pin).
+fn host_entry_matches_launch_placeholder(host: &Object, placeholder: &Object) -> bool {
+    if host.get("discovered") == Some(&json!(true)) {
+        return false;
+    }
+    if str_field(host, "botSlug") != str_field(placeholder, "botSlug") {
+        return false;
+    }
+    if (host.get("botHome") == Some(&json!(true)))
+        != (placeholder.get("botHome") == Some(&json!(true)))
+    {
+        return false;
+    }
+    let host_quick = host.get("kind").and_then(Value::as_str) == Some("quick");
+    let placeholder_quick = placeholder.get("kind").and_then(Value::as_str) == Some("quick");
+    if host_quick != placeholder_quick {
+        return false;
+    }
+    if !placeholder_quick {
+        if str_field(host, "projectId") != str_field(placeholder, "projectId") {
+            return false;
+        }
+        if normalize_cwd(str_field(host, "cwd")) != normalize_cwd(str_field(placeholder, "cwd")) {
+            return false;
+        }
+    }
+    normalized_bot_kind(host) == normalized_bot_kind(placeholder)
+}
+
+/// Local `launch-*` placeholders whose launch is still in flight.
+fn active_launch_placeholders<'a>(
+    local: &'a [Object],
+    launching: &BTreeMap<String, Value>,
+) -> Vec<&'a Object> {
+    local
+        .iter()
+        .filter(|entry| {
+            id_of(entry).is_some_and(|id| id.starts_with("launch-") && launching.contains_key(id))
+        })
+        .collect()
+}
+
 /// `mergeSessionIndexEntries`.
-fn merge_index(local: &[Object], host: Vec<Object>, live: &BTreeSet<String>) -> Vec<Object> {
+fn merge_index(
+    local: &[Object],
+    host: Vec<Object>,
+    live: &BTreeSet<String>,
+    launching: &BTreeMap<String, Value>,
+) -> Vec<Object> {
     if local.is_empty() {
         return host;
     }
+    let local_ids: BTreeSet<&str> = local.iter().filter_map(id_of).collect();
+    let placeholders = active_launch_placeholders(local, launching);
+    // A host snapshot that lands mid-launch (session_created / promote) must
+    // not add the durable row beside the placeholder that already represents
+    // it: both carry the bot's home pin, so chatsOfBot would briefly list the
+    // placeholder as a second ordinary chat until the atomic replacement runs.
+    let host: Vec<Object> = if placeholders.is_empty() {
+        host
+    } else {
+        host.into_iter()
+            .filter(|entry| {
+                let Some(id) = id_of(entry) else {
+                    return true;
+                };
+                local_ids.contains(id)
+                    || !placeholders.iter().any(|placeholder| {
+                        host_entry_matches_launch_placeholder(entry, placeholder)
+                    })
+            })
+            .collect()
+    };
     let host_ids: BTreeSet<String> = host.iter().filter_map(id_of).map(str::to_owned).collect();
     let mut merged = host.clone();
     for entry in local {
@@ -203,7 +286,12 @@ impl State {
     /// answer to a `refreshSessionIndex` or the web host's push.
     pub(crate) fn apply_session_index(&mut self, entries: Vec<Object>, fx: &mut Vec<Effect>) {
         let live: BTreeSet<String> = self.sessions.keys().cloned().collect();
-        let mut merged = merge_index(&self.session_index, entries, &live);
+        let mut merged = merge_index(
+            &self.session_index,
+            entries,
+            &live,
+            &self.launching_session_ids,
+        );
         for entry in &mut merged {
             if entry.get("turnActive") == Some(&json!(true)) {
                 continue;
