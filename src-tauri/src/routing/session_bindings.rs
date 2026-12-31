@@ -5,6 +5,8 @@
 //! thinkingLevel, poolId }` snapshot here so it can always resume or hot-switch.
 
 use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -29,17 +31,19 @@ fn bindings_write_guard() -> MutexGuard<'static, ()> {
 }
 
 #[cfg(test)]
-static FAIL_NEXT_BINDING_WRITE_FOR: LazyLock<Mutex<Option<String>>> =
-    LazyLock::new(|| Mutex::new(None));
+static FAIL_NEXT_BINDING_WRITE_FOR: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// Test seam: make the next session-binding write for `session_id` fail
 /// before touching disk, modeling a host binding persistence failure for
-/// rollback coverage. Scoped by session id so parallel tests never consume it.
+/// rollback coverage. Scoped by session id so parallel tests never overwrite or
+/// consume another test's armed failure.
 #[cfg(test)]
 pub(crate) fn fail_next_write_for_test(session_id: &str) {
-    *FAIL_NEXT_BINDING_WRITE_FOR
+    FAIL_NEXT_BINDING_WRITE_FOR
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session_id.to_string());
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(session_id.to_string());
 }
 
 /// The model channel a session is actually running on.
@@ -109,11 +113,10 @@ impl SessionBindings {
         }
         #[cfg(test)]
         {
-            let mut target = FAIL_NEXT_BINDING_WRITE_FOR
+            let mut targets = FAIL_NEXT_BINDING_WRITE_FOR
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if target.as_deref() == Some(id) {
-                *target = None;
+            if targets.remove(id) {
                 return Err(RoutingError::invalid_input(
                     "Could not save session bindings: injected write failure",
                 ));
