@@ -279,14 +279,10 @@ describe('first-launch system language selection', () => {
     expect(settings.terminalFontSize).toBe(17)
     expect(settings.appearanceMode).toBe('light')
     expect(settings.linkOpenMode).toBe('troupe')
-    expect(mockPersistenceWriteDebounced).toHaveBeenCalledWith(
+    expect(storedRecord).not.toHaveProperty('language')
+    expect(mockPersistenceWriteDebounced).not.toHaveBeenCalledWith(
       PersistenceKeys.appSettings,
-      expect.objectContaining({
-        language: 'zh-CN',
-        terminalFontSize: 17,
-        appearanceMode: 'light',
-        linkOpenMode: 'troupe'
-      })
+      expect.anything()
     )
   })
 

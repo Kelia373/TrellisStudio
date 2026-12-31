@@ -199,9 +199,9 @@ function normalizeStoredSettings(data: AppSettings): { settings: AppSettings; ch
   const storedLanguage = (data as Partial<AppSettings>).language
   if (storedLanguage === undefined) {
     // Older records predate the language field: derive it from the system
-    // locale once, then persist it so later launches keep this choice.
+    // locale in memory (a write from another migration or any settings change
+    // persists it; an untouched record keeps following the system until then).
     settings = { ...settings, language: detectSystemAppLanguage() }
-    changed = true
   } else if (settings.language !== 'en' && settings.language !== 'zh-CN') {
     settings = { ...settings, language: 'en' }
     changed = true
