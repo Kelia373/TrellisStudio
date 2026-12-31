@@ -9,68 +9,33 @@
  * much work the fake agents emitted, and how many errors the app logged.
  */
 
-import { execFile } from 'node:child_process'
 import { createWriteStream, existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { promisify } from 'node:util'
 import type { Page } from 'playwright'
 import type { EndSnapshot, ProcessRole } from '../types.ts'
+import { classifyWebViewRole, sampleProcessTree } from './process-collector.ts'
 
-const execFileAsync = promisify(execFile)
-
-const DEV_IDENTIFIER = 'com.trellis-studio.app.dev'
-
-interface TreeProcess {
-  pid: number
-  name: string
-  commandLine: string
-  privateBytes: number
-}
-
-async function sampleTreeWithCommandLines(rootPid: number): Promise<TreeProcess[]> {
-  const script = [
-    '$ErrorActionPreference = "SilentlyContinue"',
-    '$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine, CreationDate',
-    // A child is created after the app root; an older process whose parent
-    // PID was recycled onto a PID in this tree is not part of the app.
-    `$rootStart = ($all | Where-Object { $_.ProcessId -eq ${rootPid} }).CreationDate`,
-    '$all = @($all | Where-Object { $_.CreationDate -ge $rootStart })',
-    `$seen = @{}; $seen[${rootPid}] = $true; $changed = $true`,
-    'while ($changed) { $changed = $false; foreach ($p in $all) { if ($seen.ContainsKey([int]$p.ParentProcessId) -and -not $seen.ContainsKey([int]$p.ProcessId)) { $seen[[int]$p.ProcessId] = $true; $changed = $true } } }',
-    '$out = @()',
-    'foreach ($p in $all) { if ($seen.ContainsKey([int]$p.ProcessId)) { $gp = Get-Process -Id $p.ProcessId; if ($gp) { $out += [pscustomobject]@{ pid = $p.ProcessId; name = $p.Name; commandLine = [string]$p.CommandLine; privateBytes = $gp.PrivateMemorySize64 } } } }',
-    'ConvertTo-Json -InputObject @($out) -Compress'
-  ].join('\n')
-  const { stdout } = await execFileAsync(
-    'powershell',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }
-  )
-  const parsed: unknown = JSON.parse(stdout.trim() || '[]')
-  if (!Array.isArray(parsed)) return []
-  return parsed.map((p: Record<string, unknown>) => ({
-    pid: Number(p.pid),
-    name: String(p.name ?? ''),
-    commandLine: String(p.commandLine ?? ''),
-    privateBytes: Number(p.privateBytes ?? 0)
-  }))
-}
-
+/**
+ * Map a process to the end-snapshot role buckets. WebView2 roles come from
+ * the shared process-collector classifier (CommandLine `--type=`), so this
+ * snapshot and the per-phase collector agree on what is renderer vs GPU.
+ */
 export function classifyProcess(name: string, commandLine: string): ProcessRole {
-  if (/msedgewebview2/i.test(name)) {
-    if (/--type=renderer/.test(commandLine)) return 'renderer'
-    if (/--type=gpu-process/.test(commandLine)) return 'gpu'
+  const webviewRole = classifyWebViewRole(name, commandLine)
+  if (webviewRole !== null) {
+    if (webviewRole === 'Renderer') return 'renderer'
+    if (webviewRole === 'GPU') return 'gpu'
     return 'webviewOther'
   }
-  if (/termul-manager|troupe(?!-server)/i.test(name)) return 'host'
+  if (/trellis-studio|termul-manager|troupe(?!-server)/i.test(name)) return 'host'
   if (/fake-agent[\\/]fake-agent\.ts/.test(commandLine)) return 'fakeAgent'
   return 'otherChild'
 }
 
-function countAppLogErrors(): number | null {
-  const localAppData = process.env.LOCALAPPDATA
-  if (!localAppData) return null
-  const logFile = path.join(localAppData, DEV_IDENTIFIER, 'logs', 'termul.log')
+function countAppLogErrors(dataDir: string): number | null {
+  if (!dataDir) return null
+  // Isolated per-run app-data root: app_log_dir resolves to <root>/logs.
+  const logFile = path.join(dataDir, 'logs', 'termul.log')
   if (!existsSync(logFile)) return null
   return readFileSync(logFile, 'utf8')
     .split('\n')
@@ -161,7 +126,8 @@ export async function writeHeapSnapshot(page: Page, file: string): Promise<void>
 export async function captureEndSnapshot(
   page: Page,
   rootPid: number,
-  agentStatsDir: string
+  agentStatsDir: string,
+  dataDir: string
 ): Promise<EndSnapshot> {
   const gaps: string[] = []
   const snapshot: EndSnapshot = {
@@ -261,9 +227,9 @@ export async function captureEndSnapshot(
   // Let the OS counters settle after the forced GC returned memory.
   await new Promise((resolve) => setTimeout(resolve, 2000))
   try {
-    const tree = await sampleTreeWithCommandLines(rootPid)
-    if (tree.length === 0) gaps.push('process tree sample returned nothing')
-    for (const proc of tree) {
+    const { samples } = await sampleProcessTree(rootPid)
+    if (samples.length === 0) gaps.push('process tree sample returned nothing')
+    for (const proc of samples) {
       const role = classifyProcess(proc.name, proc.commandLine)
       snapshot.privateBytesByRole[role] += proc.privateBytes
       if (role !== 'fakeAgent') snapshot.appPrivateBytes += proc.privateBytes
@@ -279,7 +245,7 @@ export async function captureEndSnapshot(
     gaps.push(`process tree sample failed: ${String(err)}`)
   }
 
-  snapshot.appLogErrorLines = countAppLogErrors()
+  snapshot.appLogErrorLines = countAppLogErrors(dataDir)
   if (snapshot.appLogErrorLines === null) gaps.push('app log not found')
   const agentStats = sumAgentStats(agentStatsDir)
   if (agentStats) {

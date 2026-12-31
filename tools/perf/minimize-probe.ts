@@ -8,11 +8,14 @@
  *   - evaluate RTT immediately after restore (the user's "hang" = how long
  *     the webview stays unresponsive while it replays the minimized backlog)
  *   - longtasks during the post-restore window (main-thread stall)
- *   - renderer private bytes + CPU while minimized (occlusion suspend check)
+ *   - role-level WebView2 private bytes / working set / CPU (Renderer, GPU,
+ *     Browser, Utility, Other + Total, with child PID churn) in the visible,
+ *     minimized and restored phases, sampled only under the spawned rootPid
+ *     subtree (occlusion suspend check)
  *   - `document.visibilityState` transitions (does minimize even hide the page?)
  *
  * Usage: node tools/perf/minimize-probe.ts [--chats 4] [--minimize-ms 60000]
- *        [--restore-samples 40] [--exe <path>]
+ *        [--restore-samples 40] [--sample-ms 800] [--exe <path>]
  *
  * Prints a JSON result to stdout; nothing is written to results/ — this is a
  * probe, not a scenario.
@@ -21,6 +24,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { measureProcessWindow } from './metrics/process-collector.ts'
 import { buildFakeAgentConfig, registerFakeAgent, seedPerfProject } from './runner/agent-config.ts'
 import { launchApp, REPO_ROOT, TOOLKIT_ROOT } from './runner/launch.ts'
 import { launchChatViaUI, openLauncher, waitForLauncher } from './runner/scenario-ui.ts'
@@ -41,6 +45,7 @@ const sleep = (ms: number): Promise<void> => {
 const CHATS = Math.max(1, Number(flags.chats ?? 4))
 const MINIMIZE_MS = Math.max(2000, Number(flags['minimize-ms'] ?? 60_000))
 const RESTORE_SAMPLES = Math.max(5, Number(flags['restore-samples'] ?? 40))
+const SAMPLE_WINDOW_MS = Math.max(100, Number(flags['sample-ms'] ?? 800))
 const PROMPTS = [
   'Write a detailed 800-word essay comparing event sourcing with CRUD.',
   'Write a TypeScript rate limiter with token bucket + comments.',
@@ -69,19 +74,20 @@ const restore = (pid: number): void => {
   )
 }
 
-/** Sample CPU% + WS of every webview2 child under the app's PID. */
-const webviewStats = (): string =>
-  ps(
-    `$app = Get-Process troupe, termul-manager -ErrorAction SilentlyContinue | Select-Object -First 1;` +
-      `if (-not $app) { 'no-app'; exit };` +
-      `$a = Get-Date; $c1 = @{};` +
-      `Get-Process msedgewebview2 -ErrorAction SilentlyContinue | ForEach-Object { $c1[$_.Id] = $_.TotalProcessorTime.TotalMilliseconds };` +
-      `Start-Sleep -Milliseconds 800;` +
-      `$el = ((Get-Date) - $a).TotalMilliseconds;` +
-      `$tot = 0; $ws = 0;` +
-      `Get-Process msedgewebview2 -ErrorAction SilentlyContinue | ForEach-Object { $tot += ($_.TotalProcessorTime.TotalMilliseconds - $c1[$_.Id]); $ws += $_.WorkingSet64 };` +
-      `[math]::Round($tot / ($el * [Environment]::ProcessorCount) * 100, 1).ToString() + 'pct-ws-' + [math]::Round($ws/1MB).ToString() + 'MB'`
-  )
+/**
+ * Role-level process window under the spawned rootPid subtree (Renderer /
+ * GPU / Browser / Utility / Other + Total, with PID churn). Reuses the single
+ * process-collector sampler; never scans machine-wide WebView2 processes.
+ */
+async function samplePhase(rootPid: number): Promise<Record<string, unknown>> {
+  const window = await measureProcessWindow(rootPid, SAMPLE_WINDOW_MS)
+  return {
+    roles: window.roles,
+    addedPids: window.addedPids,
+    exitedPids: window.exitedPids,
+    elapsedMs: window.elapsedMs
+  }
+}
 
 async function main(): Promise<void> {
   const runId = `minimize-${new Date().toISOString().slice(0, 19).replace(/[:]/g, '-')}`
@@ -90,7 +96,13 @@ async function main(): Promise<void> {
 
   const handle = await launchApp({ runId, exe: flags.exe })
   const page = await handle.page()
-  const out: Record<string, unknown> = { runId, chats: CHATS, minimizeMs: MINIMIZE_MS }
+  const out: Record<string, unknown> = {
+    runId,
+    chats: CHATS,
+    minimizeMs: MINIMIZE_MS,
+    phases: {} as Record<string, Record<string, unknown>>
+  }
+  const phases = out.phases as Record<string, Record<string, unknown>>
 
   try {
     // Seed project + fake agent, reload so the launcher mounts.
@@ -132,8 +144,7 @@ async function main(): Promise<void> {
     })()`)
 
     const pid = handle.rootPid
-    const cpuVisible = webviewStats()
-    out.cpuVisible = cpuVisible
+    phases.visible = await samplePhase(pid)
 
     // --- minimize ---
     const tMin = Date.now()
@@ -149,7 +160,7 @@ async function main(): Promise<void> {
       .evaluate('performance.now()')
       .then(() => Date.now() - evalStart)
       .catch(() => 'eval-timeout')
-    out.cpuMinimized = webviewStats()
+    phases.minimized = await samplePhase(pid)
 
     // Keep it minimized while streams accumulate.
     await sleep(MINIMIZE_MS)
@@ -181,12 +192,19 @@ async function main(): Promise<void> {
       rtts.push(ok ? Date.now() - s : -1)
       if (ok && i > 3 && rtts.slice(-3).every((v) => v >= 0 && v < 50)) break
     }
+    out.restoreLatency = {
+      firstEvalMs: typeof firstEvalOk === 'number' ? firstEvalOk : null,
+      rtts,
+      settleMs: Date.now() - tRestore
+    }
+    // Back-compat flat aliases for the latency fields.
     out.restoreRtts = rtts
     out.restoreSettleMs = Date.now() - tRestore
 
     const probe = await handle.evaluate('window.__probe').catch(() => ({ longtasks: [], vis: [] }))
     out.probe = probe
-    out.cpuAfterRestore = webviewStats()
+    phases.restored = await samplePhase(pid)
+    phases.restored.restoreLatency = out.restoreLatency
 
     console.log(JSON.stringify(out, null, 2))
   } finally {
