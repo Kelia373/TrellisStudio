@@ -112,6 +112,7 @@ fn an_agent_builds_fixes_and_proposes_an_automation_that_stays_unapproved() {
     let service = service();
     harness.server().use_automation_service(service.clone());
     service.engine().agents().record(&AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("test".to_string()),
         name: "Test agent".to_string(),
         command: "/opt/agents/launch-test".to_string(),
@@ -352,6 +353,7 @@ fn capabilities_name_agents_secrets_and_mcp_tools_without_launch_details() {
     let service = service_with_mcp();
     harness.server().use_automation_service(service.clone());
     service.engine().agents().record(&AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("test".to_string()),
         name: "Test agent".to_string(),
         command: "/opt/agents/launch-test".to_string(),

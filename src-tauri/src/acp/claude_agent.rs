@@ -859,7 +859,7 @@ impl ClaudeAgentService {
             // A config that claims the managed claude-acp identity but fails
             // verification is a security-relevant boundary — log it. Custom
             // agents merely pass through silently.
-            if config.config_id.as_deref() == Some("acp-registry:claude-acp") {
+            if config.base_config_id() == Some("acp-registry:claude-acp") {
                 log::warn!(
                     "[acp-claude] config claims the managed claude-acp identity but failed host verification; treating as unmanaged"
                 );
@@ -979,7 +979,7 @@ impl ClaudeAgentService {
         let Some(install_root) = &self.install_root else {
             return false;
         };
-        if config.config_id.as_deref() != Some("acp-registry:claude-acp")
+        if config.base_config_id() != Some("acp-registry:claude-acp")
             || config.command != "node"
             || config.args.len() != 1
         {

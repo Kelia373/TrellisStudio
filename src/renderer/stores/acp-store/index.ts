@@ -139,7 +139,7 @@ import {
   evictClosedSessionTranscript,
   recoverNotedLaunchChats
 } from './slices/session'
-import { createSwitchSlice } from './slices/switch'
+import { applyStrictHotSwitchTarget, createSwitchSlice } from './slices/switch'
 import { appendBlocks, createTranscriptSlice, flushCoalescedSync } from './slices/transcript'
 import { subagentChunkText, withSubagentIngest, withSubagentText } from './subagent-transcript'
 import type {
@@ -193,6 +193,7 @@ export {
   _resetLoadingOlderForTesting
 } from './slices/transcript'
 export * from './types'
+export { applyStrictHotSwitchTarget }
 
 // --- Store ------------------------------------------------------------------
 

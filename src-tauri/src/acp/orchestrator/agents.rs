@@ -193,6 +193,7 @@ impl OrchestratorEngine {
                 .into_iter()
                 .find(|known| known.agent_id == registry_id)
                 .map(|known| AgentConfig {
+                    trusted_base_config_id: None,
                     config_id: Some(format!("{REGISTRY_PREFIX}{}", known.agent_id)),
                     name: known.agent_id,
                     command: known.command,

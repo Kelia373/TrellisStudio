@@ -169,6 +169,7 @@ pub(super) async fn run_command_loop(
                 runtime_agent_id,
                 project_id,
                 ephemeral,
+                account_key,
                 child_origin,
                 worktree_path,
                 worktree_branch,
@@ -345,6 +346,10 @@ pub(super) async fn run_command_loop(
                                 }
                                 if ephemeral {
                                     state.mark_ephemeral(session_id.0.clone());
+                                    state.note_ephemeral_account(
+                                        session_id.0.clone(),
+                                        account_key.clone(),
+                                    );
                                     if let Some(allowlist) = tool_allowlist {
                                         state.set_tool_allowlist(session_id.0.clone(), allowlist);
                                     }

@@ -156,6 +156,7 @@ fn engine_with_child(command: &str) -> EngineTest {
     let script = cwd.path().join("child.py");
     std::fs::write(&script, MOCK_CHILD).expect("script");
     let agent = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("mock-sub".to_string()),
         name: "Mock Sub".to_string(),
         command: command.to_string(),
@@ -754,6 +755,7 @@ async fn an_agent_recorded_after_startup_is_listed_and_resolved() {
         test._data.path().join(crate::automation::agents::FILE_NAME),
     );
     let late = |id: &str, name: &str| AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(id.to_string()),
         name: name.to_string(),
         command: "late".to_string(),
@@ -1015,6 +1017,7 @@ async fn engine_in(
 
 fn registry_agent(id: &str, name: &str) -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(format!("acp-registry:{id}")),
         name: name.to_string(),
         command: format!("/opt/{id}/bin/{id}"),

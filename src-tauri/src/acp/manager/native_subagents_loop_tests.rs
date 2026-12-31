@@ -147,6 +147,7 @@ async fn spawn_mock_claude(script: &str, version: &str) -> Option<MockAgent> {
     let acp = Arc::new(AcpManager::new(vec![relay.clone(), log.clone()]));
     let spawned = acp
         .spawn(AgentConfig {
+            trusted_base_config_id: None,
             config_id: None,
             name: "mock-claude".to_string(),
             command: python.to_string(),

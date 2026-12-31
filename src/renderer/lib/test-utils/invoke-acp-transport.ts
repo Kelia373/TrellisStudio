@@ -486,19 +486,32 @@ export function createInvokeAcpTransport(): AcpTransport {
       invokeCommandVoid('acp_close_session', { agentId, sessionId }, options),
     disposeEphemeralSession: (agentId, sessionId, options) =>
       invokeCommandVoid('acp_dispose_ephemeral_session', { agentId, sessionId }, options),
-    promoteSession: (agentId, sessionId, options) =>
-      invokeCommandVoid(
-        'acp_promote_session',
-        {
-          agentId,
-          sessionId,
-          ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {}),
-          ...(options?.botHome !== undefined ? { botHome: options.botHome } : {}),
-          ...(options?.binding ? { binding: options.binding } : {}),
-          ...(options?.switchRecord ? { switchRecord: options.switchRecord } : {})
-        },
-        options
-      ),
+    promoteSession: async (agentId, sessionId, options) => {
+      try {
+        const reply = await invokeCommand<
+          | { sessionBinding?: import('@/lib/model-pools-api').SessionActiveBinding | null }
+          | null
+          | undefined
+        >(
+          'acp_promote_session',
+          {
+            agentId,
+            sessionId,
+            ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {}),
+            ...(options?.botHome !== undefined ? { botHome: options.botHome } : {}),
+            ...(options?.binding ? { binding: options.binding } : {}),
+            ...(options?.switchRecord ? { switchRecord: options.switchRecord } : {})
+          },
+          options
+        )
+        return reply?.sessionBinding ?? undefined
+      } catch (error) {
+        if (error instanceof AcpTransportError && error.code === COMMAND_ACCEPTED_CODE) {
+          return undefined
+        }
+        throw error
+      }
+    },
     // CAP-2: durable agent-switch marker — desktop parity with the WS
     // `record_agent_switch` route. The command validates + persists ONE
     // durable record then fans the synthetic event through its sinks.

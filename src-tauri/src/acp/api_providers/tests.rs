@@ -339,6 +339,7 @@ fn applying_provider_runtime_env_scopes_and_isolates_a_non_opencode_launch() {
         "https://api.anthropic.com",
     );
     let mut launch = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:claude-acp".into()),
         name: "Claude".into(),
         command: "node".into(),
@@ -383,6 +384,7 @@ fn applying_provider_runtime_env_scopes_and_isolates_a_non_opencode_launch() {
         "https://api.deepseek.com/v1",
     );
     let mut codex_launch = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:codex-acp".into()),
         name: "Codex".into(),
         command: "codex-acp".into(),
@@ -421,6 +423,7 @@ fn applying_provider_runtime_env_scopes_and_isolates_a_non_opencode_launch() {
     let mut second = codex.clone();
     second.id = "apip-2".into();
     let mut second_launch = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:codex-acp".into()),
         name: "Codex".into(),
         command: "codex-acp".into(),
@@ -437,6 +440,7 @@ fn applying_provider_runtime_env_scopes_and_isolates_a_non_opencode_launch() {
 fn applying_provider_runtime_env_leaves_opencode_on_its_overlay_path() {
     let opencode = bound_provider(ApiProviderKind::OpenAiCompatible, None, "https://api.example.com/v1");
     let mut launch = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:opencode".into()),
         name: "OpenCode".into(),
         command: "opencode".into(),

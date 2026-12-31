@@ -34,7 +34,7 @@ impl Provider {
     /// The provider of the Account `launch` runs on; `None` when no Account
     /// switch changes its credentials.
     pub(crate) fn of(launch: &AgentLaunch) -> Option<Self> {
-        match launch.config.config_id.as_deref()? {
+        match launch.config.base_config_id()? {
             CLAUDE_CONFIG_ID if matches!(launch.claude, ClaudeLaunchAuth::Account(_)) => {
                 Some(Self::Claude)
             }

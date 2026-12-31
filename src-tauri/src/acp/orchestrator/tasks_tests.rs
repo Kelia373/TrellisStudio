@@ -333,6 +333,7 @@ fn capacity_harness() -> Option<CapacityHarness> {
     let script = cwd.path().join("child.py");
     std::fs::write(&script, HANGING_CHILD).expect("script");
     let agent = crate::acp::config::AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("mock-sub".to_string()),
         name: "Mock Sub".to_string(),
         command: python.to_string(),

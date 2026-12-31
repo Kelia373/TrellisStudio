@@ -163,6 +163,7 @@ fn harness_with_command(command: &str, load_cap: bool, fail_load: bool) -> SendH
         gate_path.to_string_lossy().into_owned(),
     );
     let agent = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("mock-sub".to_string()),
         name: "Mock Sub".to_string(),
         command: command.to_string(),

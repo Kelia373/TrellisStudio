@@ -1796,8 +1796,12 @@ export class WsAcpTransport implements AcpTransport {
     agentId: AgentId,
     sessionId: SessionId,
     options?: CommandCallOptions & PromoteSessionCommitOptions
-  ): Promise<void> {
-    await this.request(
+  ): Promise<import('@/lib/model-pools-api').SessionActiveBinding | null | undefined> {
+    const reply = await this.request<
+      | { sessionBinding?: import('@/lib/model-pools-api').SessionActiveBinding | null }
+      | null
+      | undefined
+    >(
       'promote_session',
       {
         agentId,
@@ -1830,6 +1834,7 @@ export class WsAcpTransport implements AcpTransport {
         message: `promote_session succeeded for session ${sessionId} but the live subscribe failed; the next prompt will retry the subscribe: ${String(error)}`
       })
     }
+    return reply?.sessionBinding ?? undefined
   }
 
   async loadSession(

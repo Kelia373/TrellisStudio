@@ -5,6 +5,7 @@ use crate::acp::config::AgentConfig;
 
 fn config(config_id: Option<&str>, name: &str, command: &str) -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: config_id.map(str::to_string),
         name: name.to_string(),
         command: command.to_string(),

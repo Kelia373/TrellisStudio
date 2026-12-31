@@ -10,6 +10,7 @@ use crate::acp::AcpManager;
 fn launch() -> AgentLaunch {
     AgentLaunch {
         config: AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some("acp-registry:claude-acp".to_string()),
             name: "Claude Agent".to_string(),
             command: "node".to_string(),

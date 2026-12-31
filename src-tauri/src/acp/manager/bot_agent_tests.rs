@@ -148,6 +148,7 @@ async fn background_bot_session_runs_new_permission_prompt_and_close_on_the_same
 
     let launch = crate::acp::manager::AgentLaunch {
         config: AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some("acp-registry:opencode".into()),
             name: "OpenCode".into(),
             command: "opencode".into(),

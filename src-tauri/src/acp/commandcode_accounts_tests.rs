@@ -388,6 +388,7 @@ fn command_code_config() -> crate::acp::config::AgentConfig {
 
 fn command_code_config_with(command: &str, args: &[&str]) -> crate::acp::config::AgentConfig {
     crate::acp::config::AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("command-code-acp".to_string()),
         name: "Command Code".to_string(),
         command: command.to_string(),

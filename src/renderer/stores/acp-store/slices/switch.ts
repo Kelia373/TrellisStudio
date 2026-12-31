@@ -21,6 +21,7 @@ import {
 import type { AgentSwitchRecord } from '@/lib/acp-history-persistence'
 import { persistenceApi } from '@/lib/api'
 import { logFrontendError } from '@/lib/log-api'
+import { canonicalizeRoutingAccountKey } from '@/stores/quota-store'
 import { useSessionBindingsStore } from '@/stores/session-bindings-store'
 import { agentChatTabId, findPaneContainingTab, useWorkspaceStore } from '@/stores/workspace-store'
 import { agentWideValues, modelValuesPatch } from '../composer-options'
@@ -94,7 +95,7 @@ function advertisedModelIds(session: import('../types').AcpSession): Set<string>
  * Any rejection (or an unapplied advertised model) throws so the caller can
  * roll back without polluting the session binding.
  */
-async function applyStrictHotSwitchTarget(
+export async function applyStrictHotSwitchTarget(
   get: () => import('../types').AcpState,
   sessionId: SessionId,
   target: { modelId?: string | null; thinkingLevel?: string | null }
@@ -125,9 +126,7 @@ async function applyStrictHotSwitchTarget(
       const after = get().sessions[sessionId]
       if (!after) throw new Error(`unknown session ${sessionId}`)
       const actual = liveModelId(after)
-      const stillAdvertised = advertisedModelIds(after)
-      const stillOffered = stillAdvertised.size === 0 || stillAdvertised.has(resolved)
-      if ((actual == null || !acceptable.has(actual)) && stillOffered) {
+      if (actual == null || !acceptable.has(actual)) {
         throw new Error(
           `model ${resolved} was not applied (session still reports ${actual ?? 'none'})`
         )
@@ -337,6 +336,27 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
   switchAgent: async (sessionId, toConfigId, pending) => {
     const oldSession = get().sessions[sessionId]
     if (!oldSession) throw new Error(`unknown session ${sessionId}`)
+    if (pending?.accountKey || pending?.binding?.accountId) {
+      const rawAccountKey = pending.accountKey ?? pending.binding?.accountId
+      const accountKey = rawAccountKey
+        ? await canonicalizeRoutingAccountKey(rawAccountKey)
+        : pending.accountKey
+      const bindingAccountId = pending.binding?.accountId
+        ? await canonicalizeRoutingAccountKey(pending.binding.accountId)
+        : pending.binding?.accountId
+      pending = {
+        ...pending,
+        ...(accountKey ? { accountKey } : {}),
+        ...(pending.binding
+          ? {
+              binding: {
+                ...pending.binding,
+                ...(bindingAccountId ? { accountId: bindingAccountId } : {})
+              }
+            }
+          : {})
+      }
+    }
     // Double-send race guard: the second send while an execution is running
     // is ignored (the first owns the switch — its outcome is already decided).
     if (inFlightAgentSwitches.has(sessionId)) return null
@@ -667,7 +687,7 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
               summaryText: handoff.summaryText
             }
           : undefined
-        await acpApi.promoteSession(carrierAgentId, newSessionId, {
+        const committedBinding = await acpApi.promoteSession(carrierAgentId, newSessionId, {
           ...(oldSession.botHomeTxn ? { botHomeTxn: oldSession.botHomeTxn } : {}),
           ...(oldSession.botHome ? { botHome: true } : {}),
           ...(targetBinding ? { binding: targetBinding } : {}),
@@ -692,8 +712,12 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
             }
           })
         }
-        if (targetBinding) {
-          useSessionBindingsStore.getState().applyHostBinding(newSessionId, targetBinding)
+        // Mirror the binding the host actually committed (never a second
+        // host write). Older hosts/tests that answer without a binding keep
+        // the locally prepared target as the compatibility fallback.
+        const mirroredBinding = committedBinding ?? targetBinding
+        if (mirroredBinding) {
+          useSessionBindingsStore.getState().applyHostBinding(newSessionId, mirroredBinding)
         }
         persistSession(get(), newSessionId, (entries) => set({ sessionIndex: entries }))
 

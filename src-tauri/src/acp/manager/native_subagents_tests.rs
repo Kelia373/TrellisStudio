@@ -80,6 +80,7 @@ fn typed(value: Value) -> agent_client_protocol::schema::v1::SessionNotification
 
 fn claude_config(args: Vec<String>) -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:claude-acp".to_string()),
         name: "Claude".to_string(),
         command: "npx".to_string(),
@@ -798,6 +799,7 @@ fn native_form_is_gated_on_the_claude_adapter_version() {
     assert!(!advertised(&pinned("2.3.0")));
 
     let other = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:codex".to_string()),
         name: "Codex".to_string(),
         command: "codex-acp".to_string(),
@@ -831,6 +833,7 @@ fn native_form_reads_the_installed_package_manifest() {
         .expect("manifest");
     };
     let config = AgentConfig {
+        trusted_base_config_id: None,
         command: "node".to_string(),
         ..claude_config(vec![entry.to_string_lossy().into_owned()])
     };
@@ -1168,6 +1171,7 @@ fn tool_calls_replayed_by_session_load_are_not_mapped() {
 
 fn codex_config(args: Vec<String>) -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:codex-acp".to_string()),
         name: "Codex".to_string(),
         command: "npx".to_string(),
@@ -1209,6 +1213,7 @@ fn native_form_is_offered_to_the_verified_codex_adapter() {
     )
     .expect("manifest");
     let installed = AgentConfig {
+        trusted_base_config_id: None,
         command: "node".to_string(),
         ..codex_config(vec![entry.to_string_lossy().into_owned()])
     };

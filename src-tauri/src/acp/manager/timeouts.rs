@@ -36,7 +36,7 @@ pub(super) fn initialize_timeout(config: &AgentConfig) -> Duration {
         .filter(|secs: &u64| *secs > 0)
         .map(Duration::from_secs)
         .unwrap_or_else(|| {
-            if config.config_id.as_deref()
+            if config.base_config_id()
                 == Some(crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID)
             {
                 ANTIGRAVITY_INIT_TIMEOUT
@@ -63,7 +63,7 @@ pub(super) fn authenticate_timeout(config: &AgentConfig) -> Option<Duration> {
     {
         return Some(Duration::from_secs(secs));
     }
-    (config.config_id.as_deref()
+    (config.base_config_id()
         == Some(crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID))
     .then_some(ANTIGRAVITY_AUTHENTICATE_TIMEOUT)
 }
@@ -78,7 +78,8 @@ const ANTIGRAVITY_EXIT_GRACE: Duration = Duration::from_secs(8);
 /// How long `config`'s agent may take to exit after its protocol ends before
 /// its process tree is terminated.
 pub(super) fn agent_exit_grace(config: &AgentConfig) -> Duration {
-    if config.config_id.as_deref() == Some(crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID)
+    if config.base_config_id()
+        == Some(crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID)
     {
         ANTIGRAVITY_EXIT_GRACE
     } else {

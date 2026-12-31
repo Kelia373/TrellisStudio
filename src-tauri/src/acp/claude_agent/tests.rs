@@ -130,6 +130,7 @@ impl Drop for TempState {
 
 fn managed_config(entrypoint: &Path) -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:claude-acp".to_string()),
         name: "Claude Agent".to_string(),
         command: "node".to_string(),
@@ -704,6 +705,7 @@ async fn api_key_is_injected_only_for_the_managed_claude_install() {
     );
 
     let mut custom = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:claude-acp".to_string()),
         name: "Custom wrapper".to_string(),
         command: "node".to_string(),

@@ -206,6 +206,7 @@ impl Host {
                 .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
         );
         let config = AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(CODEX_CONFIG_ID.to_string()),
             name: "Codex".to_string(),
             command: python.to_string(),

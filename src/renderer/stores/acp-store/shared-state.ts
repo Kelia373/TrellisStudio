@@ -35,6 +35,7 @@ import { logFrontendError } from '@/lib/log-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { unconfirmedPromptStager } from '@/lib/unconfirmed-prompt-staging'
 import { useProjectStore } from '@/stores/project-store'
+import { canonicalizeRoutingAccountKey } from '@/stores/quota-store'
 import type { Project } from '@/types/project'
 import {
   agentReuseKey,
@@ -1109,6 +1110,28 @@ export function recordCurrentLaunch(
  * second spawn.
  */
 export function ensureLiveAgent(
+  get: () => AcpState,
+  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void,
+  configId: string,
+  cwd: string,
+  options: EnsureLiveAgentOptions = {}
+): Promise<AgentId | null> {
+  const rawAccountKey = options.accountKey?.trim() ?? ''
+  // Never pre-spawn a process with a legacy `agent:<config>` alias: resolve it
+  // through the host account availability snapshot to the canonical real key
+  // first, then keep the ordinary synchronous spawn/dedupe path.
+  if (rawAccountKey.startsWith('agent:')) {
+    return canonicalizeRoutingAccountKey(rawAccountKey).then((resolved) =>
+      ensureLiveAgentImpl(get, set, configId, cwd, {
+        ...options,
+        accountKey: resolved ?? rawAccountKey
+      })
+    )
+  }
+  return ensureLiveAgentImpl(get, set, configId, cwd, options)
+}
+
+function ensureLiveAgentImpl(
   get: () => AcpState,
   set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void,
   configId: string,

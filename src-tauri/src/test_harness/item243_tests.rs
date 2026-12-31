@@ -204,8 +204,10 @@ async fn route_identity_distinguishes_uuid_base_and_derived_config_and_preserves
         .expect("package");
     let cwd = bot_work_dir(&harness, "writer");
 
-    // The client spawned the bot-derived config with the bot's extra flag.
+    // The host derived this bot config from the verified base config, carrying
+    // the bot's extra flag (trusted base identity recorded host-side).
     let derived_config = AgentConfig {
+        trusted_base_config_id: Some(base_config_id.clone()),
         config_id: Some(derived_config_id.clone()),
         name: "Harness derived".to_string(),
         command: "troupe-test-harness-acp".to_string(),

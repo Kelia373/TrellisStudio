@@ -7,7 +7,7 @@ const ACCOUNT: &str = "acp.factory-droid.factory-api-key";
 const ENV: &str = "FACTORY_API_KEY";
 
 pub(crate) fn is_factory_droid(config: &AgentConfig) -> bool {
-    config.config_id.as_deref() == Some("acp-registry:factory-droid")
+    config.base_config_id() == Some("acp-registry:factory-droid")
 }
 
 /// Upgrade the catalog's old ACP daemon format. Droid can initialize in that

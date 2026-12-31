@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 #[test]
 fn fallback_namespace_uses_safe_identity_and_excludes_secrets() {
     let mut config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: None,
         name: "  Example   Agent ".to_string(),
         command: "C:/Users/alice/private/token.exe".to_string(),
@@ -37,6 +38,7 @@ fn fallback_namespace_uses_safe_identity_and_excludes_secrets() {
 
 fn sample_config(config_id: &str, command: &str, args: &[&str]) -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(config_id.to_string()),
         name: "Agent".to_string(),
         command: command.to_string(),

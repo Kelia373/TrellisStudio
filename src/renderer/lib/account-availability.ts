@@ -181,6 +181,20 @@ export function resolveSlotAccount(
 }
 
 /**
+ * Canonical real account key for a slot key or legacy `agent:` alias, using
+ * the host-projected account availability snapshot. Unknown keys pass through
+ * trimmed (custom/test account identities stay untouched).
+ */
+export function canonicalAccountKey(
+  snapshot: AccountAvailabilitySnapshot | null | undefined,
+  key: string | null | undefined
+): string {
+  const trimmed = key?.trim() ?? ''
+  if (!trimmed) return ''
+  return resolveSlotAccount(snapshot, trimmed)?.accountKey ?? trimmed
+}
+
+/**
  * Why a slot's account is unavailable (credential/enablement/removal), or null
  * when credentials are valid. Cooldown is classified separately by routing.
  */

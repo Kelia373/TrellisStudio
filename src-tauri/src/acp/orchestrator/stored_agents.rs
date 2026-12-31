@@ -49,6 +49,7 @@ fn parse(value: serde_json::Value) -> Option<Vec<AgentConfig>> {
                     return None;
                 }
                 Some(AgentConfig {
+                    trusted_base_config_id: None,
                     config_id: Some(key.to_owned()),
                     name: entry.name,
                     command: entry.command,

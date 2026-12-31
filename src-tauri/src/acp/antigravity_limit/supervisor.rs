@@ -155,7 +155,7 @@ impl Supervisor {
             log::info!("[antigravity-limit] chat {chat} reached a limit on an agent the host did not launch for a client; skipped");
             return;
         };
-        if launch.config.config_id.as_deref() != Some(ANTIGRAVITY_CONFIG_ID) {
+        if launch.config.base_config_id() != Some(ANTIGRAVITY_CONFIG_ID) {
             return;
         }
         let AntigravityLaunchAuth::Account(agent_account) = launch.antigravity else {
@@ -310,7 +310,7 @@ impl Supervisor {
                             .to_string(),
                     );
                 };
-                if recipe.launch.config.config_id.as_deref() != Some(ANTIGRAVITY_CONFIG_ID) {
+                if recipe.launch.config.base_config_id() != Some(ANTIGRAVITY_CONFIG_ID) {
                     if added {
                         self.acp.keep_launch_recipe(&session_id.0, false);
                     }
@@ -408,7 +408,7 @@ impl Supervisor {
         let holder = match (&owner, &launch) {
             (None, _) => ChatHolder::Nobody,
             (Some(_), Some(launch))
-                if launch.config.config_id.as_deref() == Some(ANTIGRAVITY_CONFIG_ID) =>
+                if launch.config.base_config_id() == Some(ANTIGRAVITY_CONFIG_ID) =>
             {
                 match &launch.antigravity {
                     AntigravityLaunchAuth::Account(id) => ChatHolder::Account(id),

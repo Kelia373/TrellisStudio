@@ -4,6 +4,7 @@ use std::collections::HashMap;
 #[test]
 fn legacy_factory_format_is_upgraded_without_touching_custom_agents() {
     let mut config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:factory-droid".to_string()),
         name: "Factory Droid".to_string(),
         command: "npx".to_string(),
@@ -28,6 +29,7 @@ fn legacy_factory_format_is_upgraded_without_touching_custom_agents() {
 #[test]
 fn injection_is_limited_to_exact_factory_identity() {
     let mut config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("custom-droid".to_string()),
         name: "Factory Droid".to_string(),
         command: "droid".to_string(),
@@ -46,6 +48,7 @@ fn injection_is_limited_to_exact_factory_identity() {
 async fn invalid_candidate_never_reaches_keychain_or_agent() {
     let manager = AcpManager::new(vec![]);
     let config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:factory-droid".to_string()),
         name: "Factory Droid".to_string(),
         command: "not-a-real-agent".to_string(),

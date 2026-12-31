@@ -66,6 +66,7 @@ pub fn lookup_harness_launch_config(agent_key: &str) -> Option<AgentConfig> {
 
 fn harness_agent_config(agent_key: &str) -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(format!("{HARNESS_CONFIG_PREFIX}{agent_key}")),
         name: format!("Harness {agent_key}"),
         command: "troupe-test-harness-acp".to_string(),
@@ -316,6 +317,7 @@ impl TestHarness {
         script: HarnessAgentScript,
     ) -> HarnessAgent {
         let config = AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(config_id.to_string()),
             name: format!("Harness {config_id}"),
             command: "troupe-test-harness-acp".to_string(),
@@ -350,6 +352,7 @@ impl TestHarness {
         let mut env = HashMap::new();
         env.insert(HARNESS_TEMPLATE_ENV.to_string(), token.to_string());
         let config = AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(format!("harness-template:{token}")),
             name: format!("Harness Command Code {token}"),
             command: "cmdc".to_string(),
@@ -953,3 +956,6 @@ mod item244_tests;
 
 #[path = "item246_tests.rs"]
 mod item246_tests;
+
+#[path = "item249_tests.rs"]
+mod item249_tests;

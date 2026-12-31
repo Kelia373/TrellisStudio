@@ -589,7 +589,8 @@ pub(super) async fn drive_connection(
         crate::acp::browser_shim::ShimWatcher::spawn(agent_id.clone(), dir.clone(), sinks.clone())
     });
 
-    if config.config_id.as_deref() == Some(crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID)
+    if config.base_config_id()
+        == Some(crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID)
     {
         driver_state.lock().quota_hits().enable();
     }

@@ -21,6 +21,7 @@ fn host(signed_out: &[&str]) -> (tempfile::TempDir, CodexAgentService, Arc<Fixed
 
 fn codex_config() -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(CODEX_ACP_CONFIG_ID.to_string()),
         name: "Codex".to_string(),
         command: "npx".to_string(),

@@ -95,6 +95,7 @@ impl Harness {
         ));
         let spawned = acp
             .spawn(AgentConfig {
+                trusted_base_config_id: None,
                 config_id: Some("mock".to_string()),
                 name: "mock-agent".to_string(),
                 command: python.to_string(),

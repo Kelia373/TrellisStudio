@@ -319,10 +319,24 @@ impl AcpBotDriver {
                 }
                 Ok(Some((entry.session_id, cwd, entry.project_id)))
             }
-            Err(error) => Err(format!(
-                "target chat session {} could not be reopened: {error}",
-                crate::logging::redact_session_id(session_id)
-            )),
+            Err(error) => {
+                // Open-stage `session not found` leaves the freshly spawned
+                // process with no session at all. Reclaim it immediately
+                // instead of leaving an orphan behind for the next retry's
+                // Home/route switch.
+                if super::is_session_not_found_reason(&error) {
+                    self.manager
+                        .reclaim_agent_if_sessionless(
+                            agent_id,
+                            "open-stage session not found",
+                        )
+                        .await;
+                }
+                Err(format!(
+                    "target chat session {} could not be reopened: {error}",
+                    crate::logging::redact_session_id(session_id)
+                ))
+            }
         }
     }
 
@@ -610,7 +624,9 @@ impl BotDriver for AcpBotDriver {
                 )
                 .await?;
             let Some((session_id, cwd, project_id)) = reopened else {
-                let _ = self.manager.kill(&agent_id).await;
+                self.manager
+                    .reclaim_agent_if_sessionless(&agent_id, "open-stage target session missing")
+                    .await;
                 return Err(format!(
                     "target chat session {} does not exist or does not belong to bot {bot_slug}",
                     crate::logging::redact_session_id(target_id)

@@ -1487,7 +1487,7 @@ export async function acpPromoteSession(
   agentId: AgentId,
   sessionId: SessionId,
   options?: PromoteSessionCommitOptions
-): Promise<void> {
+): Promise<import('@/lib/model-pools-api').SessionActiveBinding | null> {
   const transport = getAcpTransport()
   // Fail loud when a transport lacks the method — a silent no-op would leave
   // the session backend-ephemeral (non-durable) with no signal.
@@ -1495,7 +1495,9 @@ export async function acpPromoteSession(
     throw new Error('promoteSession is not supported by this transport')
   }
   try {
-    await ledgered(
+    const run = await ledgered<
+      import('@/lib/model-pools-api').SessionActiveBinding | null | undefined
+    >(
       'promote_session',
       `${agentId}|${sessionId}`,
       (call) =>
@@ -1505,7 +1507,7 @@ export async function acpPromoteSession(
           ...(options?.botHome !== undefined ? { botHome: options.botHome } : {}),
           ...(options?.binding ? { binding: options.binding } : {}),
           ...(options?.switchRecord ? { switchRecord: options.switchRecord } : {})
-        }) ?? Promise.resolve(),
+        }) ?? Promise.resolve(undefined),
       { acceptedWithoutResult: () => undefined }
     )
     void logFrontendError({
@@ -1513,6 +1515,7 @@ export async function acpPromoteSession(
       source: 'acp-api.promoteSession',
       message: `Warm-pool session ${sessionId} promoted to durable (agent ${agentId})`
     })
+    return run.result ?? null
   } catch (err) {
     void logFrontendError({
       source: 'acp-api.promoteSession',

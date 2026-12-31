@@ -48,6 +48,7 @@ fn approval_is_refused_until_the_agent_is_known_on_this_host() {
     assert_eq!(refused.code(), "has_issues");
 
     service.engine().agents().record(&AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("claude".to_string()),
         name: "Claude".to_string(),
         command: "claude".to_string(),

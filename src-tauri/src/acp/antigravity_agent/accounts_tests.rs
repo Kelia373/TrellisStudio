@@ -23,6 +23,7 @@ fn host(signed_out: &[&str]) -> (tempfile::TempDir, AntigravityAgentService, Arc
 
 fn antigravity_config() -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(ANTIGRAVITY_ACP_CONFIG_ID.to_string()),
         name: "Antigravity".to_string(),
         command: "agy_acp_server".to_string(),

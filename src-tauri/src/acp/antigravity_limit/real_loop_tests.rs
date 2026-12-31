@@ -141,6 +141,7 @@ impl Host {
     async fn open_chat(&self, python: &str) -> (AgentId, SessionId) {
         let script = self.dir.path().join("mock_agent.py");
         let config = AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(ANTIGRAVITY_CONFIG_ID.to_string()),
             name: "Antigravity".to_string(),
             command: python.to_string(),

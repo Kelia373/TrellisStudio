@@ -128,6 +128,7 @@ impl Host {
             "acp-registry-binaries/claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
         );
         self.open(AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(CLAUDE_CONFIG_ID.to_string()),
             name: "Claude Agent".to_string(),
             command: "node".to_string(),
@@ -141,6 +142,7 @@ impl Host {
     async fn open_codex(&self) -> (AgentId, SessionId) {
         let script = self.dir.path().join("mock_agent.py");
         self.open(AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(CODEX_CONFIG_ID.to_string()),
             name: "Codex".to_string(),
             command: self.python.to_string(),

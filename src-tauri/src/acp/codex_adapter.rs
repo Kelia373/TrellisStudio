@@ -213,6 +213,7 @@ mod tests {
     #[test]
     fn launcher_detection_distinguishes_codex_cli_adapter_and_npx() {
         let config = |command: &str, args: &[&str]| AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some("acp-registry:codex-acp".to_string()),
             name: "Codex".to_string(),
             command: command.to_string(),

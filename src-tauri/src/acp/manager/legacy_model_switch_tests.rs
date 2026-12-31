@@ -71,6 +71,7 @@ async fn spawn_mock(acp: &Arc<AcpManager>, root: &std::path::Path) -> AgentId {
     let script = root.join("agent.py");
     std::fs::write(&script, MOCK_LEGACY_MODELS).expect("script");
     acp.spawn(AgentConfig {
+        trusted_base_config_id: None,
         config_id: None,
         name: "hermes-mock".to_string(),
         command: python.to_string(),

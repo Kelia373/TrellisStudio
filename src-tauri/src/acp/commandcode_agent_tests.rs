@@ -94,6 +94,7 @@ fn commandcode_acp_spawn_rewrites_npm_cmd_shim_to_node_and_keeps_acp_arg() {
     std::fs::write(&shim, shim_content).unwrap();
 
     let config = crate::acp::config::AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(AGENT_ID.to_string()),
         name: AGENT_NAME.to_string(),
         command: shim.to_string_lossy().into_owned(),

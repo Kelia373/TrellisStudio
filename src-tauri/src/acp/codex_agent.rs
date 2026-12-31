@@ -274,7 +274,7 @@ impl CodexAgentService {
         project_id: Option<&str>,
         chat: &crate::acp::claude_agent::LaunchChat,
     ) -> Result<CodexLaunchAuth, String> {
-        if !self.active || config.config_id.as_deref() != Some(CODEX_ACP_CONFIG_ID) {
+        if !self.active || config.base_config_id() != Some(CODEX_ACP_CONFIG_ID) {
             return Ok(CodexLaunchAuth::Unmanaged);
         }
         let account = self.resolve_account(project_id, chat);

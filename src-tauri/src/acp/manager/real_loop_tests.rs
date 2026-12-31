@@ -509,6 +509,7 @@ impl Harness {
         };
         let spawned = acp
             .spawn(AgentConfig {
+                trusted_base_config_id: None,
                 config_id: None,
                 name: "mock-agent".to_string(),
                 command: python.to_string(),
@@ -786,6 +787,7 @@ async fn start_failure_detail_embeds_the_masked_stderr_tail() {
     let acp = AcpManager::new(vec![]);
     let error = acp
         .spawn(AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some("custom-diag".to_string()),
             name: "diag".to_string(),
             command: python.to_string(),
@@ -1861,6 +1863,7 @@ async fn idle_agent_driver_thread_stays_parked() {
     let acp = Arc::new(AcpManager::new(Vec::new()));
     let spawned = acp
         .spawn(AgentConfig {
+            trusted_base_config_id: None,
             config_id: None,
             name: "mock-agent".to_string(),
             command: python.to_string(),

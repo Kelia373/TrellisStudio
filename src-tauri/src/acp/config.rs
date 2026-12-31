@@ -90,6 +90,13 @@ pub struct AgentConfig {
     /// never used as a filesystem component and may be absent for older clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_id: Option<String>,
+    /// Host-trusted base config identity when the host itself derived this
+    /// config from a verified base config (`<base>::bot:<slug>` or a host bot
+    /// runtime key). Never accepted from the wire; only host derivation points
+    /// may set it.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) trusted_base_config_id: Option<String>,
     /// Human-readable name for this agent (also used as the MCP server name in the
     /// underlying stdio transport config).
     pub name: String,
@@ -248,6 +255,17 @@ pub fn probe_registry_runtime() -> AcpRuntimeProbe {
 }
 
 impl AgentConfig {
+    /// The trusted configured base identity behind a host-derived Bot config.
+    /// Managed provider layers match this base id, never the derived id, so bot
+    /// extra args cannot bypass credential isolation; a client-supplied
+    /// `::bot:<slug>` string without host derivation is just its raw id.
+    #[must_use]
+    pub(crate) fn base_config_id(&self) -> Option<&str> {
+        self.trusted_base_config_id
+            .as_deref()
+            .or(self.config_id.as_deref())
+    }
+
     /// Convert this config into the protocol stdio server config used to spawn
     /// the subprocess via `agent_client_protocol::AcpAgent`.
     ///

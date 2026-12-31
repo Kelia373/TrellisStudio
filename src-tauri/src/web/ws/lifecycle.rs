@@ -140,14 +140,18 @@ pub(super) async fn handle_promote_session(
         )
         .await
     {
-        Ok(()) => {
+        Ok(session_binding) => {
             tracing::info!(
                 target: "termul::web::ws",
                 agent_id = %parsed.agent_id,
                 session_id = %session_id,
                 "promote_session: warm-pool session promoted to durable"
             );
-            WsReply::ok(id, Some(json!({})))
+            let payload = match session_binding {
+                Some(binding) => json!({ "sessionBinding": binding }),
+                None => json!({}),
+            };
+            WsReply::ok(id, Some(payload))
         }
         // An unknown session id is a lookup failure, not an unsupported call
         // (mirrors the `unknown agent` mapping in `acp_err_to_reply`).
