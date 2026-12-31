@@ -304,6 +304,10 @@ pub fn router(
         .route("/provider-cooldown", get(crate::web::routing_api::list_cooldowns))
         .route("/provider-cooldown/pause", post(crate::web::routing_api::pause_cooldown))
         .route("/provider-cooldown/resume", post(crate::web::routing_api::resume_cooldown))
+        .route(
+            "/provider-cooldown/resume-cooldown",
+            post(crate::web::routing_api::resume_pool_cooldown),
+        )
         .route("/routing/resolve-slot", post(crate::web::routing_api::resolve_slot))
         .route(
             "/routing/resolve-initial",
@@ -885,6 +889,10 @@ pub fn router_with_static(
         .route("/provider-cooldown", get(crate::web::routing_api::list_cooldowns))
         .route("/provider-cooldown/pause", post(crate::web::routing_api::pause_cooldown))
         .route("/provider-cooldown/resume", post(crate::web::routing_api::resume_cooldown))
+        .route(
+            "/provider-cooldown/resume-cooldown",
+            post(crate::web::routing_api::resume_pool_cooldown),
+        )
         .route("/routing/resolve-slot", post(crate::web::routing_api::resolve_slot))
         .route(
             "/routing/resolve-initial",

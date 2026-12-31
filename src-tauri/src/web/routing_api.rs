@@ -284,6 +284,41 @@ pub async fn resume_cooldown(
     }
 }
 
+/// `POST /provider-cooldown/resume-cooldown` — pool recovery clears only an
+/// automatic cooldown; a manual pause is never lifted by this call.
+pub async fn resume_pool_cooldown(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<ProviderCooldown>> {
+    if let Some(forbidden) = check_local_only::<ProviderCooldown>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/provider-cooldown",
+    ) {
+        return Json(forbidden);
+    }
+    let dir = match app_data(&state) {
+        Ok(dir) => dir,
+        Err(error) => return refused(error),
+    };
+    let request: CooldownAccountRequest = match parse(&body) {
+        Ok(request) => request,
+        Err(error) => return refused(error),
+    };
+    let now = provider_cooldown::now_ms();
+    match ProviderCooldownStore::open(dir)
+        .and_then(|store| store.resume_cooldown(&request.account_key, now))
+    {
+        Ok(row) => {
+            crate::web::watch::publish_provider_cooldown_changed(state.relay.as_ref());
+            Json(IpcBody::ok(row))
+        }
+        Err(error) => refused(routing_err(error)),
+    }
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolveSlotRequest {

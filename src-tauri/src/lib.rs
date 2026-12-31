@@ -2716,6 +2716,7 @@ pub fn run() {
             commands::routing::provider_cooldown_list,
             commands::routing::provider_cooldown_pause,
             commands::routing::provider_cooldown_resume,
+            commands::routing::provider_cooldown_resume_cooldown,
             commands::routing::routing_resolve_slot,
             commands::routing::routing_resolve_initial,
             commands::routing::routing_record_failure,

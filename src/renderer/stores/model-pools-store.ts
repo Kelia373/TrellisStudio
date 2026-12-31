@@ -23,6 +23,7 @@ import {
   type RecordFailureResult,
   type RoutingOutcome,
   recordRoutingFailure,
+  resumePoolCooldown,
   resumeProviderCooldown,
   updateModelPool
 } from '@/lib/model-pools-api'
@@ -74,6 +75,7 @@ interface ModelPoolsState {
   removePool: (poolId: string) => Promise<RoutingOutcome<boolean>>
   pauseAccount: (accountKey: string, reason?: string) => Promise<RoutingOutcome<ProviderCooldown>>
   resumeAccount: (accountKey: string) => Promise<RoutingOutcome<ProviderCooldown>>
+  resumePoolCooldown: (accountKey: string) => Promise<RoutingOutcome<ProviderCooldown>>
   recordFailure: (input: RecordFailureInput) => Promise<RoutingOutcome<RecordFailureResult>>
   applyCooldown: (row: ProviderCooldown) => void
 }
@@ -185,6 +187,16 @@ export const useModelPoolsStore = create<ModelPoolsState>((set, get) => ({
     const outcome = await resumeProviderCooldown(accountKey)
     if (!outcome.ok || !outcome.data) {
       toast.error('Could not resume the account', { description: outcome.message })
+      return outcome
+    }
+    get().applyCooldown(outcome.data)
+    return outcome
+  },
+
+  resumePoolCooldown: async (accountKey) => {
+    const outcome = await resumePoolCooldown(accountKey)
+    if (!outcome.ok || !outcome.data) {
+      toast.error('Could not clear the account cooldown', { description: outcome.message })
       return outcome
     }
     get().applyCooldown(outcome.data)

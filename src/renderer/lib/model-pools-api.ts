@@ -233,6 +233,21 @@ export async function resumeProviderCooldown(
   return fromWeb(await postJson<ProviderCooldown>('/provider-cooldown/resume', { accountKey }))
 }
 
+/**
+ * Pool recovery clears only an automatic cooldown. A manual pause committed
+ * on the host stays paused (the host evaluates the status atomically).
+ */
+export async function resumePoolCooldown(
+  accountKey: string
+): Promise<RoutingOutcome<ProviderCooldown>> {
+  if (isTauriContext()) {
+    return invokeOutcome<ProviderCooldown>('provider_cooldown_resume_cooldown', { accountKey })
+  }
+  return fromWeb(
+    await postJson<ProviderCooldown>('/provider-cooldown/resume-cooldown', { accountKey })
+  )
+}
+
 export async function resolveRoutingSlot(poolId: string): Promise<RoutingOutcome<ModelPoolSlot>> {
   if (isTauriContext()) return invokeOutcome<ModelPoolSlot>('routing_resolve_slot', { poolId })
   return fromWeb(await postJson<ModelPoolSlot>('/routing/resolve-slot', { poolId }))

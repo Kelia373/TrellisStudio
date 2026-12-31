@@ -136,6 +136,7 @@ pub fn global_vault() -> Arc<dyn SecretVault> {
 
 /// The shared service over one vault. Production code uses
 /// [`SecretService::global`]; tests pass their own vault.
+#[derive(Clone)]
 pub struct SecretService {
     vault: Arc<dyn SecretVault>,
 }

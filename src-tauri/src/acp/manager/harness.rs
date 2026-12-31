@@ -9,12 +9,15 @@
 //! Compiled only under `cfg(test)` or the opt-in `test-harness` feature, so it
 //! never ships in a production binary.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1::{AgentCapabilities, ContentBlock, StopReason};
+use agent_client_protocol::schema::v1::{
+    AgentCapabilities, ContentBlock, SessionConfigOptionCategory, SessionConfigSelectOption,
+    StopReason,
+};
 use parking_lot::Mutex;
 
 use super::test_driver::{FakeDriver, FakeTurn};
@@ -81,6 +84,17 @@ pub enum HarnessNewSession {
     Fail(String),
 }
 
+/// Model / reasoning-effort catalog advertised by the fake ACP agent for each
+/// session it creates. `None` keeps the historical no-catalog fake (existing
+/// model-agnostic dispatch tests keep working untouched).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessModelConfig {
+    pub current_model: String,
+    pub models: Vec<String>,
+    pub current_thinking: Option<String>,
+    pub thinking_levels: Vec<String>,
+}
+
 /// Programmable script for one fake ACP agent process.
 #[derive(Debug, Clone)]
 pub struct HarnessAgentScript {
@@ -89,6 +103,9 @@ pub struct HarnessAgentScript {
     initial_sessions: Vec<String>,
     initial_ephemeral: Vec<String>,
     emit_chunks: bool,
+    model_config: Option<HarnessModelConfig>,
+    rejected_models: Vec<String>,
+    rejected_thinking: Vec<String>,
 }
 
 impl Default for HarnessAgentScript {
@@ -99,6 +116,9 @@ impl Default for HarnessAgentScript {
             initial_sessions: Vec::new(),
             initial_ephemeral: Vec::new(),
             emit_chunks: true,
+            model_config: None,
+            rejected_models: Vec::new(),
+            rejected_thinking: Vec::new(),
         }
     }
 }
@@ -166,6 +186,120 @@ impl HarnessAgentScript {
         self.emit_chunks = emit;
         self
     }
+
+    /// Make every session this fake creates advertise a Model selector (and
+    /// optionally a thought-level selector) with the given defaults/options.
+    #[must_use]
+    pub fn model_config(
+        mut self,
+        current_model: &str,
+        models: &[&str],
+        current_thinking: Option<&str>,
+        thinking_levels: &[&str],
+    ) -> Self {
+        self.model_config = Some(HarnessModelConfig {
+            current_model: current_model.to_string(),
+            models: models.iter().map(|model| (*model).to_string()).collect(),
+            current_thinking: current_thinking.map(str::to_string),
+            thinking_levels: thinking_levels
+                .iter()
+                .map(|level| (*level).to_string())
+                .collect(),
+        });
+        self
+    }
+
+    /// Make the fake reject a model target (agent refusal / unavailable).
+    #[must_use]
+    pub fn reject_model(mut self, model: &str) -> Self {
+        self.rejected_models.push(model.to_string());
+        self
+    }
+
+    /// Make the fake reject a reasoning-effort target.
+    #[must_use]
+    pub fn reject_thinking(mut self, level: &str) -> Self {
+        self.rejected_thinking.push(level.to_string());
+        self
+    }
+}
+
+/// The session model/effort state captured when a prompt reaches the fake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessPromptState {
+    pub session_id: String,
+    pub model: Option<String>,
+    pub thinking_level: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct HarnessSessionModels {
+    current_model: String,
+    models: Vec<String>,
+    current_thinking: Option<String>,
+    thinking_levels: Vec<String>,
+}
+
+fn resolve_fake_model(available: &[String], wanted: &str) -> Option<String> {
+    if let Some(exact) = available.iter().find(|model| model.as_str() == wanted) {
+        return Some(exact.clone());
+    }
+    if wanted.contains('/') {
+        let bare: Vec<&String> = available
+            .iter()
+            .filter(|model| !model.contains('/') && wanted.ends_with(&format!("/{model}")))
+            .collect();
+        if bare.len() == 1 {
+            return Some(bare[0].clone());
+        }
+    } else {
+        let prefixed: Vec<&String> = available
+            .iter()
+            .filter(|model| model.contains('/') && model.ends_with(&format!("/{wanted}")))
+            .collect();
+        if prefixed.len() == 1 {
+            return Some(prefixed[0].clone());
+        }
+    }
+    None
+}
+
+fn harness_session_options(
+    state: &HarnessSessionModels,
+) -> (Vec<SessionConfigOption>, Option<SessionModelState>) {
+    let model_option = SessionConfigOption::select(
+        "model",
+        "Model",
+        state.current_model.clone(),
+        state
+            .models
+            .iter()
+            .map(|model| SessionConfigSelectOption::new(model.clone(), model.clone()))
+            .collect::<Vec<_>>(),
+    )
+    .category(SessionConfigOptionCategory::Model);
+    let mut options = vec![model_option];
+    if !state.thinking_levels.is_empty() {
+        let current = state
+            .current_thinking
+            .clone()
+            .unwrap_or_else(|| state.thinking_levels[0].clone());
+        options.push(
+            SessionConfigOption::select(
+                "thought_level",
+                "Thinking",
+                current,
+                state
+                    .thinking_levels
+                    .iter()
+                    .map(|level| SessionConfigSelectOption::new(level.clone(), level.clone()))
+                    .collect::<Vec<_>>(),
+            )
+            .category(SessionConfigOptionCategory::ThoughtLevel),
+        );
+    }
+    let models = events::models_from_config_options(Some(options.as_slice()));
+    (options, models)
 }
 
 /// Observable state of one fake ACP agent process.
@@ -189,6 +323,11 @@ struct HarnessAgentState {
     /// Captured durable metadata for a promotable ephemeral session, consumed
     /// by the real host promotion/commit transaction.
     registrations: HashMap<String, SessionRegistration>,
+    /// Current model/effort selection of each session when the script
+    /// advertises a model catalog.
+    session_models: HashMap<String, HarnessSessionModels>,
+    /// Model/effort observed at the moment each prompt reached the fake.
+    prompt_states: Vec<HarnessPromptState>,
     shut_down: bool,
 }
 
@@ -252,6 +391,32 @@ impl HarnessAgent {
     #[must_use]
     pub fn mode_calls(&self) -> Vec<(String, String)> {
         self.state.lock().mode_calls.clone()
+    }
+
+    /// The session's current model id, when the script advertises models.
+    #[must_use]
+    pub fn current_model(&self, session_id: &str) -> Option<String> {
+        self.state
+            .lock()
+            .session_models
+            .get(session_id)
+            .map(|state| state.current_model.clone())
+    }
+
+    /// The session's current reasoning-effort level, when advertised.
+    #[must_use]
+    pub fn current_thinking(&self, session_id: &str) -> Option<String> {
+        self.state
+            .lock()
+            .session_models
+            .get(session_id)
+            .and_then(|state| state.current_thinking.clone())
+    }
+
+    /// The model/effort observed for every prompt that reached this fake.
+    #[must_use]
+    pub fn prompt_states(&self) -> Vec<HarnessPromptState> {
+        self.state.lock().prompt_states.clone()
     }
 }
 
@@ -467,6 +632,9 @@ fn spawn_fake_process(
     let task_agent_id = agent_id.clone();
     let sinks = manager.sinks.clone();
     let persistence = manager.persistence.clone();
+    let script_model_config = script.model_config.clone();
+    let rejected_models: HashSet<String> = script.rejected_models.iter().cloned().collect();
+    let rejected_thinking: HashSet<String> = script.rejected_thinking.iter().cloned().collect();
     let mut new_session_script = script.new_sessions.clone();
     let mut auto_session_counter = 0usize;
 
@@ -554,6 +722,22 @@ fn spawn_fake_process(
                             }
                         }
                     }
+                    let (config_options, models) = if let Some(config) = &script_model_config {
+                        let session_models = HarnessSessionModels {
+                            current_model: config.current_model.clone(),
+                            models: config.models.clone(),
+                            current_thinking: config.current_thinking.clone(),
+                            thinking_levels: config.thinking_levels.clone(),
+                        };
+                        let (options, models) = harness_session_options(&session_models);
+                        task_state
+                            .lock()
+                            .session_models
+                            .insert(session_id.clone(), session_models);
+                        (Some(options), models)
+                    } else {
+                        (None, None)
+                    };
                     events::fan_out(
                         &sinks,
                         Some(session_id.as_str()),
@@ -562,18 +746,19 @@ fn spawn_fake_process(
                             agent_id: task_agent_id.clone(),
                             session_id: SessionId(session_id.clone()),
                             modes: None,
-                            models: None,
-                            config_options: None,
+                            models: models.clone(),
+                            config_options: config_options.clone(),
                         },
                     );
                     let _ = reply.send(Ok(NewSessionOutcome {
                         session_id: SessionId(session_id),
                         modes: None,
-                        models: None,
-                        config_options: None,
+                        models,
+                        config_options,
                         cwd: None,
                         antigravity_tier: None,
                         agent_id: None,
+                        session_binding: None,
                     }));
                 }
                 AcpCommand::SendPrompt {
@@ -592,7 +777,23 @@ fn spawn_fake_process(
                         })
                         .collect::<Vec<_>>()
                         .join("\n");
-                    task_state.lock().prompts.push(text);
+                    {
+                        let mut inner = task_state.lock();
+                        inner.prompts.push(text);
+                        let model = inner
+                            .session_models
+                            .get(&session_id.0)
+                            .map(|state| state.current_model.clone());
+                        let thinking_level = inner
+                            .session_models
+                            .get(&session_id.0)
+                            .and_then(|state| state.current_thinking.clone());
+                        inner.prompt_states.push(HarnessPromptState {
+                            session_id: session_id.0.clone(),
+                            model,
+                            thinking_level,
+                        });
+                    }
                     driver.send_prompt(session_id, turn_id, on_accept, accepted, reply);
                 }
                 AcpCommand::CancelPrompt { session_id, reply } => {
@@ -728,12 +929,136 @@ fn spawn_fake_process(
                         .push((session_id.0.clone(), enabled));
                     let _ = reply.send(Ok(()));
                 }
-                AcpCommand::SetModel { reply, .. }
-                | AcpCommand::RespondElicitation { reply, .. } => {
-                    let _ = reply.send(Ok(()));
+                AcpCommand::LoadSession {
+                    session_id, reply, ..
                 }
-                AcpCommand::SetConfigOption { reply, .. } => {
-                    let _ = reply.send(Ok(None));
+                | AcpCommand::ResumeSession {
+                    session_id, reply, ..
+                } => {
+                    let exists = task_state.lock().sessions.contains(&session_id.0);
+                    if !exists {
+                        let _ = reply.send(Err(format!(
+                            "session not found: {}",
+                            session_id.0
+                        )));
+                        continue;
+                    }
+                    let (config_options, models) = if let Some(config) = &script_model_config {
+                        let inner = task_state.lock();
+                        let state = inner
+                            .session_models
+                            .get(&session_id.0)
+                            .cloned()
+                            .unwrap_or_else(|| HarnessSessionModels {
+                                current_model: config.current_model.clone(),
+                                models: config.models.clone(),
+                                current_thinking: config.current_thinking.clone(),
+                                thinking_levels: config.thinking_levels.clone(),
+                            });
+                        let (options, models) = harness_session_options(&state);
+                        (Some(options), models)
+                    } else {
+                        (None, None)
+                    };
+                    let _ = reply.send(Ok(SessionReopenOutcome {
+                        modes: None,
+                        models,
+                        config_options,
+                        answered_by_host: false,
+                    }));
+                }
+                AcpCommand::SetModel {
+                    session_id,
+                    model_id,
+                    reply,
+                } => {
+                    let outcome = if let Some(config) = &script_model_config {
+                        let mut inner = task_state.lock();
+                        let state = inner
+                            .session_models
+                            .entry(session_id.0.clone())
+                            .or_insert_with(|| HarnessSessionModels {
+                                current_model: config.current_model.clone(),
+                                models: config.models.clone(),
+                                current_thinking: config.current_thinking.clone(),
+                                thinking_levels: config.thinking_levels.clone(),
+                            });
+                        let resolved = resolve_fake_model(&state.models, &model_id);
+                        match resolved {
+                            None => Err(format!("model {model_id} is not offered")),
+                            Some(resolved) if rejected_models.contains(&resolved) => {
+                                Err(format!("model {model_id} was rejected by the fake agent"))
+                            }
+                            Some(resolved) => {
+                                state.current_model = resolved;
+                                let (options, models) = harness_session_options(state);
+                                Ok(SessionModelUpdate {
+                                    config_options: Some(options),
+                                    models,
+                                })
+                            }
+                        }
+                    } else {
+                        Ok(SessionModelUpdate::default())
+                    };
+                    let _ = reply.send(outcome);
+                }
+                AcpCommand::SetConfigOption {
+                    session_id,
+                    config_id,
+                    value,
+                    reply,
+                } => {
+                    let outcome = if let Some(config) = &script_model_config {
+                        let wanted = match &value {
+                            ConfigOptionValue::Text(text) => text.clone(),
+                            ConfigOptionValue::Bool(flag) => flag.to_string(),
+                        };
+                        let mut inner = task_state.lock();
+                        let state = inner
+                            .session_models
+                            .entry(session_id.0.clone())
+                            .or_insert_with(|| HarnessSessionModels {
+                                current_model: config.current_model.clone(),
+                                models: config.models.clone(),
+                                current_thinking: config.current_thinking.clone(),
+                                thinking_levels: config.thinking_levels.clone(),
+                            });
+                        if config_id == "model" {
+                            let resolved = resolve_fake_model(&state.models, &wanted);
+                            match resolved {
+                                None => Err(format!("model {wanted} is not offered")),
+                                Some(resolved) if rejected_models.contains(&resolved) => {
+                                    Err(format!("model {wanted} was rejected by the fake agent"))
+                                }
+                                Some(resolved) => {
+                                    state.current_model = resolved;
+                                    let (options, _) = harness_session_options(state);
+                                    Ok(Some(options))
+                                }
+                            }
+                        } else if config_id == "thought_level" {
+                            if !state.thinking_levels.iter().any(|level| level == &wanted) {
+                                Err(format!("thinking level {wanted} is not offered"))
+                            } else if rejected_thinking.contains(&wanted) {
+                                Err(format!(
+                                    "thinking level {wanted} was rejected by the fake agent"
+                                ))
+                            } else {
+                                state.current_thinking = Some(wanted);
+                                let (options, _) = harness_session_options(state);
+                                Ok(Some(options))
+                            }
+                        } else {
+                            Ok(None)
+                        }
+                    } else {
+                        Ok(None)
+                    };
+                    let _ = reply.send(outcome);
+                }
+                AcpCommand::RespondElicitation { reply, .. } => {
+                    let _ = reply.send(Ok(()));
                 }
                 AcpCommand::RespondPermission { reply, .. } => {
                     let _ = reply.send(Ok(()));

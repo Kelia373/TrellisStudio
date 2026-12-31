@@ -14,7 +14,9 @@ use super::{
     TIMEOUT_CODE,
 };
 use crate::acp::config::{AgentConfig, SessionId};
-use crate::acp::manager::{AcpManager, PromptAcceptHook, SessionCreationContext};
+use crate::acp::manager::{
+    AcpManager, PromptAcceptHook, SessionCreationContext, SessionLaunchSnapshot,
+};
 use crate::acp::session_persistence::BotSessionKind;
 use crate::bots::{EngineKind, PermissionBias, SessionPackage};
 
@@ -289,7 +291,25 @@ impl AcpBotDriver {
             Err("agent cannot reopen the requested chat session".to_string())
         };
         match reopened {
-            Ok(_) => {
+            Ok(outcome) => {
+                let snapshot = SessionLaunchSnapshot {
+                    models: outcome.models,
+                    config_options: outcome.config_options,
+                };
+                if let Err(error) = self
+                    .manager
+                    .apply_and_verify_launch_target(
+                        agent_id,
+                        &target,
+                        snapshot,
+                        bot.engine_binding.model.as_deref(),
+                        bot.engine_binding.thought_level.as_deref(),
+                    )
+                    .await
+                {
+                    let _ = self.manager.kill(agent_id).await;
+                    return Err(error);
+                }
                 if let Err(error) = self
                     .apply_permission_bias(agent_id, &target, bot, source_session_id)
                     .await
@@ -341,10 +361,34 @@ impl AcpBotDriver {
         }
         let service = crate::bots::Bots::new(&self.data_dir);
         let slug = slug.to_owned();
-        let bot = tokio::task::spawn_blocking(move || service.session_package(&slug))
+        let mut bot = tokio::task::spawn_blocking(move || service.session_package(&slug))
             .await
             .map_err(|error| format!("bot recovery package task failed: {error}"))?
             .map_err(|error| error.to_string())?;
+        // Cold recovery drives the interrupted session on its own persisted
+        // binding, never on the Bot's current defaults.
+        if let Some(binding) = crate::routing::SessionBindings::new(&self.data_dir)
+            .get(&record.session_id)
+            .map_err(|error| error.to_string())?
+        {
+            let account_key = binding.account_id.clone();
+            let decision = crate::routing::InitialRouteDecision {
+                pool_id: binding.effective_pool_id().to_string(),
+                slot_id: None,
+                provider_id: account_key
+                    .as_deref()
+                    .and_then(|key| key.strip_prefix("provider:"))
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string),
+                account_key,
+                agent_id: (!binding.agent_id.trim().is_empty())
+                    .then(|| binding.agent_id.trim().to_string()),
+                model_id: binding.model_id,
+                thinking_level: binding.thinking_level,
+            };
+            decision.apply_to_bot_package(&mut bot);
+        }
         let cwd = record
             .cwd
             .clone()
@@ -404,7 +448,27 @@ impl AcpBotDriver {
         } else {
             Err("agent cannot reopen a persisted task session".to_string())
         };
-        if let Err(error) = reopened {
+        let reopen_outcome = match reopened {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let _ = self.manager.kill(&agent_id).await;
+                return Err(error);
+            }
+        };
+        if let Err(error) = self
+            .manager
+            .apply_and_verify_launch_target(
+                &agent_id,
+                &session_id,
+                SessionLaunchSnapshot {
+                    models: reopen_outcome.models,
+                    config_options: reopen_outcome.config_options,
+                },
+                bot.engine_binding.model.as_deref(),
+                bot.engine_binding.thought_level.as_deref(),
+            )
+            .await
+        {
             let _ = self.manager.kill(&agent_id).await;
             return Err(error);
         }
@@ -628,40 +692,61 @@ impl BotDriver for AcpBotDriver {
             } else {
                 Err("agent cannot reopen a persisted task session".to_string())
             };
-            if let Err(error) = reopened {
-                if recorded.is_some() {
-                    let _ = self.manager.kill(&agent_id).await;
-                    return Err(format!(
-                        "recorded group session {} could not be reopened ({error}); refusing \
-                         to fall back to another group session",
+            match reopened {
+                Err(error) => {
+                    if recorded.is_some() {
+                        let _ = self.manager.kill(&agent_id).await;
+                        return Err(format!(
+                            "recorded group session {} could not be reopened ({error}); refusing \
+                             to fall back to another group session",
+                            crate::logging::redact_session_id(&existing_id)
+                        ));
+                    }
+                    log::warn!(
+                        "[bot-dispatch] reopening task session {} failed; creating a fresh one",
                         crate::logging::redact_session_id(&existing_id)
-                    ));
+                    );
                 }
-                log::warn!(
-                    "[bot-dispatch] reopening task session {} failed; creating a fresh one",
-                    crate::logging::redact_session_id(&existing_id)
-                );
-            } else {
-                if let Err(error) = self
-                    .apply_permission_bias(
-                        &agent_id,
-                        &session_id,
-                        bot,
-                        turn.origin_session_id.as_deref(),
-                    )
-                    .await
-                {
-                    let _ = self.manager.kill(&agent_id).await;
-                    return Err(error);
+                Ok(reopen_outcome) => {
+                    let snapshot = SessionLaunchSnapshot {
+                        models: reopen_outcome.models,
+                        config_options: reopen_outcome.config_options,
+                    };
+                    if let Err(error) = self
+                        .manager
+                        .apply_and_verify_launch_target(
+                            &agent_id,
+                            &session_id,
+                            snapshot,
+                            bot.engine_binding.model.as_deref(),
+                            bot.engine_binding.thought_level.as_deref(),
+                        )
+                        .await
+                    {
+                        let _ = self.manager.kill(&agent_id).await;
+                        return Err(error);
+                    }
+                    if let Err(error) = self
+                        .apply_permission_bias(
+                            &agent_id,
+                            &session_id,
+                            bot,
+                            turn.origin_session_id.as_deref(),
+                        )
+                        .await
+                    {
+                        let _ = self.manager.kill(&agent_id).await;
+                        return Err(error);
+                    }
+                    return Ok(TaskSession {
+                        bot_slug: bot_slug.to_string(),
+                        agent_id,
+                        session_id,
+                        cwd,
+                        project_id: turn.project_id.clone(),
+                        ref_id: turn.ref_id.clone(),
+                    });
                 }
-                return Ok(TaskSession {
-                    bot_slug: bot_slug.to_string(),
-                    agent_id,
-                    session_id,
-                    cwd,
-                    project_id: turn.project_id.clone(),
-                    ref_id: turn.ref_id.clone(),
-                });
             }
         }
         let created = self
@@ -679,6 +764,8 @@ impl BotDriver for AcpBotDriver {
                     bot_session_kind: Some(turn.kind),
                     ref_id: Some(turn.ref_id.clone()),
                     worktree_path: turn.worktree_path.clone(),
+                    model_id: bot.engine_binding.model.clone(),
+                    thinking_level: bot.engine_binding.thought_level.clone(),
                     ..SessionCreationContext::default()
                 },
             )
@@ -1035,6 +1122,23 @@ impl BotDriver for AcpBotDriver {
                     && entry.archived_at.is_none()
             })
             .map(|entry| (entry.cwd, entry.project_id))
+    }
+
+    fn existing_task_session_id(
+        &self,
+        bot_slug: &str,
+        kind: BotSessionKind,
+        ref_id: &str,
+        cwd: &str,
+        project_id: Option<&str>,
+    ) -> Option<String> {
+        let workspace = ResolvedWorkspace {
+            project_id: project_id.map(str::to_string),
+            cwd: cwd.to_string(),
+            worktree_path: None,
+        };
+        self.existing_task_session(bot_slug, kind, ref_id, &workspace)
+            .map(|(session_id, _)| session_id)
     }
 }
 

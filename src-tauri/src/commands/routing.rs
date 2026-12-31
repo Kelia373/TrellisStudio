@@ -129,6 +129,22 @@ pub async fn provider_cooldown_resume(
     Ok(row)
 }
 
+/// Clear ONLY an automatic cooldown (pool recovery). A manual pause stays
+/// paused; same contract as `POST /provider-cooldown/resume-cooldown`.
+#[tauri::command]
+pub async fn provider_cooldown_resume_cooldown(
+    data: tauri::State<'_, SharedLiveData>,
+    relay: tauri::State<'_, std::sync::Arc<WsRelaySink>>,
+    account_key: String,
+) -> Result<ProviderCooldown, String> {
+    let now = provider_cooldown::now_ms();
+    let row = ProviderCooldownStore::open(app_data(&data))
+        .and_then(|store| store.resume_cooldown(&account_key, now))
+        .map_err(|error| error.wire())?;
+    watch::publish_provider_cooldown_changed(relay.as_ref());
+    Ok(row)
+}
+
 /// Resolve the first usable slot of a pool. A fully blocked custom pool
 /// answers `POOL_EXHAUSTED: ...` so the renderer can offer its escape actions.
 #[tauri::command]

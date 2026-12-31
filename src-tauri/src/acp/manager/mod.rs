@@ -83,7 +83,9 @@ pub(crate) use gates::{
 mod history;
 mod import_session_history;
 mod launch;
+mod launch_target;
 pub use launch::{AgentLaunch, LaunchRecipe};
+pub(crate) use launch_target::{SessionLaunchSnapshot, SessionModelUpdate};
 mod import_steps;
 mod native_subagents;
 mod project_binding;
@@ -193,6 +195,11 @@ pub struct NewSessionOutcome {
     /// permissions, prompts and release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentId>,
+    /// The authoritative per-session routing binding the host committed for
+    /// this new session (when it was created through a route decision). The
+    /// renderer mirrors this record locally without a second IPC write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_binding: Option<crate::routing::SessionActiveBinding>,
 }
 
 /// Trusted server-side context attached to durable session registration.
@@ -261,6 +268,9 @@ pub struct SessionCreationContext {
     pub account_key: Option<String>,
     /// Target model for this session (slot model on a hot switch).
     pub model_id: Option<String>,
+    /// Target reasoning-effort level for this session (slot thinking level on
+    /// a routed launch or hot switch).
+    pub thinking_level: Option<String>,
 }
 
 /// Apply a routing-slot target to a compiled bot package (cloned for this
@@ -532,7 +542,7 @@ enum AcpCommand {
     SetModel {
         session_id: SessionId,
         model_id: String,
-        reply: oneshot::Sender<Result<(), String>>,
+        reply: oneshot::Sender<Result<SessionModelUpdate, String>>,
     },
     SetConfigOption {
         session_id: SessionId,
@@ -2179,6 +2189,8 @@ impl AcpManager {
             };
 
         let context_ephemeral = context.ephemeral;
+        let target_model = context.model_id.clone();
+        let target_thinking = context.thinking_level.clone();
         let outcome = async {
             // Inject OAuth Bearer tokens into HTTP/SSE MCP server configs so
             // authenticated servers (e.g., Mobbin) work in agent sessions.
@@ -2240,6 +2252,36 @@ impl AcpManager {
                     self.agent_launch(agent_id).map(|launch| launch.antigravity),
                     outcome.antigravity_tier.clone(),
                 );
+                if target_model.is_some() || target_thinking.is_some() {
+                    let snapshot = SessionLaunchSnapshot {
+                        models: outcome.models.clone(),
+                        config_options: outcome.config_options.clone(),
+                    };
+                    match self
+                        .apply_and_verify_launch_target(
+                            &actual_agent_id,
+                            &outcome.session_id,
+                            snapshot,
+                            target_model.as_deref(),
+                            target_thinking.as_deref(),
+                        )
+                        .await
+                    {
+                        Ok(applied) => {
+                            outcome.models = applied.models;
+                            outcome.config_options = applied.config_options;
+                        }
+                        Err(error) => {
+                            self.rollback_created_session(
+                                &actual_agent_id,
+                                outcome.session_id.clone(),
+                                context_ephemeral,
+                            )
+                            .await;
+                            return Err(error);
+                        }
+                    }
+                }
                 self.record_launch_recipe(
                     agent_id,
                     &outcome.session_id.0,
@@ -3234,13 +3276,9 @@ impl AcpManager {
         session_id: SessionId,
         model_id: String,
     ) -> Result<(), String> {
-        let tx = self.command_tx(agent_id)?;
-        send_command(&tx, |reply| AcpCommand::SetModel {
-            session_id,
-            model_id,
-            reply,
-        })
-        .await
+        self.set_model_with_options(agent_id, session_id, model_id)
+            .await
+            .map(|_| ())
     }
 
     /// Set an option, returning its snapshot if the agent supplied one.
@@ -3879,6 +3917,7 @@ impl AcpManager {
                             cwd: None,
                             antigravity_tier: None,
                             agent_id: None,
+                            session_binding: None,
                         }));
                     }
                     AcpCommand::OwnsSession { session_id, reply } => {

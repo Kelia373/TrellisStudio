@@ -283,21 +283,25 @@ pub(crate) async fn handle_create_session(
     // hot-switch target (already chosen) and keeps its supplied route; an
     // initial launch either receives the host-resolved decision from the
     // renderer or resolves it here from the live routing sources.
+    // The host re-resolves the initial route from its live pools, cooldown and
+    // account availability every time: a renderer-supplied decision is only a
+    // hint and can never bypass a pause / cooldown committed in between.
+    if parsed.initial_route.is_some() {
+        log::debug!(
+            target: "termul::web::ws",
+            "create_session: re-resolving the initial route on the host"
+        );
+    }
     let route_decision = if let Some(binding) = bot_binding.as_ref() {
         if parsed.account_key.is_none() {
-            let resolved = match parsed.initial_route.clone() {
-                Some(decision) => Ok(decision),
-                None => {
-                    crate::routing::decide_host_initial_route(
-                        acp.as_ref(),
-                        crate::web::store::global().as_deref(),
-                        crate::secrets::SecretService::global(),
-                        app_data.as_deref().unwrap_or_else(|| Path::new(".")),
-                        binding,
-                    )
-                    .await
-                }
-            };
+            let resolved = crate::routing::decide_host_initial_route(
+                acp.as_ref(),
+                crate::web::store::global().as_deref(),
+                crate::secrets::SecretService::global(),
+                app_data.as_deref().unwrap_or_else(|| Path::new(".")),
+                binding,
+            )
+            .await;
             match resolved {
                 Ok(decision) => Some(decision),
                 Err(error) => {
@@ -402,12 +406,15 @@ pub(crate) async fn handle_create_session(
                         .as_ref()
                         .and_then(|decision| decision.model_id.clone())
                 }),
+                thinking_level: route_decision
+                    .as_ref()
+                    .and_then(|decision| decision.thinking_level.clone()),
                 ..Default::default()
             },
         )
         .await
     {
-        Ok(outcome) => {
+        Ok(mut outcome) => {
             // The session took a while to start. A remove or archive that began
             // meanwhile could not see it, so stop it here instead of leaving it
             // bound to a project that is going away or gone.
@@ -430,16 +437,40 @@ pub(crate) async fn handle_create_session(
             }
             if let Some(decision) = route_decision.as_ref() {
                 let binding = decision.to_session_binding();
-                if let Some(dir) = app_data.as_deref() {
-                    if let Err(error) = crate::routing::SessionBindings::new(dir)
+                let persisted = if binding.agent_id.trim().is_empty() {
+                    Err(crate::routing::RoutingError::invalid_input(
+                        "initial route has no effective agent for this session",
+                    ))
+                } else if let Some(dir) = app_data.as_deref() {
+                    crate::routing::SessionBindings::new(dir)
                         .set(&outcome.session_id.0, binding)
-                    {
+                } else {
+                    Err(crate::routing::RoutingError::invalid_input(
+                        "host has no app data directory for session bindings",
+                    ))
+                };
+                match persisted {
+                    Ok(saved) => outcome.session_binding = Some(saved),
+                    Err(error) => {
+                        // Never let an unbound routed session go live: no
+                        // first prompt can be sent without its binding.
+                        let carrier = outcome
+                            .agent_id
+                            .clone()
+                            .unwrap_or_else(|| session_agent_id.clone());
+                        acp.rollback_created_session(
+                            &carrier,
+                            outcome.session_id.clone(),
+                            parsed.ephemeral,
+                        )
+                        .await;
                         warn!(
                             target: "termul::web::ws",
                             session_id = %crate::logging::redact_session_id(&outcome.session_id.0),
                             code = %error.code,
-                            "create_session: could not persist the initial session binding"
+                            "create_session: could not persist the initial session binding; launch rolled back"
                         );
+                        return WsReply::err_with_code(id, "ROUTING_BINDING_FAILED", error.message);
                     }
                 }
             }

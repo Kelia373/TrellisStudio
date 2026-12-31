@@ -7,6 +7,7 @@ import { ModelPoolsSettings } from './ModelPoolsSettings'
 const listModelPools = vi.fn()
 const listProviderCooldowns = vi.fn()
 const resumeProviderCooldown = vi.fn()
+const resumePoolCooldown = vi.fn()
 const deleteModelPool = vi.fn()
 const pauseProviderCooldown = vi.fn()
 const updateModelPool = vi.fn()
@@ -18,6 +19,7 @@ vi.mock('@/lib/model-pools-api', async (importOriginal) => {
     listModelPools: (...args: unknown[]) => listModelPools(...args),
     listProviderCooldowns: (...args: unknown[]) => listProviderCooldowns(...args),
     resumeProviderCooldown: (...args: unknown[]) => resumeProviderCooldown(...args),
+    resumePoolCooldown: (...args: unknown[]) => resumePoolCooldown(...args),
     deleteModelPool: (...args: unknown[]) => deleteModelPool(...args),
     pauseProviderCooldown: (...args: unknown[]) => pauseProviderCooldown(...args),
     updateModelPool: (...args: unknown[]) => updateModelPool(...args)
@@ -55,6 +57,10 @@ beforeEach(() => {
     ok: true,
     data: { accountKey, status: 'active', updatedAt: Date.now() }
   }))
+  resumePoolCooldown.mockImplementation(async (accountKey: string) => ({
+    ok: true,
+    data: { accountKey, status: 'active', updatedAt: Date.now() }
+  }))
   deleteModelPool.mockResolvedValue({ ok: true, data: true })
   updateModelPool.mockImplementation(async (input: ModelPool) => ({ ok: true, data: input }))
   useModelPoolsStore.setState({
@@ -81,7 +87,7 @@ describe('ModelPoolsSettings', () => {
     expect(screen.getByText('系统内置')).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('cooldown-resume-agent-1'))
-    await waitFor(() => expect(resumeProviderCooldown).toHaveBeenCalledWith('agent-1'))
+    await waitFor(() => expect(resumePoolCooldown).toHaveBeenCalledWith('agent-1'))
   })
 
   it('requires danger ConfirmDialog before deleting a custom pool and opens create pool dialog', async () => {

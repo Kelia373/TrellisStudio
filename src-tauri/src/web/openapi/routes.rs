@@ -584,6 +584,13 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::post("/provider-cooldown/resume", Tag::Host, "Immediately resume an account")
         .json::<crate::web::routing_api::CooldownAccountRequest>()
         .ipc::<crate::routing::ProviderCooldown>(),
+    ApiRoute::post(
+        "/provider-cooldown/resume-cooldown",
+        Tag::Host,
+        "Clear automatic cooldowns only; manual pauses stay paused",
+    )
+    .json::<crate::web::routing_api::CooldownAccountRequest>()
+    .ipc::<crate::routing::ProviderCooldown>(),
     ApiRoute::post("/routing/resolve-slot", Tag::Host, "Resolve the next usable pool slot")
         .json::<crate::web::routing_api::ResolveSlotRequest>()
         .ipc::<crate::routing::ModelPoolSlot>(),

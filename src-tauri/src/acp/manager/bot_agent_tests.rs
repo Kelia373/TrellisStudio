@@ -64,6 +64,7 @@ async fn background_bot_session_runs_new_permission_prompt_and_close_on_the_same
                             cwd: None,
                             antigravity_tier: None,
                             agent_id: None,
+                            session_binding: None,
                         }));
                     }
                     AcpCommand::SetSessionFullAccess {
