@@ -1,7 +1,9 @@
 //! `applyPendingLauncherOptions` (`slices/launch.ts`): the mode, model and
 //! option values a launcher or an armed agent switch picked, set on the
-//! session that now exists. One set command at a time, each failure logged
-//! and skipped, so one bad pick never fails the launch or the switch.
+//! session that now exists. One set command at a time. A rejected mode is a
+//! hard failure (unconfirmed permission blocks the launch/switch); model and
+//! config-option failures are logged and skipped so one bad non-permission
+//! pick never fails the rest.
 //!
 //! The run shares `Book::runs`' ids, so the set commands' outcomes come back
 //! through [`State::on_run_command`]. Not here: the `restore` form, which the
@@ -148,7 +150,19 @@ impl State {
         match entry.step {
             Step::Mode => {
                 if let Some(message) = &failure {
-                    warn("mode", message, fx);
+                    let mode = entry.picks.mode_id.clone().unwrap_or_default();
+                    let error = format!(
+                        "Could not confirm permission mode \"{mode}\" on session {}: {message}",
+                        entry.session_id
+                    );
+                    self.book.launchers.remove(&run);
+                    match entry.by {
+                        LauncherCaller::Action(request) => {
+                            fx.push(Effect::rejected(error).for_request(request));
+                        }
+                        LauncherCaller::Switch(id) => self.roll_back_switch(id, error, fx),
+                    }
+                    return;
                 }
                 self.launcher_model(run, fx);
             }

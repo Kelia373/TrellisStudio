@@ -361,6 +361,7 @@ export async function replaceEmptyChat(
   const picks: PendingLauncherOptions = {
     modelId: model.modelId,
     modeId: saved.modeId,
+    permissionTier: saved.permissionTier,
     configValues: {
       ...agentWideValues(saved.configValues, cache?.configOptions ?? []),
       ...model.configValues

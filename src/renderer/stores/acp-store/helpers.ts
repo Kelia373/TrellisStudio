@@ -6,6 +6,7 @@
 
 import type { BugReportSubmitRequest } from '@shared/types/bug-report.types'
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
+import { restoredPermissionSelection } from '@/components/agents/pending-launcher-options'
 import { matchModelId } from '@/components/chat/agent-model-selector/selector-model'
 import { runningBackgroundCommands } from '@/components/chat/background-commands'
 import {
@@ -1985,10 +1986,23 @@ export async function reapplyPersistedComposerOptions(
     // agent-wide record here would let another session of the same agent
     // silently overwrite this chat's permission.
     const options = live?.configOptions ?? []
+    // Validate the saved permission/mode selection through the single restore
+    // flow shared with the launcher. Existing sessions never replay it: each
+    // session keeps and restores its own permission from its durable log.
+    const restoredSavedMode = restoredPermissionSelection({
+      savedModeId: saved.modeId,
+      modes: live?.modes
+    })
     const agentWide = Object.fromEntries(
       Object.entries(savedAgentWideValues(saved, options)).filter(([optionId]) => {
         const option = options.find((o) => o.id === optionId)
         if (option?.category === MODE_CATEGORY) return false
+        if (
+          restoredSavedMode.permissionTier != null &&
+          (optionId === 'permission' || option?.category === MODE_CATEGORY)
+        ) {
+          return false
+        }
         if (optionId === 'permission' && (option == null || option.category === MODE_CATEGORY)) {
           return false
         }
