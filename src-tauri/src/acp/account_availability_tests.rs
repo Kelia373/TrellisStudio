@@ -241,6 +241,85 @@ async fn oauth_multi_account_legacy_key_uses_the_signed_in_account_and_recovers(
 }
 
 #[tokio::test]
+async fn codex_legacy_slot_failure_records_one_canonical_cooldown_key() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _cc = crate::acp::commandcode_accounts::set_state_dir_for_test(&state.join("cc"));
+    std::fs::create_dir_all(state.join("cc")).unwrap();
+    let claude = Arc::new(ClaudeAgentService::with_logins_for_test(&state, &[]));
+    let codex = Arc::new(CodexAgentService::with_logins_for_test(&state, &[]));
+    let work = codex.insert_profile("Work").unwrap();
+    let manager = AcpManager::with_host_agents(Vec::new(), claude, codex)
+        .with_antigravity_agent(Arc::new(AntigravityAgentService::without_host_state()));
+    let snapshot = snapshot_for_host(
+        &manager,
+        None,
+        SecretService::new(Arc::new(MemoryVault::default()) as Arc<dyn SecretVault>),
+        Some(&state),
+    )
+    .await;
+    let codex_key = format!("codex:{}", work.id);
+    let legacy = "agent:acp-registry:codex-acp";
+    assert_eq!(
+        snapshot
+            .resolve_for_slot(legacy)
+            .map(|account| account.account_key.as_str()),
+        Some(codex_key.as_str())
+    );
+
+    let pools = ModelPools::new(&state);
+    let pool = pools
+        .create(pool_request(vec![slot("s-codex", legacy)]))
+        .unwrap();
+    let cooldown_store = ProviderCooldownStore::open(&state).unwrap();
+    let request = crate::routing::RecordFailureRequest {
+        pool_id: Some(pool.id.clone()),
+        current_account_key: Some(legacy.to_string()),
+        message: "HTTP 429 Too Many Requests".into(),
+        code: None,
+        retried: false,
+        class: None,
+        turn_id: None,
+    };
+    let outcome = crate::routing::handle_record_failure(
+        &request,
+        &pools,
+        &cooldown_store,
+        now_ms(),
+        Some(&snapshot),
+    )
+    .unwrap();
+    assert_eq!(outcome.class, crate::routing::FailureClass::QuotaExhausted);
+    let canonical_row = cooldown_store
+        .get(&codex_key)
+        .unwrap()
+        .expect("canonical codex cooldown row");
+    assert_eq!(canonical_row.status, CooldownStatus::Cooldown);
+    assert!(
+        cooldown_store.get(legacy).unwrap().is_none(),
+        "legacy slot alias must not create a second cooldown row"
+    );
+    let plan = crate::routing::plan_after_failure_with_accounts(
+        &pool.id,
+        Some(&pool),
+        Some(&codex_key),
+        crate::routing::FailureClass::QuotaExhausted,
+        &cooldown_store.snapshot().unwrap(),
+        now_ms(),
+        false,
+        Some(&snapshot),
+    );
+    assert!(matches!(
+        plan,
+        crate::routing::FailurePlan::Exhausted {
+            cooled_account_key: Some(key),
+            ..
+        } if key == codex_key
+    ));
+}
+
+#[tokio::test]
 async fn paused_account_is_reported_and_not_routed() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");

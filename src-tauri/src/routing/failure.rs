@@ -879,8 +879,19 @@ pub fn record_and_plan_for_turn(
     } else {
         pools.get(pool_id)?
     };
+    // Keep one cooldown row per real account: a legacy `agent:<configId>`
+    // alias is normalized through the host account snapshot before it is
+    // written or compared with the pool's canonical slots.
+    let current_account_key = current_account_key
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(|key| {
+            accounts
+                .and_then(|snapshot| snapshot.canonical_account_key(key))
+                .unwrap_or_else(|| key.to_string())
+        });
     if class == FailureClass::QuotaExhausted {
-        if let Some(key) = current_account_key.filter(|key| !key.trim().is_empty()) {
+        if let Some(key) = current_account_key.as_deref() {
             cooldown_store.record_limit(
                 key,
                 "Quota or rate limit exhausted",
@@ -907,7 +918,7 @@ pub fn record_and_plan_for_turn(
     Ok(plan_after_failure_with_budget(
         pool_id,
         pool.as_ref(),
-        current_account_key,
+        current_account_key.as_deref(),
         class,
         &snapshot,
         now_ms,

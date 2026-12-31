@@ -38,6 +38,7 @@ import {
   _resetPoolRetryStateForTests,
   clearPoolCooldownsAndRetry,
   confirmPendingPoolSwitch,
+  handlePoolTurnFailure,
   togglePoolAccountPaused
 } from './pool-routing-actions'
 
@@ -264,5 +265,65 @@ describe('Item #239 pool cooldown boundaries', () => {
     const ok = await togglePoolAccountPaused('provider:alpha', true)
     expect(ok).toBe(false)
     expect(useModelPoolsStore.getState().cooldowns['provider:alpha']?.status).toBe('cooldown')
+  })
+
+  it('canonicalizes legacy Codex aliases for pause and failure-report cooldown keys', async () => {
+    useQuotaStore.setState({
+      availability: {
+        snapshot: {
+          generatedAt: 1,
+          accounts: [
+            {
+              accountKey: 'codex:work',
+              accountId: 'work',
+              provider: 'codex',
+              agentId: 'codex-acp',
+              displayName: 'Work Codex',
+              status: 'signed_in',
+              isDefault: true,
+              canCreateSession: true,
+              canRoute: true,
+              models: [],
+              legacyAccountKeys: ['agent:acp-registry:codex-acp', 'agent:codex-acp']
+            }
+          ],
+          currentAccounts: { codex: 'work' }
+        },
+        loaded: true,
+        loading: false,
+        error: null
+      }
+    } as never)
+    api.pauseProviderCooldown.mockResolvedValue({
+      ok: true,
+      data: { accountKey: 'codex:work', status: 'paused', updatedAt: 2 }
+    })
+    const ok = await togglePoolAccountPaused('agent:acp-registry:codex-acp', true)
+    expect(ok).toBe(true)
+    expect(api.pauseProviderCooldown).toHaveBeenCalledWith('codex:work', 'Manually paused')
+    expect(useModelPoolsStore.getState().cooldowns['codex:work']?.status).toBe('paused')
+    expect(useModelPoolsStore.getState().cooldowns['agent:acp-registry:codex-acp']).toBeUndefined()
+
+    useSessionBindingsStore.setState({
+      bindings: {
+        s1: {
+          accountId: 'agent:acp-registry:codex-acp',
+          agentId: 'codex-acp',
+          modelId: 'gpt-5-codex',
+          poolId: 'pool_1'
+        }
+      }
+    })
+    api.recordRoutingFailure.mockResolvedValue({
+      ok: true,
+      data: { class: 'quota_exhausted', plan: { action: 'reportOnly' } }
+    })
+    await handlePoolTurnFailure('s1', { message: 'HTTP 429 Too Many Requests' })
+    expect(api.recordRoutingFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        poolId: 'pool_1',
+        currentAccountKey: 'codex:work'
+      })
+    )
   })
 })

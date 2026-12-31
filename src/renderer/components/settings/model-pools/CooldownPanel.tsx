@@ -2,7 +2,7 @@ import { RefreshCw } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import type { ProviderCooldown } from '@/lib/model-pools-api'
 import { useModelPoolsStore } from '@/stores/model-pools-store'
-import { usePoolAccountChoices } from './pool-choices'
+import { resolvePoolAccountChoice, usePoolAccountChoices } from './pool-choices'
 import { formatCountdown, useCooldownTicker } from './pool-ui-helpers'
 
 const STATUS_LABEL: Record<ProviderCooldown['status'], string> = {
@@ -45,8 +45,7 @@ export function CooldownPanel(): React.JSX.Element {
       ) : (
         <ul className="flex flex-col divide-y-[0.5px] divide-border/70">
           {rows.map((row) => {
-            const label =
-              choices.find((choice) => choice.key === row.accountKey)?.label ?? row.accountKey
+            const label = resolvePoolAccountChoice(choices, row.accountKey)?.label ?? row.accountKey
             return (
               <li
                 key={row.accountKey}

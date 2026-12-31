@@ -19,8 +19,9 @@ import {
   accountDisplayName,
   isAccountUsable
 } from '@/lib/account-availability'
-import { sameAgentId } from '@/lib/agents/agent-aliases'
+import { canonicalAgentId, sameAgentId } from '@/lib/agents/agent-aliases'
 import { providerForAgentConfigId } from '@/lib/agents/provider-agent-sync'
+import { registryConfigId } from '@/lib/agents/registry-config-id'
 import { isOpenCodeConfig } from '@/lib/bot-model-binding'
 import { ACCOUNT_KEY_PREFIX, accountKindFromKey } from '@/lib/routing-model'
 import { useAcpStore } from '@/stores/acp-store'
@@ -111,9 +112,12 @@ function accountChoice(
   account: AccountAvailability
 ): PoolAccountChoice {
   const config = configForAccount(agentConfigs, account)
-  const catalog = config
-    ? poolChoicesFromCache(agentOptionsCache?.[config.id])
-    : { models: [], thinkingLevels: [] }
+  const fallbackAgentId =
+    account.provider === 'api'
+      ? account.agentId
+      : registryConfigId(canonicalAgentId(account.agentId))
+  const configId = config?.id ?? fallbackAgentId
+  const catalog = poolChoicesFromCache(agentOptionsCache?.[configId])
   const models =
     account.provider === 'api' && account.models.length > 0
       ? dedupeModels(account.models.map((model) => ({ id: model, label: model })))
@@ -122,7 +126,7 @@ function accountChoice(
   return {
     key: account.accountKey,
     label,
-    agentId: config?.id ?? account.agentId,
+    agentId: configId,
     models,
     thinkingLevels: account.provider === 'api' ? [] : catalog.thinkingLevels,
     ...('defaultThinking' in catalog && catalog.defaultThinking

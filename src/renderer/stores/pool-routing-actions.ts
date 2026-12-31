@@ -400,9 +400,10 @@ export async function handlePoolTurnFailure(
     useAcpStore.getState().sessions[sessionId]?.latestPromptTurnId ??
     null
 
+  const canonicalAccountKey = await canonicalizeRoutingAccountKey(binding.accountId)
   const outcome = await recordRoutingFailure({
     poolId,
-    currentAccountKey: binding.accountId ?? null,
+    currentAccountKey: canonicalAccountKey,
     message: input.message,
     code: input.code ?? null,
     retried: input.retried ?? false,
@@ -541,21 +542,31 @@ export async function clearPoolCooldownsAndRetry(sessionId: string): Promise<boo
   const pools = useModelPoolsStore.getState().pools
   const cooldowns = useModelPoolsStore.getState().cooldowns
   const pool = poolById(pools, poolId)
+  const availability = useQuotaStore.getState().availability
+  const snapshot = availability.loaded ? availability.snapshot : null
   const keys = new Set<string>()
-  for (const slot of pool.entries) {
-    if (slot.accountId) keys.add(slot.accountId)
+  const addAccountKeys = (raw: string | null | undefined): void => {
+    const key = raw?.trim()
+    if (!key) return
+    keys.add(key)
+    const resolved = resolveSlotAccount(snapshot, key)
+    if (!resolved) return
+    keys.add(resolved.accountKey)
+    for (const legacy of resolved.legacyAccountKeys) keys.add(legacy)
   }
-  if (binding?.accountId) keys.add(binding.accountId)
+  for (const slot of pool.entries) addAccountKeys(slot.accountId)
+  addAccountKeys(binding?.accountId)
   let anyFailed = false
+  const resumed = new Set<string>()
   for (const key of keys) {
     const row = cooldowns[key]
-    if (!row || row.status !== 'cooldown') continue
+    if (row?.status !== 'cooldown' || resumed.has(row.accountKey)) continue
+    resumed.add(row.accountKey)
     // Host `resume_cooldown`: clears only an automatic cooldown, never a
     // manual pause that landed after this stale snapshot was rendered.
-    const outcome = await useModelPoolsStore.getState().resumePoolCooldown(key)
+    const outcome = await useModelPoolsStore.getState().resumePoolCooldown(row.accountKey)
     if (!outcome.ok) anyFailed = true
   }
-  const availability = useQuotaStore.getState().availability
   const health = annotatePoolSlots(
     pool,
     useModelPoolsStore.getState().cooldowns,
@@ -587,9 +598,10 @@ export async function togglePoolAccountPaused(
   paused: boolean
 ): Promise<boolean> {
   try {
+    const canonicalKey = (await canonicalizeRoutingAccountKey(accountKey)) ?? accountKey
     const outcome = paused
-      ? await useModelPoolsStore.getState().pauseAccount(accountKey, 'Manually paused')
-      : await useModelPoolsStore.getState().resumeAccount(accountKey)
+      ? await useModelPoolsStore.getState().pauseAccount(canonicalKey, 'Manually paused')
+      : await useModelPoolsStore.getState().resumeAccount(canonicalKey)
     return outcome.ok
   } catch (error) {
     void logFrontendError({
