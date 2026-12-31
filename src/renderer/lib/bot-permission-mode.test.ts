@@ -89,19 +89,25 @@ describe('pickBotPermissionMode', () => {
     ).toEqual({ modeId: 'bypassPermission', policy: 'full-access' })
   })
 
-  it('matches Antigravity-style mode names and descriptions when the ids differ', () => {
+  it('matches Antigravity-style ask mode names, but never guesses full-access from description or auto', () => {
     expect(
       pickBotPermissionMode(
         'ask',
         modes('turbo', ['turbo', 'Turbo'], ['review', 'Default permission prompt flow'])
       )
     ).toEqual({ modeId: 'review', policy: 'ask' })
+    // Opaque ids and fuzzy copy must not promote a mode to full-access; the
+    // bot's explicit full-access bias falls back to the host-managed tier.
     expect(
       pickBotPermissionMode(
         'full-access',
         modes('review', ['review', 'Draft'], ['auto', 'YOLO', 'Auto-approve all tools'])
       )
-    ).toEqual({ modeId: 'auto', policy: 'full-access' })
+    ).toEqual({ modeId: HOST_FULL_ACCESS_MODE_ID, policy: 'full-access' })
+    expect(pickBotPermissionMode('full-access', modes('build', 'build', 'plan'))).toEqual({
+      modeId: HOST_FULL_ACCESS_MODE_ID,
+      policy: 'full-access'
+    })
   })
 
   it('falls back to host-managed tiers when the engine advertises no matching mode', () => {

@@ -22,7 +22,8 @@ import type { SessionId, SessionModeState } from '@/lib/acp-api'
 import {
   HOST_ACCEPT_EDITS_MODE_ID,
   HOST_ASK_MODE_ID,
-  HOST_FULL_ACCESS_MODE_ID
+  HOST_FULL_ACCESS_MODE_ID,
+  tierFromRawMode
 } from '@/lib/agents/permission-tiers'
 import type { PermissionBias } from '@/lib/bots-api'
 
@@ -67,7 +68,11 @@ const FULL_ACCESS_MODE_IDS = [
   'autoapproveall',
   'approveall',
   'acceptall',
-  'dontask'
+  'dontask',
+  'skipall',
+  'skippermissions',
+  'neverask',
+  'alldangerous'
 ]
 
 function normalizedId(id: string): string {
@@ -117,29 +122,16 @@ function hostModeIdFor(bias: Exclude<PermissionBias, 'same-as-chat'>): string {
 }
 
 function pickFullAccessModeId(modes: SessionModeState): string | null {
+  // Only verified full-access mode ids from the single permission-tier table
+  // qualify. Names, descriptions, ordering and unverified aliases (auto,
+  // turbo, ...) never guess full access; an unmatched engine uses the
+  // host-managed full-access tier instead.
+  const verified = modes.availableModes.filter((mode) => tierFromRawMode(mode.id) === 'full-access')
   for (const wanted of FULL_ACCESS_MODE_IDS) {
-    const match = modes.availableModes.find((mode) => normalizedId(mode.id) === wanted)
+    const match = verified.find((mode) => normalizedId(mode.id) === wanted)
     if (match) return match.id
   }
-  const byText = modes.availableModes.find((mode) => {
-    const text = modeText(mode)
-    return (
-      text.includes('yolo') ||
-      text.includes('bypass') ||
-      text.includes('full access') ||
-      text.includes('full-access') ||
-      text.includes("don't ask") ||
-      text.includes('dont ask') ||
-      text.includes('auto-approve all') ||
-      text.includes('auto approve all') ||
-      text.includes('approve every') ||
-      text.includes('never ask') ||
-      text.includes('skip every permission') ||
-      text.includes('skip permission') ||
-      text.includes('unrestricted')
-    )
-  })
-  return byText?.id ?? null
+  return verified[0]?.id ?? null
 }
 
 /** The agent mode the bot's policy asks for, or `null` when nothing applies. */

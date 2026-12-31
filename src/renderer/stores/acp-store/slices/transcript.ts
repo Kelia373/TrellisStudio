@@ -30,6 +30,7 @@ import {
   type SessionPayload,
   setCachedSessionPayload
 } from '@/lib/acp-history-persistence'
+import { hostPermissionTierFromModeId } from '@/lib/agents/permission-tiers'
 import { isBotWakeTurnId, isOrcaItemWakeText } from '@/lib/bot-item-wake'
 import { splitReadOnlyGuard } from '@/lib/github-handoff/read-only-guard'
 import { logFrontendError } from '@/lib/log-api'
@@ -1145,6 +1146,7 @@ type TranscriptSliceState = Pick<
   | '_onPlanUpdate'
   | '_onCommandsUpdate'
   | '_onModeUpdate'
+  | '_onPermissionState'
   | '_onModelsUpdate'
   | '_onConfigOptionsUpdate'
   | '_onSessionInfoUpdate'
@@ -1950,6 +1952,34 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     }),
 
   _onModeUpdate: (e) => {
+    // A synthetic host-tier mode id is a host permission override, not the
+    // engine's native working mode: record the host tier without overwriting
+    // the native mode the engine keeps reporting.
+    const hostTier = hostPermissionTierFromModeId(e.currentModeId)
+    if (hostTier) {
+      set((s) => {
+        const session = s.sessions[e.sessionId]
+        if (!session) return {}
+        const availableModes =
+          e.availableModes && e.availableModes.length > 0
+            ? e.availableModes
+            : session.modes?.availableModes
+        return {
+          sessions: {
+            ...s.sessions,
+            [e.sessionId]: {
+              ...session,
+              hostPermissionTier: hostTier,
+              hostFullAccess: hostTier === 'full-access',
+              modes: session.modes
+                ? { ...session.modes, availableModes: availableModes ?? [] }
+                : session.modes
+            }
+          }
+        }
+      })
+      return
+    }
     let preservedModeId: string | null = null
     set((s) => {
       const session = s.sessions[e.sessionId]
@@ -1997,6 +2027,29 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
       })
     }
     cacheOptionsFromSession(set, get, e.sessionId)
+  },
+
+  // Authoritative permission DTO from the Rust DriverState: the host override
+  // and effective state replace the renderer's projection. The raw 2-mode
+  // projection never invents its own OR of host and native full access.
+  _onPermissionState: (e) => {
+    set((s) => {
+      const session = s.sessions[e.sessionId]
+      if (!session) return {}
+      const permission = e.permission
+      const hostTier = permission.hostOverride
+      return {
+        sessions: {
+          ...s.sessions,
+          [e.sessionId]: {
+            ...session,
+            permission,
+            hostPermissionTier: hostTier,
+            hostFullAccess: hostTier === 'full-access'
+          }
+        }
+      }
+    })
   },
 
   // A legacy-only session's model switch (Hermes Agent `session/set_model`):

@@ -35,7 +35,10 @@ export function useOptimisticSelect<A = never>(
   const displayValue = optimisticValue ?? committedValue
 
   const select = (valueId: string, extra?: A): void => {
-    if (valueId === displayValue && extra === undefined) return
+    // Compare against the CONFIRMED value, not the optimistic label: when the
+    // host has not yet confirmed the desired value, clicking it again must
+    // trigger the real request instead of being silently swallowed.
+    if (valueId === committedValue && extra === undefined) return
 
     const generation = generationRef.current + 1
     generationRef.current = generation

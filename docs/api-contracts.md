@@ -709,6 +709,7 @@ A session log event has one of three delivery tiers (`tier_of` in `src-tauri/src
 | `acp:plan_update` | session | Session log event (lossy). Replaces the session plan. The host `plan` MCP tool emits it too. |
 | `acp:commands_update` | session | Session log event (lossy). The available slash commands changed. |
 | `acp:mode_update` | session | Session log event (reliable). |
+| `acp:permission_state` | session | Live permission DTO event from `DriverState`: desired tier, native mode, host override, confirmed effective tier, scope and any downgrade-failure block reason. |
 | `acp:config_options_update` | session | Session log event (reliable). |
 | `acp:models_update` | session | Session log event (reliable). A legacy-only session's model switch (`session/set_model`) with the whole model list. |
 | `acp:usage_update` | session | Session log event (reliable). Context-window use and optional cost. |

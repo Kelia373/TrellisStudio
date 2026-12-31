@@ -129,4 +129,33 @@ describe('useOptimisticSelect', () => {
     expect(onSelect).not.toHaveBeenCalled()
     expect(result.current.pending).toBe(false)
   })
+
+  it('re-dispatches when the optimistic display matches but the confirmed value differs', async () => {
+    const resolvers: Array<() => void> = []
+    const onSelect = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve)
+        })
+    )
+    const { result } = renderHook(() => useOptimisticSelect('build', onSelect))
+
+    act(() => {
+      result.current.select('__host_full_access__')
+    })
+    expect(onSelect).toHaveBeenCalledTimes(1)
+
+    // The user clicks Full access again while the host has not confirmed it:
+    // same optimistic label, but committed is still the old mode, so the
+    // selection must really be sent again instead of silently no-oping.
+    act(() => {
+      result.current.select('__host_full_access__')
+    })
+    expect(onSelect).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      resolvers[1]?.()
+    })
+    await waitFor(() => expect(result.current.pending).toBe(false))
+  })
 })

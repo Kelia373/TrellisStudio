@@ -139,6 +139,9 @@ pub const EVENT_PLAN_UPDATE: &str = "acp:plan_update";
 pub const EVENT_COMMANDS_UPDATE: &str = "acp:commands_update";
 /// Event name: the active session mode changed.
 pub const EVENT_MODE_UPDATE: &str = "acp:mode_update";
+/// Event name: the host-confirmed effective permission state of a session
+/// changed. Payload: [`PermissionStateEvent`] carrying the `DriverState` DTO.
+pub const EVENT_PERMISSION_STATE: &str = "acp:permission_state";
 /// Event name: the model of a session whose models come only from the legacy
 /// `models` field changed (a host `session/set_model`).
 pub const EVENT_MODELS_UPDATE: &str = "acp:models_update";
@@ -417,6 +420,18 @@ pub struct ModeUpdateEvent {
     pub current_mode_id: SessionModeId,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub available_modes: Vec<SessionMode>,
+}
+
+/// `acp:permission_state`: the authoritative per-session permission DTO from
+/// `DriverState` (desired / native / host override / confirmed effective /
+/// blocked downgrade reason). The renderer reads this directly instead of
+/// assembling its own authority.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionStateEvent {
+    pub agent_id: AgentId,
+    pub session_id: SessionId,
+    pub permission: crate::acp::session::SessionPermissionDto,
 }
 
 /// `acp:models_update`: the whole legacy model list with its new current

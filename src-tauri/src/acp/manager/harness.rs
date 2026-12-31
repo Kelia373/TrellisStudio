@@ -991,6 +991,9 @@ fn spawn_fake_process(
                         .push((session_id.0.clone(), enabled));
                     let _ = reply.send(Ok(()));
                 }
+                AcpCommand::SessionPermission { reply, .. } => {
+                    let _ = reply.send(Ok(crate::acp::session::SessionPermissionDto::default()));
+                }
                 AcpCommand::LoadSession {
                     session_id, reply, ..
                 }

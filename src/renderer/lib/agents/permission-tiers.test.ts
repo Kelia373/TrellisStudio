@@ -26,15 +26,12 @@ describe('tierFromRawMode', () => {
     for (const id of ['acceptEdits', 'accept-edits', 'auto-edit', 'workspace-write', 'agent']) {
       expect(tierFromRawMode(id), id).toBe('accept-edits')
     }
-    for (const id of [
-      'bypassPermissions',
-      'dontAsk',
-      'full-access',
-      'yolo',
-      'auto',
-      'agent-full-access'
-    ]) {
+    for (const id of ['bypassPermissions', 'dontAsk', 'full-access', 'yolo', 'agent-full-access']) {
       expect(tierFromRawMode(id), id).toBe('full-access')
+    }
+    // Unverified aliases must never be guessed as highest permission.
+    for (const id of ['auto', 'turbo', 'build', 'something-new', '']) {
+      expect(tierFromRawMode(id), id).not.toBe('full-access')
     }
   })
 
@@ -45,6 +42,8 @@ describe('tierFromRawMode', () => {
     expect(tierFromRawMode('something-new')).toBeNull()
     expect(tierFromRawMode('')).toBeNull()
     expect(tierFromRawMode(undefined)).toBeNull()
+    expect(tierFromRawMode('auto')).toBeNull()
+    expect(tierFromRawMode('turbo')).toBeNull()
   })
 })
 
@@ -178,7 +177,7 @@ describe('resolvePermissionTierOptions', () => {
     expect(resolvePlanModeOption(raw)?.rawModeId).toBe('draft')
   })
 
-  it('maps Claude modes and prefers the strongest full-access mode', () => {
+  it('maps Claude modes and prefers the strongest verified full-access mode', () => {
     const claude = [
       mode('default', 'Manual'),
       mode('acceptEdits', 'Accept edits'),
@@ -192,10 +191,9 @@ describe('resolvePermissionTierOptions', () => {
       ['accept-edits', 'acceptEdits'],
       ['full-access', 'bypassPermissions']
     ])
-    expect(resolvePermissionSelection(claude, 'auto')).toMatchObject({
-      kind: 'tier',
-      tier: 'full-access'
-    })
+    // `auto` is not a verified bypass alias: it stays an opaque mode, never
+    // silently promoted to full access.
+    expect(resolvePermissionSelection(claude, 'auto')).toBeNull()
     expect(resolvePermissionSelection(claude, 'bypassPermissions')).toMatchObject({
       kind: 'tier',
       tier: 'full-access'
@@ -221,24 +219,109 @@ describe('resolvePermissionTierOptions', () => {
     })
   })
 
-  it('maps full-access onto the most permissive unclassified mode as a fallback', () => {
+  it('never infers full-access from an unknown native mode (turbo/auto/build)', () => {
     const raw = [
       mode('default', 'Default'),
       mode('acceptEdits', 'Accept edits'),
-      mode('turbo', 'Turbo')
+      mode('turbo', 'Turbo'),
+      mode('auto', 'Auto'),
+      mode('build', 'Build')
     ]
     const tiers = resolvePermissionTierOptions(raw)
     expect(tiers[2]).toMatchObject({
       id: 'full-access',
       enabled: true,
-      rawModeId: 'turbo',
-      fallback: true,
-      hostFullAccess: false
+      rawModeId: null,
+      fallback: false,
+      hostManaged: true,
+      hostFullAccess: true
     })
-    expect(resolvePermissionSelection(raw, 'turbo')).toMatchObject({
+    for (const id of ['turbo', 'auto']) {
+      expect(resolvePermissionSelection(raw, id), id).toBeNull()
+    }
+    expect(tiers.map((tier) => tier.rawModeId)).not.toContain('turbo')
+    expect(tiers.map((tier) => tier.rawModeId)).not.toContain('auto')
+  })
+
+  it('treats OpenCode native build/plan conservatively and ignores mode order', () => {
+    const opencode = [
+      mode('build', 'Build', 'Build and edit code'),
+      mode('plan', 'Plan', 'Plan before executing')
+    ]
+    const reversed = [...opencode].reverse()
+    for (const raw of [opencode, reversed]) {
+      const tiers = resolvePermissionTierOptions(raw)
+      expect(tiers.map((tier) => [tier.id, tier.enabled, tier.rawModeId])).toEqual([
+        ['ask', true, 'build'],
+        ['accept-edits', true, null],
+        ['full-access', true, null]
+      ])
+      expect(tiers[2]).toMatchObject({ hostManaged: true, hostFullAccess: true, fallback: false })
+      const initial = resolvePermissionSelection(raw, 'build')
+      expect(initial).toMatchObject({ kind: 'tier', tier: 'ask', rawModeId: 'build' })
+      expect(initial?.kind === 'tier' && initial.tier).not.toBe('full-access')
+      expect(resolvePermissionSelection(raw, 'plan')).toMatchObject({ kind: 'plan' })
+      expect(resolvePermissionSelection(raw, 'build', true)).toMatchObject({
+        kind: 'tier',
+        tier: 'full-access'
+      })
+    }
+  })
+
+  it('keeps no-mode sessions on host-managed Ask unless full access was explicitly chosen', () => {
+    expect(resolvePermissionSelection([], null, false)).toMatchObject({
+      kind: 'tier',
+      tier: 'ask'
+    })
+    expect(resolvePermissionSelection([], null, true)).toMatchObject({
       kind: 'tier',
       tier: 'full-access'
     })
+    expect(resolvePermissionSelection([], HOST_FULL_ACCESS_MODE_ID, false)).toMatchObject({
+      kind: 'tier',
+      tier: 'full-access'
+    })
+  })
+
+  it('is independent of availableModes ordering for every verified engine', () => {
+    const samples: RawPermissionMode[][] = [
+      [
+        mode('standard', '标准'),
+        mode('plan', '方案'),
+        mode('acceptEdits', '接受编辑'),
+        mode('dontAsk', '不再询问'),
+        mode('bypassPermissions', '跳过权限确认')
+      ],
+      [
+        mode('default', '默认', 'Default permission prompt flow'),
+        mode('plan', '方案', 'Plan carefully before executing a task.'),
+        mode('acceptEdits', 'Accept edits')
+      ],
+      [
+        mode('default', 'Manual'),
+        mode('acceptEdits', 'Accept edits'),
+        mode('bypassPermissions', 'Bypass permissions')
+      ],
+      [
+        mode('read-only', 'Read-only'),
+        mode('workspace-write', 'Workspace access'),
+        mode('agent', 'Agent'),
+        mode('agent-full-access', 'Full access')
+      ]
+    ]
+    for (const raw of samples) {
+      const expected = resolvePermissionTierOptions(raw).map((tier) => [
+        tier.id,
+        tier.rawModeId,
+        tier.hostFullAccess
+      ])
+      const reversed = resolvePermissionTierOptions([...raw].reverse()).map((tier) => [
+        tier.id,
+        tier.rawModeId,
+        tier.hostFullAccess
+      ])
+      expect(reversed).toEqual(expected)
+    }
   })
 
   it('sends a synthetic host full-access mode id when the engine has no bypass mode', () => {

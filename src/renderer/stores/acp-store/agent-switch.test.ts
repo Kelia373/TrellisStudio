@@ -259,6 +259,7 @@ describe('switchAgent (story 3)', () => {
     _resetSessionIndexLoadGenerationForTesting()
     _resetHistorySeqWatermarksForTesting()
     _resetLiveSwitchSourcesForTesting()
+    unconfirmedPromptStager.__resetForTesting()
     useAcpStore.setState(FRESH)
     workspaceStateRef.current = {
       root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null },
@@ -2429,6 +2430,193 @@ describe('switchAgent (story 3)', () => {
     expect(state.sessions['s-new']?.agentId).toBe('agent-new')
   })
 
+  it('PERMISSION: switching agent re-confirms full access through the new agent instead of inheriting the old receipt', async () => {
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        's-old': {
+          ...s.sessions['s-old'],
+          modes: {
+            currentModeId: 'build',
+            availableModes: [
+              { id: 'build', name: 'Build' },
+              { id: 'plan', name: 'Plan' }
+            ]
+          },
+          hostFullAccess: true,
+          hostPermissionTier: 'full-access'
+        }
+      }
+    }))
+    const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
+    vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
+      calls.push({ command, args: args as Record<string, unknown> | undefined })
+      if (command === 'acp_spawn_agent')
+        return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+      if (command === 'acp_promote_session') return undefined
+      if (command === 'acp_new_session')
+        return {
+          sessionId: 's-new',
+          modes: {
+            currentModeId: 'build',
+            availableModes: [
+              { id: 'build', name: 'Build' },
+              { id: 'plan', name: 'Plan' }
+            ]
+          }
+        }
+      if (command === 'acp_set_session_full_access') return undefined
+      if (command === 'acp_send_prompt') return 'end_turn'
+      if (command === 'acp_record_agent_switch') return undefined
+      throw new Error(`unexpected invoke command: ${command}`)
+    })
+
+    const result = await useAcpStore
+      .getState()
+      .switchAgent('s-old', 'cfg-new', { pendingText: 'continue' })
+    expect(result).toBe('s-new')
+    const fullCall = calls.find((call) => call.command === 'acp_set_session_full_access')
+    expect(fullCall?.args).toMatchObject({ sessionId: 's-new', enabled: true })
+    const target = useAcpStore.getState().sessions['s-new']
+    expect(target.hostFullAccess).toBe(true)
+    expect(target.hostPermissionTier).toBe('full-access')
+    expect(target.modes?.currentModeId).toBe('build')
+    expect(calls.some((call) => call.command === 'acp_send_prompt')).toBe(true)
+  })
+
+  it('PERMISSION: switching to an agent with a native bypass mode re-applies it natively and confirms', async () => {
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        's-old': {
+          ...s.sessions['s-old'],
+          hostFullAccess: true,
+          hostPermissionTier: 'full-access'
+        }
+      }
+    }))
+    const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
+    vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
+      calls.push({ command, args: args as Record<string, unknown> | undefined })
+      if (command === 'acp_spawn_agent')
+        return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+      if (command === 'acp_promote_session') return undefined
+      if (command === 'acp_new_session')
+        return {
+          sessionId: 's-new',
+          modes: {
+            currentModeId: 'default',
+            availableModes: [
+              { id: 'default', name: 'Default' },
+              { id: 'bypassPermissions', name: 'Bypass permissions' }
+            ]
+          }
+        }
+      if (command === 'acp_set_mode') return undefined
+      if (command === 'acp_send_prompt') return 'end_turn'
+      if (command === 'acp_record_agent_switch') return undefined
+      throw new Error(`unexpected invoke command: ${command}`)
+    })
+
+    await expect(
+      useAcpStore.getState().switchAgent('s-old', 'cfg-new', { pendingText: 'continue' })
+    ).resolves.toBe('s-new')
+    const modeCall = calls.find((call) => call.command === 'acp_set_mode')
+    expect(modeCall?.args).toMatchObject({ sessionId: 's-new', modeId: 'bypassPermissions' })
+    const target = useAcpStore.getState().sessions['s-new']
+    expect(target.modes?.currentModeId).toBe('bypassPermissions')
+    expect(target.hostFullAccess).not.toBe(true)
+  })
+
+  it('PERMISSION: downgrades and confirms Ask when the new agent defaults to native full access', async () => {
+    const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
+    vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
+      calls.push({ command, args: args as Record<string, unknown> | undefined })
+      if (command === 'acp_spawn_agent')
+        return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+      if (command === 'acp_promote_session') return undefined
+      if (command === 'acp_new_session')
+        return {
+          sessionId: 's-new',
+          modes: {
+            currentModeId: 'bypassPermissions',
+            availableModes: [
+              { id: 'bypassPermissions', name: 'Bypass permissions' },
+              { id: 'default', name: 'Default' },
+              { id: 'plan', name: 'Plan' }
+            ]
+          }
+        }
+      if (command === 'acp_set_mode') return undefined
+      if (command === 'acp_send_prompt') return 'end_turn'
+      if (command === 'acp_record_agent_switch') return undefined
+      throw new Error(`unexpected invoke command: ${command}`)
+    })
+
+    await expect(
+      useAcpStore.getState().switchAgent('s-old', 'cfg-new', { pendingText: 'continue' })
+    ).resolves.toBe('s-new')
+    const modeCall = calls.find((call) => call.command === 'acp_set_mode')
+    expect(modeCall?.args).toMatchObject({ sessionId: 's-new', modeId: 'default' })
+    const target = useAcpStore.getState().sessions['s-new']
+    expect(target.modes?.currentModeId).toBe('default')
+    expect(target.hostFullAccess).not.toBe(true)
+  })
+
+  it('PERMISSION: rolls back the switch when the new agent cannot confirm the permission', async () => {
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        's-old': {
+          ...s.sessions['s-old'],
+          modes: {
+            currentModeId: 'build',
+            availableModes: [
+              { id: 'build', name: 'Build' },
+              { id: 'plan', name: 'Plan' }
+            ]
+          },
+          hostFullAccess: true,
+          hostPermissionTier: 'full-access'
+        }
+      }
+    }))
+    const calls: string[] = []
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      calls.push(command)
+      if (command === 'acp_spawn_agent')
+        return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+      if (command === 'acp_promote_session') return undefined
+      if (command === 'acp_new_session')
+        return {
+          sessionId: 's-new-perm-rollback',
+          modes: {
+            currentModeId: 'build',
+            availableModes: [
+              { id: 'build', name: 'Build' },
+              { id: 'plan', name: 'Plan' }
+            ]
+          }
+        }
+      if (command === 'acp_set_session_full_access') throw new Error('permission rejected')
+      if (command === 'acp_dispose_ephemeral_session') return undefined
+      if (command === 'acp_delete_session') return undefined
+      if (command === 'acp_record_agent_switch') return undefined
+      if (command === 'acp_send_prompt') return 'end_turn'
+      return undefined
+    })
+
+    await expect(
+      useAcpStore.getState().switchAgent('s-old', 'cfg-new', { pendingText: 'continue' })
+    ).resolves.toBeNull()
+    expect(calls).not.toContain('acp_send_prompt')
+    const stillOld = useAcpStore.getState().sessions['s-old']
+    expect(stillOld.lastError).toMatch(
+      /Could not confirm permission "full-access" on the new agent/
+    )
+    expect(stillOld.switching).toBeNull()
+  })
+
   describe('live-switch band after reinstall, recovery, and live events', () => {
     type Row = { id: string; role: 'user' | 'agent'; text: string; seq: number }
     const rows = (list: Row[]): never =>
@@ -4265,6 +4453,7 @@ describe('composer option fidelity', () => {
     _resetSessionIndexLoadGenerationForTesting()
     _resetHistorySeqWatermarksForTesting()
     _resetLiveSwitchSourcesForTesting()
+    unconfirmedPromptStager.__resetForTesting()
     useAcpStore.setState(FRESH)
     workspaceStateRef.current = {
       root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null },

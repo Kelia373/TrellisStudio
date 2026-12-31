@@ -801,8 +801,7 @@ pub(super) async fn drive_connection(
                         state.auto_approval(session_id.0.as_ref(), &tool_call, &options);
                     let session_string = state.chat_session_for(session_id.0.as_ref());
                     let full_access = state.is_full_access(&session_string);
-                    let host_edits = state.host_permission_tier(&session_string)
-                        == crate::acp::session::HostPermissionTier::AcceptEdits
+                    let host_edits = state.host_allows_edits(&session_string)
                         && state
                             .permission_tool_kind(&session_string, &tool_call)
                             .is_some_and(|kind| kind == agent_client_protocol::schema::v1::ToolKind::Edit);

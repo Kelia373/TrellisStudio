@@ -79,7 +79,26 @@ for line in sys.stdin:
         sessions += 1
         ids = os.environ.get("MOCK_SESSION_IDS")
         sid = str(uuid.uuid4()) if ids == "unique" else "mock-%d" % sessions if ids == "1" else "mock-1"
-        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid}})
+        result = {"sessionId": sid}
+        modes_env = os.environ.get("MOCK_MODES")
+        if modes_env == "opencode":
+            result["modes"] = {"currentModeId": "build", "availableModes": [
+                {"id": "build", "name": "Build"},
+                {"id": "plan", "name": "Plan"}]}
+        elif modes_env == "claude":
+            result["modes"] = {"currentModeId": "bypassPermissions", "availableModes": [
+                {"id": "bypassPermissions", "name": "Bypass permissions"},
+                {"id": "default", "name": "Default"},
+                {"id": "plan", "name": "Plan"}]}
+        send({"jsonrpc": "2.0", "id": rid, "result": result})
+    elif method == "session/set_mode":
+        wanted = msg.get("params", {}).get("modeId", "")
+        fail = os.environ.get("MOCK_SET_MODE_FAIL", "")
+        if fail == "1" or fail == wanted:
+            send({"jsonrpc": "2.0", "id": rid, "error": {
+                "code": -32603, "message": "mode switch rejected"}})
+        else:
+            send({"jsonrpc": "2.0", "id": rid, "result": {}})
     elif method == "session/prompt":
         # A bot session prepends its standing-instructions preamble as a
         # separate block; the user's prompt is the last block.
@@ -446,31 +465,44 @@ impl Harness {
     /// `None` only when the host opted out via `TERMUL_SKIP_REAL_LOOP_TESTS=1`;
     /// a missing interpreter otherwise panics rather than passing vacuously.
     async fn start() -> Option<Self> {
-        Self::start_inner(false, None, None).await
+        Self::start_inner(false, None, None, &[]).await
     }
 
     /// Like [`Self::start`], but relay and manager share a real
     /// `SessionPersistence` in a temp dir, exactly as on the standalone server.
     async fn start_with_persistence() -> Option<Self> {
-        Self::start_inner(true, None, None).await
+        Self::start_inner(true, None, None, &[]).await
     }
 
     /// Durable harness whose session is created with an explicit project id,
     /// as `create_session` hands over a resolved `projectId`.
     async fn start_with_project(project_id: &str) -> Option<Self> {
-        Self::start_inner(true, Some(project_id), None).await
+        Self::start_inner(true, Some(project_id), None, &[]).await
     }
 
     /// Harness whose session is bound to `bot` (its host-injected
     /// collaboration tools are auto-approved by the host).
     async fn start_bot(bot: crate::bots::SessionPackage) -> Option<Self> {
-        Self::start_inner(false, None, Some(bot)).await
+        Self::start_inner(false, None, Some(bot), &[]).await
+    }
+
+    /// Harness whose scripted mock agent is launched with extra environment
+    /// variables (never process-global env, so parallel tests cannot leak
+    /// their mock script into each other).
+    async fn start_with_env(env: &[(&str, &str)]) -> Option<Self> {
+        Self::start_inner(false, None, None, env).await
+    }
+
+    /// Durable variant of [`Self::start_with_env`].
+    async fn start_with_persistence_env(env: &[(&str, &str)]) -> Option<Self> {
+        Self::start_inner(true, None, None, env).await
     }
 
     async fn start_inner(
         durable: bool,
         project_id: Option<&str>,
         bot: Option<crate::bots::SessionPackage>,
+        mock_env: &[(&str, &str)],
     ) -> Option<Self> {
         let Some(python) = find_python() else {
             if std::env::var(SKIP_ENV).as_deref() == Ok("1") {
@@ -514,7 +546,10 @@ impl Harness {
                 name: "mock-agent".to_string(),
                 command: python.to_string(),
                 args: vec!["-u".to_string(), script.to_string_lossy().to_string()],
-                env: std::collections::HashMap::new(),
+                env: mock_env
+                    .iter()
+                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                    .collect(),
                 allow_terminal: false,
             })
             .await
@@ -1598,6 +1633,206 @@ fn bot_package() -> crate::bots::SessionPackage {
         fingerprint: String::new(),
         skills: Vec::new(),
     }
+}
+
+/// Scenario 1 (OpenCode real Build/Plan sample): the default `build` mode is
+/// conservative Ask (the host surfaces the approval card), and only an
+/// explicit host full-access choice auto-approves later permission requests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_build_plan_stays_conservative_until_host_full_access_is_confirmed() {
+    let Some(mut h) = Harness::start_with_env(&[("MOCK_MODES", "opencode")]).await else {
+        return;
+    };
+    let dto = h.acp.session_permission(&h.session_id).await;
+    assert_eq!(dto.effective_tier, crate::acp::session::PermissionTier::Ask);
+    assert_eq!(dto.native_mode.as_deref(), Some("build"));
+    assert!(!dto.host_override.is_some());
+
+    // Initial build/plan: an ordinary permission request parks for the user.
+    let waiter = spawn_turn(&h, "ask-tool", "t-conservative").await;
+    wait_for_activity(&h, |a| a.pending_permissions == 1).await;
+    h.acp
+        .cancel_prompt(&h.agent_id, h.session_id.clone())
+        .await
+        .expect("cancel");
+    let _ = tokio::time::timeout(RUN_TIMEOUT, waiter).await;
+
+    // Explicit host full access is confirmed by the host itself and applies to
+    // subsequent permission requests without cards.
+    h.acp
+        .set_session_full_access(&h.agent_id, h.session_id.clone(), true)
+        .await
+        .expect("explicit full access");
+    let dto = h.acp.session_permission(&h.session_id).await;
+    assert_eq!(
+        dto.effective_tier,
+        crate::acp::session::PermissionTier::FullAccess
+    );
+    assert!(dto.confirmed);
+    assert_eq!(
+        dto.host_override,
+        Some(crate::acp::session::PermissionTier::FullAccess)
+    );
+    assert_eq!(h.run("ask-tool", "t-full").await.unwrap(), StopReason::EndTurn);
+    let events = h.events_through_terminator().await;
+    assert!(
+        !kinds(&events).contains(&"permission_request"),
+        "confirmed host full access answers without a card: {events:?}"
+    );
+    h.finish().await;
+}
+
+/// Scenario 3: a native full-access mode downgraded to Ask parks the approval
+/// card again when the agent confirms the mode switch, and a rejected downgrade
+/// blocks execution with an explicit error instead of faking Ask while allowing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_full_access_downgrade_confirms_or_blocks_on_rejection() {
+    let Some(h) = Harness::start_with_env(&[("MOCK_MODES", "claude")]).await else {
+        return;
+    };
+    let initial = h.acp.session_permission(&h.session_id).await;
+    assert_eq!(
+        initial.effective_tier,
+        crate::acp::session::PermissionTier::FullAccess
+    );
+    assert!(h.acp.session_has_full_access(&h.session_id.0));
+
+    // Confirmed native downgrade to Ask: the next request must park again.
+    h.acp
+        .set_mode(&h.agent_id, h.session_id.clone(), "default".to_string())
+        .await
+        .expect("downgrade to default");
+    let downgraded = h.acp.session_permission(&h.session_id).await;
+    assert_eq!(
+        downgraded.effective_tier,
+        crate::acp::session::PermissionTier::Ask
+    );
+    assert!(!h.acp.session_has_full_access(&h.session_id.0));
+
+    let waiter = spawn_turn(&h, "ask-tool", "t-ask-after-downgrade").await;
+    wait_for_activity(&h, |a| a.pending_permissions == 1).await;
+    h.acp
+        .cancel_prompt(&h.agent_id, h.session_id.clone())
+        .await
+        .expect("cancel");
+    let _ = tokio::time::timeout(RUN_TIMEOUT, waiter).await;
+
+    // Restore full access, then make the executor reject the downgrade.
+    h.acp
+        .set_mode(
+            &h.agent_id,
+            h.session_id.clone(),
+            "bypassPermissions".to_string(),
+        )
+        .await
+        .expect("restore full access");
+    assert!(h.acp.session_has_full_access(&h.session_id.0));
+    // The mock agent reads its script env at spawn, so exercise the rejection
+    // through a second harness started with the failure script.
+    h.finish().await;
+
+    let Some(failed) = Harness::start_with_env(&[
+        ("MOCK_MODES", "claude"),
+        ("MOCK_SET_MODE_FAIL", "default"),
+    ])
+    .await
+    else {
+        return;
+    };
+    let error = failed
+        .acp
+        .set_mode(&failed.agent_id, failed.session_id.clone(), "default".to_string())
+        .await
+        .expect_err("rejected downgrade must fail");
+    assert!(
+        error.contains("ACP_PERMISSION_DOWNGRADE_FAILED"),
+        "explicit downgrade error expected: {error}"
+    );
+    let dto = failed.acp.session_permission(&failed.session_id).await;
+    assert!(!dto.confirmed);
+    assert!(dto.blocked_reason.is_some());
+    // No fake Ask: auto-approval stops and new turns are rejected explicitly.
+    assert!(!failed.acp.session_has_full_access(&failed.session_id.0));
+    let blocked = failed.run("ok", "t-blocked").await;
+    assert!(
+        blocked
+            .as_ref()
+            .is_err_and(|message| message.contains("ACP_PERMISSION_BLOCKED")),
+        "a blocked session must reject new prompts: {blocked:?}"
+    );
+    failed.finish().await;
+}
+
+/// Scenario 4 (host side): a reopened session restores its OWN persisted host
+/// permission tier from its durable log instead of another session's default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopened_session_restores_its_own_persisted_permission_tier() {
+    let Some(h) = Harness::start_with_persistence_env(&[("MOCK_MODES", "opencode")]).await else {
+        return;
+    };
+    h.acp
+        .set_session_full_access(&h.agent_id, h.session_id.clone(), true)
+        .await
+        .expect("full access");
+    // Let the relay append the durable mode_update record to the session log.
+    h.run("ok", "t-record").await.unwrap();
+    let persistence = h.persistence.clone().expect("durable persistence");
+    let persisted = persistence
+        .current_mode_id(&h.session_id.0)
+        .await
+        .expect("fold persisted mode");
+    assert_eq!(
+        persisted,
+        crate::acp::session::HOST_FULL_ACCESS_MODE_ID,
+        "the explicit host tier is recorded on the session's own log"
+    );
+    let dir = h.dir.clone();
+    let session_id = h.session_id.clone();
+    let _ = h.acp.kill(&h.agent_id).await;
+    drop(h);
+    let _serial = TIMEOUT_TEST_LOCK.lock().await;
+
+    // A second process/agent reopening that session recovers the host tier
+    // from the durable log, with no frontend reapply involved.
+    let persistence = SessionPersistence::open(dir.join("sessions"))
+        .await
+        .expect("reopen persistence");
+    let relay = Arc::new(WsRelaySink::with_persistence(64, persistence.clone()));
+    let acp = Arc::new(AcpManager::with_persistence(vec![relay], persistence.clone()));
+    let script = dir.join("mock_agent.py");
+    let python = find_python().expect("python");
+    let spawned = acp
+        .spawn(AgentConfig {
+            trusted_base_config_id: None,
+            config_id: None,
+            name: "mock-agent".to_string(),
+            command: python.to_string(),
+            args: vec!["-u".to_string(), script.to_string_lossy().to_string()],
+            env: std::collections::HashMap::from([(
+                "MOCK_RESUME_OK".to_string(),
+                "1".to_string(),
+            )]),
+            allow_terminal: false,
+        })
+        .await
+        .expect("reopen agent");
+    acp.resume_session(
+        &spawned.agent_id,
+        session_id.clone(),
+        dir.to_string_lossy().to_string(),
+        Vec::new(),
+        None,
+    )
+    .await
+    .expect("mock agent resumes the persisted session");
+    let dto = acp.session_permission(&session_id).await;
+    assert_eq!(
+        dto.effective_tier,
+        crate::acp::session::PermissionTier::FullAccess
+    );
+    assert!(dto.confirmed);
+    let _ = acp.kill(&spawned.agent_id).await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The host-level full-access switch auto-answers every permission request

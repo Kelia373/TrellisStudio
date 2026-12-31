@@ -65907,74 +65907,6 @@
       "kind": "setConfigOption",
       "agentId": "agent-1",
       "sessionId": "s1",
-      "configId": "perm",
-      "value": "auto"
-     },
-     {
-      "kind": "persistModelCatalog",
-      "configId": "cfg-1",
-      "catalog": {
-       "models": null,
-       "modelOption": {
-        "id": "model",
-        "name": "model",
-        "currentValue": "m2",
-        "options": [
-         {
-          "value": "m1",
-          "name": "M1",
-          "description": null
-         },
-         {
-          "value": "m2",
-          "name": "M2",
-          "description": null
-         }
-        ]
-       },
-       "thoughtOption": {
-        "id": "effort",
-        "name": "effort",
-        "currentValue": "low",
-        "options": [
-         {
-          "value": "low",
-          "name": "LOW",
-          "description": null
-         },
-         {
-          "value": "high",
-          "name": "HIGH",
-          "description": null
-         }
-        ]
-       },
-       "modes": {
-        "currentModeId": "ask",
-        "availableModes": [
-         {
-          "id": "ask",
-          "description": null
-         },
-         {
-          "id": "code",
-          "description": null
-         }
-        ]
-       },
-       "updatedAt": 1700000001000
-      }
-     },
-     {
-      "kind": "log",
-      "level": "info",
-      "source": "acp.reapplyComposerOptions",
-      "message": "restored saved value for 'perm' on session s1"
-     },
-     {
-      "kind": "setConfigOption",
-      "agentId": "agent-1",
-      "sessionId": "s1",
       "configId": "effort",
       "value": "high"
      },
@@ -66103,7 +66035,7 @@
          "name": "perm",
          "category": "mode",
          "type": "select",
-         "currentValue": "auto",
+         "currentValue": "ask",
          "options": [
           {
            "value": "ask",
@@ -66198,7 +66130,7 @@
          "name": "perm",
          "category": "mode",
          "type": "select",
-         "currentValue": "auto",
+         "currentValue": "ask",
          "options": [
           {
            "value": "ask",
@@ -66948,74 +66880,6 @@
       "level": "warn",
       "source": "acp.reapplyComposerOptions",
       "message": "saved model is not advertised on session s1; kept the session's model and its values"
-     },
-     {
-      "kind": "setConfigOption",
-      "agentId": "agent-1",
-      "sessionId": "s1",
-      "configId": "perm",
-      "value": "auto"
-     },
-     {
-      "kind": "persistModelCatalog",
-      "configId": "cfg-1",
-      "catalog": {
-       "models": null,
-       "modelOption": {
-        "id": "model",
-        "name": "model",
-        "currentValue": "m1",
-        "options": [
-         {
-          "value": "m1",
-          "name": "M1",
-          "description": null
-         },
-         {
-          "value": "m2",
-          "name": "M2",
-          "description": null
-         }
-        ]
-       },
-       "thoughtOption": {
-        "id": "effort",
-        "name": "effort",
-        "currentValue": "low",
-        "options": [
-         {
-          "value": "low",
-          "name": "LOW",
-          "description": null
-         },
-         {
-          "value": "high",
-          "name": "HIGH",
-          "description": null
-         }
-        ]
-       },
-       "modes": {
-        "currentModeId": "ask",
-        "availableModes": [
-         {
-          "id": "ask",
-          "description": null
-         },
-         {
-          "id": "code",
-          "description": null
-         }
-        ]
-       },
-       "updatedAt": 1700000001000
-      }
-     },
-     {
-      "kind": "log",
-      "level": "info",
-      "source": "acp.reapplyComposerOptions",
-      "message": "restored saved value for 'perm' on session s1"
      }
     ],
     "state": {
@@ -67081,7 +66945,7 @@
          "name": "perm",
          "category": "mode",
          "type": "select",
-         "currentValue": "auto",
+         "currentValue": "ask",
          "options": [
           {
            "value": "ask",
@@ -67176,7 +67040,7 @@
          "name": "perm",
          "category": "mode",
          "type": "select",
-         "currentValue": "auto",
+         "currentValue": "ask",
          "options": [
           {
            "value": "ask",
@@ -67332,74 +67196,6 @@
      {
       "kind": "readComposerOptions",
       "configId": "cfg-1"
-     },
-     {
-      "kind": "setConfigOption",
-      "agentId": "agent-1",
-      "sessionId": "s1",
-      "configId": "perm",
-      "value": "auto"
-     },
-     {
-      "kind": "persistModelCatalog",
-      "configId": "cfg-1",
-      "catalog": {
-       "models": null,
-       "modelOption": {
-        "id": "model",
-        "name": "model",
-        "currentValue": "m1",
-        "options": [
-         {
-          "value": "m1",
-          "name": "M1",
-          "description": null
-         },
-         {
-          "value": "m2",
-          "name": "M2",
-          "description": null
-         }
-        ]
-       },
-       "thoughtOption": {
-        "id": "effort",
-        "name": "effort",
-        "currentValue": "low",
-        "options": [
-         {
-          "value": "low",
-          "name": "LOW",
-          "description": null
-         },
-         {
-          "value": "high",
-          "name": "HIGH",
-          "description": null
-         }
-        ]
-       },
-       "modes": {
-        "currentModeId": "ask",
-        "availableModes": [
-         {
-          "id": "ask",
-          "description": null
-         },
-         {
-          "id": "code",
-          "description": null
-         }
-        ]
-       },
-       "updatedAt": 1700000002000
-      }
-     },
-     {
-      "kind": "log",
-      "level": "info",
-      "source": "acp.reapplyComposerOptions",
-      "message": "restored saved value for 'perm' on session s1"
      }
     ],
     "state": {
@@ -67465,7 +67261,7 @@
          "name": "perm",
          "category": "mode",
          "type": "select",
-         "currentValue": "auto",
+         "currentValue": "ask",
          "options": [
           {
            "value": "ask",
@@ -67560,7 +67356,7 @@
          "name": "perm",
          "category": "mode",
          "type": "select",
-         "currentValue": "auto",
+         "currentValue": "ask",
          "options": [
           {
            "value": "ask",
@@ -68444,88 +68240,6 @@
       "message": "re-applied persisted model on session s1 (#1486/#1479)"
      },
      {
-      "kind": "setConfigOption",
-      "agentId": "agent-1",
-      "sessionId": "s1",
-      "configId": "perm",
-      "value": "auto"
-     },
-     {
-      "kind": "persistModelCatalog",
-      "configId": "cfg-1",
-      "catalog": {
-       "models": {
-        "currentModelId": "m2",
-        "availableModels": [
-         {
-          "modelId": "m1",
-          "name": "M1",
-          "description": null
-         },
-         {
-          "modelId": "m2",
-          "name": "M2",
-          "description": null
-         }
-        ]
-       },
-       "modelOption": {
-        "id": "model",
-        "name": "model",
-        "currentValue": "m2",
-        "options": [
-         {
-          "value": "m1",
-          "name": "M1",
-          "description": null
-         },
-         {
-          "value": "m2",
-          "name": "M2",
-          "description": null
-         }
-        ]
-       },
-       "thoughtOption": {
-        "id": "effort",
-        "name": "effort",
-        "currentValue": "low",
-        "options": [
-         {
-          "value": "low",
-          "name": "LOW",
-          "description": null
-         },
-         {
-          "value": "high",
-          "name": "HIGH",
-          "description": null
-         }
-        ]
-       },
-       "modes": {
-        "currentModeId": "ask",
-        "availableModes": [
-         {
-          "id": "ask",
-          "description": null
-         },
-         {
-          "id": "code",
-          "description": null
-         }
-        ]
-       },
-       "updatedAt": 1700000001000
-      }
-     },
-     {
-      "kind": "log",
-      "level": "info",
-      "source": "acp.reapplyComposerOptions",
-      "message": "restored saved value for 'perm' on session s1"
-     },
-     {
       "kind": "readComposerOptions",
       "configId": "cfg-1"
      }
@@ -68605,7 +68319,7 @@
          "name": "perm",
          "category": "mode",
          "type": "select",
-         "currentValue": "auto",
+         "currentValue": "ask",
          "options": [
           {
            "value": "ask",
@@ -68712,7 +68426,7 @@
          "name": "perm",
          "category": "mode",
          "type": "select",
-         "currentValue": "auto",
+         "currentValue": "ask",
          "options": [
           {
            "value": "ask",

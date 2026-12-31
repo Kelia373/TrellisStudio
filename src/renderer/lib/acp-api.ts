@@ -612,6 +612,26 @@ export interface ModeUpdateEvent {
   currentModeId: string
   availableModes?: SessionMode[]
 }
+export type SessionPermissionTier = 'ask' | 'accept-edits' | 'full-access'
+/**
+ * Authoritative per-session permission projection emitted by the Rust
+ * `DriverState` (`acp:permission_state`). The renderer reads this DTO instead
+ * of rebuilding host/native permission with local OR logic.
+ */
+export interface SessionPermissionState {
+  desiredTier?: SessionPermissionTier
+  nativeMode?: string
+  effectiveTier: SessionPermissionTier
+  hostOverride?: SessionPermissionTier
+  confirmed: boolean
+  scope: string
+  blockedReason?: string
+}
+export interface PermissionStateEvent {
+  agentId: AgentId
+  sessionId: SessionId
+  permission: SessionPermissionState
+}
 /**
  * `acp:models_update`: the model of a session whose models come only from the
  * legacy `models` field changed (Hermes Agent). Carries the whole list.
@@ -919,6 +939,7 @@ export const ACP_EVENTS = {
   planUpdate: 'acp:plan_update',
   commandsUpdate: 'acp:commands_update',
   modeUpdate: 'acp:mode_update',
+  permissionState: 'acp:permission_state',
   modelsUpdate: 'acp:models_update',
   configOptionsUpdate: 'acp:config_options_update',
   permissionRequest: 'acp:permission_request',

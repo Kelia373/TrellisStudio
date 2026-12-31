@@ -541,6 +541,11 @@ enum AcpCommand {
         enabled: bool,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Read the session's authoritative permission DTO from `DriverState`.
+    SessionPermission {
+        session_id: SessionId,
+        reply: oneshot::Sender<Result<crate::acp::session::SessionPermissionDto, String>>,
+    },
     SetModel {
         session_id: SessionId,
         model_id: String,
@@ -3444,6 +3449,29 @@ impl AcpManager {
     #[must_use]
     pub fn session_has_full_access(&self, session_id: &str) -> bool {
         self.session_access.has_full_access(session_id)
+    }
+
+    /// The authoritative permission DTO of the live agent owning `session_id`
+    /// (or the conservative default when no live agent owns it).
+    pub async fn session_permission(
+        &self,
+        session_id: &SessionId,
+    ) -> crate::acp::session::SessionPermissionDto {
+        for agent_id in self.list_agents() {
+            if let Ok(true) = self.owns_session(&agent_id, session_id.clone()).await {
+                if let Ok(tx) = self.command_tx(&agent_id) {
+                    if let Ok(dto) = send_command(&tx, |reply| AcpCommand::SessionPermission {
+                        session_id: session_id.clone(),
+                        reply,
+                    })
+                    .await
+                    {
+                        return dto;
+                    }
+                }
+            }
+        }
+        crate::acp::session::SessionPermissionDto::default()
     }
 
     /// Enable or disable full access on the live agent that currently owns

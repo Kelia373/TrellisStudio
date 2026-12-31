@@ -44,6 +44,7 @@ import {
   usesNativeModelRoute,
   waitForReadvertisedOptions
 } from '../helpers'
+import { assertLaunchPermissionConfirmed } from '../launch-permission'
 import { readModelCatalog } from '../model-catalog'
 import { clearQuickDraftSession, markQuickDraftSession } from '../quick-draft-marker'
 import {
@@ -1574,23 +1575,38 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         }
       }
 
+      let botPick: Awaited<ReturnType<typeof applyBotPermissionMode>> = null
       if (botPermissionBias) {
         const liveSession = get().sessions[sessionId]
         try {
-          await applyBotPermissionMode(
+          botPick = await applyBotPermissionMode(
             (id, modeId) => get().setMode(id, modeId),
             sessionId,
             botPermissionBias,
             liveSession?.modes
           )
         } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err)
           void logFrontendError({
-            level: 'warn',
+            level: 'error',
             source: 'acp.finalizeChatLaunch.botPermissionBias',
-            message: `Could not apply ${botPermissionBias} permission mode to ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
+            message: `Could not apply ${botPermissionBias} permission mode to ${sessionId}: ${detail}`
           })
+          throw new Error(
+            `Could not confirm the bot's permission (${botPermissionBias}) before sending the first message: ${detail}`
+          )
         }
       }
+
+      // Mandatory permission gate before the first message: align the launch
+      // with the routed-model/thinking verification and background dispatch.
+      // A rejected/timed-out permission apply or an unconfirmed process state
+      // blocks the send instead of warning and continuing.
+      assertLaunchPermissionConfirmed({
+        session: get().sessions[sessionId],
+        pending,
+        botPick
+      })
 
       // Options are applied: the launch phase ends and the pending turn takes
       // over the chat's bottom status until the agent starts responding.
