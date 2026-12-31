@@ -12,7 +12,10 @@ import { useEffect, useMemo } from 'react'
 import { BotModelPicker } from '@/components/bots/BotModelPicker'
 import { AgentGlyph } from '@/components/chat/AgentGlyph'
 import { ExternalLink, Plus, ShieldAlert } from '@/components/icons'
-import { usePoolAccountChoices } from '@/components/settings/model-pools/pool-choices'
+import {
+  resolvePoolAccountChoice,
+  usePoolAccountChoices
+} from '@/components/settings/model-pools/pool-choices'
 import {
   formatCountdown,
   summarizePoolHealth,
@@ -235,7 +238,7 @@ export function BotRoutingPicker({
                   <ol className="flex flex-col divide-y-[0.5px] divide-border/70">
                     {selectedSlots.map((health) => {
                       const slot = health.slot
-                      const account = accountChoices.find((choice) => choice.key === slot.accountId)
+                      const account = resolvePoolAccountChoice(accountChoices, slot.accountId)
                       const accountLabel = account?.label ?? slot.accountId
                       const modelLabel =
                         account?.models.find((model) => model.id === slot.modelId)?.label ??

@@ -14,7 +14,7 @@ import type { AccountAvailability, AccountAvailabilitySnapshot } from '@/lib/acc
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
 import type { ApiProviderView } from '@/lib/api-providers'
 import type { BotView } from '@/lib/bots-api'
-import type { ModelPool } from '@/lib/model-pools-api'
+import type { ModelPool, ProviderCooldown } from '@/lib/model-pools-api'
 
 const host = vi.hoisted(() => ({
   snapshot: {
@@ -24,8 +24,13 @@ const host = vi.hoisted(() => ({
   } as AccountAvailabilitySnapshot,
   providers: [] as ApiProviderView[],
   pools: [] as ModelPool[],
+  cooldowns: [] as ProviderCooldown[],
   bots: [] as BotView[],
   saveBot: vi.fn(),
+  resumePoolCooldown: vi.fn(async (accountKey: string) => ({
+    ok: true as const,
+    data: { accountKey, status: 'active' as const, updatedAt: 1 }
+  })),
   toasts: { error: vi.fn(), success: vi.fn(), info: vi.fn() },
   quotaFetch: vi.fn()
 }))
@@ -201,7 +206,7 @@ vi.mock('@/lib/model-pools-api', async (importActual) => {
   return {
     ...actual,
     listModelPools: vi.fn(async () => ok(structuredClone(host.pools))),
-    listProviderCooldowns: vi.fn(async () => ok([])),
+    listProviderCooldowns: vi.fn(async () => ok(structuredClone(host.cooldowns))),
     createModelPool: vi.fn(async (input: ModelPool) => {
       const saved = {
         ...input,
@@ -223,7 +228,8 @@ vi.mock('@/lib/model-pools-api', async (importActual) => {
     ),
     resumeProviderCooldown: vi.fn(async (accountKey: string) =>
       ok({ accountKey, status: 'active', updatedAt: 1 })
-    )
+    ),
+    resumePoolCooldown: (...args: [string]) => host.resumePoolCooldown(...args)
   }
 })
 
@@ -365,20 +371,60 @@ const basePool: ModelPool = {
   retryPolicy: { transientRetries: 1, backoffMs: 750, cooldownSecs: 300 }
 }
 
+function signedInCodex(id: string, name: string): AccountAvailability {
+  return account({
+    accountKey: `codex:${id}`,
+    accountId: id,
+    provider: 'codex',
+    agentId: 'codex-acp',
+    displayName: name
+  })
+}
+
+const CODEX_CATALOG = {
+  models: {
+    currentModelId: 'gpt-5-codex',
+    availableModels: [
+      { modelId: 'gpt-5-codex', name: 'GPT-5 Codex' },
+      { modelId: 'gpt-5-mini', name: 'GPT-5 Mini' }
+    ]
+  },
+  configOptions: [
+    {
+      id: 'thought_level',
+      name: 'Effort',
+      type: 'select',
+      category: 'thought_level',
+      currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' }
+      ]
+    }
+  ],
+  modes: null,
+  updatedAt: 1
+}
+
 function setConfigs(configs = [CLAUDE_CONFIG]) {
+  const agentOptionsCache: Record<string, unknown> = {
+    [CLAUDE_CONFIG.id]: {
+      models: {
+        currentModelId: 'claude-sonnet-4',
+        availableModels: [{ modelId: 'claude-sonnet-4', name: 'Claude Sonnet 4' }]
+      },
+      configOptions: [],
+      modes: null,
+      updatedAt: 1
+    }
+  }
+  if (configs.some((config) => config.id === CODEX_CONFIG.id)) {
+    agentOptionsCache[CODEX_CONFIG.id] = CODEX_CATALOG
+  }
   useAcpStore.setState({
     agentConfigs: configs,
-    agentOptionsCache: {
-      [CLAUDE_CONFIG.id]: {
-        models: {
-          currentModelId: 'claude-sonnet-4',
-          availableModels: [{ modelId: 'claude-sonnet-4', name: 'Claude Sonnet 4' }]
-        },
-        configOptions: [],
-        modes: null,
-        updatedAt: 1
-      }
-    }
+    agentOptionsCache
   } as never)
 }
 
@@ -397,6 +443,8 @@ beforeEach(() => {
   host.snapshot = snapshot([])
   host.providers = []
   host.pools = [{ ...basePool, entries: basePool.entries.map((slot) => ({ ...slot })) }]
+  host.cooldowns = []
+  host.resumePoolCooldown.mockClear()
   host.bots = []
   host.saveBot.mockImplementation(async (input: Record<string, unknown>) => {
     const name = String(input.name ?? 'Bot')
@@ -720,5 +768,189 @@ describe('Item 234 account availability integration', () => {
     await waitFor(() => expect(screen.queryByText('qwen-max')).not.toBeInTheDocument())
     expect(screen.getByTestId('slot-dialog-model')).toBeDisabled()
     expect(screen.getByTestId('slot-dialog-save')).toBeDisabled()
+  })
+
+  it('lists every signed-in Codex account once in the routing-pool slot editor', async () => {
+    host.snapshot = snapshot([
+      signedInCodex('default', 'Default Codex'),
+      signedInCodex('work', 'Work Codex')
+    ])
+    setConfigs([CODEX_CONFIG])
+    render(<ModelPoolsSettings />)
+    await waitFor(() =>
+      expect(screen.getByTestId('pool-auto-available-count')).toHaveTextContent('当前可用 2 个账户')
+    )
+    openNewSlotDialog()
+    await screen.findByTestId('slot-editor-dialog')
+    const options = await selectOptionsOf('slot-dialog-account')
+    expect(options).toHaveLength(2)
+    expect(options.join(' ')).toContain('Default Codex')
+    expect(options.join(' ')).toContain('Work Codex')
+    // The generic stored agent config is not listed beside the real accounts.
+    expect(options.some((option) => option.trim() === 'Codex')).toBe(false)
+  })
+
+  it('maps a Codex account to the canonical registry config id even before its config is stored', async () => {
+    host.snapshot = snapshot([signedInCodex('work', 'Work Codex')])
+    setConfigs([])
+    useAcpStore.setState({ agentOptionsCache: { [CODEX_CONFIG.id]: CODEX_CATALOG } } as never)
+    render(<ModelPoolsSettings />)
+    await waitFor(() =>
+      expect(screen.getByTestId('pool-auto-available-count')).toHaveTextContent('当前可用 1 个账户')
+    )
+    openNewSlotDialog()
+    await screen.findByTestId('slot-editor-dialog')
+    const options = await selectOptionsOf('slot-dialog-account')
+    expect(options.join(' ')).toContain('Work Codex')
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Work Codex/ }))
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(screen.getByTestId('slot-dialog-model')).toHaveTextContent('GPT-5 Codex')
+    fireEvent.click(screen.getByTestId('slot-dialog-save'))
+    await waitFor(() => {
+      const saved = useModelPoolsStore
+        .getState()
+        .pools.find((pool) => pool.id === 'pool_main')
+        ?.entries.find((slot) => slot.accountId === 'codex:work')
+      expect(saved).toMatchObject({
+        accountId: 'codex:work',
+        agentId: CODEX_CONFIG.id,
+        modelId: 'gpt-5-codex'
+      })
+    })
+  })
+
+  it('saves a Codex account slot with canonical key/agent/model/thinking and keeps it after reload', async () => {
+    host.snapshot = snapshot([
+      signedInCodex('default', 'Default Codex'),
+      signedInCodex('work', 'Work Codex')
+    ])
+    setConfigs([CODEX_CONFIG])
+    const view = render(<ModelPoolsSettings />)
+    await waitFor(() =>
+      expect(screen.getByTestId('pool-auto-available-count')).toHaveTextContent('当前可用 2 个账户')
+    )
+    openNewSlotDialog()
+    await screen.findByTestId('slot-editor-dialog')
+    const accountOptions = await selectOptionsOf('slot-dialog-account')
+    expect(accountOptions.join(' ')).toContain('Work Codex')
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Work Codex/ }))
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+
+    const modelOptions = await selectOptionsOf('slot-dialog-model')
+    expect(modelOptions.join(' ')).toContain('GPT-5 Mini')
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /GPT-5 Mini/ }))
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+
+    const thinkingOptions = await selectOptionsOf('slot-dialog-thinking')
+    expect(thinkingOptions).toContain('high')
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: 'high' }))
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    fireEvent.click(screen.getByTestId('slot-dialog-save'))
+
+    await waitFor(() => {
+      const saved = useModelPoolsStore
+        .getState()
+        .pools.find((pool) => pool.id === 'pool_main')
+        ?.entries.find((slot) => slot.accountId === 'codex:work')
+      expect(saved).toMatchObject({
+        accountId: 'codex:work',
+        agentId: CODEX_CONFIG.id,
+        modelId: 'gpt-5-mini',
+        thinkingLevel: 'high'
+      })
+    })
+    view.unmount()
+
+    // Reopen settings from the persisted pool with a cold availability store.
+    useQuotaStore.getState().resetForTests()
+    render(<ModelPoolsSettings />)
+    const row = await screen.findByTestId('pool-slot-row-pool_main-1')
+    await waitFor(() => expect(row).toHaveTextContent('Work Codex'))
+    expect(row).toHaveTextContent('GPT-5 Mini')
+    expect(row).not.toHaveTextContent('codex:work')
+  })
+
+  it('renders legacy Codex aliases with the real account name and resumes the canonical cooldown row', async () => {
+    host.snapshot = snapshot([signedInCodex('work', 'Work Codex')])
+    host.pools = [
+      {
+        ...basePool,
+        entries: [
+          {
+            id: 'slot_legacy_codex',
+            accountId: 'agent:acp-registry:codex-acp',
+            agentId: CODEX_CONFIG.id,
+            modelId: 'gpt-5-codex',
+            enabled: true,
+            requireConfirm: false
+          }
+        ]
+      }
+    ]
+    host.cooldowns = [
+      {
+        accountKey: 'codex:work',
+        status: 'cooldown',
+        reason: '429',
+        untilTs: Date.now() + 60_000,
+        updatedAt: Date.now()
+      }
+    ]
+    setConfigs([CODEX_CONFIG])
+    render(<ModelPoolsSettings />)
+    const row = await screen.findByTestId('pool-slot-row-pool_main-0')
+    await waitFor(() => expect(row).toHaveTextContent('Work Codex'))
+    expect(row).toHaveTextContent('GPT-5 Codex')
+    expect(row).not.toHaveTextContent('agent:acp-registry:codex-acp')
+    expect(screen.getByTestId('cooldown-row-codex:work')).toHaveTextContent('Work Codex')
+
+    fireEvent.click(screen.getByTestId('pool-slot-resume-pool_main-0'))
+    await waitFor(() => expect(host.resumePoolCooldown).toHaveBeenCalledWith('codex:work'))
+  })
+
+  it('keeps a saved slot visible and non-crashing after its Codex account is removed', async () => {
+    host.snapshot = snapshot([signedInCodex('work', 'Work Codex')])
+    host.pools = [
+      {
+        ...basePool,
+        entries: [
+          {
+            id: 'slot_removed_codex',
+            accountId: 'codex:work',
+            agentId: CODEX_CONFIG.id,
+            modelId: 'gpt-5-codex',
+            enabled: true,
+            requireConfirm: false
+          }
+        ]
+      }
+    ]
+    setConfigs([CODEX_CONFIG])
+    render(<ModelPoolsSettings />)
+    await waitFor(() =>
+      expect(screen.getByTestId('pool-slot-row-pool_main-0')).toHaveTextContent('Work Codex')
+    )
+
+    host.snapshot = snapshot([])
+    await reloadAvailability()
+    await waitFor(() =>
+      expect(screen.getByTestId('pool-slot-row-pool_main-0')).toHaveTextContent('不可用')
+    )
+    expect(screen.getByTestId('pool-slot-row-pool_main-0')).toBeInTheDocument()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: '槽位 1 操作' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '编辑槽位' }))
+    await screen.findByTestId('slot-editor-dialog')
+    expect(screen.getByTestId('slot-dialog-account-unavailable')).toBeInTheDocument()
+    expect(screen.getByTestId('slot-dialog-save')).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    expect(host.pools[0]?.entries[0]).toMatchObject({
+      accountId: 'codex:work',
+      modelId: 'gpt-5-codex'
+    })
   })
 })

@@ -84,6 +84,25 @@ function blockingCooldownRow(
   return cooling
 }
 
+/**
+ * The stored cooldown row blocking a slot account across its canonical key and
+ * legacy aliases. Callers resume the returned row's own `accountKey` so a
+ * legacy slot never writes a second cooldown key beside the canonical row.
+ */
+export function blockingCooldownForAccount(
+  accountId: string,
+  cooldowns: Readonly<Record<string, ProviderCooldown>>,
+  nowMs: number,
+  availability?: AccountAvailabilitySnapshot | null
+): ProviderCooldown | null {
+  return blockingCooldownRow(
+    accountId,
+    resolveSlotAccount(availability, accountId),
+    cooldowns,
+    nowMs
+  )
+}
+
 /** Availability of a slot at `nowMs`, treating expired cooldowns as available. */
 export function slotAvailability(
   slot: ModelPoolSlot,

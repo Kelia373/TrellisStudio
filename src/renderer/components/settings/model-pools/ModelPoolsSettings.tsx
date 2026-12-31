@@ -33,14 +33,18 @@ import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { Switch } from '@/components/ui/switch'
 import { useAccountAvailability } from '@/hooks/use-account-availability'
 import type { ModelPool, ModelPoolSlot } from '@/lib/model-pools-api'
-import { annotatePoolSlots } from '@/lib/routing-model'
+import { annotatePoolSlots, blockingCooldownForAccount } from '@/lib/routing-model'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { customPools, DEFAULT_RETRY_POLICY, useModelPoolsStore } from '@/stores/model-pools-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { CooldownPanel } from './CooldownPanel'
-import { type PoolAccountChoice, usePoolAccountChoices } from './pool-choices'
+import {
+  type PoolAccountChoice,
+  resolvePoolAccountChoice,
+  usePoolAccountChoices
+} from './pool-choices'
 import {
   formatCountdown,
   MAX_POOL_NAME_LENGTH,
@@ -151,7 +155,13 @@ function CustomPoolSection({
   const resumeAllCooling = async (): Promise<void> => {
     const coolingKeys = Array.from(
       new Set(
-        slots.filter((item) => item.availability === 'cooldown').map((item) => item.slot.accountId)
+        slots
+          .filter((item) => item.availability === 'cooldown')
+          .map(
+            (item) =>
+              blockingCooldownForAccount(item.slot.accountId, cooldowns, nowMs, accountAvailability)
+                ?.accountKey ?? item.slot.accountId
+          )
       )
     )
     if (coolingKeys.length === 0) return
@@ -318,12 +328,17 @@ function CustomPoolSection({
           <div className="flex flex-col divide-y-[0.5px] divide-border/70">
             {slots.map((health) => {
               const slot = health.slot
-              const account = choices.find((choice) => choice.key === slot.accountId)
+              const account = resolvePoolAccountChoice(choices, slot.accountId)
               const accountLabel = account?.label ?? slot.accountId
               const modelLabel =
                 account?.models.find((model) => model.id === slot.modelId)?.label ?? slot.modelId
               const agentConfig = agentConfigs.find((cfg) => cfg.id === slot.agentId)
-              const cooldownRow = cooldowns[slot.accountId]
+              const cooldownRow = blockingCooldownForAccount(
+                slot.accountId,
+                cooldowns,
+                nowMs,
+                accountAvailability
+              )
               const isPrimaryActive = health.index === firstAvailableIndex
               const isDimmed =
                 health.availability === 'paused' || health.availability === 'disabled'
@@ -434,7 +449,16 @@ function CustomPoolSection({
                             type="button"
                             disabled={busy}
                             data-testid={`pool-slot-resume-${pool.id}-${health.index}`}
-                            onClick={() => void resumePoolCooldown(slot.accountId)}
+                            onClick={() =>
+                              void resumePoolCooldown(
+                                blockingCooldownForAccount(
+                                  slot.accountId,
+                                  cooldowns,
+                                  nowMs,
+                                  accountAvailability
+                                )?.accountKey ?? slot.accountId
+                              )
+                            }
                             className={cn(
                               'h-5 rounded bg-warning/10 px-1.5 text-2xs font-medium text-warning transition-colors duration-150 hover:bg-warning/20 disabled:opacity-50',
                               FOCUS_RING_CLASS

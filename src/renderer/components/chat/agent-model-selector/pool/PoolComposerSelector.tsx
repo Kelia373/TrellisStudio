@@ -20,7 +20,10 @@ import { toast } from 'sonner'
 import { AgentGlyph } from '@/components/chat/AgentGlyph'
 import { ComposerPill } from '@/components/chat/ComposerPill'
 import { AlertTriangle, ChevronDown, Pause, Settings, ShieldAlert } from '@/components/icons'
-import { usePoolAccountChoices } from '@/components/settings/model-pools/pool-choices'
+import {
+  resolvePoolAccountChoice,
+  usePoolAccountChoices
+} from '@/components/settings/model-pools/pool-choices'
 import {
   formatCountdown,
   summarizePoolHealth,
@@ -141,9 +144,14 @@ export function PoolComposerSelector({
   const autoSwitched = autoSwitchedAt !== null
 
   const activeAgentConfig = agentConfigs.find((cfg) => cfg.id === binding?.agentId)
-  const activeSlotIndex = slots.findIndex(
-    (item) => binding?.accountId === item.slot.accountId && binding?.modelId === item.slot.modelId
-  )
+  const bindingAccountChoice = resolvePoolAccountChoice(choices, binding?.accountId)
+  const activeSlotIndex = slots.findIndex((item) => {
+    const slotChoice = resolvePoolAccountChoice(choices, item.slot.accountId)
+    const sameAccount = bindingAccountChoice
+      ? slotChoice?.key === bindingAccountChoice.key
+      : binding?.accountId === item.slot.accountId
+    return sameAccount && binding?.modelId === item.slot.modelId
+  })
 
   const handleOpenChange = (next: boolean): void => {
     setOpen(next)
@@ -475,15 +483,16 @@ export function PoolComposerSelector({
             ) : (
               slots.map((health) => {
                 const slot = health.slot
-                const account = choices.find((choice) => choice.key === slot.accountId)
+                const account = resolvePoolAccountChoice(choices, slot.accountId)
                 const modelLabel =
                   account?.models.find((model) => model.id === slot.modelId)?.label ?? slot.modelId
                 const accountLabel = account?.label ?? slot.accountId
                 const cfg = agentConfigs.find((item) => item.id === slot.agentId)
+                const sameAccount = account
+                  ? bindingAccountChoice?.key === account.key
+                  : binding?.accountId === slot.accountId
                 const current =
-                  !usingOutsideModel &&
-                  binding?.accountId === slot.accountId &&
-                  binding?.modelId === slot.modelId
+                  !usingOutsideModel && sameAccount && binding?.modelId === slot.modelId
                 const isCooling = health.availability === 'cooldown'
                 const isPaused = health.availability === 'paused'
 
