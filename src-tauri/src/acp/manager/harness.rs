@@ -336,6 +336,9 @@ struct HarnessAgentState {
     registrations: HashMap<String, SessionRegistration>,
     /// Canonical real account each ephemeral session was created carrying.
     ephemeral_accounts: HashMap<String, Option<String>>,
+    /// Create-time temporary route binding for an ephemeral session. Mirrors
+    /// the real driver's memory-only `ephemeral_bindings` metadata.
+    ephemeral_bindings: HashMap<String, crate::routing::SessionActiveBinding>,
     /// Current model/effort selection of each session when the script
     /// advertises a model catalog.
     session_models: HashMap<String, HarnessSessionModels>,
@@ -644,6 +647,7 @@ fn spawn_fake_process(
     let task_state = Arc::clone(&state);
     let task_agent_id = agent_id.clone();
     let sinks = manager.sinks.clone();
+    let host_plan_server = manager.host_plan_server.clone();
     let persistence = manager.persistence.clone();
     let script_model_config = script.model_config.clone();
     let rejected_models: HashSet<String> = script.rejected_models.iter().cloned().collect();
@@ -664,6 +668,7 @@ fn spawn_fake_process(
                     runtime_agent_id,
                     project_id,
                     ephemeral,
+                    ephemeral_binding,
                     account_key,
                     worktree_path,
                     worktree_branch,
@@ -726,6 +731,9 @@ fn spawn_fake_process(
                                     .map(|key| key.trim().to_string())
                                     .filter(|key| !key.is_empty()),
                             );
+                            if let Some(binding) = ephemeral_binding {
+                                inner.ephemeral_bindings.insert(session_id.clone(), binding);
+                            }
                             if let Some(registration) = durable_registration.take() {
                                 inner.registrations.insert(session_id.clone(), registration);
                             }
@@ -829,14 +837,17 @@ fn spawn_fake_process(
                     let close_lifecycle = Arc::clone(&lifecycle);
                     let close_sinks = sinks.clone();
                     let close_agent = task_agent_id.clone();
+                    let close_plan_server = Arc::clone(&host_plan_server);
                     tokio::spawn(async move {
                         let _guard = close_lifecycle.lock().await;
                         let mut inner = close_state.lock();
                         inner.sessions.remove(&session_id.0);
                         inner.ephemeral.remove(&session_id.0);
                         inner.ephemeral_accounts.remove(&session_id.0);
+                        inner.ephemeral_bindings.remove(&session_id.0);
                         inner.closed_sessions.push(session_id.0.clone());
                         drop(inner);
+                        close_plan_server.unregister_session(&session_id.0);
                         emit_session_closed(&close_sinks, &close_agent, &session_id);
                         let _ = reply.send(Ok(()));
                     });
@@ -846,6 +857,7 @@ fn spawn_fake_process(
                     let dispose_lifecycle = Arc::clone(&lifecycle);
                     let dispose_sinks = sinks.clone();
                     let dispose_agent = task_agent_id.clone();
+                    let dispose_plan_server = Arc::clone(&host_plan_server);
                     tokio::spawn(async move {
                         let _guard = dispose_lifecycle.lock().await;
                         let mut inner = dispose_state.lock();
@@ -856,8 +868,10 @@ fn spawn_fake_process(
                         }
                         inner.sessions.remove(&session_id.0);
                         inner.ephemeral_accounts.remove(&session_id.0);
+                        inner.ephemeral_bindings.remove(&session_id.0);
                         inner.disposed_sessions.push(session_id.0.clone());
                         drop(inner);
+                        dispose_plan_server.unregister_session(&session_id.0);
                         emit_session_closed(&dispose_sinks, &dispose_agent, &session_id);
                         let _ = reply.send(Ok(()));
                     });
@@ -865,7 +879,7 @@ fn spawn_fake_process(
                 AcpCommand::PromoteSession {
                     session_id,
                     bot_home_txn,
-                    commit,
+                    mut commit,
                     bindings,
                     reply,
                 } => {
@@ -875,8 +889,8 @@ fn spawn_fake_process(
                     let promote_sinks = sinks.clone();
                     tokio::spawn(async move {
                         let _guard = promote_lifecycle.lock().await;
-                        let (registration, carried_account_key) = {
-                            let mut inner = promote_state.lock();
+                        let (registration, carried_account_key, stored_binding) = {
+                            let inner = promote_state.lock();
                             if !inner.sessions.contains(&session_id.0) {
                                 drop(inner);
                                 let _ = reply
@@ -889,14 +903,27 @@ fn spawn_fake_process(
                                 return;
                             }
                             (
-                                inner.registrations.remove(&session_id.0),
+                                inner.registrations.get(&session_id.0).cloned(),
                                 inner
                                     .ephemeral_accounts
                                     .get(&session_id.0)
                                     .cloned()
                                     .flatten(),
+                                inner.ephemeral_bindings.get(&session_id.0).cloned(),
                             )
                         };
+                        if let Some(binding) = stored_binding {
+                            match commit.as_mut() {
+                                Some(existing) if existing.binding.is_some() => {}
+                                Some(existing) => existing.binding = Some(binding),
+                                None => {
+                                    commit = Some(crate::acp::manager::PromoteCommit {
+                                        binding: Some(binding),
+                                        ..crate::acp::manager::PromoteCommit::default()
+                                    });
+                                }
+                            }
+                        }
                         let Some(registration) = registration else {
                             let _ = reply.send(Err(format!(
                                 "session {} is ephemeral but has no promotable registration (driver bug)",
@@ -929,6 +956,8 @@ fn spawn_fake_process(
                                 let mut inner = promote_state.lock();
                                 inner.ephemeral.remove(&session_id.0);
                                 inner.ephemeral_accounts.remove(&session_id.0);
+                                inner.ephemeral_bindings.remove(&session_id.0);
+                                inner.registrations.remove(&session_id.0);
                                 drop(inner);
                                 let _ = reply.send(Ok(()));
                             }
@@ -959,6 +988,22 @@ fn spawn_fake_process(
                 }
                 AcpCommand::IsEphemeralSession { session_id, reply } => {
                     let _ = reply.send(Ok(task_state.lock().ephemeral.contains(&session_id.0)));
+                }
+                AcpCommand::ActivityProbe { reply } => {
+                    let _ = reply.send(Ok(crate::acp::AgentActivity {
+                        active_turns: 0,
+                        pending_permissions: 0,
+                        pending_questions: 0,
+                        pending_elicitations: 0,
+                        running_terminals: 0,
+                        running_subagents: 0,
+                        reopens_in_flight: 0,
+                        unprompted_sessions: 0,
+                        running_background_commands: 0,
+                        running_orchestrated_runs: 0,
+                        promotions_in_flight: 0,
+                        last_active_at: std::time::Instant::now(),
+                    }));
                 }
                 AcpCommand::WorkingSessionIds { reply } => {
                     let _ = reply.send(Ok(Vec::new()));

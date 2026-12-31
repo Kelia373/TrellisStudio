@@ -1,13 +1,25 @@
-//! The one idle ACP-agent reaper per host process (issue #837).
+//! The one idle ACP-agent reaper per host process (issue #837, Item #264).
 //!
 //! Reload-heavy usage leaks agent processes: every page load can spawn a fresh
 //! agent, and nothing stops them once the client that created them is gone.
-//! The host owns that lifecycle: the standalone `termul-server` (`serve`) and
+//! The host owns that lifecycle: the standalone `troupe-server` (`serve`) and
 //! the desktop app (`lib.rs` setup) each start exactly one reaper over their
-//! `AcpManager`. The live window is [`resolved_agent_idle_window`]: the server
-//! locks the value from its flag, env var, or the 30-minute default; the
-//! desktop reads `$TERMUL_AGENT_IDLE_REAP_SECS` and, when that variable is
-//! unset, accepts the App Preferences override on the next sweep.
+//! `AcpManager`.
+//!
+//! Unified idle policy (the single source of truth for every agent adapter):
+//!
+//! - a pure prewarm process (ephemeral/promotable sessions without a formal
+//!   message, or a sessionless freshly spawned process): at most 60s;
+//! - a one-shot model-query temporary session: released by its caller right
+//!   after the result, with the same 60s backend fallback timeout;
+//! - a formal session in ordinary background (not the focused canvas chat):
+//!   3 minutes;
+//! - the focused main-canvas chat while the app is visible and the user is
+//!   really active: 10 minutes by default (the configured active window);
+//! - a minimized or background app: 3 minutes;
+//! - cross-agent budgets: at most 1 pure-prewarm process and at most 3
+//!   evidence-free idle processes app-wide, reaping the least recently used
+//!   excess first.
 //!
 //! An agent is reaped only when the host itself saw no sign of life:
 //!
@@ -15,22 +27,24 @@
 //! - no unanswered permission, question or elicitation,
 //! - no running agent-owned ACP terminal ("reported background work"),
 //! - no running native subagent,
-//! - no unsettled orchestrated sub-agent run (`subagent_start`) it parents:
-//!   starting, running, awaiting an approval, holding a queued follow-up,
-//!   stopping or settling (issue #2222),
+//! - no unsettled orchestrated sub-agent run (`subagent_start`) it parents,
+//! - no promotion or session reopen in flight,
 //! - no session the agent works in outside a prompt turn,
-//! - no command the agent left running in the background,
-//! - no session reopen in flight, and
+//! - no command the agent left running in the background, and
 //! - `last_active_at` (turn start/end, session updates, ticket
 //!   register/resolve, prompt send, and its orchestrated runs' events and
-//!   settles) is at least one whole window old.
+//!   settles) is at least the tier's whole window old (or the agent is an
+//!   over-budget evidence-free process).
 //!
-//! Connections, subscriptions, presence, tabs and renderer references never
-//! feed the decision: a disconnect never reaps, and an open viewer never pins.
-//! Ephemeral sessions (warm-pool seeds) are disposed first, then the agent is
-//! re-probed immediately before the stop and left alone if anything happened
-//! meanwhile. The stop is announced to every sink as `session_closed` per live
-//! session then `agent_disconnected{reason: reaped}`.
+//! A formal (durable) session is unloaded only when its adapter declares safe
+//! recovery (`loadSession` or `session/resume`); its history and persisted
+//! `SessionBindings` stay intact for the next message to resume. Connections,
+//! subscriptions, presence, tabs and renderer references never feed the
+//! decision: a disconnect never reaps, and an open viewer never pins.
+//! Ephemeral sessions are disposed first, then the agent is re-probed
+//! immediately before the stop and left alone if anything happened meanwhile.
+//! The stop is announced to every sink as `session_closed` per live session
+//! then `agent_disconnected{reason: reaped}`.
 //!
 //! Deliberately NOT started from `serve_router` / `remote/host.rs`: the
 //! desktop's shared-live toggle calls that function with the desktop's own
@@ -44,132 +58,187 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::acp::{AcpManager, AgentId, SessionId};
-use crate::web::config::DEFAULT_AGENT_IDLE_WINDOW_SECS;
+use crate::acp::{AcpManager, AgentActivity, AgentId, SessionId};
+use crate::web::config::{AgentIdlePolicy, DEFAULT_AGENT_IDLE_WINDOW_SECS};
 
 const LOG_TARGET: &str = "termul::web::agent_reaper";
 
-/// Default sweep cadence: each sweep re-probes every live agent.
+/// Default maximum sweep cadence: each sweep re-probes every live agent. The
+/// loop shortens the wait to the earliest known expiry so the 60s prewarm
+/// window is never stretched to a full extra sweep interval.
 pub(crate) const DEFAULT_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
-
-/// Default keep-alive window for the one most recently active bot's ACP
-/// agents. Other bots and ordinary project agents keep the 30-minute default.
-pub const PRIMARY_BOT_IDLE_WINDOW_SECS: u64 = 7200;
-
-/// Bot slug with the newest unarchived bot session on this host. The bot list
-/// itself is stored on disk; the session index is the host's activity clock.
-fn primary_bot_slug(acp: &AcpManager) -> Option<String> {
-    let persistence = acp.persistence()?;
-    let mut best: Option<(u64, String)> = None;
-    for entry in persistence.list_sessions() {
-        if entry.archived_at.is_some() {
-            continue;
-        }
-        let Some(slug) = entry.bot_slug.filter(|slug| !slug.trim().is_empty()) else {
-            continue;
-        };
-        if best
-            .as_ref()
-            .is_none_or(|(activity, _)| entry.last_activity_at > *activity)
-        {
-            best = Some((entry.last_activity_at, slug));
-        }
-    }
-    best.map(|(_, slug)| slug)
-}
-
-/// `bot:<provider>:<slug>:mcp-on|mcp-off` launch keys belong to this bot.
-fn bot_config_id_matches_slug(config_id: &str, slug: &str) -> bool {
-    let Some(rest) = config_id.strip_prefix("bot:") else {
-        return false;
-    };
-    let parts: Vec<&str> = rest.split(':').collect();
-    parts.len() >= 3
-        && matches!(parts[parts.len() - 1], "mcp-on" | "mcp-off")
-        && parts[parts.len() - 2] == slug
-}
-
-/// Whether one live ACP agent works for `slug`: one of its owned sessions is
-/// bound to that bot, or its launch key is that bot's OpenCode runtime.
-async fn agent_belongs_to_bot(acp: &AcpManager, agent_id: &AgentId, slug: &str) -> bool {
-    if let Ok(session_ids) = acp.agent_session_ids(agent_id).await {
-        if let Some(persistence) = acp.persistence() {
-            if session_ids.iter().any(|session_id| {
-                persistence
-                    .metadata(session_id)
-                    .ok()
-                    .and_then(|metadata| metadata.bot_slug)
-                    .as_deref()
-                    == Some(slug)
-            }) {
-                return true;
-            }
-        }
-    }
-    acp.list_agent_summaries()
-        .iter()
-        .find(|summary| summary.id == *agent_id)
-        .and_then(|summary| summary.config_id.as_deref())
-        .is_some_and(|config_id| bot_config_id_matches_slug(config_id, slug))
-}
-
-/// The default keep-alive window (previous focused agent or most recently
-/// active main bot) is 2h unless the owner explicitly configured a baseline /
-/// setting / env override, which always wins.
-fn effective_idle_window(base: Duration, keep_alive_agent: bool) -> Duration {
-    if !keep_alive_agent {
-        return base;
-    }
-    if resolved_agent_idle_window().source == "default" {
-        base.max(Duration::from_secs(PRIMARY_BOT_IDLE_WINDOW_SECS))
-    } else {
-        base
-    }
-}
 
 /// Shutdown signal for the reaper loop (`serve` resolves it on SIGINT/SIGTERM).
 pub type ShutdownSignal = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// Whether the agent is quiet right now: probe it and apply the reap rule.
-/// `false` when the agent is gone (nothing left to stop) or the probe fails.
-async fn is_quiet(
-    acp: &Arc<AcpManager>,
-    agent_id: &AgentId,
-    now: Instant,
-    window: Duration,
-) -> bool {
-    match acp.agent_activity(agent_id).await {
-        Ok(activity) => {
-            if activity.has_evidence() {
-                log::debug!(
-                    target: LOG_TARGET,
-                    "idle reaper: keeping agent {} (active turns {}, pending permissions {}, questions {}, elicitations {}, running terminals {}, running subagents {}, orchestrated runs {}, reopens {}, unprompted sessions {}, background commands {})",
-                    agent_id.0,
-                    activity.active_turns,
-                    activity.pending_permissions,
-                    activity.pending_questions,
-                    activity.pending_elicitations,
-                    activity.running_terminals,
-                    activity.running_subagents,
-                    activity.running_orchestrated_runs,
-                    activity.reopens_in_flight,
-                    activity.unprompted_sessions,
-                    activity.running_background_commands
-                );
-            }
-            activity.is_reapable(now, window)
-        }
-        Err(error) => {
-            log::debug!(target: LOG_TARGET, "idle reaper: probe of agent {} failed: {error}", agent_id.0);
-            false
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentClass {
+    /// No formal session: only ephemeral warm seeds or no session at all.
+    Prewarm,
+    /// At least one durable/formal session.
+    Durable,
+}
+
+/// Resolved tier durations for one sweep. Kept as `Duration` so sub-second
+/// test windows are never truncated to zero seconds.
+#[derive(Debug, Clone, Copy)]
+struct TierWindows {
+    active: Duration,
+    background: Duration,
+    app_background: Duration,
+    warm: Duration,
+}
+
+impl TierWindows {
+    fn from_base(base: Duration, policy: &AgentIdlePolicy) -> Self {
+        let active = base.max(Duration::from_millis(1));
+        Self {
+            active,
+            background: active.min(Duration::from_secs(policy.background_secs)),
+            app_background: active.min(Duration::from_secs(policy.app_background_secs)),
+            warm: active.min(Duration::from_secs(policy.warm_secs)),
         }
     }
 }
 
+struct AgentProbe {
+    agent_id: AgentId,
+    activity: AgentActivity,
+    class: AgentClass,
+    recoverable: bool,
+    is_focused: bool,
+    window: Duration,
+}
+
+impl AgentProbe {
+    fn is_due(&self, now: Instant) -> bool {
+        !self.activity.has_evidence()
+            && now
+                .checked_duration_since(self.activity.last_active_at)
+                .is_some_and(|quiet| quiet >= self.window)
+    }
+
+    fn deadline(&self) -> Instant {
+        self.activity.last_active_at + self.window
+    }
+}
+
+struct SweepOutcome {
+    reaped: Vec<AgentId>,
+    next_deadline: Option<Instant>,
+}
+
+fn supports_safe_recovery(caps: &agent_client_protocol::schema::v1::AgentCapabilities) -> bool {
+    caps.load_session || caps.session_capabilities.resume.is_some()
+}
+
+/// Classify one agent by its owned sessions and capabilities. `None` means a
+/// probe failed, so the agent is left for the next sweep.
+async fn probe_agent(
+    acp: &Arc<AcpManager>,
+    agent_id: &AgentId,
+    windows: &TierWindows,
+    focus: &crate::acp::manager::FocusSnapshot,
+) -> Option<AgentProbe> {
+    let activity = match acp.agent_activity(agent_id).await {
+        Ok(activity) => activity,
+        Err(error) => {
+            log::debug!(target: LOG_TARGET, "idle reaper: probe of agent {} failed: {error}", agent_id.0);
+            return None;
+        }
+    };
+    let session_ids = match acp.agent_session_ids(agent_id).await {
+        Ok(ids) => ids,
+        Err(error) => {
+            log::debug!(
+                target: LOG_TARGET,
+                "idle reaper: session listing of agent {} failed: {error}",
+                agent_id.0
+            );
+            return None;
+        }
+    };
+    let mut has_durable = false;
+    for session_id in &session_ids {
+        match acp
+            .is_ephemeral_session(agent_id, SessionId(session_id.clone()))
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                has_durable = true;
+                break;
+            }
+            Err(error) => {
+                log::debug!(
+                    target: LOG_TARGET,
+                    "idle reaper: ephemeral check on agent {} failed: {error}",
+                    agent_id.0
+                );
+                return None;
+            }
+        }
+    }
+    let class = if has_durable {
+        AgentClass::Durable
+    } else {
+        AgentClass::Prewarm
+    };
+    let recoverable = acp
+        .capabilities(agent_id)
+        .map(|caps| supports_safe_recovery(&caps))
+        .unwrap_or(false);
+    if class == AgentClass::Durable && !recoverable {
+        log::debug!(
+            target: LOG_TARGET,
+            "idle reaper: keeping agent {} (durable sessions are not safely recoverable by this adapter)",
+            agent_id.0
+        );
+    }
+    let is_focused = focus.focused_agent_id.as_ref() == Some(agent_id)
+        || focus.focused_session_id.as_ref().is_some_and(|focused| {
+            session_ids.iter().any(|session_id| session_id == &focused.0)
+        });
+    let window = match class {
+        AgentClass::Prewarm => windows.warm,
+        AgentClass::Durable if !focus.app_visible => windows.app_background,
+        AgentClass::Durable if is_focused && focus.user_active => windows.active,
+        AgentClass::Durable => windows.background,
+    };
+    Some(AgentProbe {
+        agent_id: agent_id.clone(),
+        activity,
+        class,
+        recoverable,
+        is_focused,
+        window,
+    })
+}
+
+fn log_kept(probe: &AgentProbe) {
+    let activity = &probe.activity;
+    log::debug!(
+        target: LOG_TARGET,
+        "idle reaper: keeping agent {} (active turns {}, pending permissions {}, questions {}, elicitations {}, running terminals {}, running subagents {}, orchestrated runs {}, promotions {}, reopens {}, unprompted sessions {}, background commands {})",
+        probe.agent_id.0,
+        activity.active_turns,
+        activity.pending_permissions,
+        activity.pending_questions,
+        activity.pending_elicitations,
+        activity.running_terminals,
+        activity.running_subagents,
+        activity.running_orchestrated_runs,
+        activity.promotions_in_flight,
+        activity.reopens_in_flight,
+        activity.unprompted_sessions,
+        activity.running_background_commands
+    );
+}
+
 /// Dispose the agent's ephemeral sessions (durable ones need nothing; the
-/// process stop releases them). `false` when any disposal could not be
-/// confirmed — the agent is then left for the next sweep, since a failure
-/// means its state changed (a prompt arrived, or it was promoted).
+/// process stop releases them). `false` when disposal could not be confirmed —
+/// the agent is then left for the next sweep, since a failure means its state
+/// changed (a prompt arrived, or it was promoted).
 async fn dispose_ephemeral_sessions(acp: &Arc<AcpManager>, agent_id: &AgentId) -> bool {
     let session_ids = match acp.agent_session_ids(agent_id).await {
         Ok(ids) => ids,
@@ -213,61 +282,147 @@ async fn dispose_ephemeral_sessions(acp: &Arc<AcpManager>, agent_id: &AgentId) -
     true
 }
 
-/// One reaper sweep over every live agent. `now` is the sweep's clock reading;
-/// an agent is reaped only if it is quiet for the whole `window` as of `now`
-/// both at the first probe and again right before the stop. Returns the agent
-/// ids reaped (logged by the caller).
+/// One reaper sweep over every live agent, with the unified policy derived
+/// from `window` (the live active/visible chat window). `now` is the sweep's
+/// clock reading. Returns the agent ids reaped.
+#[cfg(test)]
 pub(crate) async fn reap_idle_agents(
     acp: &Arc<AcpManager>,
     now: Instant,
     window: Duration,
 ) -> Vec<AgentId> {
-    let mut reaped = Vec::new();
-    let primary_bot = primary_bot_slug(acp);
-    let created_bots = acp.active_created_bot_keep_alives(now);
-    let focus = acp.focus_snapshot();
+    let policy = AgentIdlePolicy::from_active_window(window.as_secs());
+    reap_idle_agents_with_policy(acp, now, window, &policy)
+        .await
+        .reaped
+}
+
+async fn reap_idle_agents_with_policy(
+    acp: &Arc<AcpManager>,
+    now: Instant,
+    base_window: Duration,
+    policy: &AgentIdlePolicy,
+) -> SweepOutcome {
+    let windows = TierWindows::from_base(base_window, policy);
+    // Conservative orphan-binding cleanup for historical ephemeral residue
+    // (proven no durable record on index or disk, and not live on any agent).
+    let _ = acp.cleanup_orphaned_session_bindings_at(now).await;
+
+    let focus = acp.focus_snapshot_at(now);
+    let mut probes: Vec<AgentProbe> = Vec::new();
     for agent_id in acp.list_agents() {
-        let holds_focused_session = match focus.focused_session_id.as_ref() {
-            Some(session_id) => {
-                focus.focused_agent_id.as_ref() == Some(&agent_id)
-                    || matches!(acp.owns_session(&agent_id, session_id.clone()).await, Ok(true))
+        if let Some(probe) = probe_agent(acp, &agent_id, &windows, &focus).await {
+            if probe.activity.has_evidence()
+                || (probe.class == AgentClass::Durable && !probe.recoverable)
+            {
+                log_kept(&probe);
+                continue;
             }
-            None => false,
-        };
-        if holds_focused_session {
-            log::debug!(
+            probes.push(probe);
+        }
+    }
+
+    // Tier deadlines first.
+    let mut selected: Vec<usize> = Vec::new();
+    for (index, probe) in probes.iter().enumerate() {
+        if probe.is_due(now) {
+            selected.push(index);
+        }
+    }
+    // Cross-agent budgets: pure prewarm <= 1, evidence-free formal <= 3, LRU
+    // first. Only safe-to-unload, evidence-free agents count as candidates,
+    // and agents already selected by a tier deadline this round leave the
+    // budget pool so mixed tiers never reap an extra young focused process.
+    let mut prewarm: Vec<usize> = probes
+        .iter()
+        .enumerate()
+        .filter(|(index, probe)| {
+            probe.class == AgentClass::Prewarm && !selected.contains(index)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    prewarm.sort_by(|a, b| {
+        probes[*a]
+            .activity
+            .last_active_at
+            .cmp(&probes[*b].activity.last_active_at)
+            .then_with(|| probes[*a].agent_id.0.cmp(&probes[*b].agent_id.0))
+    });
+    if prewarm.len() > policy.max_prewarm_agents {
+        for index in prewarm.iter().take(prewarm.len() - policy.max_prewarm_agents) {
+            if !selected.contains(index) {
+                selected.push(*index);
+            }
+        }
+    }
+    let mut idle: Vec<usize> = probes
+        .iter()
+        .enumerate()
+        .filter(|(index, probe)| {
+            probe.class == AgentClass::Durable
+                && probe.recoverable
+                && !selected.contains(index)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    idle.sort_by(|a, b| {
+        probes[*a]
+            .activity
+            .last_active_at
+            .cmp(&probes[*b].activity.last_active_at)
+            .then_with(|| probes[*a].agent_id.0.cmp(&probes[*b].agent_id.0))
+    });
+    if idle.len() > policy.max_idle_agents {
+        for index in idle.iter().take(idle.len() - policy.max_idle_agents) {
+            if !selected.contains(index) {
+                selected.push(*index);
+            }
+        }
+    }
+    // Keep list_agents order stable for deterministic tests/logging.
+    selected.sort_unstable();
+
+    let mut reaped = Vec::new();
+    for index in &selected {
+        let probe = &probes[*index];
+        let require_window = probe.is_due(now);
+        let agent_id = &probe.agent_id;
+        if probe.class == AgentClass::Prewarm && !dispose_ephemeral_sessions(acp, agent_id).await {
+            continue;
+        }
+        // Disposing the last ephemeral session already reclaimed a sessionless
+        // process inside `dispose_ephemeral_session`; treat that as reaped.
+        if probe.class == AgentClass::Prewarm && !acp.list_agents().contains(agent_id) {
+            log::info!(
                 target: LOG_TARGET,
-                "idle reaper: keeping agent {} (focused session)",
+                "idle reaper stopped prewarm agent {} by ephemeral disposal",
                 agent_id.0
             );
+            reaped.push(agent_id.clone());
             continue;
         }
-        let is_previous_focused = focus.previous_focused_agent_id.as_ref() == Some(&agent_id);
-        let is_primary_agent = match primary_bot.as_deref() {
-            Some(slug) => agent_belongs_to_bot(acp, &agent_id, slug).await,
-            None => false,
-        };
-        let mut is_created_bot_agent = false;
-        for slug in &created_bots {
-            if agent_belongs_to_bot(acp, &agent_id, slug).await {
-                is_created_bot_agent = true;
-                break;
+        // Second probe immediately before the stop: the first probe and any
+        // awaited disposal since give a prompt, an approval request, a
+        // promotion or a reopen time to land. Killing on the stale snapshot
+        // would stop a now-active agent mid-turn.
+        let still_quiet = match acp.agent_activity(agent_id).await {
+            Ok(activity) => {
+                let evidence_free = !activity.has_evidence();
+                let within = !require_window
+                    || now
+                        .checked_duration_since(activity.last_active_at)
+                        .is_some_and(|quiet| quiet >= probe.window);
+                // A budget-only candidate (not past its tier window) must also
+                // show the exact same activity stamp it had at the first probe:
+                // a fresh update between probes is real activity even when no
+                // turn/ticket evidence is currently outstanding.
+                let unchanged =
+                    require_window || activity.last_active_at == probe.activity.last_active_at;
+                evidence_free && within && unchanged
             }
-        }
-        let agent_window = effective_idle_window(
-            window,
-            is_primary_agent || is_previous_focused || is_created_bot_agent,
-        );
-        if !is_quiet(acp, &agent_id, now, agent_window).await {
-            continue;
-        }
-        if !dispose_ephemeral_sessions(acp, &agent_id).await {
-            continue;
-        }
-        // The probe above and the disposals awaited since give a prompt, an
-        // approval request or a reopen time to land; killing on the stale
-        // snapshot would stop a now-active agent mid-turn.
-        if !is_quiet(acp, &agent_id, now, agent_window).await {
+            Err(_) => false,
+        };
+        if !still_quiet {
             log::debug!(
                 target: LOG_TARGET,
                 "idle reaper: agent {} became active before the stop; keeping it",
@@ -275,15 +430,50 @@ pub(crate) async fn reap_idle_agents(
             );
             continue;
         }
-        match acp.reap_agent(&agent_id).await {
+        // A prewarm agent promoted meanwhile is no longer disposable as warm.
+        if probe.class == AgentClass::Prewarm {
+            match acp.agent_session_ids(agent_id).await {
+                Ok(ids) => {
+                    let mut still_prewarm = true;
+                    for session_id in ids {
+                        match acp
+                            .is_ephemeral_session(agent_id, SessionId(session_id))
+                            .await
+                        {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                still_prewarm = false;
+                                break;
+                            }
+                            Err(_) => {
+                                still_prewarm = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !still_prewarm {
+                        log::debug!(
+                            target: LOG_TARGET,
+                            "idle reaper: agent {} gained a durable session before the stop; keeping it",
+                            agent_id.0
+                        );
+                        continue;
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        match acp.reap_agent(agent_id).await {
             Ok(()) => {
                 log::info!(
                     target: LOG_TARGET,
-                    "idle reaper stopped agent {} (no activity for {}s)",
+                    "idle reaper stopped agent {} ({} tier, idle window {}s, focused={})",
                     agent_id.0,
-                    agent_window.as_secs()
+                    if probe.class == AgentClass::Prewarm { "prewarm" } else if probe.is_focused { "focused" } else { "background" },
+                    probe.window.as_secs(),
+                    probe.is_focused
                 );
-                reaped.push(agent_id);
+                reaped.push(agent_id.clone());
             }
             Err(error) => {
                 log::warn!(
@@ -294,35 +484,74 @@ pub(crate) async fn reap_idle_agents(
             }
         }
     }
-    reaped
+
+    // Earliest future deadline among probes that were not reaped, so the loop
+    // wakes in time for the next tier boundary instead of rounding up to a
+    // whole 60s sweep.
+    let mut next_deadline: Option<Instant> = None;
+    for probe in &probes {
+        if reaped.iter().any(|id| id == &probe.agent_id) {
+            continue;
+        }
+        let deadline = probe.deadline();
+        if deadline > now {
+            next_deadline = Some(match next_deadline {
+                Some(current) => current.min(deadline),
+                None => deadline,
+            });
+        }
+    }
+    SweepOutcome {
+        reaped,
+        next_deadline,
+    }
 }
 
 /// Run the reaper loop until `shutdown` resolves. Exported for the hosts (and
 /// directly testable with an injected window + tiny sweep interval). `window`
-/// is read on every sweep, so a settings change applies on the next tick.
+/// is read on every sweep, so a settings change applies on the next tick. The
+/// loop shortens its sleep to the earliest known idle deadline (bounded by
+/// `sweep_interval`) so the 60s prewarm window is never stretched to 120s.
 pub async fn run_agent_idle_reaper(
     acp: Arc<AcpManager>,
     window: impl Fn() -> Duration + Send + 'static,
     sweep_interval: Duration,
     mut shutdown: ShutdownSignal,
 ) {
-    let mut tick = tokio::time::interval(sweep_interval.max(Duration::from_millis(1)));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let max_interval = sweep_interval.max(Duration::from_millis(1));
+    let mut delay = Duration::ZERO;
     loop {
+        let sleep = tokio::time::sleep(delay);
+        tokio::pin!(sleep);
         tokio::select! {
             _ = shutdown.as_mut() => {
                 log::info!(target: LOG_TARGET, "idle agent reaper shutting down");
                 return;
             }
-            _ = tick.tick() => {
-                let reaped = reap_idle_agents(&acp, Instant::now(), window()).await;
-                if !reaped.is_empty() {
+            _ = &mut sleep => {
+                let now = Instant::now();
+                let base_window = window();
+                let policy = AgentIdlePolicy::from_active_window(base_window.as_secs());
+                let outcome =
+                    reap_idle_agents_with_policy(&acp, now, base_window, &policy).await;
+                if !outcome.reaped.is_empty() {
                     log::info!(
                         target: LOG_TARGET,
                         "idle agent reaper sweep stopped {} agent(s)",
-                        reaped.len()
+                        outcome.reaped.len()
                     );
                 }
+                let next_delay = outcome
+                    .next_deadline
+                    .map(|deadline| {
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(max_interval)
+                    })
+                    .unwrap_or(max_interval);
+                // Never spin on a deadline that is already due but was skipped
+                // (e.g. a racing activity probe); fall back to a bounded wait.
+                delay = next_delay.max(Duration::from_millis(1));
             }
         }
     }
@@ -387,15 +616,23 @@ impl AgentReaperHandle {
     }
 }
 
-/// The idle window the host is using right now.
+/// The idle window the host is using right now, plus the full unified policy
+/// the settings page displays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentIdleWindowStatus {
     pub secs: u64,
     /// `env` when `$TERMUL_AGENT_IDLE_REAP_SECS` is set, `operator` when the
     /// server locked its startup value, `setting` when App Preferences applies,
-    /// `default` for the 30-minute default.
+    /// `default` for the 10-minute default.
     pub source: &'static str,
+    pub active_secs: u64,
+    pub background_secs: u64,
+    pub app_background_secs: u64,
+    pub warm_secs: u64,
+    pub one_shot_fallback_secs: u64,
+    pub max_prewarm_agents: usize,
+    pub max_idle_agents: usize,
 }
 
 struct IdleWindowState {
@@ -426,6 +663,21 @@ fn idle_window_log_source(source: &str) -> &'static str {
     }
 }
 
+fn status_with_policy(secs: u64, source: &'static str) -> AgentIdleWindowStatus {
+    let policy = AgentIdlePolicy::from_active_window(secs);
+    AgentIdleWindowStatus {
+        secs: policy.active_secs,
+        source,
+        active_secs: policy.active_secs,
+        background_secs: policy.background_secs,
+        app_background_secs: policy.app_background_secs,
+        warm_secs: policy.warm_secs,
+        one_shot_fallback_secs: policy.one_shot_fallback_secs,
+        max_prewarm_agents: policy.max_prewarm_agents,
+        max_idle_agents: policy.max_idle_agents,
+    }
+}
+
 fn resolve_idle_window(state: &IdleWindowState) -> AgentIdleWindowStatus {
     let baseline = if state.baseline_secs == 0 {
         DEFAULT_AGENT_IDLE_WINDOW_SECS
@@ -433,21 +685,12 @@ fn resolve_idle_window(state: &IdleWindowState) -> AgentIdleWindowStatus {
         state.baseline_secs
     };
     if let Some(source) = state.lock {
-        return AgentIdleWindowStatus {
-            secs: baseline,
-            source,
-        };
+        return status_with_policy(baseline, source);
     }
     if let Some(secs) = state.ui_override_secs.filter(|secs| *secs > 0) {
-        return AgentIdleWindowStatus {
-            secs,
-            source: "setting",
-        };
+        return status_with_policy(secs, "setting");
     }
-    AgentIdleWindowStatus {
-        secs: baseline,
-        source: "default",
-    }
+    status_with_policy(baseline, "default")
 }
 
 static IDLE_WINDOW: std::sync::LazyLock<parking_lot::Mutex<IdleWindowState>> =
@@ -508,7 +751,7 @@ pub fn resolved_agent_idle_window() -> AgentIdleWindowStatus {
     resolve_idle_window(&IDLE_WINDOW.lock())
 }
 
-/// Closure the desktop and `termul-server` reapers pass so each sweep sees a
+/// Closure the desktop and `troupe-server` reapers pass so each sweep sees a
 /// settings change.
 #[must_use]
 pub fn live_agent_idle_window() -> Duration {

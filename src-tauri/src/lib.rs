@@ -2635,6 +2635,7 @@ pub fn run() {
             acp::commands::acp_set_agent_idle_window,
             acp::commands::acp_get_agent_idle_window,
             acp::commands::acp_set_focused_session,
+            acp::commands::acp_report_agent_presence,
             acp::commands::acp_set_session_full_access,
             acp::commands::acp_probe_mcp_server,
             // Shared secret vault (MCP env/header values today, provider keys

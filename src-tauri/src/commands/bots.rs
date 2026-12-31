@@ -59,11 +59,6 @@ pub async fn bots_save(
     {
         acp_manager.stop_bot_runtime(&saved.meta.slug).await;
     }
-    if previous.is_none() {
-        // A freshly created bot keeps its ACP agents for the 2-hour keep-alive
-        // even before it becomes the most recently active primary bot.
-        acp_manager.mark_new_bot_keep_alive(&saved.meta.slug);
-    }
     if previous
         .as_ref()
         .is_some_and(|before| before.meta.enabled && !saved.meta.enabled)

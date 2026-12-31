@@ -76,6 +76,7 @@ pub(crate) use activity::{ParentActivity, ParentActivitySource};
 mod close;
 mod exit;
 mod focus;
+pub use focus::{AgentPresenceReport, FocusSnapshot};
 pub(crate) use gates::{
     expand_mcp_secret_vars, usable_mcp_servers, ApiKey, AuthCredential, ConfigOptionValue,
     GatewayAuthInput,
@@ -212,6 +213,15 @@ pub struct SessionCreationContext {
     /// promoted to a durable chat later via `promote_session` without losing
     /// the plan tool. Meaningless for non-ephemeral sessions (always injected).
     pub promotable: bool,
+    /// A one-shot model-query session: the caller releases it right after the
+    /// result (`release_one_shot_session`); the reaper enforces the fallback
+    /// timeout if that call never arrives. Only meaningful with `ephemeral`.
+    pub one_shot_query: bool,
+    /// Route binding resolved at create time for an ephemeral session. Kept
+    /// only in the driver's in-memory ephemeral metadata and persisted
+    /// atomically by `promote_session` (Item #264 P1-3); never written to
+    /// `SessionBindings` while the session is ephemeral.
+    pub ephemeral_binding: Option<crate::routing::SessionActiveBinding>,
     /// Set by the subagent orchestrator: this session is an orchestrated
     /// child, routed under the chat named by the origin. The driver seeds
     /// the child route from it inside `session/new`, so the child's
@@ -355,6 +365,10 @@ enum AcpCommand {
         runtime_agent_id: String,
         project_id: Option<String>,
         ephemeral: bool,
+        /// One-shot model-query fallback policy (see [`SessionCreationContext`]).
+        one_shot_query: bool,
+        /// Temporary route binding for an ephemeral session (memory only).
+        ephemeral_binding: Option<crate::routing::SessionActiveBinding>,
         /// Canonical real account this process/session actually carries. The
         /// driver remembers it for an ephemeral session so a later promote can
         /// verify the commit binding against the real carrier.
@@ -728,6 +742,10 @@ pub(crate) struct ReapRecord {
     /// When `Some(n)`, a turn begins as the n-th probe is answered (that
     /// answer already reports it), modelling activity landing mid-sweep.
     pub turn_begins_at_probe: parking_lot::Mutex<Option<usize>>,
+    /// When `Some(n)`, the activity stamp advances as the n-th probe is
+    /// answered without adding turn/ticket evidence, modelling a fresh update
+    /// landing between the first probe and the pre-stop re-probe.
+    pub touch_at_probe: parking_lot::Mutex<Option<usize>>,
 }
 
 /// Registry entry for a live agent.
@@ -831,15 +849,13 @@ pub struct AcpManager {
     /// The orchestrator's view of the runs each agent parents (issue #2222).
     /// Weak: the engine owns an `Arc` of this manager.
     parent_activity: Mutex<Option<std::sync::Weak<dyn ParentActivitySource>>>,
-    /// Main-canvas focus state for the idle reaper: the focused session's
-    /// ACP agent is never reaped, and the previous focused agent keeps a
-    /// 2-hour idle window (see `web::agent_reaper`).
+    /// Main-canvas focus and user-presence state for the idle reaper (see
+    /// `web::agent_reaper` and `focus.rs`). Pure in-memory hint.
     focus: Mutex<focus::FocusState>,
-    /// Newly created bots get a 2-hour keep-alive window keyed by bot slug,
-    /// even before they become the most recently active primary bot. Each
-    /// value is the expiry instant (`now + 2h`); expired entries are pruned by
-    /// the reaper on its next sweep.
-    created_bot_keep_alive_until: Mutex<HashMap<String, std::time::Instant>>,
+    /// Throttle clock for the conservative orphan-binding disk scan (first
+    /// sweep after startup runs once; later scans are spaced independently of
+    /// the reaper's short deadline wakes).
+    orphan_binding_cleanup_last: Mutex<Option<std::time::Instant>>,
     /// Which live agent each known session belongs to (launch recipes and
     /// test fixtures), so a focus switch resolves the old agent synchronously.
     session_agents: Mutex<HashMap<SessionId, AgentId>>,
@@ -854,6 +870,12 @@ impl AcpManager {
     #[must_use]
     pub fn host_plan_server_port(&self) -> u16 {
         self.host_plan_server.port()
+    }
+
+    /// Test seam: plan-MCP tokens still bound to one session.
+    #[cfg(test)]
+    pub(crate) fn plan_tokens_bound_to_for_test(&self, session_id: &str) -> Vec<String> {
+        self.host_plan_server.tokens_bound_to(session_id)
     }
 
     /// Create a new manager that fans `acp:*` events out to the given sinks.
@@ -905,7 +927,7 @@ impl AcpManager {
             reopen_gates: Arc::default(),
             parent_activity: Mutex::new(None),
             focus: Mutex::new(focus::FocusState::default()),
-            created_bot_keep_alive_until: Mutex::new(HashMap::new()),
+            orphan_binding_cleanup_last: Mutex::new(None),
             session_agents: Mutex::new(HashMap::new()),
             session_access: Arc::new(crate::acp::session::SessionAccessRegistry::default()),
         }
@@ -978,7 +1000,7 @@ impl AcpManager {
             reopen_gates: Arc::default(),
             parent_activity: Mutex::new(None),
             focus: Mutex::new(focus::FocusState::default()),
-            created_bot_keep_alive_until: Mutex::new(HashMap::new()),
+            orphan_binding_cleanup_last: Mutex::new(None),
             session_agents: Mutex::new(HashMap::new()),
             session_access: Arc::new(crate::acp::session::SessionAccessRegistry::default()),
         }
@@ -2334,6 +2356,8 @@ impl AcpManager {
                 runtime_agent_id: agent_id.0.clone(),
                 project_id: context.project_id,
                 ephemeral: context.ephemeral,
+                one_shot_query: context.one_shot_query,
+                ephemeral_binding: context.ephemeral_binding,
                 account_key: session_account_key,
                 child_origin: context.child_origin,
                 worktree_path: context.worktree_path,
@@ -2889,12 +2913,31 @@ impl AcpManager {
         agent_id: &AgentId,
         session_id: SessionId,
     ) -> Result<(), String> {
+        let session_key = session_id.0.clone();
         let tx = self.command_tx(agent_id)?;
         let result = send_command(&tx, |reply| AcpCommand::DisposeEphemeralSession {
             session_id,
             reply,
         })
         .await;
+        if result.is_ok() {
+            // A disposed temporary session is proven ephemeral: drop any
+            // historical residue binding for its id (memory cleanup happened
+            // on the driver in `DisposeEphemeralSession`).
+            if let Some(store) = self.session_bindings_store() {
+                match store.delete(&session_key) {
+                    Ok(true) => log::info!(
+                        "[routing] removed temporary session binding for disposed session {}",
+                        crate::logging::redact_session_id(&session_key)
+                    ),
+                    Ok(false) => {}
+                    Err(error) => log::warn!(
+                        "[routing] could not remove temporary session binding for disposed session {}: {error}",
+                        crate::logging::redact_session_id(&session_key)
+                    ),
+                }
+            }
+        }
         // Reclaim even when disposal was refused: a sessionless process must
         // not survive a failed cleanup. A session that still exists keeps the
         // agent alive through the ownership check.
@@ -2905,6 +2948,122 @@ impl AcpManager {
         };
         self.reclaim_agent_if_sessionless(agent_id, reason).await;
         result
+    }
+
+    /// Release a one-shot model-query temporary session right after its result
+    /// is consumed. The caller owns the immediate release (P1-1); if it never
+    /// arrives the idle reaper's 60s warm fallback disposes the session.
+    pub async fn release_one_shot_session(
+        &self,
+        agent_id: &AgentId,
+        session_id: SessionId,
+    ) -> Result<(), String> {
+        self.dispose_ephemeral_session(agent_id, session_id).await
+    }
+
+    /// Conservative fallback cleanup for historical ephemeral-residue
+    /// bindings: removes a persisted binding only when the session is proven
+    /// never durable (absent from the loaded catalog AND no on-disk session
+    /// metadata references it, with a clean scan) and no live agent owns it.
+    /// Never runs on process exit or a temporarily incomplete index alone.
+    pub async fn cleanup_orphaned_session_bindings(&self) -> usize {
+        self.cleanup_orphaned_session_bindings_at(std::time::Instant::now())
+            .await
+    }
+
+    /// [`Self::cleanup_orphaned_session_bindings`] with an explicit clock for
+    /// the 10-minute scan throttle (the reaper passes its sweep clock; the
+    /// first sweep after startup scans once).
+    pub async fn cleanup_orphaned_session_bindings_at(&self, now: std::time::Instant) -> usize {
+        let Some(persistence) = self.persistence.as_ref().map(Arc::clone) else {
+            return 0;
+        };
+        let Some(store) = self.session_bindings_store() else {
+            return 0;
+        };
+        let Ok(bindings) = store.list() else {
+            return 0;
+        };
+        if bindings.is_empty() {
+            return 0;
+        }
+        let catalog_ids = persistence.catalog_session_ids();
+        let unknown: Vec<String> = bindings
+            .keys()
+            .filter(|session_id| !catalog_ids.contains(*session_id))
+            .cloned()
+            .collect();
+        if unknown.is_empty() {
+            return 0;
+        }
+        {
+            let mut last = self.orphan_binding_cleanup_last.lock();
+            let interval = std::time::Duration::from_secs(
+                crate::web::config::ORPHAN_BINDING_CLEANUP_INTERVAL_SECS,
+            );
+            if last.is_some_and(|at| now.saturating_duration_since(at) < interval) {
+                return 0;
+            }
+            *last = Some(now);
+        }
+        // One full on-disk metadata scan per round, off the async worker.
+        let disk_known = tokio::task::spawn_blocking(move || {
+            persistence.scan_disk_known_session_ids()
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(disk_known) = disk_known else {
+            // Scan/parse failure cannot prove anything: keep every binding.
+            return 0;
+        };
+        let candidates: Vec<String> = unknown
+            .into_iter()
+            .filter(|session_id| !disk_known.contains(session_id))
+            .collect();
+        if candidates.is_empty() {
+            return 0;
+        }
+        let live_agents = self.list_agents();
+        let mut removed = 0usize;
+        for session_id in &candidates {
+            let mut live = false;
+            for agent_id in &live_agents {
+                match self
+                    .owns_session(agent_id, SessionId(session_id.clone()))
+                    .await
+                {
+                    Ok(true) => {
+                        live = true;
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        // Ownership uncertain: leave the binding untouched.
+                        live = true;
+                        break;
+                    }
+                }
+            }
+            if live {
+                continue;
+            }
+            match store.delete(session_id) {
+                Ok(true) => {
+                    removed += 1;
+                    log::info!(
+                        "[routing] removed orphaned temporary session binding for {}",
+                        crate::logging::redact_session_id(session_id)
+                    );
+                }
+                Ok(false) => {}
+                Err(error) => log::warn!(
+                    "[routing] could not remove orphaned session binding for {}: {error}",
+                    crate::logging::redact_session_id(session_id)
+                ),
+            }
+        }
+        removed
     }
 
     pub async fn is_ephemeral_session(
@@ -2955,10 +3114,6 @@ impl AcpManager {
         // Home, binding or marker is touched. The binding must already name the
         // real canonical account; this step never reselects a default account.
         self.validate_commit_binding_account(&mut commit).await?;
-        let committed_binding_requested = commit
-            .as_ref()
-            .and_then(|commit| commit.binding.as_ref())
-            .is_some();
         let session_key = session_id.0.clone();
         let tx = self.command_tx(agent_id)?;
         let bindings = self.session_bindings_store();
@@ -2970,11 +3125,9 @@ impl AcpManager {
             reply,
         })
         .await?;
-        if !committed_binding_requested {
-            return Ok(None);
-        }
-        // Return the binding the host actually persisted so the renderer
-        // mirrors the committed truth instead of re-writing its local guess.
+        // Return the binding the host actually persisted (explicit commit or
+        // the create-time temporary route binding moved by promotion) so the
+        // renderer mirrors the committed truth instead of re-writing its guess.
         Ok(self
             .session_bindings_store()
             .and_then(|store| store.get(&session_key).ok().flatten()))
@@ -4010,6 +4163,24 @@ impl AcpManager {
         active_turn: bool,
         ephemeral: bool,
     ) -> Arc<ReapRecord> {
+        self.install_test_agent_with_reap_state_recovery(
+            agent_id, sessions, active_turn, ephemeral, true,
+        )
+    }
+
+    /// Reaper fixture with explicit adapter recovery capability (for the
+    /// "durable sessions are never unloaded when the adapter cannot reopen
+    /// them" protection).
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn install_test_agent_with_reap_state_recovery(
+        &self,
+        agent_id: AgentId,
+        sessions: std::collections::HashSet<String>,
+        active_turn: bool,
+        ephemeral: bool,
+        recoverable: bool,
+    ) -> Arc<ReapRecord> {
         let record = Arc::new(ReapRecord {
             disposed: Mutex::new(Vec::new()),
             shut_down: Mutex::new(false),
@@ -4024,10 +4195,12 @@ impl AcpManager {
                 unprompted_sessions: 0,
                 running_background_commands: 0,
                 running_orchestrated_runs: 0,
+                promotions_in_flight: 0,
                 last_active_at: std::time::Instant::now(),
             }),
             probes: Mutex::new(0),
             turn_begins_at_probe: Mutex::new(None),
+            touch_at_probe: Mutex::new(None),
         });
         let record_for_task = record.clone();
         self.remember_test_sessions(&agent_id, &sessions);
@@ -4053,6 +4226,10 @@ impl AcpManager {
                         if *record_for_task.turn_begins_at_probe.lock() == Some(probe) {
                             record_for_task.activity.lock().active_turns = 1;
                         }
+                        if *record_for_task.touch_at_probe.lock() == Some(probe) {
+                            record_for_task.activity.lock().last_active_at +=
+                                std::time::Duration::from_secs(1);
+                        }
                         let _ = reply.send(Ok(*record_for_task.activity.lock()));
                     }
                     AcpCommand::IsEphemeralSession { session_id, reply } => {
@@ -4075,11 +4252,17 @@ impl AcpManager {
                 }
             }
         });
+        // The reaper only unloads agents whose durable sessions can be
+        // reopened safely; tests choose the capability explicitly.
+        let mut capabilities = AgentCapabilities::default();
+        if recoverable {
+            capabilities.load_session = true;
+        }
         self.agents.lock().insert(
             agent_id,
             AgentEntry {
                 command_tx,
-                capabilities: AgentCapabilities::default(),
+                capabilities,
                 stable_namespace: None,
                 name: "test-agent".to_string(),
                 config_id: None,

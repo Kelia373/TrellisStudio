@@ -137,17 +137,17 @@ const PROFILE = { id: 'p1', name: 'Zsh', shell: '/bin/zsh', args: ['-l'], cwd: '
 export const appSettingsScenarios: Scenario[] = [
   {
     name: 'first_run_reads_nothing_and_keeps_the_defaults',
-    context: { idleWindow: [idle(1800, 'default')] },
+    context: { idleWindow: [idle(600, 'default')] },
     steps: [ev('load', {})]
   },
   {
     name: 'a_failed_read_keeps_the_defaults_and_warns',
-    context: { idleWindow: [idle(1800, 'default')] },
+    context: { idleWindow: [idle(600, 'default')] },
     steps: [ev('load', { code: 'STORE_UNAVAILABLE' })]
   },
   {
     name: 'a_stored_record_fills_in_from_the_defaults',
-    context: { idleWindow: [idle(1800, 'default')] },
+    context: { idleWindow: [idle(600, 'default')] },
     steps: [
       ev('load', {
         data: {
@@ -162,7 +162,7 @@ export const appSettingsScenarios: Scenario[] = [
   },
   {
     name: 'old_records_migrate_and_rewrite',
-    context: { idleWindow: [idle(1800, 'default')] },
+    context: { idleWindow: [idle(600, 'default')] },
     steps: [
       ev('load', {
         data: {
@@ -183,7 +183,7 @@ export const appSettingsScenarios: Scenario[] = [
   },
   {
     name: 'system_and_unknown_appearances_migrate',
-    context: { idleWindow: [idle(1800, 'default'), idle(1800, 'default')] },
+    context: { idleWindow: [idle(600, 'default'), idle(600, 'default')] },
     steps: [
       ev('load', {
         data: { appearanceMode: 'system', linkOpenMode: 'troupe', terminalUrlOpenMode: 'system' }
@@ -210,7 +210,7 @@ export const appSettingsScenarios: Scenario[] = [
   },
   {
     name: 'edits_write_the_whole_record',
-    context: { idleWindow: [idle(1800, 'default')] },
+    context: { idleWindow: [idle(600, 'default')] },
     steps: [
       ev('load', { data: { appearanceMode: 'dark', terminalProfiles: [PROFILE] } }),
       ev('updateSetting', 'terminalFontSize', 18),
@@ -222,7 +222,7 @@ export const appSettingsScenarios: Scenario[] = [
   },
   {
     name: 'a_synced_change_replaces_the_settings_and_keeps_the_read',
-    context: { idleWindow: [idle(1800, 'default')] },
+    context: { idleWindow: [idle(600, 'default')] },
     steps: [
       ev('load', { data: { appearanceMode: 'dark' } }),
       ev('sharedChange', { exists: true, data: { colorTheme: 'nord-light', uiZoomLevel: 1.2 } }),
@@ -235,7 +235,7 @@ export const appSettingsScenarios: Scenario[] = [
   },
   {
     name: 'reset_keeps_profiles_and_onboarding',
-    context: { idleWindow: [idle(1800, 'default')] },
+    context: { idleWindow: [idle(600, 'default')] },
     steps: [
       ev('load', {
         data: {
@@ -251,7 +251,7 @@ export const appSettingsScenarios: Scenario[] = [
   },
   {
     name: 'idle_window_choice_pushes_then_writes',
-    context: { idleWindow: [idle(1800, 'default'), { failPush: 'host refused' }] },
+    context: { idleWindow: [idle(600, 'default'), { failPush: 'host refused' }] },
     steps: [
       ev('load', { data: { appearanceMode: 'dark' } }),
       ev('setAgentIdleWindow', 3600),

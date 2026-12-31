@@ -32,6 +32,7 @@ export {
   type AcpTransport,
   AcpTransportError,
   type AgentIdleWindowStatus,
+  type AgentPresenceReport,
   COMMAND_ACCEPTED_CODE,
   COMMAND_IN_PROGRESS_CODE,
   type CommandCallOptions,

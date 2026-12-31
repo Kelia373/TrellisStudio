@@ -25,9 +25,64 @@ fn trimmed_env_path(suffix: &str) -> Option<PathBuf> {
     })
 }
 
-/// Default idle-agent reap window in seconds (30 min). The one definition the
-/// standalone server and the desktop host both read; no client holds a copy.
-pub const DEFAULT_AGENT_IDLE_WINDOW_SECS: u64 = 1800;
+/// Default idle-agent reap window in seconds for an active, visible
+/// main-canvas chat (10 min). The one definition the standalone server and the
+/// desktop host both read; no client holds a copy.
+pub const DEFAULT_AGENT_IDLE_WINDOW_SECS: u64 = 600;
+/// Upper bound on a pure prewarm (ephemeral/promotable, no formal message)
+/// agent process before the reaper disposes its sessions and stops it.
+pub const AGENT_WARM_IDLE_WINDOW_SECS: u64 = 60;
+/// Idle window for a formal session that is not the focused, active
+/// main-canvas chat (ordinary background, or the app is minimized/background).
+pub const AGENT_BACKGROUND_IDLE_WINDOW_SECS: u64 = 180;
+/// Fallback deadline for a one-shot model-query temporary session whose
+/// caller did not release it immediately after the result.
+pub const AGENT_ONE_SHOT_FALLBACK_SECS: u64 = 60;
+/// How long a reported user input keeps the focused main-canvas chat in the
+/// active tier. Older/missing presence falls back to the background window.
+pub const AGENT_USER_ACTIVITY_TTL_SECS: u64 = 120;
+/// Cross-agent budget: at most one pure-prewarm process app-wide.
+pub const MAX_PREWARM_AGENTS: usize = 1;
+/// Cross-agent budget: at most three evidence-free formal/idle processes.
+pub const MAX_IDLE_AGENTS: usize = 3;
+/// Minimum interval between conservative orphan-binding disk scans (10 min).
+/// The first sweep after startup may scan once; later deadline wakes reuse
+/// the throttle so sub-minute reaper schedules never rescan the disk.
+pub const ORPHAN_BINDING_CLEANUP_INTERVAL_SECS: u64 = 600;
+
+/// Unified idle policy derived from the live base (active, visible chat)
+/// window. Overrides shorter than a tier cap every tier so an explicit env /
+/// setting / operator value always remains an upper bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentIdlePolicy {
+    pub active_secs: u64,
+    pub background_secs: u64,
+    pub app_background_secs: u64,
+    pub warm_secs: u64,
+    pub one_shot_fallback_secs: u64,
+    pub max_prewarm_agents: usize,
+    pub max_idle_agents: usize,
+}
+
+impl AgentIdlePolicy {
+    #[must_use]
+    pub fn from_active_window(secs: u64) -> Self {
+        let active = if secs == 0 {
+            DEFAULT_AGENT_IDLE_WINDOW_SECS
+        } else {
+            secs
+        };
+        Self {
+            active_secs: active,
+            background_secs: active.min(AGENT_BACKGROUND_IDLE_WINDOW_SECS),
+            app_background_secs: active.min(AGENT_BACKGROUND_IDLE_WINDOW_SECS),
+            warm_secs: active.min(AGENT_WARM_IDLE_WINDOW_SECS),
+            one_shot_fallback_secs: active.min(AGENT_ONE_SHOT_FALLBACK_SECS),
+            max_prewarm_agents: MAX_PREWARM_AGENTS,
+            max_idle_agents: MAX_IDLE_AGENTS,
+        }
+    }
+}
 /// Default per-project terminal cap. The host enforces it on every spawn
 /// carrier; the global cap of 30 is fixed in the PTY manager.
 pub const DEFAULT_MAX_TERMINALS_PER_PROJECT: usize = 10;
@@ -173,7 +228,7 @@ pub fn server_agent_idle_window_lock(cfg: &ServerConfig) -> Option<&'static str>
     }
 }
 
-/// `$TROUPE_AGENT_IDLE_REAP_SECS` → [`DEFAULT_AGENT_IDLE_WINDOW_SECS`] (1800).
+/// `$TROUPE_AGENT_IDLE_REAP_SECS` → [`DEFAULT_AGENT_IDLE_WINDOW_SECS`] (600).
 /// An invalid env value is ignored with a logged warning.
 #[must_use]
 pub fn desktop_agent_idle_window_secs() -> DesktopAgentIdleWindow {
@@ -453,7 +508,7 @@ pub struct ServerConfig {
     pub event_log_capacity: usize,
     /// Idle window (seconds) after which the host reaps an idle agent.
     /// `--agent-idle-window-secs` → `$TROUPE_AGENT_IDLE_REAP_SECS` →
-    /// [`DEFAULT_AGENT_IDLE_WINDOW_SECS`] (1800). The desktop host reads the
+    /// [`DEFAULT_AGENT_IDLE_WINDOW_SECS`] (600). The desktop host reads the
     /// same env var and default through [`desktop_agent_idle_window_secs`].
     pub agent_idle_window_secs: u64,
     /// `true` when a flag or `$TROUPE_AGENT_IDLE_REAP_SECS` fixed the window.

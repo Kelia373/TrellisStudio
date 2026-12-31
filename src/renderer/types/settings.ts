@@ -140,9 +140,11 @@ export interface AppSettings {
    * env var / Rust default (60s). Set via App Preferences; pushed to the
    * Rust core. */
   acpSessionReopenTimeoutSecs: number | null
-  /** How long an idle agent chat stays open, in seconds. `null` follows
-   * `$TERMUL_AGENT_IDLE_REAP_SECS` or the 30-minute default. The env var
-   * wins over this value. */
+  /** How long the focused, visible, active agent chat stays open, in
+   * seconds. `null` follows `$TERMUL_AGENT_IDLE_REAP_SECS` or the 10-minute
+   * default. Background/minimized chats use the host's 3-minute tier and
+   * pre-warmed chats the 1-minute tier. The env var / operator override wins
+   * over this value. */
   agentIdleWindowSecs: number | null
   /** Consecutive bot replies allowed in a group chat before the host pauses
    * and escalates to the owner. Positive integer; default 6. Peer-mail hop
@@ -322,13 +324,20 @@ export const ACP_SESSION_REOPEN_TIMEOUT_OPTIONS: Array<{
   { value: 300, label: '5 minutes' }
 ]
 
-/** How long an idle agent chat stays open. `null` = env var or 30 minutes. */
+/** The host's default focused-and-active idle window (10 minutes). Mirrors
+ * the host status `secs` only so the select can map "default" back to null. */
+export const DEFAULT_AGENT_IDLE_WINDOW_SECS = 600
+
+/** How long the focused, visible, active agent chat stays open. `null` =
+ * host default (10 minutes) / env var. Background chats always close after
+ * 3 minutes and pre-warmed chats after 1 minute. */
 export const AGENT_IDLE_WINDOW_OPTIONS: Array<{
   value: number | null
   label: string
 }> = [
-  { value: 900, label: '15 minutes' },
-  { value: null, label: '30 minutes' },
+  { value: 180, label: '3 minutes' },
+  { value: null, label: '10 minutes' },
+  { value: 1800, label: '30 minutes' },
   { value: 3600, label: '1 hour' },
   { value: 7200, label: '2 hours' },
   { value: 21600, label: '6 hours' },

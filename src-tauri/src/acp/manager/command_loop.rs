@@ -234,6 +234,8 @@ pub(super) async fn run_command_loop(
                 runtime_agent_id,
                 project_id,
                 ephemeral,
+                one_shot_query,
+                ephemeral_binding,
                 account_key,
                 child_origin,
                 worktree_path,
@@ -424,6 +426,15 @@ pub(super) async fn run_command_loop(
                                         session_id.0.clone(),
                                         account_key.clone(),
                                     );
+                                    if one_shot_query {
+                                        state.mark_one_shot(session_id.0.clone());
+                                    }
+                                    if let Some(binding) = ephemeral_binding {
+                                        state.note_ephemeral_binding(
+                                            session_id.0.clone(),
+                                            binding,
+                                        );
+                                    }
                                     if let Some(allowlist) = tool_allowlist {
                                         state.set_tool_allowlist(session_id.0.clone(), allowlist);
                                     }
@@ -1389,7 +1400,13 @@ pub(super) async fn run_command_loop(
                 let req_persistence = persistence.clone();
                 let req_agent_id = agent_id.clone();
                 let req_sinks = sinks.clone();
+                // Report the promotion as live evidence from the moment the
+                // command is accepted until the task settles, so the idle
+                // reaper never stops an agent mid-promotion.
+                driver_state.lock().begin_promotion();
+                let _promotion_guard = PromotionGuard(driver_state.clone());
                 spawn_request(&cx, slot, async move {
+                    let _guard = _promotion_guard;
                     let result = promote_session_committed_in_driver(
                         &req_state,
                         req_persistence.as_ref(),
@@ -2436,6 +2453,16 @@ pub(super) async fn run_command_loop(
     }
 
     Ok(())
+}
+
+/// Clears the driver's in-flight promotion count however the promotion task
+/// ends (success, error or cancelled task).
+struct PromotionGuard(Arc<Mutex<DriverState>>);
+
+impl Drop for PromotionGuard {
+    fn drop(&mut self) {
+        self.0.lock().end_promotion();
+    }
 }
 
 /// Clears the agent's `ask_user` idle signal however the command loop ends.

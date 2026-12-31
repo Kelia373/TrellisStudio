@@ -457,6 +457,14 @@ pub(crate) async fn handle_create_session(
         );
     }
     let was_active = registry.is_active(&project_id);
+    // An ephemeral session never writes a permanent binding at create time:
+    // the resolved route binding travels in memory on the driver's temporary
+    // metadata and is persisted only by the atomic promote transaction.
+    let temporary_binding = if parsed.ephemeral {
+        route_decision.as_ref().map(|decision| decision.to_session_binding())
+    } else {
+        None
+    };
     match acp
         .new_session_with_context(
             &session_agent_id,
@@ -466,6 +474,7 @@ pub(crate) async fn handle_create_session(
                 project_id: Some(project_id.clone()),
                 ephemeral: parsed.ephemeral,
                 promotable: parsed.promotable,
+                ephemeral_binding: temporary_binding,
                 additional_directories: parsed.additional_directories,
                 command_id,
                 quick_chat_id: prepared_quick.as_ref().map(|(chat_id, _)| chat_id.clone()),
@@ -509,19 +518,45 @@ pub(crate) async fn handle_create_session(
                     format!("project '{project_id}' is being removed or archived"),
                 );
             }
-            // A temporary hot-switch session commits its binding atomically
-            // in promote_session; never persist a new binding at create time.
-            let persist_route_binding =
-                route_decision.is_some() && !(explicit_hot_switch && parsed.ephemeral);
-            if let Some(decision) = route_decision.as_ref().filter(|_| persist_route_binding) {
-                let binding = decision.to_session_binding();
+            if parsed.ephemeral {
+                // Temporary sessions are prohibited from writing
+                // SessionBindings at create time (Item #264 P1-3), regardless
+                // of hot-switch: the binding stays in driver memory until the
+                // atomic promote commit. Return the in-memory binding for the
+                // renderer mirror without touching disk.
+                if let Some(binding) = route_decision
+                    .as_ref()
+                    .map(|decision| decision.to_session_binding())
+                {
+                    if binding.agent_id.trim().is_empty() {
+                        let carrier = outcome
+                            .agent_id
+                            .clone()
+                            .unwrap_or_else(|| session_agent_id.clone());
+                        acp.rollback_created_session(
+                            &carrier,
+                            outcome.session_id.clone(),
+                            true,
+                        )
+                        .await;
+                        return WsReply::err_with_code(
+                            id,
+                            "ROUTING_BINDING_FAILED",
+                            "initial route has no effective agent for this session",
+                        );
+                    }
+                    outcome.session_binding = Some(binding);
+                }
+            } else if let Some(binding) = route_decision
+                .as_ref()
+                .map(|decision| decision.to_session_binding())
+            {
                 let persisted = if binding.agent_id.trim().is_empty() {
                     Err(crate::routing::RoutingError::invalid_input(
                         "initial route has no effective agent for this session",
                     ))
                 } else if let Some(dir) = app_data.as_deref() {
-                    crate::routing::SessionBindings::new(dir)
-                        .set(&outcome.session_id.0, binding)
+                    crate::routing::SessionBindings::new(dir).set(&outcome.session_id.0, binding)
                 } else {
                     Err(crate::routing::RoutingError::invalid_input(
                         "host has no app data directory for session bindings",

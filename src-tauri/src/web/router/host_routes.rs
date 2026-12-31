@@ -265,6 +265,70 @@ pub(super) async fn set_focused_session(
         .into_response()
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReportAgentPresenceRequest {
+    #[serde(default)]
+    focused_session_id: Option<String>,
+    #[serde(default)]
+    app_visible: bool,
+    #[serde(default)]
+    user_active: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FocusedSessionReportBody {
+    success: bool,
+    data: FocusedSessionStatus,
+}
+
+/// `POST /host/agent-presence` — the renderer reports focused session, app
+/// visibility and real user activity. Pure in-memory hints; missing or stale
+/// reports fall back to the ordinary 3-minute background window.
+pub(super) async fn report_agent_presence(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(body): Json<ReportAgentPresenceRequest>,
+) -> Response {
+    let allowed = crate::web::capabilities::write_decision(
+        peer,
+        crate::web::capabilities::WriteFlags::from_state(&state),
+    )
+    .is_allowed();
+    if !allowed {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(AgentIdleWindowError {
+                success: false,
+                error: "this connection cannot change host settings".to_string(),
+                code: "FORBIDDEN".to_string(),
+            }),
+        )
+            .into_response();
+    }
+    state
+        .acp
+        .report_agent_presence(crate::acp::manager::AgentPresenceReport {
+            focused_session_id: body
+                .focused_session_id
+                .filter(|session_id| !session_id.is_empty())
+                .map(crate::acp::SessionId),
+            app_visible: body.app_visible,
+            user_active: body.user_active,
+        });
+    (
+        StatusCode::OK,
+        Json(FocusedSessionReportBody {
+            success: true,
+            data: FocusedSessionStatus {
+                session_id: state.acp.focused_session_id().map(|id| id.0),
+            },
+        }),
+    )
+        .into_response()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GroupHopLimitBody {

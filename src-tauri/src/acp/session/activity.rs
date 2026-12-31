@@ -61,6 +61,8 @@ pub struct AgentActivity {
     /// approval, or holding a queued follow-up. Their child sessions live on
     /// the children's own drivers, so the orchestrator reports them here.
     pub running_orchestrated_runs: usize,
+    /// Session promotions currently in flight on this driver.
+    pub promotions_in_flight: usize,
     /// When any of the above, a session update, or a prompt send last
     /// happened.
     pub last_active_at: Instant,
@@ -81,6 +83,7 @@ impl AgentActivity {
             || self.unprompted_sessions > 0
             || self.running_background_commands > 0
             || self.running_orchestrated_runs > 0
+            || self.promotions_in_flight > 0
     }
 
     /// True when no evidence exists and the agent has been quiet for the whole

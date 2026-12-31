@@ -298,6 +298,21 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'Search agents…': '搜索智能体…',
   'Close idle chats after': '闲置对话自动关闭时间',
   'How long a chat stays open after you leave it.': '离开对话后保持其开启状态的时长。',
+  'How long the focused chat stays open while the app is visible and you are active. Background or minimized chats close after 3 minutes; pre-warmed chats after 1 minute. Running answers and waiting questions keep a chat open.':
+    '应用可见且你处于活跃状态时，当前聚焦对话保持开启的时长。后台或最小化的对话在 3 分钟后关闭；预热对话在 1 分钟后关闭。正在进行的回复或等待回答的问题会让对话保持开启。',
+  'Effective idle policy': '当前生效的空闲回收策略',
+  'Focused and active': '聚焦且活跃',
+  'Background or minimized': '后台或最小化',
+  'Pre-warmed': '预热中',
+  'Max pre-warm': '预热上限',
+  'Max idle': '空闲上限',
+  'Server environment sets the idle window.': '服务器环境变量已设定空闲窗口。',
+  'Server setup sets the idle window.': '服务器配置已设定空闲窗口。',
+  Effective: '生效值',
+  'This menu is saved but does not override it.': '此菜单仅保存选择，不会覆盖服务器设定。',
+  'Could not read the current time. Your choice is still saved.':
+    '无法读取当前生效值，你的选择仍会保存。',
+  '3 minutes': '3 分钟',
   'Idle cleanup and automation suggestions.': '闲置清理与自动化建议。',
   'Suggest automations from repeated chats': '根据重复对话推荐自动化任务',
   'Offer to schedule something you ask on several days.':

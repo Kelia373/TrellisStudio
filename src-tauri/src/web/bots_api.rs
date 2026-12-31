@@ -157,9 +157,6 @@ pub async fn save(
             {
                 state.acp.stop_bot_runtime(&view.meta.slug).await;
             }
-            if previous.is_none() {
-                state.acp.mark_new_bot_keep_alive(&view.meta.slug);
-            }
             if previous
                 .as_ref()
                 .is_some_and(|before| before.meta.enabled && !view.meta.enabled)

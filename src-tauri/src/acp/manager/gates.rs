@@ -781,7 +781,7 @@ pub(super) async fn promote_session_committed_in_driver(
     // cannot disappear between validation and binding/Home/marker writes.
     let lifecycle = driver_state.lock().lifecycle_lock();
     let _lifecycle_guard = lifecycle.lock_owned().await;
-    let (registration, carried_account_key) = {
+    let (registration, carried_account_key, stored_binding) = {
         let state = driver_state.lock();
         if state.session_root(&session_id.0).is_none() {
             log::warn!(
@@ -803,7 +803,56 @@ pub(super) async fn promote_session_committed_in_driver(
         (
             state.promotable_registration(&session_id.0),
             state.ephemeral_account_key(&session_id.0),
+            state.ephemeral_binding(&session_id.0),
         )
+    };
+    // The create-time temporary route binding lives only on the driver while
+    // the session is ephemeral. Promotion is the one atomic entry that moves
+    // it to the persisted SessionBindings transaction (inside
+    // `commit_ephemeral_registration`); an explicit commit binding still wins.
+    let mut effective_commit = commit;
+    if let Some(binding) = stored_binding {
+        match effective_commit.as_mut() {
+            Some(existing) if existing.binding.is_some() => {}
+            Some(existing) => existing.binding = Some(binding),
+            None => {
+                effective_commit = Some(super::PromoteCommit {
+                    binding: Some(binding),
+                    ..super::PromoteCommit::default()
+                });
+            }
+        }
+    }
+    let writing_binding = effective_commit
+        .as_ref()
+        .and_then(|commit| commit.binding.as_ref())
+        .is_some();
+    let previous_binding = if writing_binding {
+        let Some(store) = bindings else {
+            return Err("session bindings store unavailable".to_string());
+        };
+        Some((
+            store.clone(),
+            store
+                .get(&session_id.0)
+                .map_err(|error| format!("failed to read the previous session binding: {error}"))?,
+        ))
+    } else {
+        None
+    };
+    let restore_binding = || {
+        if let Some((store, previous)) = previous_binding.as_ref() {
+            let restored = match previous {
+                Some(binding) => store.set(&session_id.0, binding.clone()).map(|_| ()),
+                None => store.delete(&session_id.0).map(|_| ()),
+            };
+            if let Err(error) = restored {
+                log::warn!(
+                    "[acp] session {} promotion rollback could not restore session binding: {error}",
+                    crate::logging::redact_session_id(&session_id.0)
+                );
+            }
+        }
     };
     let Some(persistence) = persistence else {
         // No durable store attached (e.g. desktop without persistence): the
@@ -833,13 +882,18 @@ pub(super) async fn promote_session_committed_in_driver(
         registration,
         session_id,
         bot_home_txn,
-        commit,
+        effective_commit,
         carried_account_key.as_deref(),
         sinks,
         bindings,
     )
     .await?;
-    converge_promoted_session(driver_state, persistence, agent_id, session_id).await?;
+    if let Err(error) = converge_promoted_session(driver_state, persistence, agent_id, session_id).await {
+        // The session vanished mid-commit: roll the binding write back too so
+        // no half-promoted binding is left on disk.
+        restore_binding();
+        return Err(error);
+    }
     Ok(PromoteOutcome {
         promoted: true,
         title: metadata.title,

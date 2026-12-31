@@ -131,6 +131,18 @@ export class DesktopAcpTransport extends WsAcpTransport {
     return invoke<void>('acp_set_focused_session', { sessionId })
   }
 
+  override reportAgentPresence(report: {
+    focusedSessionId: string | null
+    appVisible: boolean
+    userActive: boolean
+  }): Promise<void> {
+    return invoke<void>('acp_report_agent_presence', {
+      focusedSessionId: report.focusedSessionId,
+      appVisible: report.appVisible,
+      userActive: report.userActive
+    })
+  }
+
   override setGroupMaxHops(limit: number): Promise<void> {
     return invoke<void>('bots_set_group_hop_limit', { limit })
   }

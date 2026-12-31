@@ -23,6 +23,7 @@ import {
   ACP_TURN_IDLE_TIMEOUT_OPTIONS,
   ACP_TURN_TIMEOUT_OPTIONS,
   AGENT_IDLE_WINDOW_OPTIONS,
+  DEFAULT_AGENT_IDLE_WINDOW_SECS,
   formatAgentIdleWindow
 } from '@/types/settings'
 
@@ -96,6 +97,7 @@ export function AiAgentsSection({
   handleAcpSessionReopenTimeoutChange,
   handleAgentIdleWindowChange
 }: AiAgentsSectionProps): React.JSX.Element {
+  const t = useT()
   const isDesktop = isTauriContext()
   const [liveWindow, setLiveWindow] = useState<AgentIdleWindowStatus | null>(null)
   const [liveWindowFailed, setLiveWindowFailed] = useState(false)
@@ -130,9 +132,27 @@ export function AiAgentsSection({
   const envLocksWindow = liveWindow?.source === 'env'
   const operatorLocksWindow = liveWindow?.source === 'operator'
 
+  const idleOptions = (() => {
+    const options = AGENT_IDLE_WINDOW_OPTIONS.map((option) => ({ ...option }))
+    if (
+      agentIdleWindowSecs !== null &&
+      !options.some((option) => option.value === agentIdleWindowSecs)
+    ) {
+      options.push({
+        value: agentIdleWindowSecs,
+        label: formatAgentIdleWindow(agentIdleWindowSecs)
+      })
+    }
+    return options
+  })()
+
   const timeLimitsSummary = isDesktop
     ? `Quiet answer ${formatLimit(acpTurnIdleTimeoutSecs, 'no limit')} · longest answer ${formatLimit(acpTurnTimeoutSecs, 'no limit')} · new chat ${formatLimit(acpSessionNewTimeoutSecs, '1 minute')} · saved chat ${formatLimit(acpSessionReopenTimeoutSecs, '1 minute')}`
     : 'Set on the server.'
+
+  const activeSecs = liveWindow?.activeSecs ?? liveWindow?.secs ?? DEFAULT_AGENT_IDLE_WINDOW_SECS
+  const backgroundSecs = liveWindow?.backgroundSecs ?? liveWindow?.appBackgroundSecs
+  const warmSecs = liveWindow?.warmSecs
 
   return (
     <SettingsSection id="ai-agents">
@@ -142,23 +162,68 @@ export function AiAgentsSection({
           <TimeoutRow
             id="agent-idle-window"
             label="Close idle chats after"
-            value={agentIdleWindowSecs === 1800 ? null : agentIdleWindowSecs}
-            options={AGENT_IDLE_WINDOW_OPTIONS}
+            value={
+              agentIdleWindowSecs === DEFAULT_AGENT_IDLE_WINDOW_SECS ? null : agentIdleWindowSecs
+            }
+            options={idleOptions}
             onChange={handleAgentIdleWindowChange}
-            help="A chat closes after you leave it this long. A running answer or a waiting question keeps it open."
+            help="How long the focused chat stays open while the app is visible and you are active. Background or minimized chats close after 3 minutes; pre-warmed chats after 1 minute. Running answers and waiting questions keep a chat open."
           />
           <SuggestAutomationsRow />
           <GroupMaxHopsRow />
         </SettingsCard>
+        {liveWindow ? (
+          <SettingsNotice>
+            <span>{t('Effective idle policy')}: </span>
+            <span>{t('Focused and active')} </span>
+            <span>{t(formatAgentIdleWindow(activeSecs))}</span>
+            {backgroundSecs != null ? (
+              <>
+                <span> · {t('Background or minimized')} </span>
+                <span>
+                  {t(
+                    formatAgentIdleWindow(
+                      Math.min(backgroundSecs, liveWindow.appBackgroundSecs ?? backgroundSecs)
+                    )
+                  )}
+                </span>
+              </>
+            ) : null}
+            {warmSecs != null ? (
+              <>
+                <span> · {t('Pre-warmed')} </span>
+                <span>{t(formatAgentIdleWindow(warmSecs))}</span>
+              </>
+            ) : null}
+            {liveWindow.maxPrewarmAgents != null ? (
+              <>
+                <span> · {t('Max pre-warm')} </span>
+                <span>{liveWindow.maxPrewarmAgents}</span>
+              </>
+            ) : null}
+            {liveWindow.maxIdleAgents != null ? (
+              <>
+                <span> · {t('Max idle')} </span>
+                <span>{liveWindow.maxIdleAgents}</span>
+              </>
+            ) : null}
+          </SettingsNotice>
+        ) : null}
         {(envLocksWindow || operatorLocksWindow) && liveWindow ? (
           <SettingsNotice>
-            Using {formatAgentIdleWindow(liveWindow.secs)} from server setup. This menu applies
-            after a restart without that setup.
+            <span>
+              {envLocksWindow
+                ? t('Server environment sets the idle window.')
+                : t('Server setup sets the idle window.')}{' '}
+            </span>
+            <span>{t('Effective')} </span>
+            <span>{t(formatAgentIdleWindow(liveWindow.secs))}. </span>
+            <span>{t('This menu is saved but does not override it.')}</span>
           </SettingsNotice>
         ) : null}
         {liveWindowFailed ? (
           <SettingsNotice>
-            Could not read the current time. Your choice is still saved.
+            {t('Could not read the current time. Your choice is still saved.')}
           </SettingsNotice>
         ) : null}
       </SettingsGroup>
