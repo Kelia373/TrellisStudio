@@ -337,16 +337,16 @@ vi.mock('@/components/settings/provider/api-provider-quota', async (importActual
 })
 
 import { BotSettingsPanel } from '@/components/bots/BotSettingsPanel'
+import { resetFallbackMemoryChangelogForTests } from '@/components/bots/bot-settings/bot-memory-adapter'
 import { CreateBotDialog } from '@/components/bots/CreateBotDialog'
 import { ModelPoolsSettings } from '@/components/settings/model-pools/ModelPoolsSettings'
-import { resetFallbackMemoryChangelogForTests } from '@/pages/bot-settings/bot-memory-adapter'
-import {
-  resetBotSettingsDrillForTests,
-  useBotSettingsDrillStore
-} from '@/pages/bot-settings/bot-settings-drill-store'
 import { useAcpStore } from '@/stores/acp-store'
 import { resetBotConnectorsStoreForTests } from '@/stores/bot-connectors-store'
 import { resetBotSettingsDraftsForTests } from '@/stores/bot-settings-draft-store'
+import {
+  resetBotSettingsDrillForTests,
+  useBotSettingsDrillStore
+} from '@/stores/bot-settings-drill-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useModelPoolsStore } from '@/stores/model-pools-store'
 import { useQuotaStore } from '@/stores/quota-store'

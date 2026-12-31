@@ -7,6 +7,7 @@ const CHECKS: Record<string, string> = {
   'tsc:node': 'bun run typecheck:node',
   'tsc:web': 'bun run typecheck:web',
   'tsc:test': 'bun run typecheck:test',
+  'sql-boundaries': 'bun scripts/ci/sql-boundaries.ts',
   shell: 'bun run test:shell',
   'build:web': 'bun run build:web && test -s dist-web/index.html',
   'build:tauri': 'bun run build:frontend:tauri'

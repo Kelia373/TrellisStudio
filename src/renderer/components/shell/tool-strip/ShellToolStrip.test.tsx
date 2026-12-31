@@ -2,10 +2,6 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as appSettingsHooks from '@/hooks/use-app-settings'
 import { mockAcpSession } from '@/lib/test-utils/acp'
-import {
-  resetBotSettingsDrillForTests,
-  useBotSettingsDrillStore
-} from '@/pages/bot-settings/bot-settings-drill-store'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import {
@@ -13,6 +9,10 @@ import {
   resetBotSettingsDraftsForTests,
   useBotSettingsDraftStore
 } from '@/stores/bot-settings-draft-store'
+import {
+  resetBotSettingsDrillForTests,
+  useBotSettingsDrillStore
+} from '@/stores/bot-settings-drill-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useGitStatusStore } from '@/stores/git-status-store'
 import { useProjectStore } from '@/stores/project-store'

@@ -11,6 +11,10 @@
 
 import { useCallback } from 'react'
 import { BotSidePanelShell } from '@/components/bots/BotSidePanelShell'
+import { BotSettingsHomeList } from '@/components/bots/bot-settings/BotSettingsHomeList'
+import { BotSettingsDrillSubpage } from '@/components/bots/bot-settings/form-sections'
+import { BotSettingsSurfaceProvider } from '@/components/bots/bot-settings/surface-context'
+import { useBotSettings } from '@/components/bots/bot-settings/use-bot-settings'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ChevronLeft } from '@/components/icons'
 import { Button } from '@/components/ui/button'
@@ -18,17 +22,13 @@ import { FOCUS_RING_CLASS, SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-st
 import { isBotSettingsPage } from '@/lib/bot-settings-pages'
 import { resetBotSettingsPanelToRoot } from '@/lib/bot-settings-panel'
 import { cn } from '@/lib/utils'
-import { BotSettingsHomeList } from '@/pages/bot-settings/BotSettingsHomeList'
 import {
   type BotSettingsDrillView,
   canonicalPageForDrillView,
   DRILL_SUBPAGE_TITLES,
   drillViewFromStoredPage,
   useBotSettingsDrillStore
-} from '@/pages/bot-settings/bot-settings-drill-store'
-import { BotSettingsDrillSubpage } from '@/pages/bot-settings/form-sections'
-import { BotSettingsSurfaceProvider } from '@/pages/bot-settings/surface-context'
-import { useBotSettings } from '@/pages/bot-settings/use-bot-settings'
+} from '@/stores/bot-settings-drill-store'
 import { useShellLayoutStore } from '@/stores/shell-layout-store'
 
 interface BotSettingsPanelProps {
