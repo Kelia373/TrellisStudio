@@ -248,7 +248,7 @@ async fn codex_legacy_slot_failure_records_one_canonical_cooldown_key() {
     let _cc = crate::acp::commandcode_accounts::set_state_dir_for_test(&state.join("cc"));
     std::fs::create_dir_all(state.join("cc")).unwrap();
     let claude = Arc::new(ClaudeAgentService::with_logins_for_test(&state, &[]));
-    let codex = Arc::new(CodexAgentService::with_logins_for_test(&state, &[]));
+    let codex = Arc::new(CodexAgentService::with_logins_for_test(&state, &["default"]));
     let work = codex.insert_profile("Work").unwrap();
     let manager = AcpManager::with_host_agents(Vec::new(), claude, codex)
         .with_antigravity_agent(Arc::new(AntigravityAgentService::without_host_state()));
