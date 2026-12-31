@@ -1001,15 +1001,12 @@ async fn item246_alias_never_masks_real_pause_and_hot_switch_rechecks_on_commit(
             .to_string(),
     );
 
-    // Pause the target account while the hot switch is between create and
-    // commit. Host must refuse the atomic commit and leave no residue.
-    harness
-        .set_cooldown_paused("commandcode:a", Some("paused during switch"))
-        .expect("pause target");
+    // Seed the durable old Home and its binding BEFORE pausing the target on
+    // the live process that actually carries the hot-switch target.
     let old_home = harness
         .acp()
         .new_session_with_context(
-            &AgentId(base_config_id.clone()),
+            &temp_agent,
             cwd.clone(),
             Vec::new(),
             SessionCreationContext {
@@ -1020,57 +1017,60 @@ async fn item246_alias_never_masks_real_pause_and_hot_switch_rechecks_on_commit(
                 ..SessionCreationContext::default()
             },
         )
+        .await
+        .expect("old home must be created before the target is paused");
+    let old_binding = SessionActiveBinding {
+        account_id: Some("commandcode:a".into()),
+        agent_id: base_config_id.clone(),
+        model_id: Some("shared-model".into()),
+        thinking_level: None,
+        pool_id: None,
+    };
+    harness
+        .bindings()
+        .set(&old_home.session_id.0, old_binding.clone())
+        .expect("old binding");
+
+    // Pause the target account while the hot switch is between create and
+    // commit. Host must refuse the atomic commit and leave no residue.
+    harness
+        .set_cooldown_paused("commandcode:a", Some("paused during switch"))
+        .expect("pause target");
+    let promote = harness
+        .acp()
+        .promote_session_with_commit(
+            &temp_agent,
+            temp_session.clone(),
+            None,
+            Some(PromoteCommit {
+                bot_home: Some(true),
+                binding: Some(SessionActiveBinding {
+                    account_id: Some("commandcode:a".into()),
+                    agent_id: base_config_id.clone(),
+                    model_id: Some("shared-model".into()),
+                    thinking_level: None,
+                    pool_id: None,
+                }),
+                switch_record: None,
+            }),
+        )
         .await;
-    // The old Home seed may fail if the target account is now paused; use an
-    // already durable Home from a direct session only when creation succeeded.
-    if let Ok(old_home) = old_home {
-        let old_binding = SessionActiveBinding {
-            account_id: Some("commandcode:a".into()),
-            agent_id: base_config_id.clone(),
-            model_id: Some("shared-model".into()),
-            thinking_level: None,
-            pool_id: None,
-        };
+    assert!(promote.is_err(), "paused target rejects the commit");
+    assert!(promote.unwrap_err().to_lowercase().contains("paused"));
+    assert!(harness.persistence().metadata(&temp_session.0).is_err());
+    assert!(harness.bindings().get(&temp_session.0).unwrap().is_none());
+    assert_eq!(
+        homes(harness.persistence(), "writer"),
+        vec![old_home.session_id.0.clone()]
+    );
+    assert_eq!(
         harness
             .bindings()
-            .set(&old_home.session_id.0, old_binding.clone())
-            .expect("old binding");
-        let promote = harness
-            .acp()
-            .promote_session_with_commit(
-                &temp_agent,
-                temp_session.clone(),
-                None,
-                Some(PromoteCommit {
-                    bot_home: Some(true),
-                    binding: Some(SessionActiveBinding {
-                        account_id: Some("commandcode:a".into()),
-                        agent_id: base_config_id.clone(),
-                        model_id: Some("shared-model".into()),
-                        thinking_level: None,
-                        pool_id: None,
-                    }),
-                    switch_record: None,
-                }),
-            )
-            .await;
-        assert!(promote.is_err(), "paused target rejects the commit");
-        assert!(promote.unwrap_err().to_lowercase().contains("paused"));
-        assert!(harness.persistence().metadata(&temp_session.0).is_err());
-        assert!(harness.bindings().get(&temp_session.0).unwrap().is_none());
-        assert_eq!(
-            homes(harness.persistence(), "writer"),
-            vec![old_home.session_id.0.clone()]
-        );
-        assert_eq!(
-            harness
-                .bindings()
-                .get(&old_home.session_id.0)
-                .unwrap()
-                .as_ref(),
-            Some(&old_binding)
-        );
-    }
+            .get(&old_home.session_id.0)
+            .unwrap()
+            .as_ref(),
+        Some(&old_binding)
+    );
 
     // Also prove the create endpoint rejects a paused target up front, even
     // with the alias row active.

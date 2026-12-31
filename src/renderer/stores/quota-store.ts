@@ -18,11 +18,11 @@ import {
 } from '@/components/settings/provider/api-provider-quota'
 import {
   type AccountAvailabilitySnapshot,
+  canonicalAccountKey,
   EMPTY_ACCOUNT_AVAILABILITY,
   getAccountAvailability
 } from '@/lib/account-availability'
 import { syncProviderAgentConfig } from '@/lib/agents/provider-agent-sync'
-import { antigravityLaunchConfig } from '@/lib/antigravity-account-sign-in'
 import { antigravityAccountsApi } from '@/lib/antigravity-accounts-api'
 import { isApiProviderSchedulable } from '@/lib/api-provider-compat'
 import type { ApiProviderView } from '@/lib/api-providers'
@@ -229,6 +229,9 @@ export const useQuotaStore = create<QuotaStoreState>((set, get) => ({
       return { antigravity: { ...s.antigravity, checkingAccountIds: next } }
     })
     try {
+      // Lazy: the sign-in helper imports the ACP store, and the ACP store
+      // imports this store for routing account canonicalization.
+      const { antigravityLaunchConfig } = await import('@/lib/antigravity-account-sign-in')
       const read = await antigravityAccountsApi.checkUsage(
         accountId,
         await antigravityLaunchConfig()
@@ -526,3 +529,25 @@ export const useQuotaStore = create<QuotaStoreState>((set, get) => ({
     set(initialState())
   }
 }))
+
+/**
+ * Resolve a routing-slot key/legacy alias to the host snapshot's canonical
+ * real account key. A first-use legacy alias waits for the host snapshot once;
+ * canonical keys and unknown custom keys pass through without a round trip.
+ */
+export async function canonicalizeRoutingAccountKey(
+  raw: string | null | undefined
+): Promise<string | null> {
+  const trimmed = raw?.trim() ?? ''
+  if (!trimmed) return null
+  let availability = useQuotaStore.getState().availability
+  if (!availability.loaded && trimmed.startsWith('agent:')) {
+    try {
+      await useQuotaStore.getState().reloadAccountAvailability()
+    } catch {
+      // Keep the fallback to the raw key when the host snapshot is offline.
+    }
+    availability = useQuotaStore.getState().availability
+  }
+  return canonicalAccountKey(availability.snapshot, trimmed)
+}

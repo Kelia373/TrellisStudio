@@ -355,6 +355,10 @@ enum AcpCommand {
         runtime_agent_id: String,
         project_id: Option<String>,
         ephemeral: bool,
+        /// Canonical real account this process/session actually carries. The
+        /// driver remembers it for an ephemeral session so a later promote can
+        /// verify the commit binding against the real carrier.
+        account_key: Option<String>,
         child_origin: Option<ChildOrigin>,
         worktree_path: Option<String>,
         worktree_branch: Option<String>,
@@ -1011,6 +1015,21 @@ impl AcpManager {
         self
     }
 
+    /// Test seam: install host-managed Codex/Antigravity services (backed by
+    /// test probes over real account stores) so `prepare_spawn_config` can be
+    /// exercised end to end without external CLI probes.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_test_host_account_agents(
+        mut self,
+        codex_agent: Arc<crate::acp::codex_agent::CodexAgentService>,
+        antigravity_agent: Arc<crate::acp::antigravity_agent::AntigravityAgentService>,
+    ) -> Self {
+        self.codex_agent = codex_agent;
+        self.antigravity_agent = antigravity_agent;
+        self
+    }
+
     /// Use the host-owned ACP install service for fixed-version adapter
     /// preparation and app-owned npx cache recovery.
     #[must_use]
@@ -1187,8 +1206,9 @@ impl AcpManager {
         &self,
         mut config: AgentConfig,
         command_id: Option<String>,
-        scope: SpawnScope,
+        mut scope: SpawnScope,
     ) -> Result<SpawnOutcome, String> {
+        self.canonicalize_spawn_scope_account_key(&mut scope).await;
         let launch_config = config.clone();
         let launch_project_id = scope.project_id.clone();
         let launch_account_key = scope.account_key.clone();
@@ -1370,11 +1390,12 @@ impl AcpManager {
         account_key: Option<&str>,
         sinks: Vec<Arc<dyn EventSink>>,
     ) -> Result<SpawnOutcome, String> {
-        let scope = SpawnScope {
+        let mut scope = SpawnScope {
             project_id: project_id.map(str::to_string),
             chat: chat.clone(),
             account_key: account_key.map(str::to_string),
         };
+        self.canonicalize_spawn_scope_account_key(&mut scope).await;
         let (host_auth_ready, claude, codex, antigravity) =
             self.prepare_spawn_config(&mut config, &scope).await?;
         let mut npx_retried = false;
@@ -1419,10 +1440,47 @@ impl AcpManager {
         Ok(leases)
     }
 
+    /// Resolve a legacy `agent:<configId>` routing-slot alias to the host
+    /// snapshot's canonical real account key before it can reach process
+    /// spawn, launch metadata or a persisted binding.
+    async fn canonicalize_legacy_account_key(&self, raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !trimmed.starts_with("agent:") {
+            return trimmed.to_string();
+        }
+        let app_data = self.persistence.as_ref().map(|persistence| {
+            let root = persistence.root();
+            root.parent().unwrap_or(root).to_path_buf()
+        });
+        let accounts = crate::acp::account_availability::snapshot_for_host(
+            self,
+            crate::web::store::global().as_deref(),
+            crate::secrets::SecretService::global(),
+            app_data.as_deref(),
+        )
+        .await;
+        accounts
+            .canonical_account_key(trimmed)
+            .unwrap_or_else(|| trimmed.to_string())
+    }
+
+    async fn canonicalize_spawn_scope_account_key(&self, scope: &mut SpawnScope) {
+        let Some(raw) = scope
+            .account_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+        else {
+            return;
+        };
+        scope.account_key = Some(self.canonicalize_legacy_account_key(&raw).await);
+    }
+
     /// Launch-arg normalization, the persisted Factory key, and the managed
     /// Claude or Codex account of `chat` in `project_id`. Returns host-auth
     /// readiness and the account each spawn runs on.
-    async fn prepare_spawn_config(
+    pub(crate) async fn prepare_spawn_config(
         &self,
         config: &mut AgentConfig,
         scope: &SpawnScope,
@@ -1442,6 +1500,31 @@ impl AcpManager {
             config.config_id.as_deref(),
             &config.command,
         );
+        let requested_managed_provider = scope
+            .account_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .and_then(|key| key.split_once(':'))
+            .and_then(|(provider, _)| match provider {
+                crate::acp::account_availability::PROVIDER_CLAUDE => {
+                    Some(crate::acp::account_availability::PROVIDER_CLAUDE)
+                }
+                crate::acp::account_availability::PROVIDER_CODEX => {
+                    Some(crate::acp::account_availability::PROVIDER_CODEX)
+                }
+                crate::acp::account_availability::PROVIDER_ANTIGRAVITY => {
+                    Some(crate::acp::account_availability::PROVIDER_ANTIGRAVITY)
+                }
+                crate::acp::account_availability::PROVIDER_COMMANDCODE => {
+                    Some(crate::acp::account_availability::PROVIDER_COMMANDCODE)
+                }
+                _ => None,
+            })
+            .or(match &scope.chat {
+                crate::acp::claude_agent::LaunchChat::New { .. } => config_provider,
+                _ => None,
+            });
         let claude_chat =
             scope.chat_for_provider(crate::acp::account_availability::PROVIDER_CLAUDE);
         let codex_chat =
@@ -1484,6 +1567,28 @@ impl AcpManager {
             }
             None => crate::acp::commandcode_accounts::prepare_config(config)?,
         }
+        // A requested OAuth/managed account must be proven isolated by its
+        // managed provider layer. An `Unmanaged` result (for example a custom
+        // or derived config identity the layer did not recognize) cannot
+        // guarantee the account's home/credential cleanup, so fail closed
+        // instead of launching and claiming the account matched.
+        if let Some(provider) = requested_managed_provider {
+            let applied = match provider {
+                crate::acp::account_availability::PROVIDER_CLAUDE => claude.host_auth_ready(),
+                crate::acp::account_availability::PROVIDER_CODEX => codex.applied(),
+                crate::acp::account_availability::PROVIDER_ANTIGRAVITY => antigravity.applied(),
+                crate::acp::account_availability::PROVIDER_COMMANDCODE => {
+                    config_provider == Some(crate::acp::account_availability::PROVIDER_COMMANDCODE)
+                }
+                _ => true,
+            };
+            if !applied {
+                return Err(format!(
+                    "MANAGED_ACCOUNT_ISOLATION_REQUIRED: cannot prove isolated credentials for the requested {provider} account on config {}",
+                    config.config_id.as_deref().unwrap_or(config.command.as_str())
+                ));
+            }
+        }
         self.prepare_codex_adapter(config).await?;
         self.configure_app_npx_cache(config);
         Ok((
@@ -1501,7 +1606,7 @@ impl AcpManager {
     /// installed adapter.
     async fn prepare_codex_adapter(&self, config: &mut AgentConfig) -> Result<(), String> {
         let is_codex_config =
-            config.config_id.as_deref() == Some(crate::acp::codex_agent::CODEX_ACP_CONFIG_ID);
+            config.base_config_id() == Some(crate::acp::codex_agent::CODEX_ACP_CONFIG_ID);
         let uses_npx = crate::acp::codex_adapter::uses_codex_acp_npx_launcher(config);
         let command_leaf = config
             .command
@@ -2029,6 +2134,7 @@ impl AcpManager {
         .await
     }
 
+    #[allow(clippy::too_many_lines)]
     pub async fn new_session_with_context(
         &self,
         agent_id: &AgentId,
@@ -2036,6 +2142,15 @@ impl AcpManager {
         mcp_servers: Vec<McpServer>,
         mut context: SessionCreationContext,
     ) -> Result<NewSessionOutcome, String> {
+        if let Some(raw) = context
+            .account_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+        {
+            context.account_key = Some(self.canonicalize_legacy_account_key(&raw).await);
+        }
         if let (Some(bot), Some(account_key)) =
             (context.bot.as_mut(), context.account_key.as_deref())
         {
@@ -2170,6 +2285,24 @@ impl AcpManager {
         let context_ephemeral = context.ephemeral;
         let target_model = context.model_id.clone();
         let target_thinking = context.thinking_level.clone();
+        // The canonical real account this temporary/durable session actually
+        // carries: explicit creation target, the bot's routed binding, else
+        // the carrier process launch account.
+        let session_account_key = context
+            .account_key
+            .clone()
+            .or_else(|| {
+                context
+                    .bot
+                    .as_ref()
+                    .and_then(|bot| bot.engine_binding.account_id.clone())
+            })
+            .or_else(|| {
+                self.agent_launch(agent_id)
+                    .and_then(|launch| launch.account_key)
+            })
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty());
         let outcome = async {
             // Inject OAuth Bearer tokens into HTTP/SSE MCP server configs so
             // authenticated servers (e.g., Mobbin) work in agent sessions.
@@ -2196,6 +2329,7 @@ impl AcpManager {
                 runtime_agent_id: agent_id.0.clone(),
                 project_id: context.project_id,
                 ephemeral: context.ephemeral,
+                account_key: session_account_key,
                 child_origin: context.child_origin,
                 worktree_path: context.worktree_path,
                 worktree_branch: context.worktree_branch,
@@ -2799,6 +2933,7 @@ impl AcpManager {
             None,
         )
         .await
+        .map(|_| ())
     }
 
     /// Promote an ephemeral session with an optional strict atomic commit
@@ -2809,12 +2944,17 @@ impl AcpManager {
         session_id: SessionId,
         bot_home_txn: Option<String>,
         mut commit: Option<PromoteCommit>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<crate::routing::SessionActiveBinding>, String> {
         // Final host-side target-account gate: a pause/cooldown committed while
         // the hot switch was being prepared must refuse the commit before any
-        // Home, binding or marker is touched. Also pins the canonical real
-        // account key on the binding.
+        // Home, binding or marker is touched. The binding must already name the
+        // real canonical account; this step never reselects a default account.
         self.validate_commit_binding_account(&mut commit).await?;
+        let committed_binding_requested = commit
+            .as_ref()
+            .and_then(|commit| commit.binding.as_ref())
+            .is_some();
+        let session_key = session_id.0.clone();
         let tx = self.command_tx(agent_id)?;
         let bindings = self.session_bindings_store();
         send_command(&tx, |reply| AcpCommand::PromoteSession {
@@ -2824,7 +2964,15 @@ impl AcpManager {
             bindings,
             reply,
         })
-        .await
+        .await?;
+        if !committed_binding_requested {
+            return Ok(None);
+        }
+        // Return the binding the host actually persisted so the renderer
+        // mirrors the committed truth instead of re-writing its local guess.
+        Ok(self
+            .session_bindings_store()
+            .and_then(|store| store.get(&session_key).ok().flatten()))
     }
 
     /// Re-resolve the bindings' target account against the live host account,
@@ -2884,7 +3032,10 @@ impl AcpManager {
             .filter(|key| !key.is_empty())
         {
             if canonical != account_key {
-                binding.account_id = Some(canonical.to_string());
+                return Err(format!(
+                    "ROUTE_TARGET_UNAVAILABLE: binding account {} is not the canonical target {}",
+                    account_key, canonical
+                ));
             }
         }
         Ok(())
@@ -2904,7 +3055,7 @@ impl AcpManager {
     /// failed warm prepare, an abandoned ephemeral close, or a renderer reload
     /// is an orphan: the host owns the process lifetime and reclaims it. A
     /// failed ownership query leaves the agent alone for the next check.
-    async fn reclaim_agent_if_sessionless(&self, agent_id: &AgentId, reason: &str) -> bool {
+    pub(crate) async fn reclaim_agent_if_sessionless(&self, agent_id: &AgentId, reason: &str) -> bool {
         if !self.agents.lock().contains_key(agent_id) {
             return false;
         }

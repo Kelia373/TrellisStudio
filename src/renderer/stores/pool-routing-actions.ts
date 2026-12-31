@@ -15,11 +15,10 @@
 
 import { toast } from 'sonner'
 import {
-  matchModelId,
   sessionModelSnapshot,
   sessionThinkingSnapshot
 } from '@/components/chat/agent-model-selector/selector-model'
-import { slotAccountUnavailableReason } from '@/lib/account-availability'
+import { resolveSlotAccount, slotAccountUnavailableReason } from '@/lib/account-availability'
 import type { ContentBlock } from '@/lib/acp-api'
 import { gitApi } from '@/lib/api'
 import { logFrontendError } from '@/lib/log-api'
@@ -39,7 +38,7 @@ import {
   slotToPendingBinding,
   summarizeCompletedSteps
 } from '@/lib/routing-model'
-import { useAcpStore } from '@/stores/acp-store'
+import { applyStrictHotSwitchTarget, useAcpStore } from '@/stores/acp-store'
 import { configIdForAgentId } from '@/stores/acp-store/helpers'
 import { poolById, useModelPoolsStore } from '@/stores/model-pools-store'
 import {
@@ -50,7 +49,7 @@ import {
   routingTurnIdFor,
   scheduleTransientRetry
 } from '@/stores/pool-retry-state'
-import { useQuotaStore } from '@/stores/quota-store'
+import { canonicalizeRoutingAccountKey, useQuotaStore } from '@/stores/quota-store'
 import { sessionBindingNow, useSessionBindingsStore } from '@/stores/session-bindings-store'
 
 const SOURCE = 'pool-routing-actions'
@@ -128,62 +127,53 @@ export async function syncSessionBindingFromLive(sessionId: string): Promise<voi
   }
 }
 
-async function applyModelAndThought(
+/**
+ * Best-effort restore of an in-place session's original model and thinking
+ * level after the strict joint hot-switch verification rejected the target.
+ * Restoration never writes a session binding; failures are logged only.
+ */
+async function restoreInPlaceHotSwitchTarget(
   sessionId: string,
-  target: { modelId?: string | null; thinkingLevel?: string | null },
-  options: { verify?: boolean } = {}
+  before: { modelId: string | null; thinkingLevel: string | null }
 ): Promise<void> {
-  const store = useAcpStore.getState()
-  const live = store.sessions[sessionId]
-  if (!live) throw new Error(`unknown session ${sessionId}`)
-  const wantedModel = target.modelId?.trim() || null
-  if (wantedModel) {
-    const configOption = live.configOptions.find((option) => option.category === 'model')
-    const advertised = new Set<string>()
-    for (const model of live.models?.availableModels ?? []) advertised.add(model.modelId)
-    if (configOption && typeof configOption.currentValue === 'string') {
-      advertised.add(configOption.currentValue)
-    }
-    for (const entry of configOption?.options ?? []) {
-      if (typeof entry.value === 'string') advertised.add(entry.value)
-    }
-    const slash = wantedModel.indexOf('/')
-    const bare = slash > 0 ? wantedModel.slice(slash + 1) : null
-    const resolved =
-      advertised.size === 0
-        ? wantedModel
-        : (matchModelId([...advertised], wantedModel) ?? wantedModel)
+  const restoreModel = async (): Promise<void> => {
+    if (!before.modelId) return
+    const live = useAcpStore.getState().sessions[sessionId]
+    if (!live) return
+    const actual = sessionModelSnapshot(live)?.modelId ?? null
+    if (actual === before.modelId) return
     try {
-      await store.pickModel(sessionId, resolved)
+      await useAcpStore.getState().pickModel(sessionId, before.modelId)
     } catch (error) {
-      if (bare) {
-        await store.pickModel(sessionId, bare)
-      } else {
-        throw error
-      }
-    }
-    if (options.verify !== false) {
-      const after = useAcpStore.getState().sessions[sessionId]
-      const actual = after ? (sessionModelSnapshot(after)?.modelId ?? null) : null
-      if (
-        after &&
-        actual &&
-        actual !== resolved &&
-        actual !== wantedModel &&
-        (advertised.size === 0 || advertised.has(resolved))
-      ) {
-        throw new Error(`model ${resolved} was not applied (session still reports ${actual})`)
-      }
+      void logFrontendError({
+        level: 'warn',
+        source: SOURCE,
+        message: `Could not restore original model ${before.modelId} on ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+      })
     }
   }
-  if (target.thinkingLevel) {
-    const thinking = sessionThinkingSnapshot(useAcpStore.getState().sessions[sessionId])
-    if (thinking.optionId && thinking.current !== target.thinkingLevel) {
-      await useAcpStore
-        .getState()
-        .setConfigOption(sessionId, thinking.optionId, target.thinkingLevel)
+  const restoreThinking = async (): Promise<void> => {
+    if (!before.thinkingLevel) return
+    const live = useAcpStore.getState().sessions[sessionId]
+    const option = live?.configOptions.find(
+      (item) => item.category === 'thought_level' || item.id === 'thought_level'
+    )
+    if (!option || String(option.currentValue) === before.thinkingLevel) return
+    try {
+      await useAcpStore.getState().setConfigOption(sessionId, option.id, before.thinkingLevel)
+    } catch (error) {
+      void logFrontendError({
+        level: 'warn',
+        source: SOURCE,
+        message: `Could not restore original thinking level ${before.thinkingLevel} on ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+      })
     }
   }
+  await restoreModel()
+  await restoreThinking()
+  // A thinking-level change may reset the model on some agents; verify the
+  // restored model last so the original snapshot wins.
+  await restoreModel()
 }
 
 async function diffStatText(cwd: string): Promise<string | null> {
@@ -253,10 +243,15 @@ function targetAccountUnavailableReason(accountKey: string | null | undefined): 
     const reason = slotAccountUnavailableReason(availability.snapshot, key)
     if (reason) return reason
   }
-  const row = useModelPoolsStore.getState().cooldowns[key]
-  if (row?.status === 'paused') return row.reason ?? 'account is paused'
-  if (row?.status === 'cooldown' && (row.untilTs ?? 0) > Date.now()) {
-    return row.reason ?? 'account is cooling down'
+  const resolved = availability.loaded ? resolveSlotAccount(availability.snapshot, key) : null
+  const cooldowns = useModelPoolsStore.getState().cooldowns
+  const keys = [key, ...(resolved ? [resolved.accountKey, ...resolved.legacyAccountKeys] : [])]
+  for (const candidate of new Set(keys)) {
+    const row = cooldowns[candidate]
+    if (row?.status === 'paused') return row.reason ?? 'account is paused'
+    if (row?.status === 'cooldown' && (row.untilTs ?? 0) > Date.now()) {
+      return row.reason ?? 'account is cooling down'
+    }
   }
   return null
 }
@@ -284,7 +279,10 @@ export async function hotSwitchSession(
   if (!targetAgent) {
     return { ok: false, sessionId, switchedBody: false, error: 'No agent to switch to' }
   }
-  const targetAccount = target.accountId?.trim() || null
+  // Normalize legacy `agent:<config>` aliases through the host availability
+  // snapshot before any spawn, ephemeral session/new or binding is built.
+  const targetAccount = await canonicalizeRoutingAccountKey(target.accountId)
+  const baseAccount = await canonicalizeRoutingAccountKey(base?.accountId)
   const unavailable = targetAccountUnavailableReason(targetAccount)
   if (unavailable) {
     return { ok: false, sessionId, switchedBody: false, error: unavailable }
@@ -301,7 +299,7 @@ export async function hotSwitchSession(
   const targetThinking = target.thinkingLevel ?? null
   const currentAgent = currentConfigId ?? base?.agentId ?? null
   const crossAgent = Boolean(currentAgent && targetAgent !== currentAgent)
-  const crossAccount = Boolean(targetAccount && targetAccount !== (base?.accountId?.trim() || null))
+  const crossAccount = Boolean(targetAccount && targetAccount !== baseAccount)
   const needsNewSession = crossAgent || crossAccount || !base
 
   try {
@@ -324,32 +322,9 @@ export async function hotSwitchSession(
           error: 'The agent switch did not create a new session'
         }
       }
-      // The real `switchAgent` already applied + verified the target model and
-      // thinking level BEFORE the handoff prompt. Only when a session still
-      // reports a different value (for example a stubbed switchAgent in tests)
-      // do we reconcile it here; the first handoff already saw the target.
-      const switchedSession = useAcpStore.getState().sessions[newSessionId]
-      const appliedModel = sessionModelSnapshot(switchedSession)?.modelId ?? null
-      const bareTarget =
-        targetModel && targetModel.includes('/')
-          ? targetModel.slice(targetModel.indexOf('/') + 1)
-          : null
-      const modelApplied =
-        !targetModel || !appliedModel || appliedModel === targetModel || appliedModel === bareTarget
-      const appliedThinking = sessionThinkingSnapshot(switchedSession).current
-      const thinkingApplied =
-        !targetThinking || !appliedThinking || appliedThinking === targetThinking
-      if (!modelApplied || !thinkingApplied) {
-        await applyModelAndThought(
-          newSessionId,
-          { modelId: targetModel, thinkingLevel: targetThinking },
-          { verify: false }
-        )
-      }
-      // The host committed the binding atomically with the switch; mirror it
-      // into the renderer projection (local only — never a second host write)
-      // in case a caller/stub returned without updating the projection.
-      useSessionBindingsStore.getState().applyHostBinding(newSessionId, binding)
+      // `switchAgent` applies and verifies model/thinking strictly before its
+      // atomic host commit and mirrors the host-returned binding itself. No
+      // second reconciliation or binding write belongs here.
       if (options.autoSwitched) useSessionBindingsStore.getState().markAutoSwitched(newSessionId)
       if (!options.silent) {
         toast.info('已跨智能体切换路由并继续会话')
@@ -357,12 +332,23 @@ export async function hotSwitchSession(
       return { ok: true, sessionId: newSessionId, switchedBody: true }
     }
 
-    await applyModelAndThought(sessionId, {
-      modelId: targetModel,
-      thinkingLevel: targetThinking
-    })
+    const liveBefore = useAcpStore.getState().sessions[sessionId]
+    const beforeTarget = {
+      modelId: sessionModelSnapshot(liveBefore)?.modelId ?? null,
+      thinkingLevel: sessionThinkingSnapshot(liveBefore).current
+    }
+    try {
+      await applyStrictHotSwitchTarget(() => useAcpStore.getState(), sessionId, {
+        modelId: targetModel,
+        thinkingLevel: targetThinking
+      })
+    } catch (error) {
+      await restoreInPlaceHotSwitchTarget(sessionId, beforeTarget)
+      throw error
+    }
     const persisted = await useSessionBindingsStore.getState().setBinding(sessionId, binding)
     if (!persisted) {
+      await restoreInPlaceHotSwitchTarget(sessionId, beforeTarget)
       return {
         ok: false,
         sessionId,

@@ -78,6 +78,7 @@ import type {
 } from '@/lib/acp-api'
 import type { SessionPayload } from '@/lib/acp-history-persistence'
 import type { AcpRuntimeAvailability } from '@/lib/agents/supported-acp-agents'
+import type { SessionActiveBinding } from '@/lib/model-pools-api'
 import type { CanvasGatewayClient } from './canvas-gateway-client'
 import type { PendingPromptsHandler } from './pending-permissions'
 import type { WatchClient } from './watch-client'
@@ -690,7 +691,7 @@ export interface AcpTransport {
     agentId: AgentId,
     sessionId: SessionId,
     options?: CommandCallOptions & PromoteSessionCommitOptions
-  ): Promise<void>
+  ): Promise<SessionActiveBinding | null | undefined>
   listSessions(
     agentId: AgentId,
     cwd?: string,

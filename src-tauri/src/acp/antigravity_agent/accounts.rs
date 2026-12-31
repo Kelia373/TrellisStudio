@@ -466,7 +466,7 @@ impl AntigravityAgentService {
         config: &mut AgentConfig,
         account_id: &str,
     ) -> Result<(), String> {
-        if !self.active || config.config_id.as_deref() != Some(ANTIGRAVITY_ACP_CONFIG_ID) {
+        if !self.active || config.base_config_id() != Some(ANTIGRAVITY_ACP_CONFIG_ID) {
             log::warn!("[antigravity-accounts] sign-in spawn refused: not the Antigravity agent");
             return Err("Sign-in is only available for the Antigravity agent".to_string());
         }

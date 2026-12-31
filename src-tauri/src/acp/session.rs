@@ -342,6 +342,10 @@ pub(crate) struct DriverState {
     /// trusting the client. Dropped on promotion (`unmark_ephemeral`) and on
     /// disposal (`remove_session_root`).
     promotable_sessions: HashMap<String, SessionRegistration>,
+    /// Canonical real account key each backend-ephemeral session actually
+    /// carries at creation time. Promotion compares the commit binding against
+    /// this record and rejects any drift instead of reselecting a default.
+    ephemeral_accounts: HashMap<String, Option<String>>,
     /// When this agent last showed host-observed activity (see
     /// [`AgentActivity`]). The idle reaper's only clock.
     last_active: ActivityClock,
@@ -980,12 +984,33 @@ impl DriverState {
         self.promotable_sessions.get(session_id).cloned()
     }
 
+    /// Remember the canonical real account key an ephemeral session was
+    /// created carrying (captured at `session/new`).
+    pub(crate) fn note_ephemeral_account(
+        &mut self,
+        session_id: String,
+        account_key: Option<String>,
+    ) {
+        self.ephemeral_accounts
+            .insert(session_id, account_key.filter(|key| !key.trim().is_empty()));
+    }
+
+    /// The canonical real account key an ephemeral session carries (`None`
+    /// when it was created without an explicit account).
+    pub(crate) fn ephemeral_account_key(&self, session_id: &str) -> Option<String> {
+        self.ephemeral_accounts
+            .get(session_id)
+            .cloned()
+            .flatten()
+    }
+
     /// Clear the ephemeral mark (the session was promoted to durable). Also
     /// drops the stashed registration metadata. No-op for non-ephemeral
     /// sessions.
     pub(crate) fn unmark_ephemeral(&mut self, session_id: &str) {
         self.ephemeral_sessions.remove(session_id);
         self.promotable_sessions.remove(session_id);
+        self.ephemeral_accounts.remove(session_id);
         self.tool_policies.forget(session_id);
     }
 
@@ -1100,6 +1125,7 @@ impl DriverState {
         self.model_config_ids.remove(session_id);
         self.legacy_models.remove(session_id);
         self.promotable_sessions.remove(session_id);
+        self.ephemeral_accounts.remove(session_id);
         self.tool_policies.forget(session_id);
         self.last_commands.forget(session_id);
         self.subagents.forget_root(session_id);

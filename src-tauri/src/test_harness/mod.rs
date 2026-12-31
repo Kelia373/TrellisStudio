@@ -953,3 +953,6 @@ mod item244_tests;
 
 #[path = "item246_tests.rs"]
 mod item246_tests;
+
+#[path = "item249_tests.rs"]
+mod item249_tests;

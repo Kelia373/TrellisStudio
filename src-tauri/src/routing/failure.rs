@@ -208,7 +208,7 @@ fn cooldown_availability(
 /// real account and its legacy aliases. Any one of them being paused or in an
 /// effective cooldown blocks the slot; an active / expired alias row never
 /// masks a paused real account.
-fn cooldown_keys_for(
+pub(crate) fn cooldown_keys_for(
     key: &str,
     resolved: Option<&crate::acp::account_availability::AccountAvailability>,
 ) -> Vec<String> {
@@ -226,10 +226,35 @@ fn cooldown_keys_for(
             push(legacy);
         }
     }
+    // The legacy `agent:<configId>` aliases are derivable from the canonical
+    // provider key alone. Always include them so a commit/lookup without a
+    // freshly probed account snapshot still sees every paused/cooldown row
+    // that can block the real account.
+    if let Some((provider, _)) = key.trim().split_once(':') {
+        let agent_id = match provider {
+            crate::acp::account_availability::PROVIDER_CLAUDE => {
+                Some(crate::acp::account_availability::CLAUDE_AGENT_ID)
+            }
+            crate::acp::account_availability::PROVIDER_CODEX => {
+                Some(crate::acp::account_availability::CODEX_AGENT_ID)
+            }
+            crate::acp::account_availability::PROVIDER_ANTIGRAVITY => {
+                Some(crate::acp::account_availability::ANTIGRAVITY_AGENT_ID)
+            }
+            crate::acp::account_availability::PROVIDER_COMMANDCODE => {
+                Some(crate::acp::account_availability::COMMANDCODE_AGENT_ID)
+            }
+            _ => None,
+        };
+        if let Some(agent_id) = agent_id {
+            push(&format!("agent:acp-registry:{agent_id}"));
+            push(&format!("agent:{agent_id}"));
+        }
+    }
     keys
 }
 
-fn cooldown_availability_for_keys(
+pub(crate) fn cooldown_availability_for_keys(
     keys: &[String],
     cooldown: &HashMap<String, ProviderCooldown>,
     now_ms: i64,
@@ -588,8 +613,6 @@ pub async fn decide_host_initial_route(
     binding: &EngineBinding,
 ) -> Result<InitialRouteDecision, RoutingError> {
     let pools = ModelPools::new(app_data);
-    let cooldown = super::provider_cooldown::ProviderCooldownStore::open(app_data)
-        .and_then(|store| store.snapshot())?;
     let accounts = crate::acp::account_availability::snapshot_for_host(
         acp,
         store,
@@ -597,6 +620,11 @@ pub async fn decide_host_initial_route(
         Some(app_data),
     )
     .await;
+    // Read the cooldown table AFTER the asynchronous account probes: a pause
+    // written while the snapshot was being built must not be masked by a
+    // stale pre-probe snapshot.
+    let cooldown = super::provider_cooldown::ProviderCooldownStore::open(app_data)
+        .and_then(|store| store.snapshot())?;
     let mut decision = decide_initial_route(
         binding,
         &pools,
@@ -744,14 +772,23 @@ pub fn plan_after_failure_with_budget(
                 }
                 slot_availability_with_accounts(slot, cooldown, now_ms, accounts).is_available()
             });
+            let canonical_slot = |slot: &ModelPoolSlot| {
+                let mut slot = slot.clone();
+                if let Some(canonical) = accounts
+                    .and_then(|snapshot| snapshot.canonical_account_key(slot.account_key()))
+                {
+                    slot.account_id = canonical;
+                }
+                slot
+            };
             match next {
                 Some(slot) if slot.require_confirm => FailurePlan::ConfirmSwitch {
-                    slot: slot.clone(),
+                    slot: canonical_slot(slot),
                     cooled_account_key: cooled,
                     reason: Some("Quota exhausted on the current account".to_string()),
                 },
                 Some(slot) => FailurePlan::Switch {
-                    slot: slot.clone(),
+                    slot: canonical_slot(slot),
                     cooled_account_key: cooled,
                     reason: Some("Quota exhausted on the current account".to_string()),
                 },

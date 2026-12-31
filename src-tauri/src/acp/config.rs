@@ -248,6 +248,24 @@ pub fn probe_registry_runtime() -> AcpRuntimeProbe {
 }
 
 impl AgentConfig {
+    /// The trusted configured base identity behind a bot-derived reuse id
+    /// (`<base>::bot:<slug>`). Managed provider layers match this base id,
+    /// never the derived id, so bot extra args cannot bypass credential
+    /// isolation.
+    #[must_use]
+    pub(crate) fn base_config_id(&self) -> Option<&str> {
+        let id = self.config_id.as_deref()?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        if let Some((base, slug)) = id.split_once("::bot:") {
+            if !base.is_empty() && !slug.is_empty() {
+                return Some(base);
+            }
+        }
+        Some(id)
+    }
+
     /// Convert this config into the protocol stdio server config used to spawn
     /// the subprocess via `agent_client_protocol::AcpAgent`.
     ///

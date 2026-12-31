@@ -781,7 +781,7 @@ pub(super) async fn promote_session_committed_in_driver(
     // cannot disappear between validation and binding/Home/marker writes.
     let lifecycle = driver_state.lock().lifecycle_lock();
     let _lifecycle_guard = lifecycle.lock_owned().await;
-    let registration = {
+    let (registration, carried_account_key) = {
         let state = driver_state.lock();
         if state.session_root(&session_id.0).is_none() {
             log::warn!(
@@ -800,7 +800,10 @@ pub(super) async fn promote_session_committed_in_driver(
                 title: None,
             });
         }
-        state.promotable_registration(&session_id.0)
+        (
+            state.promotable_registration(&session_id.0),
+            state.ephemeral_account_key(&session_id.0),
+        )
     };
     let Some(persistence) = persistence else {
         // No durable store attached (e.g. desktop without persistence): the
@@ -831,6 +834,7 @@ pub(super) async fn promote_session_committed_in_driver(
         session_id,
         bot_home_txn,
         commit,
+        carried_account_key.as_deref(),
         sinks,
         bindings,
     )
@@ -840,6 +844,66 @@ pub(super) async fn promote_session_committed_in_driver(
         promoted: true,
         title: metadata.title,
     })
+}
+
+/// Re-read the shared SQLite cooldown table inside the commit critical section
+/// for the fixed real account and every alias key that can block it. A pause
+/// or effective cooldown that landed while the hot switch waited for a lock
+/// must abort before any Home, binding or marker write.
+fn recheck_commit_account_cooldown(
+    persistence: &SessionPersistence,
+    commit: Option<&super::PromoteCommit>,
+) -> Result<(), String> {
+    let Some(binding) = commit.and_then(|commit| commit.binding.as_ref()) else {
+        return Ok(());
+    };
+    let Some(account_key) = binding
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    else {
+        return Ok(());
+    };
+    let root = persistence.root();
+    let app_data = root.parent().unwrap_or(root);
+    let store = crate::routing::ProviderCooldownStore::open(app_data).map_err(|error| {
+        format!(
+            "ROUTE_TARGET_UNAVAILABLE: could not read account cooldown state: {}",
+            error.message
+        )
+    })?;
+    let cooldown = store.snapshot().map_err(|error| {
+        format!(
+            "ROUTE_TARGET_UNAVAILABLE: could not read account cooldown state: {}",
+            error.message
+        )
+    })?;
+    let mut keys = crate::routing::failure::cooldown_keys_for(account_key, None);
+    let agent_id = binding.agent_id.trim();
+    if !agent_id.is_empty() {
+        for alias in [
+            format!("agent:{agent_id}"),
+            format!("agent:acp-registry:{agent_id}"),
+        ] {
+            if !keys.iter().any(|existing| existing == &alias) {
+                keys.push(alias);
+            }
+        }
+    }
+    match crate::routing::failure::cooldown_availability_for_keys(
+        &keys,
+        &cooldown,
+        crate::routing::provider_cooldown::now_ms(),
+    ) {
+        Some(crate::routing::SlotAvailability::Paused) => Err(format!(
+            "ROUTE_TARGET_UNAVAILABLE: account {account_key} is paused"
+        )),
+        Some(crate::routing::SlotAvailability::Cooldown { until_ts }) => Err(format!(
+            "ROUTE_TARGET_UNAVAILABLE: account {account_key} is cooling down until {until_ts}"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The host-side commit transaction for an ephemeral session: register it
@@ -853,6 +917,7 @@ pub(super) async fn commit_ephemeral_registration(
     session_id: &SessionId,
     bot_home_txn: Option<String>,
     commit: Option<super::PromoteCommit>,
+    carried_account_key: Option<&str>,
     sinks: &[Arc<dyn crate::web::EventSink>],
     bindings: Option<&crate::routing::SessionBindings>,
 ) -> Result<crate::acp::session_persistence::SessionMetadata, String> {
@@ -868,10 +933,28 @@ pub(super) async fn commit_ephemeral_registration(
             format!("failed to persist promoted session: {error}")
         });
     };
+    if let Some(binding) = commit.binding.as_ref() {
+        let carried = carried_account_key
+            .map(str::trim)
+            .filter(|key| !key.is_empty());
+        let requested = binding
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty());
+        if requested != carried {
+            return Err(format!(
+                "ROUTE_TARGET_MISMATCH: temporary session carries account {} but the commit requested {}",
+                carried.unwrap_or("<none>"),
+                requested.unwrap_or("<none>")
+            ));
+        }
+    }
     if let Some(bot_home) = commit.bot_home {
         registration.bot_home = Some(bot_home);
     }
     let guard = persistence.registration_guard().await;
+    recheck_commit_account_cooldown(persistence, Some(&commit))?;
     let previous_binding = match (&commit.binding, bindings) {
         (Some(binding), Some(store)) => {
             let previous = store

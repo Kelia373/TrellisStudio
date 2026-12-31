@@ -2110,29 +2110,51 @@ impl BotDispatch {
         accounts: Option<&crate::acp::account_availability::AccountAvailabilitySnapshot>,
         now: i64,
     ) -> Result<crate::routing::InitialRouteDecision, crate::routing::RoutingError> {
-        if let Some(decision) = route_override {
+        if let Some(mut decision) = route_override {
+            // A 429 switch target is built from a pool slot, which may still
+            // carry a legacy `agent:<config>` alias. Canonicalize it against
+            // the live account snapshot before it reaches launch/binding; never
+            // return an unnormalized override directly.
+            if let Some(snapshot) = accounts {
+                decision.canonicalize_account_key(snapshot);
+            }
+            if decision
+                .account_key
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|key| key.starts_with("agent:"))
+            {
+                return Err(crate::routing::RoutingError::invalid_input(format!(
+                    "route override account {} could not be canonicalized",
+                    decision.account_key.as_deref().unwrap_or_default()
+                )));
+            }
             return Ok(decision);
         }
         if let Some(target_session_id) = target_session_id {
             if let Some(binding) = crate::routing::SessionBindings::new(&self.app_data)
                 .get(target_session_id)?
             {
-                let account_key = binding.account_id.clone();
-                return Ok(crate::routing::InitialRouteDecision {
+                let mut decision = crate::routing::InitialRouteDecision {
                     pool_id: binding.effective_pool_id().to_string(),
                     slot_id: None,
-                    provider_id: account_key
+                    provider_id: binding
+                        .account_id
                         .as_deref()
                         .and_then(|key| key.strip_prefix("provider:"))
                         .map(str::trim)
                         .filter(|id| !id.is_empty())
                         .map(str::to_string),
-                    account_key,
+                    account_key: binding.account_id.clone(),
                     agent_id: (!binding.agent_id.trim().is_empty())
                         .then(|| binding.agent_id.trim().to_string()),
-                    model_id: binding.model_id,
-                    thinking_level: binding.thinking_level,
-                });
+                    model_id: binding.model_id.clone(),
+                    thinking_level: binding.thinking_level.clone(),
+                };
+                if let Some(snapshot) = accounts {
+                    decision.canonicalize_account_key(snapshot);
+                }
+                return Ok(decision);
             }
         }
         let pools = crate::routing::ModelPools::new(&self.app_data);
@@ -2145,6 +2167,20 @@ impl BotDispatch {
             now,
             accounts,
         )
+    }
+
+    /// Test seam for the exact route-resolution function consumed by every
+    /// background dispatch attempt (including 429 `route_override` switches).
+    #[cfg(test)]
+    pub(crate) fn dispatch_route_decision_for_test(
+        &self,
+        bot: &crate::bots::SessionPackage,
+        target_session_id: Option<&str>,
+        route_override: Option<crate::routing::InitialRouteDecision>,
+        accounts: Option<&crate::acp::account_availability::AccountAvailabilitySnapshot>,
+        now: i64,
+    ) -> Result<crate::routing::InitialRouteDecision, crate::routing::RoutingError> {
+        self.dispatch_route_decision(bot, target_session_id, route_override, accounts, now)
     }
 
     fn session_workspace_matches(

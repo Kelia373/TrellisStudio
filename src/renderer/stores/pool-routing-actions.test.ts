@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FailurePlan, ModelPool } from '@/lib/model-pools-api'
 import { useAcpStore } from '@/stores/acp-store'
 import { useModelPoolsStore } from '@/stores/model-pools-store'
+import { useQuotaStore } from '@/stores/quota-store'
 import { useSessionBindingsStore } from '@/stores/session-bindings-store'
 
 const api = vi.hoisted(() => ({
@@ -75,8 +76,41 @@ const pool: ModelPool = {
   retryPolicy: { transientRetries: 1, backoffMs: 750, cooldownSecs: 300 }
 }
 
-const pickModel = vi.fn(async () => {})
-const setConfigOption = vi.fn(async () => {})
+const pickModel = vi.fn(async (sessionId: string, modelId: string) => {
+  useAcpStore.setState((state) => {
+    const session = state.sessions[sessionId]
+    if (!session) return {}
+    return {
+      sessions: {
+        ...state.sessions,
+        [sessionId]: {
+          ...session,
+          models: session.models ? { ...session.models, currentModelId: modelId } : session.models,
+          configOptions: session.configOptions.map((option) =>
+            option.category === 'model' ? { ...option, currentValue: modelId } : option
+          )
+        }
+      }
+    }
+  })
+})
+const setConfigOption = vi.fn(async (sessionId: string, configId: string, valueId: unknown) => {
+  useAcpStore.setState((state) => {
+    const session = state.sessions[sessionId]
+    if (!session) return {}
+    return {
+      sessions: {
+        ...state.sessions,
+        [sessionId]: {
+          ...session,
+          configOptions: session.configOptions.map((option) =>
+            option.id === configId ? { ...option, currentValue: valueId } : option
+          )
+        }
+      }
+    }
+  })
+})
 const switchAgent = vi.fn(async () => 's2' as string | null)
 
 function seedSession() {
@@ -212,7 +246,9 @@ describe('pool-routing-actions circuit breaker', () => {
         code: 'provider_quota_exceeded'
       })
     )
-    expect(pickModel).toHaveBeenCalledWith('s1', 'm1')
+    // The target model already equals the live model, so no model option
+    // change is issued; only the thinking level moves.
+    expect(setConfigOption).not.toHaveBeenCalledWith('s1', 'model', expect.anything())
     expect(setConfigOption).toHaveBeenCalledWith('s1', 'thought_level', 'high')
     const binding = useSessionBindingsStore.getState().bindings.s1
     expect(binding).toMatchObject({ accountId: 'a', modelId: 'm1', thinkingLevel: 'high' })
@@ -315,17 +351,34 @@ describe('pool-routing-actions circuit breaker', () => {
   })
 
   it('uses switchAgent with a structured breakpoint anchor when the body changes', async () => {
-    switchAgent.mockImplementationOnce(async () => {
+    switchAgent.mockImplementationOnce(async (_sessionId, _agentId, pending) => {
       useAcpStore.setState((state) => ({
         sessions: {
           ...state.sessions,
           s2: {
             ...state.sessions.s1,
             id: 's2',
-            agentId: 'live-2'
+            agentId: 'live-2',
+            models: {
+              currentModelId: 'm2',
+              availableModels: [
+                { modelId: 'm1', name: 'Model 1' },
+                { modelId: 'm2', name: 'Model 2' }
+              ]
+            },
+            configOptions: state.sessions.s1!.configOptions.map((option) =>
+              option.category === 'model'
+                ? { ...option, currentValue: 'm2' }
+                : option.category === 'thought_level'
+                  ? { ...option, currentValue: 'high' }
+                  : option
+            )
           } as never
         }
       }))
+      if (pending?.binding) {
+        useSessionBindingsStore.getState().applyHostBinding('s2', pending.binding)
+      }
       return 's2'
     })
     const result = await hotSwitchSession(
@@ -347,13 +400,27 @@ describe('pool-routing-actions circuit breaker', () => {
         pendingText: expect.stringContaining('Continuation anchor')
       })
     )
-    const pendingText = switchAgent.mock.calls[0]?.[2]?.pendingText as string
-    expect(pendingText).toContain('/tmp/worktree')
-    expect(pendingText).toContain('feat/x')
-    expect(pendingText).toContain('src/a.ts')
-    expect(pendingText).toContain('I checked the files')
-    expect(pendingText).toContain('boom')
-    expect(pickModel).toHaveBeenCalledWith('s2', 'm2')
+    const pending = switchAgent.mock.calls[0]?.[2] as {
+      pendingText?: string
+      accountKey?: string
+      modelId?: string
+      thinkingLevel?: string
+      binding?: { accountId?: string }
+    }
+    expect(pending.pendingText).toContain('/tmp/worktree')
+    expect(pending.pendingText).toContain('feat/x')
+    expect(pending.pendingText).toContain('src/a.ts')
+    expect(pending.pendingText).toContain('I checked the files')
+    expect(pending.pendingText).toContain('boom')
+    expect(pending.accountKey).toBe('b')
+    expect(pending.modelId).toBe('m2')
+    expect(pending.thinkingLevel).toBe('high')
+    expect(pending.binding?.accountId).toBe('b')
+    // Cross-body strict application and the host binding mirror live inside
+    // `switchAgent`; this orchestrator must not reconcile or write a second
+    // binding itself.
+    expect(pickModel).not.toHaveBeenCalled()
+    expect(api.setSessionActiveBinding).not.toHaveBeenCalled()
     expect(useSessionBindingsStore.getState().bindings.s2).toMatchObject({
       accountId: 'b',
       agentId: 'codex',
@@ -361,5 +428,71 @@ describe('pool-routing-actions circuit breaker', () => {
       thinkingLevel: 'high',
       poolId: 'pool_1'
     })
+  })
+
+  it('canonicalizes a legacy agent:command-code-acp slot for automatic 429 switch', async () => {
+    useQuotaStore.setState({
+      availability: {
+        loaded: true,
+        loading: false,
+        error: null,
+        snapshot: {
+          generatedAt: 1,
+          accounts: [
+            {
+              accountKey: 'commandcode:a',
+              accountId: 'a',
+              provider: 'commandcode',
+              agentId: 'command-code-acp',
+              displayName: 'Account A',
+              status: 'signed_in',
+              isDefault: true,
+              canCreateSession: true,
+              canRoute: true,
+              models: [],
+              legacyAccountKeys: ['agent:acp-registry:command-code-acp', 'agent:command-code-acp']
+            }
+          ],
+          currentAccounts: {}
+        }
+      }
+    } as never)
+    switchAgent.mockImplementationOnce(async (_sessionId, _agentId, pending) => {
+      useAcpStore.setState((state) => ({
+        sessions: {
+          ...state.sessions,
+          s2: {
+            ...state.sessions.s1,
+            id: 's2',
+            agentId: 'live-2'
+          } as never
+        }
+      }))
+      if (pending?.binding) {
+        useSessionBindingsStore.getState().applyHostBinding('s2', pending.binding)
+      }
+      return 's2'
+    })
+    planResponse({
+      action: 'switch',
+      slot: {
+        id: 'legacy-slot',
+        accountId: 'agent:command-code-acp',
+        agentId: 'codex',
+        modelId: 'm1',
+        enabled: true,
+        requireConfirm: false
+      },
+      cooledAccountKey: 'a'
+    })
+    const result = await handlePoolTurnFailure('s1', { message: 'HTTP 429' })
+    expect(result?.plan.action).toBe('switch')
+    const pending = switchAgent.mock.calls[0]?.[2] as {
+      accountKey?: string
+      binding?: { accountId?: string }
+    }
+    expect(pending.accountKey).toBe('commandcode:a')
+    expect(pending.binding?.accountId).toBe('commandcode:a')
+    expect(useSessionBindingsStore.getState().bindings.s2?.accountId).toBe('commandcode:a')
   })
 })

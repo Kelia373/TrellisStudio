@@ -334,6 +334,8 @@ struct HarnessAgentState {
     /// Captured durable metadata for a promotable ephemeral session, consumed
     /// by the real host promotion/commit transaction.
     registrations: HashMap<String, SessionRegistration>,
+    /// Canonical real account each ephemeral session was created carrying.
+    ephemeral_accounts: HashMap<String, Option<String>>,
     /// Current model/effort selection of each session when the script
     /// advertises a model catalog.
     session_models: HashMap<String, HarnessSessionModels>,
@@ -662,6 +664,7 @@ fn spawn_fake_process(
                     runtime_agent_id,
                     project_id,
                     ephemeral,
+                    account_key,
                     worktree_path,
                     worktree_branch,
                     command_id,
@@ -717,6 +720,12 @@ fn spawn_fake_process(
                             .insert(session_id.clone(), PathBuf::from(&cwd));
                         if ephemeral {
                             inner.ephemeral.insert(session_id.clone());
+                            inner.ephemeral_accounts.insert(
+                                session_id.clone(),
+                                account_key
+                                    .map(|key| key.trim().to_string())
+                                    .filter(|key| !key.is_empty()),
+                            );
                             if let Some(registration) = durable_registration.take() {
                                 inner.registrations.insert(session_id.clone(), registration);
                             }
@@ -825,6 +834,7 @@ fn spawn_fake_process(
                         let mut inner = close_state.lock();
                         inner.sessions.remove(&session_id.0);
                         inner.ephemeral.remove(&session_id.0);
+                        inner.ephemeral_accounts.remove(&session_id.0);
                         inner.closed_sessions.push(session_id.0.clone());
                         drop(inner);
                         emit_session_closed(&close_sinks, &close_agent, &session_id);
@@ -845,6 +855,7 @@ fn spawn_fake_process(
                             return;
                         }
                         inner.sessions.remove(&session_id.0);
+                        inner.ephemeral_accounts.remove(&session_id.0);
                         inner.disposed_sessions.push(session_id.0.clone());
                         drop(inner);
                         emit_session_closed(&dispose_sinks, &dispose_agent, &session_id);
@@ -864,7 +875,7 @@ fn spawn_fake_process(
                     let promote_sinks = sinks.clone();
                     tokio::spawn(async move {
                         let _guard = promote_lifecycle.lock().await;
-                        let registration = {
+                        let (registration, carried_account_key) = {
                             let mut inner = promote_state.lock();
                             if !inner.sessions.contains(&session_id.0) {
                                 drop(inner);
@@ -877,7 +888,14 @@ fn spawn_fake_process(
                                 let _ = reply.send(Ok(()));
                                 return;
                             }
-                            inner.registrations.remove(&session_id.0)
+                            (
+                                inner.registrations.remove(&session_id.0),
+                                inner
+                                    .ephemeral_accounts
+                                    .get(&session_id.0)
+                                    .cloned()
+                                    .flatten(),
+                            )
                         };
                         let Some(registration) = registration else {
                             let _ = reply.send(Err(format!(
@@ -898,6 +916,7 @@ fn spawn_fake_process(
                                     &session_id,
                                     bot_home_txn,
                                     commit,
+                                    carried_account_key.as_deref(),
                                     &promote_sinks,
                                     bindings.as_ref(),
                                 )
@@ -907,7 +926,10 @@ fn spawn_fake_process(
                         };
                         match result {
                             Ok(_) => {
-                                promote_state.lock().ephemeral.remove(&session_id.0);
+                                let mut inner = promote_state.lock();
+                                inner.ephemeral.remove(&session_id.0);
+                                inner.ephemeral_accounts.remove(&session_id.0);
+                                drop(inner);
                                 let _ = reply.send(Ok(()));
                             }
                             Err(error) => {
