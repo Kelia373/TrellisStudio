@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   HOST_ACCEPT_EDITS_MODE_ID,
   HOST_ASK_MODE_ID,
-  HOST_FULL_ACCESS_MODE_ID
+  HOST_FULL_ACCESS_MODE_ID,
+  resolvePermissionSelection
 } from '@/lib/agents/permission-tiers'
 
 const { toastError, toastWarning } = vi.hoisted(() => ({
@@ -437,22 +438,45 @@ describe('acp-store: composer-selection persistence', () => {
     expect(useAcpStore.getState().sessions['sess-antigravity'].hostFullAccess).toBe(true)
   })
 
-  it('routes host-managed ask/accept tiers through set_mode and records the host tier (OpenCode)', async () => {
+  it('keeps OpenCode build/plan conservative, then applies explicit full access through the host', async () => {
     seedSession('sess-opencode', 'agent-9', false)
     useAcpStore.setState((s) => ({
       sessions: {
         ...s.sessions,
-        'sess-opencode': { ...s.sessions['sess-opencode'], modes: null }
+        'sess-opencode': {
+          ...s.sessions['sess-opencode'],
+          modes: {
+            currentModeId: 'build',
+            availableModes: [
+              { id: 'build', name: 'Build' },
+              { id: 'plan', name: 'Plan' }
+            ]
+          }
+        }
       }
     }))
+    const initial = useAcpStore.getState().sessions['sess-opencode']
+    expect(
+      resolvePermissionSelection(initial.modes?.availableModes ?? [], initial.modes?.currentModeId)
+    ).toMatchObject({ kind: 'tier', tier: 'ask', rawModeId: 'build' })
+    expect(initial.hostFullAccess).toBe(false)
+
     const calls: string[] = []
     ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
       calls.push(command)
       return undefined
     })
 
+    await useAcpStore.getState().setMode('sess-opencode', HOST_FULL_ACCESS_MODE_ID)
+    expect(calls).toEqual(['acp_set_session_full_access'])
+    expect(useAcpStore.getState().sessions['sess-opencode'].hostFullAccess).toBe(true)
+    expect(useAcpStore.getState().sessions['sess-opencode'].hostPermissionTier).toBe('full-access')
+    // The native mode stays build; full access is a host-applied tier.
+    expect(useAcpStore.getState().sessions['sess-opencode'].modes?.currentModeId).toBe('build')
+
+    calls.length = 0
     await useAcpStore.getState().setMode('sess-opencode', HOST_ACCEPT_EDITS_MODE_ID)
-    expect(calls).toEqual(['acp_set_mode'])
+    expect(calls).toEqual(['acp_set_session_full_access', 'acp_set_mode'])
     expect(useAcpStore.getState().sessions['sess-opencode'].hostPermissionTier).toBe('accept-edits')
     expect(useAcpStore.getState().sessions['sess-opencode'].hostFullAccess).toBe(false)
 
