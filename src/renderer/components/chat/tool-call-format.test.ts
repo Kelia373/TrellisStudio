@@ -251,9 +251,9 @@ describe('permission option helpers', () => {
     expect(pickRejectOption(withAlwaysFirst)?.optionId).toBe('ro')
     expect(pickRejectOption(withAlwaysFirst.slice(0, 1))?.optionId).toBe('ra')
   })
-  it('picks allow_once as the primary allow when present', () => {
+  it('picks allow_once as the primary allow and never promotes allow_always', () => {
     expect(pickPrimaryAllowOption(options)?.optionId).toBe('a1')
-    expect(pickPrimaryAllowOption(options.slice(1, 2))?.optionId).toBe('a2')
+    expect(pickPrimaryAllowOption(options.slice(1, 2))).toBeNull()
     expect(pickPrimaryAllowOption([])).toBeNull()
   })
 })
