@@ -190,7 +190,18 @@ function installHost(): void {
           },
           authMethods: []
         }
-      case 'acp_new_session':
+      case 'acp_new_session': {
+        const route = args?.initialRoute as typeof DECISION_SLOT2 | undefined
+        const binding = route
+          ? {
+              ...(route.accountKey ? { accountId: route.accountKey } : {}),
+              agentId: route.agentId ?? '',
+              ...(route.modelId ? { modelId: route.modelId } : {}),
+              ...(route.thinkingLevel ? { thinkingLevel: route.thinkingLevel } : {}),
+              ...(route.poolId && route.poolId !== 'auto' ? { poolId: route.poolId } : {})
+            }
+          : null
+        if (binding) host.bindings['sess-slot2'] = binding
         return {
           sessionId: 'sess-slot2',
           agentId: 'live-slot2',
@@ -202,7 +213,7 @@ function installHost(): void {
               name: 'Model',
               type: 'select',
               category: 'model',
-              currentValue: 'model-1',
+              currentValue: route?.modelId ?? 'model-1',
               options: [
                 { value: 'model-1', name: 'Model 1' },
                 { value: 'model-2', name: 'Model 2' }
@@ -213,14 +224,16 @@ function installHost(): void {
               name: 'Thinking',
               type: 'select',
               category: 'thought_level',
-              currentValue: 'low',
+              currentValue: route?.thinkingLevel ?? 'low',
               options: [
                 { value: 'low', name: 'Low' },
                 { value: 'high', name: 'High' }
               ]
             }
-          ]
+          ],
+          ...(binding ? { sessionBinding: binding } : {})
         }
+      }
       case 'acp_send_prompt':
         return { receipt: 'accepted' }
       case 'acp_set_model':

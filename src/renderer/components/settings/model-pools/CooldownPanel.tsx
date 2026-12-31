@@ -14,6 +14,7 @@ const STATUS_LABEL: Record<ProviderCooldown['status'], string> = {
 export function CooldownPanel(): React.JSX.Element {
   const cooldowns = useModelPoolsStore((state) => state.cooldowns)
   const resumeAccount = useModelPoolsStore((state) => state.resumeAccount)
+  const resumePoolCooldown = useModelPoolsStore((state) => state.resumePoolCooldown)
   const refreshCooldowns = useModelPoolsStore((state) => state.refreshCooldowns)
   const choices = usePoolAccountChoices()
 
@@ -83,7 +84,11 @@ export function CooldownPanel(): React.JSX.Element {
                   size="xs"
                   variant="outline"
                   data-testid={`cooldown-resume-${row.accountKey}`}
-                  onClick={() => void resumeAccount(row.accountKey)}
+                  onClick={() =>
+                    void (row.status === 'cooldown'
+                      ? resumePoolCooldown(row.accountKey)
+                      : resumeAccount(row.accountKey))
+                  }
                 >
                   立即恢复
                 </Button>

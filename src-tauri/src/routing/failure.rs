@@ -360,6 +360,43 @@ fn provider_from_account_key(account_key: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Resolve the effective ACP agent body for a provider-backed binding from the
+/// account availability snapshot (registered providers carry their resolved
+/// `agent_id`, defaulting to `opencode`).
+fn provider_effective_agent_from_accounts(
+    provider_id: &str,
+    accounts: Option<&AccountAvailabilitySnapshot>,
+) -> Option<String> {
+    let snapshot = accounts?;
+    let key = format!("provider:{}", provider_id.trim());
+    snapshot
+        .accounts
+        .iter()
+        .find(|account| account.account_key == key || (account.provider == "api" && account.account_id == provider_id.trim()))
+        .map(|account| account.agent_id.trim().to_string())
+        .filter(|agent| !agent.is_empty())
+}
+
+/// Availability of a direct-bound `auto` account: the same global cooldown /
+/// manual-pause check a routing slot undergoes (credential availability stays
+/// the provider launcher's gate, preserving legacy direct bindings).
+fn auto_account_availability(
+    account_key: Option<&str>,
+    cooldown: &HashMap<String, ProviderCooldown>,
+    now_ms: i64,
+    accounts: Option<&AccountAvailabilitySnapshot>,
+) -> Option<SlotAvailability> {
+    let key = account_key?.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let resolved = accounts.and_then(|snapshot| snapshot.resolve_for_slot(key));
+    let row = cooldown
+        .get(key)
+        .or_else(|| resolved.and_then(|account| cooldown.get(&account.account_key)));
+    cooldown_availability(row, now_ms)
+}
+
 /// Decide the complete launch binding for a new session from a bot's
 /// `EngineBinding` and the live routing/account state.
 ///
@@ -404,16 +441,35 @@ pub fn decide_initial_route(
             .filter(|id| !id.is_empty())
             .map(str::to_string)
             .or_else(|| provider_from_account_key(account_key.as_deref()));
+        if let Some(availability) =
+            auto_account_availability(account_key.as_deref(), cooldown, now_ms, accounts)
+        {
+            if !availability.is_available() {
+                let reason = availability
+                    .unavailable_reason()
+                    .unwrap_or("account is not available");
+                return Err(RoutingError::invalid_input(format!(
+                    "Account {} cannot be routed in auto: {reason}",
+                    account_key.as_deref().unwrap_or_default()
+                )));
+            }
+        }
+        let explicit_agent = engine_binding
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let agent_id = explicit_agent.or_else(|| {
+            provider_id
+                .as_deref()
+                .and_then(|id| provider_effective_agent_from_accounts(id, accounts))
+        });
         return Ok(InitialRouteDecision {
             pool_id: AUTO_POOL_ID.to_string(),
             slot_id: None,
             account_key,
-            agent_id: engine_binding
-                .agent_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-                .map(str::to_string),
+            agent_id,
             provider_id,
             model_id: engine_binding
                 .model
@@ -455,16 +511,57 @@ pub async fn decide_host_initial_route(
     let pools = ModelPools::new(app_data);
     let cooldown = super::provider_cooldown::ProviderCooldownStore::open(app_data)
         .and_then(|store| store.snapshot())?;
-    let accounts =
-        crate::acp::account_availability::snapshot_for_host(acp, store, vault, Some(app_data))
-            .await;
-    decide_initial_route(
+    let accounts = crate::acp::account_availability::snapshot_for_host(
+        acp,
+        store,
+        vault.clone(),
+        Some(app_data),
+    )
+    .await;
+    let mut decision = decide_initial_route(
         binding,
         &pools,
         &cooldown,
         super::provider_cooldown::now_ms(),
         Some(&accounts),
-    )
+    )?;
+    // A direct OpenCode API provider binding may carry `agentId: null` (the
+    // selector's legal shape). Resolve the provider's effective agent body from
+    // the provider store first, then the account snapshot, so every persisted
+    // session binding has a real `agentId`.
+    if decision
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        let provider_id = decision
+            .provider_id
+            .clone()
+            .or_else(|| provider_from_account_key(decision.account_key.as_deref()))
+            .or_else(|| {
+                binding
+                    .provider_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string)
+            });
+        if let Some(provider_id) = provider_id {
+            let from_store = store.and_then(|store| {
+                crate::acp::api_providers::ApiProviders::new(store, vault.clone())
+                    .config_of(&provider_id)
+                    .ok()
+                    .flatten()
+                    .map(|config| config.effective_agent_id().to_string())
+            });
+            let resolved = from_store
+                .filter(|id| !id.trim().is_empty())
+                .or_else(|| provider_effective_agent_from_accounts(&provider_id, Some(&accounts)));
+            decision.agent_id = resolved;
+        }
+    }
+    Ok(decision)
 }
 
 /// What the circuit breaker wants the caller to do after a failure.

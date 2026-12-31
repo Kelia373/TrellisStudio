@@ -403,6 +403,12 @@ export interface NewSessionOutcome {
   models?: SessionModelState | null
   configOptions?: SessionConfigOption[] | null
   /**
+   * Authoritative routing binding the host committed with this session. The
+   * renderer mirrors it into its local projection; it never writes a second
+   * binding over IPC.
+   */
+  sessionBinding?: import('@/lib/model-pools-api').SessionActiveBinding | null
+  /**
    * Client-side marker (never on the wire): this reply answers a RESEND and is
    * the host's entity-lookup receipt (`{ sessionId }` only) — the session was
    * created by an earlier attempt, so the reply says nothing about its state

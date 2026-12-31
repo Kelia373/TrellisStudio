@@ -69,7 +69,7 @@ function CustomPoolSection({
 }: CustomPoolSectionProps): React.JSX.Element {
   const cooldowns = useModelPoolsStore((state) => state.cooldowns)
   const savePool = useModelPoolsStore((state) => state.savePool)
-  const resumeAccount = useModelPoolsStore((state) => state.resumeAccount)
+  const resumePoolCooldown = useModelPoolsStore((state) => state.resumePoolCooldown)
   const agentConfigs = useAcpStore((state) => state.agentConfigs ?? [])
   const accountAvailability = useAccountAvailability().snapshot
 
@@ -156,7 +156,7 @@ function CustomPoolSection({
     )
     if (coolingKeys.length === 0) return
     setBusy(true)
-    await Promise.all(coolingKeys.map((key) => resumeAccount(key)))
+    await Promise.all(coolingKeys.map((key) => resumePoolCooldown(key)))
     setBusy(false)
     toast.success('已解除该路由池的冷却状态')
   }
@@ -434,7 +434,7 @@ function CustomPoolSection({
                             type="button"
                             disabled={busy}
                             data-testid={`pool-slot-resume-${pool.id}-${health.index}`}
-                            onClick={() => void resumeAccount(slot.accountId)}
+                            onClick={() => void resumePoolCooldown(slot.accountId)}
                             className={cn(
                               'h-5 rounded bg-warning/10 px-1.5 text-2xs font-medium text-warning transition-colors duration-150 hover:bg-warning/20 disabled:opacity-50',
                               FOCUS_RING_CLASS

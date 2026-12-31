@@ -1882,6 +1882,11 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         await get().openHistorySession(sessionId)
         return sessionId
       }
+      if (outcome.sessionBinding) {
+        // Mirror the host-committed active binding into the renderer
+        // projection (no second IPC write).
+        useSessionBindingsStore.getState().applyHostBinding(sessionId, outcome.sessionBinding)
+      }
       invalidateSessionReopen(sessionId)
       set((s) => {
         // Merge with any record an event may have created during the await window,

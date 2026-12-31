@@ -6,6 +6,8 @@
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
+#[cfg(test)]
+use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -91,6 +93,47 @@ pub fn now_ms() -> i64 {
         })
 }
 
+#[cfg(test)]
+type CooldownUpsertHook = Arc<dyn Fn() + Send + Sync>;
+
+#[cfg(test)]
+static COOLDOWN_UPSERT_HOOK: LazyLock<Mutex<Option<(String, CooldownUpsertHook)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Test seam: run `hook` once right before the next automatic cooldown write
+/// for `account_key`, while the caller holds no DB lock. Lets a concurrency
+/// test deterministically interleave a manual pause from another connection.
+#[cfg(test)]
+pub(crate) fn install_cooldown_upsert_hook_for_test(
+    account_key: &str,
+    hook: impl Fn() + Send + Sync + 'static,
+) {
+    *COOLDOWN_UPSERT_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((account_key.trim().to_string(), Arc::new(hook)));
+}
+
+#[cfg(test)]
+fn run_cooldown_upsert_hook(account_key: &str) {
+    let hook = {
+        let mut guard = COOLDOWN_UPSERT_HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let matches = guard
+            .as_ref()
+            .is_some_and(|(key, _)| key == account_key);
+        if matches {
+            guard.take().map(|(_, hook)| hook)
+        } else {
+            None
+        }
+    };
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 /// SQLite-backed cooldown table. Opens the host's shared `bot_items.sqlite`
 /// database so existing host processes share one file.
 pub struct ProviderCooldownStore {
@@ -148,20 +191,7 @@ impl ProviderCooldownStore {
     /// One account's state, if a row exists.
     pub fn get(&self, account_key: &str) -> Result<Option<ProviderCooldown>, RoutingError> {
         let db = self.conn()?;
-        let raw = db
-            .query_row(
-                "SELECT account_key, status, reason, until_ts, updated_at \
-                 FROM provider_cooldown WHERE account_key = ?1",
-                params![account_key],
-                read_row,
-            )
-            .optional()
-            .map_err(db_error)?;
-        match raw {
-            Some(Ok(row)) => Ok(Some(row)),
-            Some(Err(error)) => Err(error),
-            None => Ok(None),
-        }
+        read_one(&db, account_key)
     }
 
     /// All rows keyed by account for in-memory routing decisions.
@@ -190,36 +220,46 @@ impl ProviderCooldownStore {
         if key.is_empty() {
             return Err(RoutingError::invalid_input("accountKey is required"));
         }
+        #[cfg(test)]
         if status == CooldownStatus::Cooldown {
-            if let Some(existing) = self.get(key)? {
-                if existing.status == CooldownStatus::Paused {
-                    return Ok(existing);
-                }
-            }
+            run_cooldown_upsert_hook(key);
         }
-        let db = self.conn()?;
         let (reason, until_ts) = match status {
             CooldownStatus::Active => (None, None),
             CooldownStatus::Paused => (reason.map(str::to_string), None),
             CooldownStatus::Cooldown => (reason.map(str::to_string), until_ts),
         };
-        db.execute(
-            "INSERT INTO provider_cooldown (account_key, status, reason, until_ts, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5) \
-             ON CONFLICT(account_key) DO UPDATE SET \
-               status = excluded.status, \
-               reason = excluded.reason, \
-               until_ts = excluded.until_ts, \
-               updated_at = excluded.updated_at",
-            params![key, status.as_str(), reason, until_ts, now],
-        )
-        .map_err(db_error)?;
-        Ok(ProviderCooldown {
-            account_key: key.to_string(),
-            status,
-            reason,
-            until_ts,
-            updated_at: now,
+        let db = self.conn()?;
+        if status == CooldownStatus::Cooldown {
+            // One atomic statement: an automatic cooldown can never overwrite
+            // a manual pause committed by another connection in between.
+            db.execute(
+                "INSERT INTO provider_cooldown (account_key, status, reason, until_ts, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(account_key) DO UPDATE SET \
+                   status = excluded.status, \
+                   reason = excluded.reason, \
+                   until_ts = excluded.until_ts, \
+                   updated_at = excluded.updated_at \
+                 WHERE provider_cooldown.status != 'paused'",
+                params![key, status.as_str(), reason, until_ts, now],
+            )
+            .map_err(db_error)?;
+        } else {
+            db.execute(
+                "INSERT INTO provider_cooldown (account_key, status, reason, until_ts, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(account_key) DO UPDATE SET \
+                   status = excluded.status, \
+                   reason = excluded.reason, \
+                   until_ts = excluded.until_ts, \
+                   updated_at = excluded.updated_at",
+                params![key, status.as_str(), reason, until_ts, now],
+            )
+            .map_err(db_error)?;
+        }
+        read_one(&db, key)?.ok_or_else(|| {
+            RoutingError::invalid_input(format!("provider_cooldown row {key:?} was not persisted"))
         })
     }
 
@@ -272,14 +312,32 @@ impl ProviderCooldownStore {
         if key.is_empty() {
             return Err(RoutingError::invalid_input("accountKey is required"));
         }
-        match self.get(key)? {
-            Some(existing) if existing.status == CooldownStatus::Paused => Ok(existing),
-            Some(existing) if existing.status == CooldownStatus::Cooldown => {
-                self.set_status(key, CooldownStatus::Active, None, None, now)
-            }
-            Some(existing) => Ok(existing),
-            None => self.set_status(key, CooldownStatus::Active, None, None, now),
+        let db = self.conn()?;
+        // A single conditional update clears ONLY an automatic cooldown. A
+        // manual pause committed concurrently stays untouched because the
+        // predicate is evaluated by SQLite at write time.
+        db.execute(
+            "UPDATE provider_cooldown \
+             SET status = 'active', reason = NULL, until_ts = NULL, updated_at = ?2 \
+             WHERE account_key = ?1 AND status = 'cooldown'",
+            params![key, now],
+        )
+        .map_err(db_error)?;
+        if let Some(row) = read_one(&db, key)? {
+            return Ok(row);
         }
+        // No row existed: record the account as active (INSERT OR IGNORE
+        // cannot overwrite a row another connection just created).
+        db.execute(
+            "INSERT OR IGNORE INTO provider_cooldown \
+               (account_key, status, reason, until_ts, updated_at) \
+             VALUES (?1, 'active', NULL, NULL, ?2)",
+            params![key, now],
+        )
+        .map_err(db_error)?;
+        read_one(&db, key)?.ok_or_else(|| {
+            RoutingError::invalid_input(format!("provider_cooldown row {key:?} was not persisted"))
+        })
     }
 
     /// True when the account is routable at `now_ms`.
@@ -287,6 +345,26 @@ impl ProviderCooldownStore {
         Ok(self
             .get(account_key)?
             .is_none_or(|row| row.is_available(now_ms)))
+    }
+}
+
+fn read_one(
+    db: &Connection,
+    account_key: &str,
+) -> Result<Option<ProviderCooldown>, RoutingError> {
+    let raw = db
+        .query_row(
+            "SELECT account_key, status, reason, until_ts, updated_at \
+             FROM provider_cooldown WHERE account_key = ?1",
+            params![account_key],
+            read_row,
+        )
+        .optional()
+        .map_err(db_error)?;
+    match raw {
+        Some(Ok(row)) => Ok(Some(row)),
+        Some(Err(error)) => Err(error),
+        None => Ok(None),
     }
 }
 

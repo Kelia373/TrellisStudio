@@ -233,6 +233,21 @@ pub trait BotDriver: Send + Sync {
     ) -> Option<(String, Option<String>)> {
         None
     }
+
+    /// The existing persisted task session id this turn would reopen, so the
+    /// dispatcher can read its persisted routing binding BEFORE launching a
+    /// process (cold restart replay).
+    #[allow(clippy::too_many_arguments)]
+    fn existing_task_session_id(
+        &self,
+        _bot_slug: &str,
+        _kind: BotSessionKind,
+        _ref_id: &str,
+        _cwd: &str,
+        _project_id: Option<&str>,
+    ) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1661,9 +1676,36 @@ impl BotDispatch {
             self.kick_background();
             return;
         }
+        let explicit_target = turn
+            .target_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let target_session_id = explicit_target
+            .or_else(|| session.as_ref().map(|active| active.session_id.0.clone()))
+            .or_else(|| {
+                if turn.fresh_session {
+                    return None;
+                }
+                turn.session_ref
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        self.driver.existing_task_session_id(
+                            &target_bot,
+                            turn.kind,
+                            &turn.ref_id,
+                            &turn.cwd,
+                            turn.project_id.as_deref(),
+                        )
+                    })
+            });
         let decision = match self.dispatch_route_decision(
             &bot,
-            session.as_ref(),
+            target_session_id.as_deref(),
             route_override.take(),
             account_availability.as_ref(),
             now,
@@ -1720,13 +1762,27 @@ impl BotDispatch {
             };
             match opened {
                 Ok(opened) => {
-                    if let Err(error) = crate::routing::SessionBindings::new(&self.app_data)
-                        .set(&opened.session_id.0, decision.to_session_binding())
-                    {
-                        log::warn!(
-                            "[bot-dispatch] could not persist the routing binding for session {}: {error}",
-                            crate::logging::redact_session_id(&opened.session_id.0)
-                        );
+                    // Only a newly created session adopts the resolved route
+                    // binding. A cold replay of an existing target session
+                    // keeps its own persisted binding untouched.
+                    let opened_new = target_session_id.as_deref()
+                        != Some(opened.session_id.0.as_str());
+                    let binding = decision.to_session_binding();
+                    if opened_new && !binding.agent_id.trim().is_empty() {
+                        if let Err(error) = crate::routing::SessionBindings::new(&self.app_data)
+                            .set(&opened.session_id.0, binding)
+                        {
+                            let reason = format!(
+                                "could not persist the routing binding for session {}: {error}",
+                                crate::logging::redact_session_id(&opened.session_id.0)
+                            );
+                            log::warn!("[bot-dispatch] {reason}");
+                            self.driver.release(&opened).await;
+                            self.handle_job_failure(&payload, &target_bot, &reason, now);
+                            self.finalize_job(slot_id, &entry.id, None, false, group_job, now);
+                            self.kick_background();
+                            return;
+                        }
                     }
                     session = Some(opened)
                 }
@@ -1835,34 +1891,49 @@ impl BotDispatch {
             }
             match self.driver.open_task_session(&target_bot, &attempt_bot, &turn).await {
                 Ok(next) => {
-                    if let Ok(mut state) = self.state.lock() {
-                        if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == slot_id) {
-                            slot.session = Some(next.clone());
+                    let binding = decision.to_session_binding();
+                    let persisted = if binding.agent_id.trim().is_empty() {
+                        Ok(binding)
+                    } else {
+                        crate::routing::SessionBindings::new(&self.app_data)
+                            .set(&next.session_id.0, binding)
+                    };
+                    match persisted {
+                        Ok(_) => {
+                            if let Ok(mut state) = self.state.lock() {
+                                if let Some(slot) =
+                                    state.slots.iter_mut().find(|slot| slot.id == slot_id)
+                                {
+                                    slot.session = Some(next.clone());
+                                }
+                            }
+                            if let JobPayload::Mail(mail) = &payload {
+                                if let Err(error) = self.mail.update_delivered_session(
+                                    &mail.id,
+                                    &next.session_id.0,
+                                    now_ms(),
+                                ) {
+                                    log::warn!(
+                                        "[bot-dispatch] could not point mail {} at replacement session: {error}",
+                                        mail.id
+                                    );
+                                }
+                            }
+                            active = next;
+                            stale_session_released = false;
+                            self.publish_session_started(&target_bot, &active.session_id.0);
+                            outcome = self.driver.deliver(&active, &attempt_bot, &turn).await;
                         }
-                    }
-                    if let JobPayload::Mail(mail) = &payload {
-                        if let Err(error) =
-                            self.mail
-                                .update_delivered_session(&mail.id, &next.session_id.0, now_ms())
-                        {
-                            log::warn!(
-                                "[bot-dispatch] could not point mail {} at replacement session: {error}",
-                                mail.id
+                        Err(error) => {
+                            let reason = format!(
+                                "could not persist the routing binding for replacement session {}: {error}",
+                                crate::logging::redact_session_id(&next.session_id.0)
                             );
+                            log::warn!("[bot-dispatch] {reason}");
+                            self.driver.release(&next).await;
+                            outcome = TurnOutcome::Failed(reason);
                         }
                     }
-                    if let Err(error) = crate::routing::SessionBindings::new(&self.app_data)
-                        .set(&next.session_id.0, decision.to_session_binding())
-                    {
-                        log::warn!(
-                            "[bot-dispatch] could not persist the routing binding for replacement session {}: {error}",
-                            crate::logging::redact_session_id(&next.session_id.0)
-                        );
-                    }
-                    active = next;
-                    stale_session_released = false;
-                    self.publish_session_started(&target_bot, &active.session_id.0);
-                    outcome = self.driver.deliver(&active, &attempt_bot, &turn).await;
                 }
                 Err(error) => {
                     outcome = TurnOutcome::Failed(error);
@@ -2032,13 +2103,14 @@ impl BotDispatch {
     }
 
     /// Resolve the routing decision consumed by one background dispatch
-    /// attempt: an explicit switch target wins; a reused session keeps its
-    /// own persisted binding; otherwise the same unified Rust decision as the
-    /// chat launch path resolves the bot's current routing.
+    /// attempt: an explicit switch target wins; an existing target session
+    /// (cold replay, explicit session/home route, or in-memory reuse) keeps its
+    /// own persisted binding; only a fresh/unbound session consults the Bot's
+    /// current default routing.
     fn dispatch_route_decision(
         &self,
         bot: &SessionPackage,
-        session: Option<&TaskSession>,
+        target_session_id: Option<&str>,
         route_override: Option<crate::routing::InitialRouteDecision>,
         accounts: Option<&crate::acp::account_availability::AccountAvailabilitySnapshot>,
         now: i64,
@@ -2046,9 +2118,9 @@ impl BotDispatch {
         if let Some(decision) = route_override {
             return Ok(decision);
         }
-        if let Some(active) = session {
+        if let Some(target_session_id) = target_session_id {
             if let Some(binding) = crate::routing::SessionBindings::new(&self.app_data)
-                .get(&active.session_id.0)?
+                .get(target_session_id)?
             {
                 let account_key = binding.account_id.clone();
                 return Ok(crate::routing::InitialRouteDecision {

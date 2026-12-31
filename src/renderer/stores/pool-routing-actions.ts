@@ -564,7 +564,9 @@ export async function clearPoolCooldownsAndRetry(sessionId: string): Promise<boo
   for (const key of keys) {
     const row = cooldowns[key]
     if (!row || row.status !== 'cooldown') continue
-    const outcome = await useModelPoolsStore.getState().resumeAccount(key)
+    // Host `resume_cooldown`: clears only an automatic cooldown, never a
+    // manual pause that landed after this stale snapshot was rendered.
+    const outcome = await useModelPoolsStore.getState().resumePoolCooldown(key)
     if (!outcome.ok) anyFailed = true
   }
   const availability = useQuotaStore.getState().availability

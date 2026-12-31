@@ -407,6 +407,7 @@ pub(super) async fn run_command_loop(
                                         crate::acp::antigravity_agent::antigravity_tier_name,
                                     ),
                                     agent_id: None,
+                                    session_binding: None,
                                 }),
                             );
                         }
@@ -1653,7 +1654,7 @@ pub(super) async fn run_command_loop(
                     };
                     if legacy_only {
                         let result = send_legacy_set_model(&req_cx, &session_id.0, &model_id).await;
-                        match &result {
+                        let outcome = match result {
                             Ok(()) => {
                                 log::info!(
                                     "[acp] session {} switched model via legacy session/set_model",
@@ -1662,7 +1663,7 @@ pub(super) async fn run_command_loop(
                                 let models = req_state
                                     .lock()
                                     .switch_legacy_model(&session_id.0, &model_id);
-                                if let Some(models) = models {
+                                if let Some(models) = models.clone() {
                                     let event = events::ModelsUpdateEvent {
                                         agent_id: req_agent_id,
                                         session_id: session_id.clone(),
@@ -1675,13 +1676,20 @@ pub(super) async fn run_command_loop(
                                         &event,
                                     );
                                 }
+                                Ok(SessionModelUpdate {
+                                    config_options: None,
+                                    models,
+                                })
                             }
-                            Err(_) => log::warn!(
-                                "[acp] session {} legacy session/set_model failed",
-                                crate::logging::redact_session_id(&session_id.0)
-                            ),
-                        }
-                        send_reply(&task_slot, result);
+                            Err(error) => {
+                                log::warn!(
+                                    "[acp] session {} legacy session/set_model failed",
+                                    crate::logging::redact_session_id(&session_id.0)
+                                );
+                                Err(error)
+                            }
+                        };
+                        send_reply(&task_slot, outcome);
                         return;
                     }
                     let config_id = config_id.unwrap_or_else(|| "model".to_string());
@@ -1692,6 +1700,8 @@ pub(super) async fn run_command_loop(
                     );
                     match req_cx.send_request(request).block_task().await {
                         Ok(response) => {
+                            let models =
+                                events::models_from_config_options(Some(response.config_options.as_slice()));
                             let event = ConfigOptionsUpdateEvent {
                                 agent_id: req_agent_id,
                                 session_id,
@@ -1703,7 +1713,13 @@ pub(super) async fn run_command_loop(
                                 events::EVENT_CONFIG_OPTIONS_UPDATE,
                                 &event,
                             );
-                            send_reply(&task_slot, Ok(()));
+                            send_reply(
+                                &task_slot,
+                                Ok(SessionModelUpdate {
+                                    config_options: Some(response.config_options),
+                                    models,
+                                }),
+                            );
                         }
                         Err(e) => send_reply(&task_slot, Err(e.to_string())),
                     }

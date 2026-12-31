@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   getSessionActiveBinding: vi.fn(async () => ({ ok: true, data: null })),
   pauseProviderCooldown: vi.fn(),
   resumeProviderCooldown: vi.fn(),
+  resumePoolCooldown: vi.fn(),
   listProviderCooldowns: vi.fn(async () => ({ ok: true, data: [] })),
   listModelPools: vi.fn(async () => ({ ok: true, data: [] }))
 }))
@@ -27,6 +28,7 @@ vi.mock('@/lib/model-pools-api', async (importOriginal) => {
     getSessionActiveBinding: (...args: unknown[]) => api.getSessionActiveBinding(...args),
     pauseProviderCooldown: (...args: unknown[]) => api.pauseProviderCooldown(...args),
     resumeProviderCooldown: (...args: unknown[]) => api.resumeProviderCooldown(...args),
+    resumePoolCooldown: (...args: unknown[]) => api.resumePoolCooldown(...args),
     listProviderCooldowns: (...args: unknown[]) => api.listProviderCooldowns(...args),
     listModelPools: (...args: unknown[]) => api.listModelPools(...args)
   }
@@ -180,6 +182,10 @@ beforeEach(() => {
     ok: true,
     data: { accountKey, status: 'active', updatedAt: 2 }
   }))
+  api.resumePoolCooldown.mockImplementation(async (accountKey: string) => ({
+    ok: true,
+    data: { accountKey, status: 'active', updatedAt: 2 }
+  }))
 })
 
 afterEach(() => {
@@ -188,11 +194,19 @@ afterEach(() => {
 
 describe('Item #239 pool cooldown boundaries', () => {
   it('pool recovery resumes automatic cooldowns only and never a manually paused account', async () => {
+    // The host just paused alpha manually after this stale snapshot: the
+    // dedicated resume-cooldown call leaves it paused.
+    api.resumePoolCooldown.mockImplementationOnce(async (accountKey: string) => ({
+      ok: true,
+      data: { accountKey, status: 'paused', reason: 'manual', updatedAt: 3 }
+    }))
     const ok = await clearPoolCooldownsAndRetry('s1')
-    expect(ok).toBe(true)
-    expect(api.resumeProviderCooldown).toHaveBeenCalledTimes(1)
-    expect(api.resumeProviderCooldown).toHaveBeenCalledWith('provider:alpha')
-    expect(api.resumeProviderCooldown).not.toHaveBeenCalledWith('provider:beta')
+    expect(ok).toBe(false)
+    expect(api.resumePoolCooldown).toHaveBeenCalledTimes(1)
+    expect(api.resumePoolCooldown).toHaveBeenCalledWith('provider:alpha')
+    expect(api.resumePoolCooldown).not.toHaveBeenCalledWith('provider:beta')
+    expect(api.resumeProviderCooldown).not.toHaveBeenCalled()
+    expect(useModelPoolsStore.getState().cooldowns['provider:alpha']?.status).toBe('paused')
     expect(useModelPoolsStore.getState().cooldowns['provider:beta']?.status).toBe('paused')
   })
 

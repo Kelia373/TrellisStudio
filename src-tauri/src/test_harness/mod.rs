@@ -941,3 +941,6 @@ mod hotswitch_tests;
 
 #[path = "item243_tests.rs"]
 mod item243_tests;
+
+#[path = "item244_tests.rs"]
+mod item244_tests;

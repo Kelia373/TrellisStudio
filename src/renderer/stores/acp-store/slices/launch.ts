@@ -21,7 +21,6 @@ import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-co
 import { replaceToolTokensWithLabels } from '@/lib/composer/tool-tokens'
 import { logFrontendError } from '@/lib/log-api'
 import { sanitizeDisplayText } from '@/lib/skill-tokens'
-import { useSessionBindingsStore } from '@/stores/session-bindings-store'
 import { QUICK_CHAT_AGENT_CWD } from '../../acp-reuse-keys'
 import { pendingRestartVersionsAfterSpawn } from '../../agent-update-orchestration'
 import { dropPromptQueueForSession } from '../../prompt-queue-orchestration'
@@ -1574,23 +1573,39 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         }
       }
 
+      // A routed launch's binding is persisted by the Rust host inside
+      // create_session (the single writer). The renderer never fabricates or
+      // writes a binding from the plan here; the host already returned and
+      // mirrored the committed binding in `outcome.sessionBinding`.
       if (initialRoute) {
-        const binding = {
-          ...(initialRoute.accountKey ? { accountId: initialRoute.accountKey } : {}),
-          agentId: initialRoute.agentId ?? '',
-          ...(initialRoute.modelId ? { modelId: initialRoute.modelId } : {}),
-          ...(initialRoute.thinkingLevel ? { thinkingLevel: initialRoute.thinkingLevel } : {}),
-          ...(initialRoute.poolId && initialRoute.poolId !== 'auto'
-            ? { poolId: initialRoute.poolId }
-            : {})
+        // Verify the target model / thinking level really reached the live
+        // session BEFORE the first prompt. A rejected target must never
+        // silently fall back to the agent default or send a prompt.
+        const routedTargetModel = initialRoute.modelId?.trim() || null
+        if (routedTargetModel) {
+          const routedSession = get().sessions[sessionId]
+          const actualModel = currentSessionModel(routedSession)
+          const applied =
+            actualModel != null &&
+            (actualModel === routedTargetModel ||
+              matchModelId([actualModel], routedTargetModel) === actualModel)
+          if (!applied) {
+            throw new Error(
+              `Routed model ${routedTargetModel} was not applied (session reports ${actualModel ?? 'the agent default'})`
+            )
+          }
         }
-        const persisted = await useSessionBindingsStore.getState().setBinding(sessionId, binding)
-        if (!persisted) {
-          void logFrontendError({
-            level: 'warn',
-            source: 'acp.finalizeChatLaunch.binding',
-            message: `Could not persist the routed session binding for ${sessionId}`
-          })
+        const routedTargetThinking = initialRoute.thinkingLevel?.trim() || null
+        if (routedTargetThinking) {
+          const routedSession = get().sessions[sessionId]
+          const thoughtOption = routedSession?.configOptions.find(
+            (option) => option.category === 'thought_level' || option.id === 'thought_level'
+          )
+          if (!thoughtOption || String(thoughtOption.currentValue ?? '') !== routedTargetThinking) {
+            throw new Error(
+              `Routed thinking level ${routedTargetThinking} was not applied (session reports ${String(thoughtOption?.currentValue ?? 'none')})`
+            )
+          }
         }
       }
 

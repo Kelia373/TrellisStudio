@@ -3897,6 +3897,7 @@ fn install_session_fake(
                             cwd: None,
                             antigravity_tier: None,
                             agent_id: None,
+                            session_binding: None,
                         }));
                     }
                 }
@@ -4113,6 +4114,7 @@ fn new_session_outcome_serializes_the_live_agent_id() {
         cwd: None,
         antigravity_tier: None,
         agent_id: Some(AgentId("agent-bot-private".to_string())),
+        session_binding: None,
     };
     let value = serde_json::to_value(&outcome).expect("serialize NewSessionOutcome");
     assert_eq!(value["sessionId"], "sess-bot");
