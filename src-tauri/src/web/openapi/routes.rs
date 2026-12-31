@@ -82,8 +82,8 @@ use crate::web::projects_api::{
     RemoveProjectQuery, SetDefaultProjectRequest, UpdateProjectRequest, UpsertProjectRequest,
 };
 use crate::web::router::host_routes::{
-    FocusedSessionStatus, GroupHopLimitStatus, HealthBody, SetAgentIdleWindowRequest,
-    SetFocusedSessionRequest, SetGroupHopLimitRequest,
+    FocusedSessionStatus, GroupHopLimitStatus, HealthBody, ReportAgentPresenceRequest,
+    SetAgentIdleWindowRequest, SetFocusedSessionRequest, SetGroupHopLimitRequest,
 };
 use crate::web::router::server_config::{
     ServerConfigFieldErrors, ServerConfigResponse, SetupApplyResponse,
@@ -158,6 +158,10 @@ pub static ROUTES: &[ApiRoute] = &[
         .json::<SetFocusedSessionRequest>()
         .ipc::<FocusedSessionStatus>()
         .describe("`sessionId: null` clears the focused session. View-only peers are refused with `FORBIDDEN`."),
+    ApiRoute::post("/host/agent-presence", Tag::Host, "Report focused session, app visibility and real user activity")
+        .json::<ReportAgentPresenceRequest>()
+        .ipc::<FocusedSessionStatus>()
+        .describe("Pure in-memory hint for the unified idle policy; view-only peers are refused with `FORBIDDEN`."),
     ApiRoute::get("/host/bot-group-hop-limit", Tag::Host, "Current group-chat hop ceiling")
         .ipc::<GroupHopLimitStatus>(),
     ApiRoute::post("/host/bot-group-hop-limit", Tag::Host, "Save the group-chat hop ceiling")
