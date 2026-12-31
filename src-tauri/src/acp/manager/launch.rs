@@ -42,15 +42,16 @@ impl AgentLaunch {
         codex: CodexLaunchAuth,
         antigravity: AntigravityLaunchAuth,
     ) -> Self {
-        let (base_config_id, derived_config_id) = match config.config_id.as_deref() {
-            Some(id) => match id.split_once("::bot:") {
-                Some((base, slug)) if !base.is_empty() && !slug.is_empty() => {
-                    (Some(base.to_string()), Some(id.to_string()))
+        let (base_config_id, derived_config_id) =
+            match (config.trusted_base_config_id.clone(), config.config_id.clone()) {
+                (Some(base), Some(id)) => {
+                    let derived = (id != base).then_some(id);
+                    (Some(base), derived)
                 }
-                _ => (Some(id.to_string()), None),
-            },
-            None => (None, None),
-        };
+                (Some(base), None) => (Some(base), None),
+                (None, Some(id)) => (Some(id), None),
+                (None, None) => (None, None),
+            };
         let account_key = account_key
             .map(|key| key.trim().to_string())
             .filter(|key| !key.is_empty());
@@ -254,20 +255,18 @@ impl AcpManager {
             return Err(format!("agent {target} is not configured"));
         };
         if extra_args.is_empty() {
-            if let Some(existing) = config.config_id.as_deref() {
-                if let Some((base, _)) = existing.split_once("::bot:") {
-                    config.config_id = Some(base.to_string());
-                }
+            if config.trusted_base_config_id.is_some() {
+                config.config_id = config.trusted_base_config_id.take();
             }
         } else {
             crate::acp::manager::bot_agent::ensure_extra_args(&mut config.args, extra_args);
             let base_id = config
-                .config_id
-                .as_deref()
-                .and_then(|id| id.split_once("::bot:").map(|(base, _)| base.to_string()))
+                .trusted_base_config_id
+                .clone()
                 .or_else(|| config.config_id.clone())
                 .unwrap_or_else(|| target.to_string());
             if let Some(slug) = bot_slug.map(str::trim).filter(|slug| !slug.is_empty()) {
+                config.trusted_base_config_id = Some(base_id.clone());
                 config.config_id = Some(format!("{base_id}::bot:{slug}"));
             }
         }

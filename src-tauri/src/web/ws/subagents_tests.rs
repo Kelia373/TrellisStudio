@@ -65,6 +65,7 @@ fn a_settings_set_with_the_removed_per_agent_fields_is_a_validation_error() {
 /// An engine whose registry lists Codex, for the settings view.
 fn codex_engine(data: &std::path::Path) -> OrchestratorEngine {
     let codex = crate::acp::config::AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:codex-acp".to_string()),
         name: "Codex".to_string(),
         command: "codex-acp".to_string(),

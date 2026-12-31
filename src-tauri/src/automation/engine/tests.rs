@@ -318,6 +318,7 @@ impl MockAgent {
         let script = dir.path().join("agent.py");
         std::fs::write(&script, MOCK_AGENT).unwrap();
         te.agents.record(&AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some("mock".to_string()),
             name: "Mock".to_string(),
             command: python.to_string(),

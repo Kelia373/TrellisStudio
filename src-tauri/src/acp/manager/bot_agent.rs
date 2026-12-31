@@ -250,6 +250,8 @@ impl AcpManager {
         .map_err(|error| error.to_string())?;
         let (variable, directory) = overlay.env();
         let mut config = base;
+        let trusted_base = config.base_config_id().map(str::to_string);
+        config.trusted_base_config_id = trusted_base;
         config.env.insert(variable, directory);
         config.config_id = Some(key.clone());
         config.name = format!("{} (OpenCode)", bot.name);
@@ -322,6 +324,8 @@ impl AcpManager {
         let overlay = InstructionOverlay::create(&std::env::temp_dir(), engine, bot)
             .map_err(|error| format!("BOT_INSTRUCTION_OVERLAY_FAILED: {error}"))?;
         let mut config = base;
+        let trusted_base = config.base_config_id().map(str::to_string);
+        config.trusted_base_config_id = trusted_base;
         overlay.apply_to_env(&mut config.env);
         config.config_id = Some(key.clone());
         config.name = format!("{} ({})", bot.name, engine.tag());
@@ -481,6 +485,7 @@ impl AcpManager {
         let mut env = std::collections::HashMap::new();
         env.insert(variable, directory);
         let agent = AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(key.clone()),
             name: format!("{} (OpenCode)", bot.name),
             command: binary.display().to_string(),

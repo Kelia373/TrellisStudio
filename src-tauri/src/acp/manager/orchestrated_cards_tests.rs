@@ -456,6 +456,7 @@ for line in sys.stdin:
     let acp = Arc::new(AcpManager::new(vec![log.clone()]));
     let spawned = acp
         .spawn(AgentConfig {
+            trusted_base_config_id: None,
             config_id: None,
             name: "mock".to_string(),
             command: python.to_string(),

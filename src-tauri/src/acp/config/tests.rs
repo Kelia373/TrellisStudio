@@ -28,6 +28,7 @@ fn session_id_roundtrips_through_protocol_type() {
 #[test]
 fn validate_spawn_config_rejects_missing() {
     let mut config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: None,
         name: "H".to_string(),
         command: "node".to_string(),
@@ -46,6 +47,7 @@ fn validate_spawn_config_rejects_missing() {
 fn validate_spawn_config_rejects_empty() {
     for bad in ["", "   ", "\t"] {
         let mut config = AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(bad.to_string()),
             name: "H".to_string(),
             command: "node".to_string(),
@@ -60,6 +62,7 @@ fn validate_spawn_config_rejects_empty() {
 #[test]
 fn validate_spawn_config_accepts_present() {
     let mut config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("custom-abc".to_string()),
         name: "H".to_string(),
         command: "node".to_string(),
@@ -76,6 +79,7 @@ fn validate_spawn_config_accepts_present() {
 #[test]
 fn validate_spawn_config_tags_blank_name_and_command_and_trims() {
     let base = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("custom-abc".to_string()),
         name: "  H  ".to_string(),
         command: " node ".to_string(),
@@ -89,6 +93,7 @@ fn validate_spawn_config_tags_blank_name_and_command_and_trims() {
 
     for (name, command) in [("  ", "node"), ("H", " \t")] {
         let mut config = AgentConfig {
+            trusted_base_config_id: None,
             name: name.to_string(),
             command: command.to_string(),
             ..base.clone()
@@ -190,6 +195,7 @@ fn agent_config_builds_stdio_server() {
     let mut env = HashMap::new();
     env.insert("API_KEY".to_string(), "secret".to_string());
     let config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: None,
         name: "test-agent".to_string(),
         command: "/usr/bin/agent".to_string(),
@@ -234,6 +240,7 @@ fn agent_config_rewrites_windows_cmd_shim_and_orders_args() {
     std::fs::write(&shim_path, shim_content).unwrap();
 
     let config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: None,
         name: "gemini".to_string(),
         command: shim_path.to_string_lossy().to_string(),
@@ -273,6 +280,7 @@ fn agent_config_rewrites_windows_cmd_shim_and_orders_args() {
 fn to_mcp_server_injects_shim_env() {
     let shim_dir = std::path::PathBuf::from("/tmp/termul-acp-shim/agent-x");
     let config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: None,
         name: "test-agent".to_string(),
         command: "/usr/bin/agent".to_string(),
@@ -310,6 +318,7 @@ fn to_mcp_server_injects_shim_env() {
 #[test]
 fn to_mcp_server_without_shim_sets_no_browser() {
     let config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: None,
         name: "test-agent".to_string(),
         command: "/usr/bin/agent".to_string(),

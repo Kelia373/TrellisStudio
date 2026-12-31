@@ -345,6 +345,7 @@ exit 1
 
         // Build the same spawn config the renderer derives from `installed`.
         let config = AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(format!("acp-registry:{}", catalog.agents[0].id)),
             name: catalog.agents[0].name.clone(),
             command: installed.command.clone(),

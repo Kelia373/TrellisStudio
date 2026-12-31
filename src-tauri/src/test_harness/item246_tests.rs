@@ -1143,6 +1143,7 @@ async fn item246_explicit_hot_switch_verifies_base_derived_and_account() {
     let mut env = HashMap::new();
     env.insert(HARNESS_TEMPLATE_ENV.to_string(), target_token.clone());
     let base_config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(base_config_id.clone()),
         name: "Harness base".into(),
         command: "troupe-test-harness-acp".into(),
@@ -1154,9 +1155,10 @@ async fn item246_explicit_hot_switch_verifies_base_derived_and_account() {
         .lock()
         .insert(base_config_id.clone(), base_config.clone());
 
-    // Stale process: wrong derived args (missing bot extra flag) and wrong
-    // account, but its base config is the target base.
+    // Stale process: host-derived from the target base, but wrong derived args
+    // (missing bot extra flag) and wrong account.
     let stale_config = AgentConfig {
+        trusted_base_config_id: Some(base_config_id.clone()),
         config_id: Some(derived_config_id.clone()),
         name: "Harness stale".into(),
         command: "troupe-test-harness-acp".into(),
@@ -1266,6 +1268,7 @@ async fn item246_explicit_hot_switch_verifies_base_derived_and_account() {
     // Matching process (reused directly, no respawn) and atomic commit.
     let matching_process_id = format!("proc-match-{}", uuid::Uuid::new_v4());
     let matching_config = AgentConfig {
+        trusted_base_config_id: Some(base_config_id.clone()),
         config_id: Some(derived_config_id.clone()),
         name: "Harness matching".into(),
         command: "troupe-test-harness-acp".into(),

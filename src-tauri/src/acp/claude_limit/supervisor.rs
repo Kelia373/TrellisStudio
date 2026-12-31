@@ -154,7 +154,7 @@ impl Supervisor {
             log::info!("[claude-limit] chat {chat} reached a limit on an agent the host did not launch for a client; skipped");
             return;
         };
-        if launch.config.config_id.as_deref() != Some(CLAUDE_CONFIG_ID) {
+        if launch.config.base_config_id() != Some(CLAUDE_CONFIG_ID) {
             return;
         }
         let ClaudeLaunchAuth::Account(agent_account) = launch.claude else {
@@ -290,7 +290,7 @@ impl Supervisor {
                         "This chat does not run on a Claude account Trellis manages.".to_string()
                     );
                 };
-                if recipe.launch.config.config_id.as_deref() != Some(CLAUDE_CONFIG_ID) {
+                if recipe.launch.config.base_config_id() != Some(CLAUDE_CONFIG_ID) {
                     if added {
                         self.acp.keep_launch_recipe(&session_id.0, false);
                     }
@@ -391,7 +391,7 @@ impl Supervisor {
         let holder = match (&owner, &launch) {
             (None, _) => ChatHolder::Nobody,
             (Some(_), Some(launch))
-                if launch.config.config_id.as_deref() == Some(CLAUDE_CONFIG_ID) =>
+                if launch.config.base_config_id() == Some(CLAUDE_CONFIG_ID) =>
             {
                 match &launch.claude {
                     ClaudeLaunchAuth::Account(id) => ChatHolder::Account(id),

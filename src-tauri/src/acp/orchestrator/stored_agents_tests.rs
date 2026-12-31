@@ -31,6 +31,7 @@ async fn composer_union_updates_without_restart() {
     use crate::web::store::StorePolicy;
     use std::sync::Arc;
     let config = |id: &str| AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(format!("acp-registry:{id}")),
         name: id.into(),
         command: id.into(),

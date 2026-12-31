@@ -104,6 +104,7 @@ async fn run_mock(mode: &str) -> Option<Vec<(String, Value)>> {
     let acp = Arc::new(AcpManager::new(vec![relay.clone(), log.clone()]));
     let spawned = acp
         .spawn(AgentConfig {
+            trusted_base_config_id: None,
             config_id: None,
             name: format!("mock-{mode}"),
             command: python.to_string(),

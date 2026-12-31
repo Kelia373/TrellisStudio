@@ -154,6 +154,7 @@ impl Mock {
         );
         OneShotRequest {
             config: AgentConfig {
+                trusted_base_config_id: None,
                 config_id: None,
                 name: "mock-agent".to_string(),
                 command: self.python.to_string(),

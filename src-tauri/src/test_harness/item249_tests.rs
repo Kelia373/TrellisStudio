@@ -944,8 +944,9 @@ async fn item249_prepare_spawn_config_isolates_derived_bot_configs_and_rejects_u
     let manager = crate::acp::manager::AcpManager::new(Vec::new())
         .with_test_host_account_agents(Arc::new(codex), Arc::new(antigravity));
 
-    // 1. Derived codex config id from a Bot with extra_args.
+    // 1. Host-derived codex config id from a Bot with extra_args.
     let mut codex_config = AgentConfig {
+        trusted_base_config_id: Some(crate::acp::codex_agent::CODEX_ACP_CONFIG_ID.to_string()),
         config_id: Some(format!(
             "{}::bot:writer",
             crate::acp::codex_agent::CODEX_ACP_CONFIG_ID
@@ -986,8 +987,11 @@ async fn item249_prepare_spawn_config_isolates_derived_bot_configs_and_rejects_u
         Some("1")
     );
 
-    // 2. Derived antigravity config id from a Bot with extra_args.
+    // 2. Host-derived antigravity config id from a Bot with extra_args.
     let mut antigravity_config = AgentConfig {
+        trusted_base_config_id: Some(
+            crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID.to_string(),
+        ),
         config_id: Some(format!(
             "{}::bot:writer",
             crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID
@@ -1045,6 +1049,7 @@ async fn item249_prepare_spawn_config_isolates_derived_bot_configs_and_rejects_u
     // 3. A requested managed account on an unrecognized config identity leaves
     // the managed layer Unmanaged and must refuse startup.
     let mut unmanaged_config = AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("custom:codex-acp::bot:writer".into()),
         name: "Unmanaged derived".into(),
         command: "fake-codex-cli".into(),
@@ -1062,6 +1067,40 @@ async fn item249_prepare_spawn_config_isolates_derived_bot_configs_and_rejects_u
     );
     assert!(!unmanaged_config.env.contains_key("CODEX_HOME"));
     assert!(!unmanaged_config
+        .env
+        .contains_key("TERMUL_STRIP_CODEX_API_CREDENTIALS"));
+
+    // 4. Anti-spoof: a hand-built `::bot:` config id with no host-trusted base
+    // identity must NOT be truncated into the managed base id. It stays
+    // Unmanaged and the requested managed account refuses to launch.
+    let spoof_id = format!(
+        "{}::bot:spoof",
+        crate::acp::codex_agent::CODEX_ACP_CONFIG_ID
+    );
+    let mut spoofed_config = AgentConfig {
+        trusted_base_config_id: None,
+        config_id: Some(spoof_id.clone()),
+        name: "Spoofed derived".into(),
+        command: "fake-codex-cli".into(),
+        args: vec!["--bot-extra".into()],
+        env: HashMap::from([("OPENAI_API_KEY".into(), "sk-spoof".into())]),
+        allow_terminal: false,
+    };
+    assert_eq!(
+        spoofed_config.base_config_id(),
+        Some(spoof_id.as_str()),
+        "an untrusted ::bot: suffix must never be truncated to the managed base id"
+    );
+    let spoof_error = manager
+        .prepare_spawn_config(&mut spoofed_config, &codex_scope)
+        .await
+        .expect_err("spoofed bot config id must be Unmanaged and refuse launch");
+    assert!(
+        spoof_error.contains("MANAGED_ACCOUNT_ISOLATION_REQUIRED"),
+        "unexpected spoof error: {spoof_error}"
+    );
+    assert!(!spoofed_config.env.contains_key("CODEX_HOME"));
+    assert!(!spoofed_config
         .env
         .contains_key("TERMUL_STRIP_CODEX_API_CREDENTIALS"));
 }

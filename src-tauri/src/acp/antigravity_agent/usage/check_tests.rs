@@ -168,6 +168,7 @@ impl Mock {
             ),
         ]);
         AgentConfig {
+            trusted_base_config_id: None,
             config_id: None,
             name: "mock-antigravity".to_string(),
             command: self.python.to_string(),

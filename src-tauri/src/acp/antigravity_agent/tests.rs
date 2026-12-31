@@ -81,6 +81,7 @@ fn host(signed_out: impl FnOnce(&AntigravityAccountStore) -> Option<PathBuf>) ->
 
 fn managed() -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(ANTIGRAVITY_ACP_CONFIG_ID.to_string()),
         name: "Antigravity".to_string(),
         command: "agy_acp_server".to_string(),

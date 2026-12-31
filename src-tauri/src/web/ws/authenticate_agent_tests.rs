@@ -72,6 +72,7 @@ async fn spawn_mock() -> Option<MockAgent> {
     let acp = Arc::new(AcpManager::new(Vec::new()));
     let spawned = acp
         .spawn(AgentConfig {
+            trusted_base_config_id: None,
             config_id: None,
             name: "mock-agent".to_string(),
             command: python.to_string(),

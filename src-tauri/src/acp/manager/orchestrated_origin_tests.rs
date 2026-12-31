@@ -82,6 +82,7 @@ async fn spawn_mock(
     let script = root.join("agent.py");
     std::fs::write(&script, MOCK_CHILD).expect("script");
     acp.spawn(AgentConfig {
+        trusted_base_config_id: None,
         config_id: None,
         name: "mock".to_string(),
         command: python.to_string(),

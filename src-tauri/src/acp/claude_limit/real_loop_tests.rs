@@ -210,6 +210,7 @@ impl Host {
         ]);
         vars.extend(env.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())));
         AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(super::CLAUDE_CONFIG_ID.to_string()),
             name: "Claude Agent".to_string(),
             command: "node".to_string(),

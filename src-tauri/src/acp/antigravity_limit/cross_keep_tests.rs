@@ -140,6 +140,7 @@ impl Host {
             "acp-registry-binaries/claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
         );
         self.open(AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(CLAUDE_CONFIG_ID.to_string()),
             name: "Claude Agent".to_string(),
             command: "node".to_string(),
@@ -153,6 +154,7 @@ impl Host {
     async fn open_antigravity(&self) -> (AgentId, SessionId) {
         let script = self.dir.path().join("mock_agent.py");
         self.open(AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(ANTIGRAVITY_CONFIG_ID.to_string()),
             name: "Antigravity".to_string(),
             command: self.python.to_string(),

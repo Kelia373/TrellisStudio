@@ -149,7 +149,7 @@ impl Supervisor {
             log::info!("[codex-limit] chat {chat} reached a limit on an agent the host did not launch for a client; skipped");
             return;
         };
-        if launch.config.config_id.as_deref() != Some(CODEX_CONFIG_ID) {
+        if launch.config.base_config_id() != Some(CODEX_CONFIG_ID) {
             return;
         }
         let CodexLaunchAuth::Account(agent_account) = launch.codex else {
@@ -304,7 +304,7 @@ impl Supervisor {
                         "This chat does not run on a Codex account Trellis manages.".to_string()
                     );
                 };
-                if recipe.launch.config.config_id.as_deref() != Some(CODEX_CONFIG_ID) {
+                if recipe.launch.config.base_config_id() != Some(CODEX_CONFIG_ID) {
                     if added {
                         self.acp.keep_launch_recipe(&session_id.0, false);
                     }
@@ -401,7 +401,7 @@ impl Supervisor {
         let holder = match (&owner, &launch) {
             (None, _) => ChatHolder::Nobody,
             (Some(_), Some(launch))
-                if launch.config.config_id.as_deref() == Some(CODEX_CONFIG_ID) =>
+                if launch.config.base_config_id() == Some(CODEX_CONFIG_ID) =>
             {
                 match &launch.codex {
                     CodexLaunchAuth::Account(id) => ChatHolder::Account(id),

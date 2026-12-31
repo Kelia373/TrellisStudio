@@ -62,6 +62,7 @@ fn launch(
 ) -> AgentLaunch {
     AgentLaunch {
         config: AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(config_id.to_string()),
             name: "Agent".to_string(),
             command: "agent".to_string(),

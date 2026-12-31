@@ -69,6 +69,7 @@ fn start() -> Host {
 fn launch(config_id: &str, claude: ClaudeLaunchAuth) -> AgentLaunch {
     AgentLaunch {
         config: AgentConfig {
+            trusted_base_config_id: None,
             config_id: Some(config_id.to_string()),
             name: "agent".to_string(),
             command: "node".to_string(),

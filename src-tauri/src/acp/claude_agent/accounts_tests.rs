@@ -87,6 +87,7 @@ fn host(signed_out: impl FnOnce(&ClaudeAccountStore) -> Option<PathBuf>) -> Host
 
 fn managed(entrypoint: &Path) -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some("acp-registry:claude-acp".to_string()),
         name: "Claude Agent".to_string(),
         command: "node".to_string(),

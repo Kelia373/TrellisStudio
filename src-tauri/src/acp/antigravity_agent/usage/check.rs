@@ -36,7 +36,7 @@ pub async fn check_antigravity_usage(
     account_id: &str,
     config: AgentConfig,
 ) -> Result<AntigravityAccountUsage, String> {
-    if config.config_id.as_deref() != Some(ANTIGRAVITY_ACP_CONFIG_ID) {
+    if config.base_config_id() != Some(ANTIGRAVITY_ACP_CONFIG_ID) {
         return Err("Usage checks run only on the Antigravity agent".to_string());
     }
     let service = acp.antigravity_agent();

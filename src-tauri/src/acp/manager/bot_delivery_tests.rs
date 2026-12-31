@@ -129,6 +129,7 @@ fn agent_config(
     args: &[&str],
 ) -> crate::acp::config::AgentConfig {
     crate::acp::config::AgentConfig {
+        trusted_base_config_id: None,
         config_id: config_id.map(str::to_string),
         name: "Agent".to_string(),
         command: command.to_string(),

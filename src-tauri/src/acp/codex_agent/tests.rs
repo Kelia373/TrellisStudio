@@ -82,6 +82,7 @@ fn host(signed_out: impl FnOnce(&CodexAccountStore) -> Option<PathBuf>) -> Host 
 
 fn managed() -> AgentConfig {
     AgentConfig {
+        trusted_base_config_id: None,
         config_id: Some(CODEX_ACP_CONFIG_ID.to_string()),
         name: "Codex".to_string(),
         command: "npx".to_string(),
