@@ -117,7 +117,7 @@ describe('PermissionPrompt Item #261 double-layer prompt', () => {
     expect(code).toHaveTextContent('\u27e8U+001B\u27e9')
     expect(code).toHaveTextContent('\u27e8U+202E\u27e9')
     expect(code).toHaveTextContent('\u27e8U+200B\u27e9')
-    expect(code.textContent?.endsWith('.')).toBe(false)
+    expect(code.textContent?.endsWith('.')).toBe(true)
     expect(screen.getByTestId('permission-hidden-warning')).toBeInTheDocument()
     expect(screen.getByText('High-risk operation')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Expand all|Collapse/ })).toBeNull()
@@ -237,14 +237,14 @@ describe('PermissionPrompt Item #261 double-layer prompt', () => {
     expect(screen.getByTestId('permission-command-text')).toHaveTextContent('line4')
   })
 
-  it('answers an ordinary short read-only command once and preserves punctuation when copying', async () => {
+  it('answers an ordinary short read-only command once and preserves punctuation in display and copy', async () => {
     const raw = 'ls -la.'
     const perm = permission('req-short', commandCall(raw))
     mount(perm)
     render(<PermissionPrompt permission={perm} />)
 
     expect(screen.getByText('Read-only')).toBeTruthy()
-    expect(screen.getByTestId('permission-command-text').textContent).toBe('ls -la')
+    expect(screen.getByTestId('permission-command-text').textContent).toBe(raw)
     fireEvent.click(screen.getByRole('button', { name: 'Copy original command' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(raw))
 
@@ -253,6 +253,19 @@ describe('PermissionPrompt Item #261 double-layer prompt', () => {
       expect(respondSpy).toHaveBeenCalledWith('agent-1', 'req-short', 'allow-once')
     )
     expect(respondSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps trailing dot arguments such as git add . and cp foo . verbatim in display and copy', async () => {
+    for (const raw of ['git add .', 'cp foo .']) {
+      const perm = permission(`req-dot-${raw.replace(/\s+/g, '-')}`, commandCall(raw))
+      mount(perm)
+      const { unmount } = render(<PermissionPrompt permission={perm} />)
+
+      expect(screen.getByTestId('permission-command-text').textContent).toBe(raw)
+      fireEvent.click(screen.getByRole('button', { name: 'Copy original command' }))
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(raw))
+      unmount()
+    }
   })
 
   it('translates the full card in zh-CN and switches back reactively', () => {

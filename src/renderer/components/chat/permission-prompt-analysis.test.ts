@@ -87,6 +87,15 @@ describe('permission-prompt-analysis', () => {
     ).toMatchObject({ compound: true, highRisk: true, readonly: false })
   })
 
+  it('keeps trailing dot arguments verbatim in the display command', () => {
+    expect(
+      analyzePermission({ kind: 'execute', rawInput: { command: 'git add .' } }).displayCommand
+    ).toBe('git add .')
+    expect(
+      analyzePermission({ kind: 'execute', rawInput: { command: 'cp foo .' } }).displayCommand
+    ).toBe('cp foo .')
+  })
+
   it('uses shared path extraction for non-execute requests', () => {
     const analysis = analyzePermission({
       kind: 'edit',
