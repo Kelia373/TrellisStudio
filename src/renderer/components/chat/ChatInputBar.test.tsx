@@ -2475,7 +2475,7 @@ describe('ChatInputBar mobile dock', () => {
   it('renders the embedded permission options at touch size', () => {
     render(bar({ permission: dockPermission }))
 
-    for (const name of ['Allow once', 'Decline']) {
+    for (const name of ['Allow once', 'Reject']) {
       const button = screen.getByRole('button', { name })
       expect(button).toHaveClass('h-11')
       expect(button).not.toHaveClass('h-8')
