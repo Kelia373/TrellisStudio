@@ -1,5 +1,5 @@
 import type { PendingLauncherOptions } from '@/components/agents/pending-launcher-options'
-import type { BotPermissionModePick } from '@/lib/bot-permission-mode'
+import type { SessionId } from '@/lib/acp-api'
 import {
   currentPermissionModeId,
   HOST_FULL_ACCESS_MODE_ID,
@@ -9,7 +9,7 @@ import {
   rawModeIdForTier,
   resolvePermissionSelection
 } from '@/lib/agents/permission-tiers'
-import type { SessionId } from '@/lib/acp-api'
+import type { BotPermissionModePick } from '@/lib/bot-permission-mode'
 import type { AcpSession } from './types'
 
 /** The session's currently displayed native mode id. */
@@ -161,8 +161,7 @@ export async function reconfirmSwitchedAgentPermission(input: {
     return
   }
   const targetModes = targetBefore?.modes?.availableModes ?? []
-  const modeId =
-    rawModeIdForTier(targetModes, desiredTier) ?? hostPermissionModeId(desiredTier)
+  const modeId = rawModeIdForTier(targetModes, desiredTier) ?? hostPermissionModeId(desiredTier)
   try {
     await input.setMode(input.sessionId, modeId)
   } catch (err) {
