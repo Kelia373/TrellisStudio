@@ -6,7 +6,10 @@ import { PersistenceKeys } from '@shared/types/persistence.types'
 import { toast } from 'sonner'
 import type { StateCreator } from 'zustand'
 import type { PendingLauncherOptions } from '@/components/agents/pending-launcher-options'
-import { sessionModelSnapshot } from '@/components/chat/chat-input-bar-config'
+import {
+  flattenConfigOptionValues,
+  sessionModelSnapshot
+} from '@/components/chat/chat-input-bar-config'
 import { buildHandoffSummary, sanitizeHandoffWireBlocks } from '@/components/chat/handoff-summary'
 import {
   type AgentId,
@@ -97,6 +100,7 @@ async function applyStrictHotSwitchTarget(
   target: { modelId?: string | null; thinkingLevel?: string | null }
 ): Promise<void> {
   const wantedModel = target.modelId?.trim() || null
+  let verifyModel: (() => void) | null = null
   if (wantedModel) {
     const live = get().sessions[sessionId]
     if (!live) throw new Error(`unknown session ${sessionId}`)
@@ -116,36 +120,51 @@ async function applyStrictHotSwitchTarget(
         throw error
       }
     }
-    const after = get().sessions[sessionId]
-    if (after) {
+    const acceptable = new Set(candidates)
+    verifyModel = (): void => {
+      const after = get().sessions[sessionId]
+      if (!after) throw new Error(`unknown session ${sessionId}`)
       const actual = liveModelId(after)
       const stillAdvertised = advertisedModelIds(after)
-      const acceptable = new Set(candidates)
-      if (
-        actual &&
-        !acceptable.has(actual) &&
-        (stillAdvertised.size === 0 || stillAdvertised.has(resolved))
-      ) {
-        throw new Error(`model ${resolved} was not applied (session still reports ${actual})`)
-      }
-    }
-  }
-  const wantedThinking = target.thinkingLevel?.trim() || null
-  if (wantedThinking) {
-    const option = get().sessions[sessionId]?.configOptions.find(
-      (item) => item.category === 'thought_level' || item.id === 'thought_level'
-    )
-    if (option && String(option.currentValue) !== wantedThinking) {
-      await get().setConfigOption(sessionId, option.id, wantedThinking)
-      const after = get().sessions[sessionId]
-      const applied = after?.configOptions.find((item) => item.id === option.id)
-      if (applied && String(applied.currentValue) !== wantedThinking) {
+      const stillOffered = stillAdvertised.size === 0 || stillAdvertised.has(resolved)
+      if ((actual == null || !acceptable.has(actual)) && stillOffered) {
         throw new Error(
-          `thinking level ${wantedThinking} was not applied (session still reports ${String(applied.currentValue)})`
+          `model ${resolved} was not applied (session still reports ${actual ?? 'none'})`
         )
       }
     }
+    verifyModel()
   }
+  const wantedThinking = target.thinkingLevel?.trim() || null
+  if (wantedThinking) {
+    const before = get().sessions[sessionId]
+    if (!before) throw new Error(`unknown session ${sessionId}`)
+    const option = before.configOptions.find(
+      (item) => item.category === 'thought_level' || item.id === 'thought_level'
+    )
+    if (!option) {
+      throw new Error(`thinking level ${wantedThinking} is not available on this session`)
+    }
+    const offered =
+      option.type === 'boolean'
+        ? wantedThinking === 'true' || wantedThinking === 'false'
+        : flattenConfigOptionValues(option).some((entry) => entry.value === wantedThinking)
+    if (!offered) {
+      throw new Error(`thinking level ${wantedThinking} is not offered by this session`)
+    }
+    if (String(option.currentValue) !== wantedThinking) {
+      await get().setConfigOption(sessionId, option.id, wantedThinking)
+    }
+    const applied = get().sessions[sessionId]?.configOptions.find((item) => item.id === option.id)
+    if (!applied || String(applied.currentValue) !== wantedThinking) {
+      throw new Error(
+        `thinking level ${wantedThinking} was not applied (session reports ${String(applied?.currentValue ?? 'none')})`
+      )
+    }
+  }
+  // Setting the thinking option can reset the model to the agent default;
+  // re-verify the model too so the committed target is jointly consistent.
+  verifyModel?.()
 }
 
 type SwitchSliceState = Pick<
@@ -561,6 +580,7 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
       }
 
       let newAgentId: AgentId | null = null
+      let carrierAgentId: AgentId | null = null
       let newSessionId: SessionId | null = null
       let switchCommitted = false
       try {
@@ -580,6 +600,19 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
         //    the Bot's Home yet: only the atomic commit below makes it durable.
         //    Bot identity (botSlug / Bot cwd) is carried so the host accepts a
         //    Bot workspace cwd (not a registered Git project).
+        const hotSwitchRoute =
+          pending?.binding || pending?.accountKey || pending?.modelId || pending?.thinkingLevel
+            ? {
+                poolId: pending?.binding?.poolId ?? 'auto',
+                ...(pending?.accountKey ? { accountKey: pending.accountKey } : {}),
+                agentId: toConfigId,
+                providerId: pending?.accountKey?.startsWith('provider:')
+                  ? pending.accountKey.slice('provider:'.length)
+                  : null,
+                modelId: pending?.modelId ?? pending?.binding?.modelId ?? null,
+                thinkingLevel: pending?.thinkingLevel ?? pending?.binding?.thinkingLevel ?? null
+              }
+            : null
         newSessionId = await get().createSession(newAgentId, cwd, undefined, oldSession.projectId, {
           ephemeral: true,
           backendEphemeral: true,
@@ -588,8 +621,13 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
           worktreeBranch: oldSession.worktreeBranch,
           ...(oldSession.botSlug ? { botSlug: oldSession.botSlug } : {}),
           ...(pending?.accountKey ? { accountKey: pending.accountKey } : {}),
-          ...(pending?.modelId ? { modelId: pending.modelId } : {})
+          ...(pending?.modelId ? { modelId: pending.modelId } : {}),
+          ...(hotSwitchRoute ? { initialRoute: hotSwitchRoute } : {})
         })
+        // The host may answer session/new on a process other than the one we
+        // spawned (a dedicated overlay / provider body). Every commit and
+        // subsequent comparison must target the session's actual carrier.
+        carrierAgentId = get().sessions[newSessionId]?.agentId ?? newAgentId
 
         // 2b. Composer picks made while the switch was armed belong to the NEW
         //     session — apply before the handoff prompt so the target agent
@@ -629,7 +667,7 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
               summaryText: handoff.summaryText
             }
           : undefined
-        await acpApi.promoteSession(newAgentId, newSessionId, {
+        await acpApi.promoteSession(carrierAgentId, newSessionId, {
           ...(oldSession.botHomeTxn ? { botHomeTxn: oldSession.botHomeTxn } : {}),
           ...(oldSession.botHome ? { botHome: true } : {}),
           ...(targetBinding ? { binding: targetBinding } : {}),
@@ -764,7 +802,7 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
         // 6. Detach the old agent's canonical reuse key (kill stays the idle
         //    reaper's decision — a live old session keeps its process). A
         //    same-config switch can land on the old session's own agent.
-        if (oldConfigId && oldSession.agentId !== newAgentId) {
+        if (oldConfigId && oldSession.agentId !== carrierAgentId) {
           detachOldAgentForSwitch(set, oldConfigId, cwd, oldSession.agentId)
         }
 
@@ -806,8 +844,11 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
           }
           clearSwitching()
           setSwitchRejection(set, sessionId, err instanceof Error ? err.message : String(err))
-          if (newAgentId) {
-            await killSpawnedAgentIfUnused(get, newAgentId)
+          const usedAgents = new Set(
+            [newAgentId, carrierAgentId].filter((agentId): agentId is AgentId => Boolean(agentId))
+          )
+          for (const agentId of usedAgents) {
+            await killSpawnedAgentIfUnused(get, agentId)
           }
           void logFrontendError({
             level: 'warn',
@@ -846,7 +887,7 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
               }
             }
           })
-          if (oldConfigId && oldSession.agentId !== newAgentId) {
+          if (oldConfigId && oldSession.agentId !== (carrierAgentId ?? newAgentId)) {
             detachOldAgentForSwitch(set, oldConfigId, cwd, oldSession.agentId)
           }
           set((s) => ({

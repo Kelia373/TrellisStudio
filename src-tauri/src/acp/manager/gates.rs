@@ -776,6 +776,11 @@ pub(super) async fn promote_session_committed_in_driver(
     sinks: &[Arc<dyn crate::web::EventSink>],
     bindings: Option<&crate::routing::SessionBindings>,
 ) -> Result<PromoteOutcome, String> {
+    // Hold the driver's session-lifecycle gate across the existence check,
+    // commit and unmark. Close/dispose acquire the same gate, so the session
+    // cannot disappear between validation and binding/Home/marker writes.
+    let lifecycle = driver_state.lock().lifecycle_lock();
+    let _lifecycle_guard = lifecycle.lock_owned().await;
     let registration = {
         let state = driver_state.lock();
         if state.session_root(&session_id.0).is_none() {
@@ -901,9 +906,12 @@ pub(super) async fn commit_ephemeral_registration(
         }
     };
     let slug = registration.bot_slug.clone();
-    let previous_home_ids = match (&registration.bot_home, slug.as_deref()) {
-        (Some(true), Some(slug)) => persistence.bot_home_ids(slug),
-        _ => Vec::new(),
+    // Only a registration that actually demotes a Home records the previous
+    // Home pins to restore. A non-Home hot switch must never invoke the Home
+    // restore path (which would clear the bot's untouched existing Home).
+    let home_restore = match (&registration.bot_home, slug.as_deref()) {
+        (Some(true), Some(slug)) => Some((slug.to_string(), persistence.bot_home_ids(slug))),
+        _ => None,
     };
     let switch_record = commit.switch_record.clone();
     let continued_from = match &switch_record {
@@ -948,12 +956,11 @@ pub(super) async fn commit_ephemeral_registration(
         )
         .await
         {
+            let restore_home = home_restore
+                .as_ref()
+                .map(|(slug, previous_home_ids)| (slug.as_str(), previous_home_ids.as_slice()));
             if let Err(rollback_error) = persistence
-                .rollback_registered_session_locked(
-                    &session_id.0,
-                    slug.as_deref(),
-                    &previous_home_ids,
-                )
+                .rollback_registered_session_locked(&session_id.0, restore_home)
                 .await
             {
                 log::warn!(

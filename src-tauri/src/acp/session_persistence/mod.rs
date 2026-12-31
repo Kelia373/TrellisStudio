@@ -615,8 +615,7 @@ impl SessionPersistence {
     pub(crate) async fn rollback_registered_session_locked(
         &self,
         session_id: &str,
-        slug: Option<&str>,
-        previous_home_ids: &[String],
+        home_restore: Option<(&str, &[String])>,
     ) -> Result<()> {
         let storage_key = {
             let catalog = self.inner.catalog.lock();
@@ -631,7 +630,7 @@ impl SessionPersistence {
                 let _ = fs::remove_dir_all(dir);
             }
         }
-        if let Some(slug) = slug {
+        if let Some((slug, previous_home_ids)) = home_restore {
             let targets: Vec<(String, Arc<Mutex<SessionMetadata>>)> = {
                 let catalog = self.inner.catalog.lock();
                 catalog

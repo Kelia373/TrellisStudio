@@ -204,6 +204,51 @@ fn cooldown_availability(
     }
 }
 
+/// Every cooldown key that can block `key`: the key itself plus the resolved
+/// real account and its legacy aliases. Any one of them being paused or in an
+/// effective cooldown blocks the slot; an active / expired alias row never
+/// masks a paused real account.
+fn cooldown_keys_for(
+    key: &str,
+    resolved: Option<&crate::acp::account_availability::AccountAvailability>,
+) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut push = |candidate: &str| {
+        let candidate = candidate.trim();
+        if !candidate.is_empty() && !keys.iter().any(|existing: &String| existing == candidate) {
+            keys.push(candidate.to_string());
+        }
+    };
+    push(key);
+    if let Some(account) = resolved {
+        push(&account.account_key);
+        for legacy in &account.legacy_account_keys {
+            push(legacy);
+        }
+    }
+    keys
+}
+
+fn cooldown_availability_for_keys(
+    keys: &[String],
+    cooldown: &HashMap<String, ProviderCooldown>,
+    now_ms: i64,
+) -> Option<SlotAvailability> {
+    let mut cooling: Option<SlotAvailability> = None;
+    for key in keys {
+        let Some(availability) = cooldown_availability(cooldown.get(key), now_ms) else {
+            continue;
+        };
+        if availability == SlotAvailability::Paused {
+            return Some(SlotAvailability::Paused);
+        }
+        if cooling.is_none() {
+            cooling = Some(availability);
+        }
+    }
+    cooling
+}
+
 /// Availability of `slot` against the shared cooldown snapshot plus the
 /// account availability snapshot. Signed-out, missing-key and disabled
 /// accounts are `Unavailable` and never routable.
@@ -224,10 +269,8 @@ pub fn slot_availability_with_accounts(
             return SlotAvailability::Unavailable { reason };
         }
     }
-    let row = cooldown
-        .get(key)
-        .or_else(|| resolved.and_then(|account| cooldown.get(&account.account_key)));
-    cooldown_availability(row, now_ms).unwrap_or(SlotAvailability::Available)
+    let keys = cooldown_keys_for(key, resolved);
+    cooldown_availability_for_keys(&keys, cooldown, now_ms).unwrap_or(SlotAvailability::Available)
 }
 
 /// Availability of `slot` against the shared cooldown snapshot.
@@ -328,6 +371,23 @@ impl InitialRouteDecision {
         }
     }
 
+    /// Replace a legacy / alias account key with the snapshot's canonical real
+    /// account key so decisions, launch records and persisted bindings all pin
+    /// the same real account.
+    pub fn canonicalize_account_key(&mut self, accounts: &AccountAvailabilitySnapshot) {
+        let Some(canonical) = self
+            .account_key
+            .as_deref()
+            .and_then(|key| accounts.canonical_account_key(key))
+        else {
+            return;
+        };
+        if self.provider_id.is_none() {
+            self.provider_id = provider_from_account_key(Some(&canonical));
+        }
+        self.account_key = Some(canonical);
+    }
+
     /// Apply this decision to a compiled bot package (cloned for one session).
     pub fn apply_to_bot_package(&self, bot: &mut crate::bots::SessionPackage) {
         let binding = &mut bot.engine_binding;
@@ -391,10 +451,8 @@ fn auto_account_availability(
         return None;
     }
     let resolved = accounts.and_then(|snapshot| snapshot.resolve_for_slot(key));
-    let row = cooldown
-        .get(key)
-        .or_else(|| resolved.and_then(|account| cooldown.get(&account.account_key)));
-    cooldown_availability(row, now_ms)
+    let keys = cooldown_keys_for(key, resolved);
+    cooldown_availability_for_keys(&keys, cooldown, now_ms)
 }
 
 /// Decide the complete launch binding for a new session from a bot's
@@ -412,28 +470,45 @@ pub fn decide_initial_route(
 ) -> Result<InitialRouteDecision, RoutingError> {
     let pool_id = engine_binding.effective_pool_id();
     if pool_id == AUTO_POOL_ID {
-        let account_key = engine_binding
+        // Resolve the real, canonical account key at this single routing entry.
+        // An unspecified account or a legacy `agent:<configId>` alias must pin
+        // the provider's current real account here, never pass an alias into
+        // process reuse / launch metadata / persisted bindings.
+        let account_key = if let Some(explicit) = engine_binding
             .account_id
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                engine_binding
-                    .provider_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .map(|id| format!("provider:{id}"))
-            })
-            .or_else(|| {
-                engine_binding
-                    .agent_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .map(|id| format!("agent:{id}"))
-            });
+        {
+            Some(
+                accounts
+                    .and_then(|snapshot| snapshot.canonical_account_key(explicit))
+                    .unwrap_or_else(|| explicit.to_string()),
+            )
+        } else if let Some(provider_id) = engine_binding
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let raw = format!("provider:{provider_id}");
+            Some(
+                accounts
+                    .and_then(|snapshot| snapshot.canonical_account_key(&raw))
+                    .unwrap_or(raw),
+            )
+        } else {
+            engine_binding
+                .agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .and_then(|agent_id| {
+                    accounts
+                        .and_then(|snapshot| snapshot.resolve_agent_account(agent_id))
+                        .map(|account| account.account_key.clone())
+                })
+        };
         let provider_id = engine_binding
             .provider_id
             .as_deref()
@@ -489,7 +564,11 @@ pub fn decide_initial_route(
         .get(pool_id)?
         .ok_or_else(|| RoutingError::not_found(format!("Unknown routing pool {pool_id:?}")))?;
     let slot = resolve_effective_slot_with_accounts(&pool, cooldown, now_ms, accounts)?;
-    Ok(InitialRouteDecision::from_slot(&pool.id, slot))
+    let mut decision = InitialRouteDecision::from_slot(&pool.id, slot);
+    if let Some(snapshot) = accounts {
+        decision.canonicalize_account_key(snapshot);
+    }
+    Ok(decision)
 }
 
 /// Shared request DTO for the initial-route decision over every transport.

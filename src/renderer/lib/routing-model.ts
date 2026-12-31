@@ -61,6 +61,29 @@ export function cooldownFor(
   return cooldowns[accountKey] ?? null
 }
 
+/**
+ * The blocking cooldown row for a slot across its slot key, resolved real
+ * account key and legacy aliases. Any paused / effective-cooldown row blocks;
+ * an active / expired alias row never masks a paused real account.
+ */
+function blockingCooldownRow(
+  slotKey: string,
+  resolved: ReturnType<typeof resolveSlotAccount>,
+  cooldowns: Readonly<Record<string, ProviderCooldown>>,
+  nowMs: number
+): ProviderCooldown | null {
+  const keys = [slotKey, ...(resolved ? [resolved.accountKey, ...resolved.legacyAccountKeys] : [])]
+  let cooling: ProviderCooldown | null = null
+  for (const key of new Set(keys)) {
+    const row = cooldownFor(key, cooldowns)
+    if (!row || row.status === 'active') continue
+    if (row.status === 'paused') return row
+    if (row.untilTs == null || row.untilTs <= nowMs) continue
+    if (!cooling) cooling = row
+  }
+  return cooling
+}
+
 /** Availability of a slot at `nowMs`, treating expired cooldowns as available. */
 export function slotAvailability(
   slot: ModelPoolSlot,
@@ -73,12 +96,9 @@ export function slotAvailability(
     return 'unavailable'
   }
   const resolved = resolveSlotAccount(availability, slot.accountId)
-  const row =
-    cooldownFor(slot.accountId, cooldowns) ??
-    (resolved ? cooldownFor(resolved.accountKey, cooldowns) : null)
-  if (!row || row.status === 'active') return 'available'
+  const row = blockingCooldownRow(slot.accountId, resolved, cooldowns, nowMs)
+  if (!row) return 'available'
   if (row.status === 'paused') return 'paused'
-  if (row.untilTs == null || row.untilTs <= nowMs) return 'available'
   return 'cooldown'
 }
 
@@ -91,9 +111,7 @@ export function annotatePoolSlots(
 ): SlotHealth[] {
   return pool.entries.map((slot, index) => {
     const resolved = resolveSlotAccount(availability, slot.accountId)
-    const row =
-      cooldownFor(slot.accountId, cooldowns) ??
-      (resolved ? cooldownFor(resolved.accountKey, cooldowns) : null)
+    const row = blockingCooldownRow(slot.accountId, resolved, cooldowns, nowMs)
     const state = slotAvailability(slot, cooldowns, nowMs, availability)
     const unavailableReason =
       state === 'unavailable'

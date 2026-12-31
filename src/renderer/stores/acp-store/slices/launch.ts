@@ -21,6 +21,7 @@ import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-co
 import { replaceToolTokensWithLabels } from '@/lib/composer/tool-tokens'
 import { logFrontendError } from '@/lib/log-api'
 import { sanitizeDisplayText } from '@/lib/skill-tokens'
+import { sessionBindingNow } from '@/stores/session-bindings-store'
 import { QUICK_CHAT_AGENT_CWD } from '../../acp-reuse-keys'
 import { pendingRestartVersionsAfterSpawn } from '../../agent-update-orchestration'
 import { dropPromptQueueForSession } from '../../prompt-queue-orchestration'
@@ -1320,7 +1321,6 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     botSlug,
     botHome,
     botHomeTxn,
-    botThoughtLevel,
     botPermissionBias,
     accountKey,
     initialRoute
@@ -1537,73 +1537,38 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       }
       await get().applyPendingLauncherOptions(sessionId, pending)
 
-      // A bot's reasoning effort is saved as a raw thought_level value; the
-      // session only names the option after creation, so map it here when the
-      // launcher could not (cold options cache).
-      if (botThoughtLevel) {
-        const liveSession = get().sessions[sessionId]
-        const option = liveSession?.configOptions.find((o) => o.category === 'thought_level')
-        // A pick the launcher already applied (pending) wins over the bot's
-        // saved default; the binding only fills a cold-cache gap.
-        const chosenLive = option ? pending?.configValues?.[option.id] : undefined
-        const offered =
-          option != null &&
-          (option.type === 'boolean'
-            ? botThoughtLevel === 'true' || botThoughtLevel === 'false'
-            : flattenConfigOptionValues(option).some((entry) => entry.value === botThoughtLevel))
-        if (
-          option &&
-          !chosenLive &&
-          offered &&
-          option.currentValue !== wireConfigValue(option, botThoughtLevel)
-        ) {
-          try {
-            await get().setConfigOption(
-              sessionId,
-              option.id,
-              wireConfigValue(option, botThoughtLevel) ?? botThoughtLevel
-            )
-          } catch (err) {
-            void logFrontendError({
-              level: 'warn',
-              source: 'acp.finalizeChatLaunch.botThoughtLevel',
-              message: `Could not apply thought level ${botThoughtLevel} to ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
-            })
-          }
-        }
+      // The host re-resolves the route at create_session and commits the
+      // authoritative target in `outcome.sessionBinding` (mirrored into the
+      // bindings store). Verify the live session against THAT binding before
+      // the first prompt; never against the pre-launch renderer hint.
+      const hostBinding = sessionBindingNow(sessionId)
+      if (initialRoute && !hostBinding) {
+        throw new Error('The host did not commit a session binding for this routed launch')
       }
-
-      // A routed launch's binding is persisted by the Rust host inside
-      // create_session (the single writer). The renderer never fabricates or
-      // writes a binding from the plan here; the host already returned and
-      // mirrored the committed binding in `outcome.sessionBinding`.
-      if (initialRoute) {
-        // Verify the target model / thinking level really reached the live
-        // session BEFORE the first prompt. A rejected target must never
-        // silently fall back to the agent default or send a prompt.
-        const routedTargetModel = initialRoute.modelId?.trim() || null
-        if (routedTargetModel) {
+      if (hostBinding) {
+        const targetModel = hostBinding.modelId?.trim() || null
+        if (targetModel) {
           const routedSession = get().sessions[sessionId]
           const actualModel = currentSessionModel(routedSession)
           const applied =
             actualModel != null &&
-            (actualModel === routedTargetModel ||
-              matchModelId([actualModel], routedTargetModel) === actualModel)
+            (actualModel === targetModel ||
+              matchModelId([actualModel], targetModel) === actualModel)
           if (!applied) {
             throw new Error(
-              `Routed model ${routedTargetModel} was not applied (session reports ${actualModel ?? 'the agent default'})`
+              `Routed model ${targetModel} was not applied (session reports ${actualModel ?? 'the agent default'})`
             )
           }
         }
-        const routedTargetThinking = initialRoute.thinkingLevel?.trim() || null
-        if (routedTargetThinking) {
+        const targetThinking = hostBinding.thinkingLevel?.trim() || null
+        if (targetThinking) {
           const routedSession = get().sessions[sessionId]
           const thoughtOption = routedSession?.configOptions.find(
             (option) => option.category === 'thought_level' || option.id === 'thought_level'
           )
-          if (!thoughtOption || String(thoughtOption.currentValue ?? '') !== routedTargetThinking) {
+          if (!thoughtOption || String(thoughtOption.currentValue ?? '') !== targetThinking) {
             throw new Error(
-              `Routed thinking level ${routedTargetThinking} was not applied (session reports ${String(thoughtOption?.currentValue ?? 'none')})`
+              `Routed thinking level ${targetThinking} was not applied (session reports ${String(thoughtOption?.currentValue ?? 'none')})`
             )
           }
         }

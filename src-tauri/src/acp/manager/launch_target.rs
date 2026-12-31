@@ -168,6 +168,7 @@ impl AcpManager {
         model_id: Option<&str>,
         thinking_level: Option<&str>,
     ) -> Result<SessionLaunchSnapshot, String> {
+        let mut resolved_model: Option<String> = None;
         if let Some(wanted) = model_id.map(str::trim).filter(|model| !model.is_empty()) {
             let advertised = advertised_models(&snapshot);
             let resolved = match advertised.as_deref() {
@@ -180,6 +181,7 @@ impl AcpManager {
                 })?,
                 _ => wanted.to_string(),
             };
+            resolved_model = Some(resolved.clone());
             let already = current_model(&snapshot)
                 .as_deref()
                 .is_some_and(|actual| model_matches(actual, &resolved));
@@ -271,6 +273,21 @@ impl AcpManager {
                     return Err(format!(
                         "THINKING_LEVEL_NOT_APPLIED: thinking level {wanted} was not applied (session reports {})",
                         actual.as_deref().unwrap_or("<none>")
+                    ));
+                }
+            }
+            // Replacing the snapshot with the thought-level update can also
+            // change the advertised model (an agent may reset the model to its
+            // default). Verify model + thinking jointly before the first prompt.
+            if let Some(expected_model) = resolved_model.as_deref() {
+                let actual_model = current_model(&snapshot);
+                if !actual_model
+                    .as_deref()
+                    .is_some_and(|actual| model_matches(actual, expected_model))
+                {
+                    return Err(format!(
+                        "MODEL_NOT_APPLIED: model {expected_model} was not applied after setting thinking level (session reports {})",
+                        actual_model.as_deref().unwrap_or("<none>")
                     ));
                 }
             }

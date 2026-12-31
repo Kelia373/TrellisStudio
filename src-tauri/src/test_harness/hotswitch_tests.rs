@@ -136,11 +136,12 @@ async fn hot_switch_preserves_bot_slug_and_home_and_applies_target_account_and_m
     assert_eq!(old_agent.prompt_count(), 0);
 
     // Package override mapping for both OAuth/ACP and API-provider accounts.
+    // The agent config id comes from the routing decision, never a process id.
     let mut overridden = package.clone();
+    overridden.engine_binding.agent_id = Some(new_agent_key.clone());
     crate::acp::manager::apply_bot_binding_override(
         &mut overridden,
         "codex:work",
-        &new_agent_key,
         Some("target-model"),
     );
     assert_eq!(overridden.engine_binding.kind, EngineKind::Acp);
@@ -158,7 +159,6 @@ async fn hot_switch_preserves_bot_slug_and_home_and_applies_target_account_and_m
     crate::acp::manager::apply_bot_binding_override(
         &mut provider,
         "provider:alpha",
-        &new_agent_key,
         Some("deepseek-chat"),
     );
     assert_eq!(provider.engine_binding.kind, EngineKind::OpenCodeApi);

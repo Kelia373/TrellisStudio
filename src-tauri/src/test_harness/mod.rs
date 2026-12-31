@@ -349,14 +349,20 @@ impl TestHarness {
         crate::acp::manager::harness::register_factory(token, script);
         let mut env = HashMap::new();
         env.insert(HARNESS_TEMPLATE_ENV.to_string(), token.to_string());
-        AgentConfig {
+        let config = AgentConfig {
             config_id: Some(format!("harness-template:{token}")),
             name: format!("Harness Command Code {token}"),
             command: "cmdc".to_string(),
             args: vec!["acp".to_string()],
             env,
             allow_terminal: false,
+        };
+        let configs = &mut *HARNESS_LAUNCH_CONFIGS.lock();
+        if let Some(config_id) = config.config_id.clone() {
+            configs.insert(config_id, config.clone());
         }
+        configs.insert(token.to_string(), config.clone());
+        config
     }
 
     /// Handles of fake processes minted by a factory token, oldest first.
@@ -944,3 +950,6 @@ mod item243_tests;
 
 #[path = "item244_tests.rs"]
 mod item244_tests;
+
+#[path = "item246_tests.rs"]
+mod item246_tests;

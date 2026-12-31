@@ -43,7 +43,7 @@
         "src/renderer/stores/acp-store/slices/mcp.ts": "a0c6e6daa0b96171edd28c548d539f808aee1626",
         "src/renderer/lib/acp-mcp-persistence.ts": "bed8fcce03497836ea8c5d4ad6bfcb815fe70ec0",
         "src/renderer/lib/mcp-install-request.ts": "39fbc1fb23e5bf1a8704eaa8450de163df2c9647",
-        "src/renderer/stores/acp-store/slices/launch.ts": "f759f368d9d41a024c1a304bcbe6f77e0b79609e",
+        "src/renderer/stores/acp-store/slices/launch.ts": "c19b1d5af10c52797839b553cd0659f8c1db7b99",
         "src/renderer/stores/acp-store/slices/config.ts": "1d9b8d7f5d044c17ce2ff9f0a62859db1871c1ad",
         "src/renderer/lib/env-parser.ts": "22f02e7cd11210b5c1065f38d37a9cd1f5434d75",
         "src/renderer/lib/agents/agent-aliases.ts": "795a16564a69c15d2a83dee9f9fa6bfb2b0be2fb",
@@ -51,7 +51,7 @@
         "src/renderer/lib/acp-transport/tauri-verdicts.ts": "2ea6b118cea8cdf7700c162cc74fef4a86f5f11c",
         "src/renderer/lib/agents/acp-registry.ts": "4578e9fb6dec97664c41eeb8573f269f6f0ed016",
         "src/renderer/stores/acp-store/slices/misc.ts": "af89ac71622c2c4afd59b9610a4fd6f9af97f8a4",
-        "src/renderer/stores/acp-store/slices/switch.ts": "86e4851dc32833b1665bb9f13079ecbd11db5870",
+        "src/renderer/stores/acp-store/slices/switch.ts": "4f724020cb383e2b4e4d6ad2f47b294ba19213bd",
         "src/renderer/stores/acp-store/registry-mcp-fingerprints.ts": "7626335c928a55bab4e0a460f23a8ceaa837a434",
         "src/renderer/stores/acp-store/ephemeral-ids.ts": "60d8281e7c6d76945ba08760580aa441605644f7",
         "src/renderer/stores/acp-store/slices/prompt-reconcile.ts": "1ba7b70dc6fdccc028c95b5128d2453b527e398b"

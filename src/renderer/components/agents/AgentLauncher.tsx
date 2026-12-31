@@ -1462,27 +1462,10 @@ export function AgentLauncher({
       modes: baseModes,
       configOptions: baseConfigOptions
     }).modelId
-    let launchSnapshot = launchPending(pendingSnapshot, effectivePendingOptions, {
+    const launchSnapshot = launchPending(pendingSnapshot, effectivePendingOptions, {
       modelId: baseModelId,
       options: configOptionsSnapshot
     })
-    if (botInitialRoute && !isAutoPoolId(botInitialRoute.poolId)) {
-      const routePending = pendingOptionsForBinding(
-        {
-          kind: botInitialRoute.providerId ? 'opencode-api' : 'acp',
-          agentId: botInitialRoute.agentId ?? configSnapshot.id,
-          providerId: botInitialRoute.providerId ?? null,
-          model: botInitialRoute.modelId ?? null,
-          thoughtLevel: botInitialRoute.thinkingLevel ?? null
-        },
-        configOptionsSnapshot
-      )
-      launchSnapshot = {
-        ...launchSnapshot,
-        ...(routePending.modelId ? { modelId: routePending.modelId } : {}),
-        configValues: { ...launchSnapshot.configValues, ...routePending.configValues }
-      }
-    }
     const preparedKeySnapshot = preparedKey
     const paneSnapshot = paneId
     const surfaceSnapshot = place.surface

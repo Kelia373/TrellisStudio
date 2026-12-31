@@ -275,11 +275,12 @@ pub struct SessionCreationContext {
 
 /// Apply a routing-slot target to a compiled bot package (cloned for this
 /// session only). Provider API accounts run through the bot's provider
-/// channel; OAuth/ACP accounts pin that account on the ACP body.
+/// channel; OAuth/ACP accounts pin that account on the ACP body. The target
+/// base agent config id comes from the routing decision, never from a process
+/// UUID.
 pub(crate) fn apply_bot_binding_override(
     bot: &mut crate::bots::SessionPackage,
     account_key: &str,
-    agent_config_id: &str,
     model_id: Option<&str>,
 ) {
     let key = account_key.trim();
@@ -292,12 +293,9 @@ pub(crate) fn apply_bot_binding_override(
             bot.engine_binding.kind = crate::bots::EngineKind::OpenCodeApi;
             bot.engine_binding.provider_id = Some(provider_id.to_string());
         }
-    } else {
-        if bot.engine_binding.kind == crate::bots::EngineKind::OpenCodeApi {
-            bot.engine_binding.kind = crate::bots::EngineKind::Acp;
-            bot.engine_binding.provider_id = None;
-        }
-        bot.engine_binding.agent_id = Some(agent_config_id.to_string());
+    } else if bot.engine_binding.kind == crate::bots::EngineKind::OpenCodeApi {
+        bot.engine_binding.kind = crate::bots::EngineKind::Acp;
+        bot.engine_binding.provider_id = None;
     }
     if let Some(model) = model_id.map(str::trim).filter(|model| !model.is_empty()) {
         bot.engine_binding.model = Some(model.to_string());
@@ -1444,47 +1442,13 @@ impl AcpManager {
             config.config_id.as_deref(),
             &config.command,
         );
-        let legacy_provider = scope
-            .account_key
-            .as_deref()
-            .filter(|key| key.starts_with("agent:"))
-            .and(config_provider);
-        let mut claude_chat =
+        let claude_chat =
             scope.chat_for_provider(crate::acp::account_availability::PROVIDER_CLAUDE);
-        let mut codex_chat =
+        let codex_chat =
             scope.chat_for_provider(crate::acp::account_availability::PROVIDER_CODEX);
-        let mut antigravity_chat =
+        let antigravity_chat =
             scope.chat_for_provider(crate::acp::account_availability::PROVIDER_ANTIGRAVITY);
-        let mut commandcode_account = scope.commandcode_account_id().map(str::to_string);
-        // An auto (no explicit account key) spawn resolves to the provider's
-        // signed-in effective account: the default when it is signed in,
-        // otherwise the first signed-in account. A signed-out default account
-        // is never treated as usable just because another account is signed in.
-        let auto_default = scope.account_key.is_none()
-            && scope.project_id.is_none()
-            && matches!(scope.chat, crate::acp::claude_agent::LaunchChat::None);
-        let account_provider =
-            legacy_provider.or(if auto_default { config_provider } else { None });
-        if let Some(provider) = account_provider {
-            if let Some(account_id) =
-                crate::acp::account_availability::legacy_effective_account(self, provider).await
-            {
-                let chat = crate::acp::claude_agent::LaunchChat::New {
-                    account_id: account_id.clone(),
-                };
-                match provider {
-                    crate::acp::account_availability::PROVIDER_CLAUDE => claude_chat = chat,
-                    crate::acp::account_availability::PROVIDER_CODEX => codex_chat = chat,
-                    crate::acp::account_availability::PROVIDER_ANTIGRAVITY => {
-                        antigravity_chat = chat
-                    }
-                    crate::acp::account_availability::PROVIDER_COMMANDCODE => {
-                        commandcode_account = Some(account_id)
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let commandcode_account = scope.commandcode_account_id().map(str::to_string);
         let claude = self
             .claude_agent
             .prepare_managed_launch(config, project_id, &claude_chat)
@@ -1499,9 +1463,24 @@ impl AcpManager {
             .await?;
         // Command Code has no home variable; the selected Account's key goes in
         // `COMMAND_CODE_API_KEY`, which the CLI reads before its auth file.
+        // A routed launch carries the canonical account key resolved by the
+        // routing decision; never select a default account at process start.
         match commandcode_account.as_deref() {
             Some(account_id) => {
                 crate::acp::commandcode_accounts::prepare_config_for(config, Some(account_id))?
+            }
+            None
+                if config_provider
+                    == Some(crate::acp::account_availability::PROVIDER_COMMANDCODE)
+                    && scope
+                        .account_key
+                        .as_deref()
+                        .is_some_and(|key| !key.trim().is_empty()) =>
+            {
+                return Err(
+                    "COMMAND_CODE_ACCOUNT_REQUIRED: the routed account key is not a Command Code account"
+                        .to_string(),
+                );
             }
             None => crate::acp::commandcode_accounts::prepare_config(config)?,
         }
@@ -2060,7 +2039,7 @@ impl AcpManager {
         if let (Some(bot), Some(account_key)) =
             (context.bot.as_mut(), context.account_key.as_deref())
         {
-            apply_bot_binding_override(bot, account_key, &agent_id.0, context.model_id.as_deref());
+            apply_bot_binding_override(bot, account_key, context.model_id.as_deref());
         }
         // A bot bound to the OpenCode channel runs on a host-started process:
         // its overlay env is process-level, so the chat must land on that
@@ -2829,8 +2808,13 @@ impl AcpManager {
         agent_id: &AgentId,
         session_id: SessionId,
         bot_home_txn: Option<String>,
-        commit: Option<PromoteCommit>,
+        mut commit: Option<PromoteCommit>,
     ) -> Result<(), String> {
+        // Final host-side target-account gate: a pause/cooldown committed while
+        // the hot switch was being prepared must refuse the commit before any
+        // Home, binding or marker is touched. Also pins the canonical real
+        // account key on the binding.
+        self.validate_commit_binding_account(&mut commit).await?;
         let tx = self.command_tx(agent_id)?;
         let bindings = self.session_bindings_store();
         send_command(&tx, |reply| AcpCommand::PromoteSession {
@@ -2841,6 +2825,69 @@ impl AcpManager {
             reply,
         })
         .await
+    }
+
+    /// Re-resolve the bindings' target account against the live host account,
+    /// cooldown and pool state immediately before an atomic hot-switch commit.
+    async fn validate_commit_binding_account(
+        &self,
+        commit: &mut Option<PromoteCommit>,
+    ) -> Result<(), String> {
+        let Some(binding) = commit.as_mut().and_then(|commit| commit.binding.as_mut()) else {
+            return Ok(());
+        };
+        let Some(account_key) = binding
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+        else {
+            return Ok(());
+        };
+        let Some(persistence) = self.persistence.as_ref() else {
+            return Ok(());
+        };
+        let root = persistence.root();
+        let app_data = root.parent().unwrap_or(root);
+        let provider_id = account_key
+            .strip_prefix("provider:")
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let engine = crate::bots::EngineBinding {
+            kind: if provider_id.is_some() {
+                crate::bots::EngineKind::OpenCodeApi
+            } else {
+                crate::bots::EngineKind::Acp
+            },
+            agent_id: (!binding.agent_id.trim().is_empty()).then(|| binding.agent_id.clone()),
+            provider_id,
+            model: binding.model_id.clone(),
+            thought_level: binding.thinking_level.clone(),
+            pool_id: Some(crate::routing::AUTO_POOL_ID.to_string()),
+            account_id: Some(account_key.clone()),
+        };
+        let decision = crate::routing::decide_host_initial_route(
+            self,
+            crate::web::store::global().as_deref(),
+            crate::secrets::SecretService::global(),
+            app_data,
+            &engine,
+        )
+        .await
+        .map_err(|error| format!("ROUTE_TARGET_UNAVAILABLE: {}", error.message))?;
+        if let Some(canonical) = decision
+            .account_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+        {
+            if canonical != account_key {
+                binding.account_id = Some(canonical.to_string());
+            }
+        }
+        Ok(())
     }
 
     fn session_bindings_store(&self) -> Option<crate::routing::SessionBindings> {
