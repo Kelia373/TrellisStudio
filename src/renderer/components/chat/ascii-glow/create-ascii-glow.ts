@@ -1,3 +1,4 @@
+import { getWindowLifecycleSnapshot, subscribeWindowLifecycle } from '@/hooks/use-visibility-state'
 import { ASCII_SHADER, FIELD_SHADER, GLYPHS, UNIFORM_FLOATS } from './shaders'
 
 const GLYPH_CELL = { width: 48, height: 80 }
@@ -223,7 +224,6 @@ export async function createAsciiGlow(
   let cssWidth = canvas.clientWidth
   let cssHeight = canvas.clientHeight
   let onScreen = true
-  let windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true
   let elapsed = 0
   let timer: ReturnType<typeof setTimeout> | null = null
   let lastDrawAt: number | null = null
@@ -286,7 +286,11 @@ export async function createAsciiGlow(
   }
 
   const canDraw = (): boolean =>
-    !disposed && !document.hidden && windowFocused && onScreen && cssWidth > 0 && cssHeight > 0
+    !disposed &&
+    getWindowLifecycleSnapshot().state === 'focused' &&
+    onScreen &&
+    cssWidth > 0 &&
+    cssHeight > 0
 
   function clearTimer(): void {
     if (timer !== null) {
@@ -342,19 +346,11 @@ export async function createAsciiGlow(
     onScreen = entry.isIntersecting
     refresh()
   })
-  const onBlur = (): void => {
-    windowFocused = false
-    refresh()
-  }
-  const onFocus = (): void => {
-    windowFocused = true
-    refresh()
-  }
+  // Pause/resume is driven by the single window lifecycle source
+  // (focused / blurred / minimized / hidden) instead of local focus listeners.
+  const unsubscribeWindowLifecycle = subscribeWindowLifecycle(refresh)
   resize.observe(canvas)
   visibility.observe(canvas)
-  document.addEventListener('visibilitychange', refresh)
-  window.addEventListener('blur', onBlur)
-  window.addEventListener('focus', onFocus)
   stillness.addEventListener('change', refresh)
 
   function destroy(): void {
@@ -363,9 +359,7 @@ export async function createAsciiGlow(
     clearTimer()
     resize.disconnect()
     visibility.disconnect()
-    document.removeEventListener('visibilitychange', refresh)
-    window.removeEventListener('blur', onBlur)
-    window.removeEventListener('focus', onFocus)
+    unsubscribeWindowLifecycle()
     stillness.removeEventListener('change', refresh)
     signal.removeEventListener('abort', destroy)
     context.unconfigure()

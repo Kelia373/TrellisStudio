@@ -59,9 +59,22 @@ vi.mock('./hooks/use-terminal-detached-output', () => ({
   useTerminalDetachedOutput: () => undefined
 }))
 
-vi.mock('./hooks/use-visibility-state', () => ({
-  useVisibilityState: mockUseVisibilityState
-}))
+vi.mock('./hooks/use-visibility-state', () => {
+  const snapshot = {
+    state: 'focused',
+    appVisible: true,
+    terminalVisible: true,
+    inactive: false,
+    ready: true
+  }
+  return {
+    useVisibilityState: mockUseVisibilityState,
+    useWindowLifecycleState: () => 'focused',
+    useWindowLifecycleSnapshot: () => snapshot,
+    getWindowLifecycleSnapshot: () => snapshot,
+    subscribeWindowLifecycle: () => () => {}
+  }
+})
 
 // CAP-3: resilience hooks + ErrorBoundary/WhatsNewModal wiring assertions.
 const {

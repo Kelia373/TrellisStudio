@@ -133,9 +133,22 @@ const { mockUseVisibilityState } = vi.hoisted(() => ({
   mockUseVisibilityState: vi.fn(() => undefined)
 }))
 
-vi.mock('./hooks/use-visibility-state', () => ({
-  useVisibilityState: mockUseVisibilityState
-}))
+vi.mock('./hooks/use-visibility-state', () => {
+  const snapshot = {
+    state: 'focused',
+    appVisible: true,
+    terminalVisible: true,
+    inactive: false,
+    ready: true
+  }
+  return {
+    useVisibilityState: mockUseVisibilityState,
+    useWindowLifecycleState: () => 'focused',
+    useWindowLifecycleSnapshot: () => snapshot,
+    getWindowLifecycleSnapshot: () => snapshot,
+    subscribeWindowLifecycle: () => () => {}
+  }
+})
 
 const { mockUseSmoothWheelScroll } = vi.hoisted(() => ({
   mockUseSmoothWheelScroll: vi.fn(() => undefined)

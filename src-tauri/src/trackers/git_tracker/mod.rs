@@ -327,6 +327,11 @@ impl GitTracker {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_polling_visible(&self) -> bool {
+        self.is_visible.load(Ordering::Relaxed)
+    }
+
     fn refresh_tracked_terminals(&self) {
         if let Some(cwd_tracker) = &self.cwd_tracker {
             Self::sync_terminal_cwds_from_tracker_direct(cwd_tracker, &self.terminal_states);

@@ -102,6 +102,7 @@ Renderer UI rules: `DESIGN.md` (entry) and `docs/design/` (topics). Use semantic
 | **ACP 进程托管** | `src-tauri/src/acp/manager/mod.rs` | Agent 启动/复用、预热、失败回收与跨智能体切换 |
 | **Bot 元数据与模板** | 后端真源：`src-tauri/src/bots/`（`mod.rs` / `templates.rs`）；前端唯一投影：`src/renderer/stores/bot-workspace-store.ts` | Bot CRUD、模板真源、权限解析与前端唯一 Bot 清单投影 |
 | **Worktree 生命周期与归属** | `src-tauri/src/worktree/`（`manager.rs` / `ownership.rs`） | Worktree 创建/路径合法性校验与 Git 归属验证 |
+| **窗口生命周期与内存目标降级** | 前端唯一真源：`src/renderer/hooks/use-visibility-state.ts`（四态 focused/blurred/minimized/hidden）；宿主调度：`src-tauri/src/window_lifecycle.rs` | 统一窗口可见性/焦点/最小化状态，派生终端可见性、Agent 在场与 CSS/Glow/Canvas 暂停，并调度 WebView2 30s 低内存目标等级 |
 | **工作区切换与会话打开导航** | `src/renderer/lib/project-switch/coordinator.ts` + `src/renderer/lib/open-agent-chat.ts` + `src/renderer/components/sidebar/workspace-row.tsx` | 项目/Bot/群组唯一切换协调、过期请求取消、共享工作区行（头像恢复工作区 / 箭头仅折叠）与会话归属打开 |
 | **主画布分屏与可见会话** | `src/renderer/stores/workspace-store/selectors.ts` + `src/renderer/components/workspace/PaneContent.tsx` | 唯一已提交画布树、跨树占位替换、分屏可见会话与已读派生 |
 | **高频模型选择器** | `src/renderer/components/chat/agent-model-selector/AgentModelSelector.tsx` + `SelectorPanelV2.tsx` + `selector-model.ts` | 统一模型/思考档选择骨架与唯一模型目录/身份解析（`sessionModelSnapshot` / `catalogFromSessionState` / `matchModelId`），各入口通过 props/adapter 注入动作 |

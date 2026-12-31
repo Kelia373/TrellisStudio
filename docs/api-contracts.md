@@ -112,6 +112,9 @@ Returns last known exit code for a terminal.
 ### `terminal_set_visibility`
 Updates visibility state to influence tracker polling behavior.
 
+### `window_set_lifecycle_state`
+Reports the main window's four-state lifecycle (`focused` / `blurred` / `minimized` / `hidden`) so the host can schedule WebView2 `MemoryUsageTargetLevel.Low` after 30 seconds hidden or minimized, cancel before the deadline, and restore `Normal` immediately when the window is visible again.
+
 ## Browser Tab Commands
 
 ### `browser_tab_create`

@@ -15,6 +15,11 @@
  */
 
 import { type CSSProperties, useEffect, useRef, useState } from 'react'
+import {
+  getWindowLifecycleSnapshot,
+  subscribeWindowLifecycle,
+  useWindowLifecycleState
+} from '@/hooks/use-visibility-state'
 import { buildCanvasEmbedUrl, canvasOriginOf, createCanvasBridge } from '@/lib/canvas-bridge'
 import { type CanvasMount, useCanvasStore } from '@/stores/canvas-store'
 
@@ -56,9 +61,11 @@ function sameRect(a: SlotRect | null, b: SlotRect): boolean {
  * The slot's viewport rectangle, measured only when layout can have moved it
  * instead of polling every display frame forever. ResizeObserver catches pane
  * and sidebar resizes; window resize/scroll, visual-viewport changes and
- * returning from a hidden/blurred window cover the rest. Measurements are
+ * returning from a hidden/minimized window cover the rest. Measurements are
  * coalesced into one requestAnimationFrame per burst and never scheduled while
- * the document is hidden, so an inactive window schedules no frames.
+ * the shared window lifecycle is hidden or minimized, so an inactive window
+ * schedules no frames. The iframe itself is never unmounted or display:none'd
+ * (AD-19): pausing only stops host measurement work, the editor stays alive.
  */
 function useSlotRect(slot: HTMLElement | null): SlotRect | null {
   const [rect, setRect] = useState<SlotRect | null>(null)
@@ -71,6 +78,17 @@ function useSlotRect(slot: HTMLElement | null): SlotRect | null {
     let pendingFrame: number | null = null
     let cancelled = false
 
+    const isWindowPaused = (): boolean => {
+      if (
+        typeof document !== 'undefined' &&
+        (document.hidden || document.visibilityState === 'hidden')
+      ) {
+        return true
+      }
+      const state = getWindowLifecycleSnapshot().state
+      return state === 'hidden' || state === 'minimized'
+    }
+
     const measure = (): void => {
       pendingFrame = null
       if (cancelled) return
@@ -82,14 +100,35 @@ function useSlotRect(slot: HTMLElement | null): SlotRect | null {
       }
     }
 
+    const cancelPendingMeasure = (): void => {
+      if (pendingFrame !== null) {
+        cancelAnimationFrame(pendingFrame)
+        pendingFrame = null
+      }
+    }
+
     const scheduleMeasure = (): void => {
       if (cancelled || pendingFrame !== null) return
-      if (typeof document !== 'undefined' && document.hidden) return
+      if (isWindowPaused()) return
       if (typeof requestAnimationFrame !== 'function') {
         measure()
         return
       }
       pendingFrame = requestAnimationFrame(measure)
+    }
+
+    let lastWindowState = getWindowLifecycleSnapshot().state
+    const onWindowLifecycleChange = (): void => {
+      const nextState = getWindowLifecycleSnapshot().state
+      const previousState = lastWindowState
+      lastWindowState = nextState
+      if (nextState === 'hidden' || nextState === 'minimized') {
+        cancelPendingMeasure()
+        return
+      }
+      const returnedFromPaused = previousState === 'hidden' || previousState === 'minimized'
+      const regainedFocus = nextState === 'focused' && previousState !== 'focused'
+      if (returnedFromPaused || regainedFocus) scheduleMeasure()
     }
 
     scheduleMeasure()
@@ -98,20 +137,18 @@ function useSlotRect(slot: HTMLElement | null): SlotRect | null {
     observer?.observe(slot)
     window.addEventListener('resize', scheduleMeasure)
     window.addEventListener('scroll', scheduleMeasure, true)
-    window.addEventListener('focus', scheduleMeasure)
-    document.addEventListener('visibilitychange', scheduleMeasure)
+    const unsubscribeWindowLifecycle = subscribeWindowLifecycle(onWindowLifecycleChange)
     const viewport = window.visualViewport
     viewport?.addEventListener('resize', scheduleMeasure)
     viewport?.addEventListener('scroll', scheduleMeasure)
 
     return () => {
       cancelled = true
-      if (pendingFrame !== null) cancelAnimationFrame(pendingFrame)
+      cancelPendingMeasure()
       observer?.disconnect()
       window.removeEventListener('resize', scheduleMeasure)
       window.removeEventListener('scroll', scheduleMeasure, true)
-      window.removeEventListener('focus', scheduleMeasure)
-      document.removeEventListener('visibilitychange', scheduleMeasure)
+      unsubscribeWindowLifecycle()
       viewport?.removeEventListener('resize', scheduleMeasure)
       viewport?.removeEventListener('scroll', scheduleMeasure)
     }
@@ -127,6 +164,7 @@ export function CanvasShell({
 }: CanvasShellProps): React.JSX.Element {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const rect = useSlotRect(slot)
+  const windowState = useWindowLifecycleState()
 
   useEffect(() => {
     const iframe = iframeRef.current
@@ -171,6 +209,7 @@ export function CanvasShell({
       data-canvas-project={projectId}
       data-canvas-mount-seq={mount.mountSeq}
       data-canvas-frame-state={shown ? 'visible' : 'hidden'}
+      data-canvas-window-state={windowState}
     />
   )
 }
