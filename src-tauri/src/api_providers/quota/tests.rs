@@ -69,7 +69,7 @@ fn balance_adapters_parse_their_provider_shapes() {
 }
 
 #[tokio::test]
-async fn bailian_token_plan_is_unsupported_with_clear_message_without_a_probe() {
+async fn bailian_token_plan_is_unsupported_without_a_probe() {
     for base_url in [
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
@@ -85,10 +85,9 @@ async fn bailian_token_plan_is_unsupported_with_clear_message_without_a_probe() 
         assert_eq!(quota.kind, None);
         assert!(quota.windows.is_none());
         assert!(quota.balance.is_none());
-        assert_eq!(
-            quota.message.as_deref(),
-            Some("该服务暂不支持自动查额度"),
-            "{base_url}"
+        assert!(
+            quota.message.is_none(),
+            "{base_url}: unsupported hosts stay message-free for renderer i18n"
         );
     }
 }
