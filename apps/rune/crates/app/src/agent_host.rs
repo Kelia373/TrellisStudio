@@ -70,7 +70,7 @@ impl State {
                 }
                 (WsRequestType::ImportAgentSession, payload)
             }
-            Effect::PromoteSession { agent_id, session_id } => {
+            Effect::PromoteSession { agent_id, session_id, .. } => {
                 (WsRequestType::PromoteSession, json!({ "agentId": agent_id, "sessionId": session_id }))
             }
             Effect::DisposeEphemeralSession { agent_id, session_id, .. } => {
