@@ -68,6 +68,8 @@ mod migrations;
 #[cfg(target_os = "macos")]
 mod native_frame_rate;
 mod path_validation;
+// Debug-only per-run app-data root for the perf toolkit (release ignores it).
+mod perf_isolation;
 // Console-window hiding + Windows kill-on-close Job Objects for spawned processes.
 mod link_preview;
 mod process_util;
@@ -1282,7 +1284,11 @@ pub fn run() {
     logging::install_panic_hook();
     // Before Tauri builds anything: a device that chose Rune starts it and ends here, with no
     // window (rune_handoff).
-    let context: tauri::Context<tauri::Wry> = app_context();
+    let mut context: tauri::Context<tauri::Wry> = app_context();
+    // Perf/debug builds only: relocate app directories to the runner's
+    // per-run scratch root so shared %APPDATA%/%LOCALAPPDATA% is never
+    // written or deleted. Release builds ignore the env override.
+    perf_isolation::apply(&mut context);
     let updater_pubkey = context
         .config()
         .plugins

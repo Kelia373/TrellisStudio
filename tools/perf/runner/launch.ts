@@ -5,12 +5,15 @@
  * Steps (spec I/O matrix):
  *  1. Resolve the app exe (default: worktree release build; override --exe).
  *  2. Pick a free TCP port for `--remote-debugging-port`.
- *  3. Spawn the exe with a per-run scratch `WEBVIEW2_USER_DATA_FOLDER`
- *     (isolates the single-instance plugin AND keeps user data out of runs).
- *     The debug port only opens in a build with debug assertions and
- *     `TERMUL_DEV_ALLOW_ENGINE_DEBUG=1`: the host scrubs engine debug
- *     switches at startup and release builds never honor the opt-in, so
- *     point --exe at a debug build. The host drops any
+ *  3. Create per-run isolated scratch/data dirs under `RESULTS_ROOT/<runId>`
+ *     and spawn the exe with `WEBVIEW2_USER_DATA_FOLDER=<runDir>/userdata`
+ *     and `TERMUL_PERF_APP_DATA_ROOT=<runDir>/appdata` (honored only by the
+ *     debug-assertions build as Tauri's appDirectoriesOverride; release
+ *     builds ignore it). Shared `%APPDATA%` / `%LOCALAPPDATA%` is never
+ *     written or deleted. The debug port only opens in a build with debug
+ *     assertions and `TERMUL_DEV_ALLOW_ENGINE_DEBUG=1`: the host scrubs
+ *     engine debug switches at startup and release builds never honor the
+ *     opt-in, so point --exe at a debug build. The host drops any
  *     `--remote-debugging-address` switch, and the port listens on
  *     127.0.0.1 only.
  *  4. Playwright `chromium.connectOverCDP` — retry once if WebView2 ignores
@@ -36,15 +39,36 @@ export const TOOLKIT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.
 export const REPO_ROOT = path.resolve(TOOLKIT_ROOT, '..', '..')
 export const RESULTS_ROOT = path.join(REPO_ROOT, 'tools', 'perf', 'results')
 
-/** The app exe resolved from the worktree's release build (fallback: main checkout). */
-export function resolveAppExe(override?: string): string {
-  if (override) {
-    if (!existsSync(override)) {
-      throw new Error(`app exe not found: ${override}`)
-    }
-    return override
+/** Binary names Tauri/cargo can produce; newest file in a build dir wins. */
+export const EXE_NAMES = ['trellis-studio.exe', 'troupe.exe', 'termul-manager.exe'] as const
+
+/** Env var read only by debug-assertions (perf) builds to relocate all app dirs. */
+export const APP_DATA_ROOT_ENV = 'TERMUL_PERF_APP_DATA_ROOT'
+
+export interface ResolveAppExeOptions {
+  /** Test seam: override the candidate build directories. */
+  buildDirs?: string[]
+  /** Test seam: override the binary names. */
+  exeNames?: readonly string[]
+}
+
+/** Pick the newest existing exe among candidate names in each build dir. */
+export function pickAppExe(
+  buildDirs: readonly string[],
+  exeNames: readonly string[] = EXE_NAMES
+): string | null {
+  for (const dir of buildDirs) {
+    const built = exeNames
+      .map((name) => path.join(dir, name))
+      .filter((exe) => existsSync(exe))
+      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
+    if (built[0]) return built[0]
   }
-  const buildDirs = [
+  return null
+}
+
+function defaultBuildDirs(): string[] {
+  return [
     // The debug-assertions perf build: only it keeps the WebView2 debug port.
     path.join(REPO_ROOT, 'src-tauri', 'target-perf', 'release'),
     // Worktree dev-identifier build: com.trellis-studio.app.dev escapes
@@ -64,16 +88,20 @@ export function resolveAppExe(override?: string): string {
       'release'
     )
   ]
-  // `tauri build` names the binary troupe.exe; a plain `cargo build` still
-  // produces termul-manager.exe. Both can sit in one dir, so take the newer.
-  const exeNames = ['troupe.exe', 'termul-manager.exe']
-  for (const dir of buildDirs) {
-    const built = exeNames
-      .map((name) => path.join(dir, name))
-      .filter((exe) => existsSync(exe))
-      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
-    if (built[0]) return built[0]
+}
+
+/** The app exe resolved from the worktree's release build (fallback: main checkout). */
+export function resolveAppExe(override?: string, opts: ResolveAppExeOptions = {}): string {
+  if (override) {
+    if (!existsSync(override)) {
+      throw new Error(`app exe not found: ${override}`)
+    }
+    return override
   }
+  const buildDirs = opts.buildDirs ?? defaultBuildDirs()
+  const exeNames = opts.exeNames ?? EXE_NAMES
+  const picked = pickAppExe(buildDirs, exeNames)
+  if (picked) return picked
   const tried = buildDirs.flatMap((dir) => exeNames.map((name) => path.join(dir, name)))
   throw new Error(
     `app exe not found; build it with \`bun run build:tauri:win\` or pass --exe <path>. Tried:\n  ${tried.join('\n  ')}`
@@ -110,10 +138,11 @@ export interface LaunchOptions {
   /** Max wait for the CDP endpoint after spawn (ms). */
   attachTimeoutMs?: number
   /**
-   * Logical store keys (value = the unwrapped `data`) written to the dev
-   * identifier's `termul-data.json` before each spawn. The host imports that
-   * file once, at startup, into its own store and then retires it, so state
-   * written through `plugin:store` after launch never reaches the renderer.
+   * Logical store keys (value = the unwrapped `data`) written to this run's
+   * isolated `<runDir>/appdata/termul-data.json` before each spawn. The host
+   * imports that file once, at startup, into its own store and then retires
+   * it, so state written through `plugin:store` after launch never reaches
+   * the renderer. Shared app data is never read or written.
    */
   preseedStore?: Record<string, unknown>
 }
@@ -123,6 +152,8 @@ export interface AppHandle {
   rootPid: number
   debugPort: number
   scratchDir: string
+  /** Isolated app-data root (app_data_dir/logs/cache/plugin store live here). */
+  dataDir: string
   browser: Browser
   /** The main-window page (resolves after the app document exists). */
   page(): Promise<Page>
@@ -215,55 +246,107 @@ export async function killPidTree(rootPid: number): Promise<void> {
 }
 
 /**
- * The plugin-store file (`termul-data.json`) and the app's other persisted
- * state live under the identifier's *shared* app-data dir, not under the
- * scratch WEBVIEW2_USER_DATA_FOLDER — the scratch dir only isolates browser
- * state. Without wiping it, persisted projects/chats/agent registrations
- * leak from one run into the next (the launcher never appears on a profile
- * that boots into restored chats, so stream-storm's start-button wait
- * times out). This wipes the dev-identifier's app-data dirs; the identity
- * `com.trellis-studio.app.dev` is perf-toolkit-only, so nothing user-owned
- * lives there.
+ * Per-run isolated data directories. The perf app is spawned with
+ * `TERMUL_PERF_APP_DATA_ROOT` pointing at `<runDir>/appdata` (the
+ * debug-assertions build applies it as Tauri's appDirectoriesOverride, so
+ * app_data_dir, logs, cache and the plugin store all live there) and
+ * `WEBVIEW2_USER_DATA_FOLDER` pointing at `<runDir>/userdata`. The shared
+ * `%APPDATA%` / `%LOCALAPPDATA%` `com.trellis-studio.app.dev` directories are
+ * never written or deleted.
  */
-function wipeDevAppData(): void {
-  const appData = process.env.APPDATA
-  const localAppData = process.env.LOCALAPPDATA
-  for (const root of [appData, localAppData]) {
-    if (root)
-      rmSync(path.join(root, 'com.trellis-studio.app.dev'), { recursive: true, force: true })
+export interface RunIsolation {
+  runDir: string
+  dataRoot: string
+  scratchDir: string
+  retryScratchDir: string
+  /** Write the isolated plugin-store preseed file (never touches shared app data). */
+  writePreseed(entries: Record<string, unknown>): void
+  /** Remove only the directories this run created under its own runDir. */
+  cleanup(keepState?: boolean): void
+}
+
+/** Resolve a child path and refuse anything that escapes its owned parent. */
+export function assertOwnedPath(parent: string, child: string): string {
+  const resolvedParent = path.resolve(parent)
+  const resolvedChild = path.resolve(child)
+  const rel = path.relative(resolvedParent, resolvedChild)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`refusing to touch path outside run dir: ${resolvedChild}`)
+  }
+  return resolvedChild
+}
+
+/** Remove a directory only if it is a strict child of the owned run dir. */
+export function removeOwnedDir(runDir: string, target: string): void {
+  const safe = assertOwnedPath(runDir, target)
+  rmSync(safe, { recursive: true, force: true })
+}
+
+/** Create the isolated per-run directories under RESULTS_ROOT/<runId>. */
+export function createRunIsolation(
+  runId: string,
+  opts: { resultsRoot?: string } = {}
+): RunIsolation {
+  const resultsRoot = path.resolve(opts.resultsRoot ?? RESULTS_ROOT)
+  const runDir = path.resolve(resultsRoot, runId)
+  const rel = path.relative(resultsRoot, runDir)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`invalid runId (escapes results root): ${runId}`)
+  }
+  const dataRoot = assertOwnedPath(runDir, path.join(runDir, 'appdata'))
+  const scratchDir = assertOwnedPath(runDir, path.join(runDir, 'userdata'))
+  const retryScratchDir = assertOwnedPath(runDir, path.join(runDir, 'userdata-retry'))
+  mkdirSync(runDir, { recursive: true })
+  // Fresh directories for this run (still strictly inside our own runDir).
+  removeOwnedDir(runDir, dataRoot)
+  removeOwnedDir(runDir, scratchDir)
+  removeOwnedDir(runDir, retryScratchDir)
+  mkdirSync(dataRoot, { recursive: true })
+  mkdirSync(scratchDir, { recursive: true })
+
+  const writePreseed = (entries: Record<string, unknown>): void => {
+    mkdirSync(dataRoot, { recursive: true })
+    const file: Record<string, unknown> = {}
+    for (const [key, data] of Object.entries(entries)) file[key] = { _version: 1, data }
+    writeFileSync(path.join(dataRoot, 'termul-data.json'), JSON.stringify(file))
+  }
+
+  const cleanup = (keepState = false): void => {
+    if (keepState) return
+    removeOwnedDir(runDir, scratchDir)
+    removeOwnedDir(runDir, retryScratchDir)
+    removeOwnedDir(runDir, dataRoot)
+  }
+
+  return {
+    runDir,
+    dataRoot,
+    scratchDir,
+    retryScratchDir,
+    writePreseed,
+    cleanup
   }
 }
 
-/**
- * Write the dev identifier's retired plugin-store file from a clean app-data
- * dir, in the renderer's versioned wrapper. The host's one-shot desktop
- * import moves each key into its own store on the renderer's first connect.
- */
-function writePreseedStore(entries: Record<string, unknown>): void {
-  const appData = process.env.APPDATA
-  if (!appData) throw new Error('APPDATA is not set; cannot preseed the dev-identifier store')
-  wipeDevAppData()
-  const dir = path.join(appData, 'com.trellis-studio.app.dev')
-  mkdirSync(dir, { recursive: true })
-  const file: Record<string, unknown> = {}
-  for (const [key, data] of Object.entries(entries)) file[key] = { _version: 1, data }
-  writeFileSync(path.join(dir, 'termul-data.json'), JSON.stringify(file))
+/** Build the child env for a perf app launch (isolated dirs + debug opt-in). */
+export function buildAppEnv(
+  baseEnv: Record<string, string>,
+  debugPort: number,
+  isolation: Pick<RunIsolation, 'dataRoot' | 'scratchDir'>
+): Record<string, string> {
+  return {
+    ...baseEnv,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`,
+    TERMUL_DEV_ALLOW_ENGINE_DEBUG: '1',
+    WEBVIEW2_USER_DATA_FOLDER: isolation.scratchDir,
+    [APP_DATA_ROOT_ENV]: isolation.dataRoot
+  }
 }
 
 /** Spawn the exe with WebView2 flags; returns the root PID. */
-function spawnApp(
-  exe: string,
-  debugPort: number,
-  scratchDir: string,
-  env: Record<string, string>
-): number {
+function spawnApp(exe: string, env: Record<string, string>): number {
   const child = spawn(exe, [], {
-    env: {
-      ...env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`,
-      TERMUL_DEV_ALLOW_ENGINE_DEBUG: '1',
-      WEBVIEW2_USER_DATA_FOLDER: scratchDir
-    },
+    env,
     windowsHide: false,
     stdio: 'ignore',
     detached: false
@@ -306,9 +389,8 @@ async function findMainPage(browser: Browser, debugPort: number): Promise<Page> 
 export async function launchApp(opts: LaunchOptions): Promise<AppHandle> {
   const exe = resolveAppExe(opts.exe)
   const debugPort = await pickFreePort()
-  const runDir = path.join(RESULTS_ROOT, opts.runId)
-  const scratchDir = path.join(runDir, 'userdata')
-  mkdirSync(scratchDir, { recursive: true })
+  const isolation = createRunIsolation(opts.runId)
+  const { runDir, dataRoot, scratchDir, retryScratchDir } = isolation
 
   const attachTimeout = opts.attachTimeoutMs ?? 30_000
   const cleanProcessEnv: Record<string, string> = {}
@@ -317,8 +399,8 @@ export async function launchApp(opts: LaunchOptions): Promise<AppHandle> {
   }
   const baseEnv: Record<string, string> = { ...cleanProcessEnv, ...(opts.env ?? {}) }
 
-  if (opts.preseedStore) writePreseedStore(opts.preseedStore)
-  const rootPid = spawnApp(exe, debugPort, scratchDir, baseEnv)
+  if (opts.preseedStore) isolation.writePreseed(opts.preseedStore)
+  const rootPid = spawnApp(exe, buildAppEnv(baseEnv, debugPort, isolation))
   let browser: Browser
   try {
     await waitForCdp(debugPort, attachTimeout)
@@ -327,30 +409,35 @@ export async function launchApp(opts: LaunchOptions): Promise<AppHandle> {
     // Spec CDP-attach edge: retry ONCE with a fresh port (WebView2 sometimes
     // drops the first flag parse), then fail with the actionable error.
     await killPidTree(rootPid)
-    if (!opts.keepState) rmSync(scratchDir, { recursive: true, force: true })
     const retryPort = await pickFreePort()
-    const retryScratch = `${scratchDir}-retry`
-    // The first host may already have imported (and renamed) the file.
-    if (opts.preseedStore) writePreseedStore(opts.preseedStore)
-    const retryPid = spawnApp(exe, retryPort, retryScratch, baseEnv)
+    mkdirSync(retryScratchDir, { recursive: true })
+    // The first host may already have imported (and renamed) the file; the
+    // rewrite stays inside this run's isolated dataRoot.
+    if (opts.preseedStore) isolation.writePreseed(opts.preseedStore)
+    const retryPid = spawnApp(
+      exe,
+      buildAppEnv(baseEnv, retryPort, { dataRoot, scratchDir: retryScratchDir })
+    )
     try {
       await waitForCdp(retryPort, 15_000)
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${retryPort}`)
     } catch (retryErr) {
       await killPidTree(retryPid)
+      isolation.cleanup(opts.keepState)
       throw new Error(
         `CDP attach failed twice. Original: ${String(err)}; retry: ${String(retryErr)}. ` +
-          `Scratch dirs: ${scratchDir}, ${retryScratch}. Ports: ${debugPort}, ${retryPort}. ` +
+          `Scratch dirs: ${scratchDir}, ${retryScratchDir}. Ports: ${debugPort}, ${retryPort}. ` +
           `Check that the exe is a debug build (release builds scrub the debug port), WebView2 accepts WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS and no other instance holds the folder.`
       )
-    } finally {
-      if (!opts.keepState) rmSync(retryScratch, { recursive: true, force: true })
     }
     const retryHandle = buildHandle({
       exe,
       rootPid: retryPid,
       debugPort: retryPort,
-      scratchDir: retryScratch,
+      scratchDir: retryScratchDir,
+      dataRoot,
+      runDir,
+      isolation,
       browser,
       keepState: opts.keepState
     })
@@ -362,6 +449,9 @@ export async function launchApp(opts: LaunchOptions): Promise<AppHandle> {
     rootPid,
     debugPort,
     scratchDir,
+    dataRoot,
+    runDir,
+    isolation,
     browser,
     keepState: opts.keepState
   })
@@ -386,12 +476,16 @@ interface HandleArgs {
   rootPid: number
   debugPort: number
   scratchDir: string
+  dataRoot: string
+  runDir: string
+  isolation: RunIsolation
   browser: Browser
   keepState?: boolean
 }
 
 function buildHandle(args: HandleArgs): AppHandle {
-  const { exe, rootPid, debugPort, scratchDir, browser, keepState } = args
+  const { exe, rootPid, debugPort, scratchDir, dataRoot, runDir, isolation, browser, keepState } =
+    args
   const pagePromise = findMainPage(browser, debugPort)
 
   const evaluate = async <T>(expression: string): Promise<T> => {
@@ -426,9 +520,12 @@ function buildHandle(args: HandleArgs): AppHandle {
       // browser connection may already be dead
     }
     await killPidTree(rootPid)
-    if (!keepState) {
-      rmSync(scratchDir, { recursive: true, force: true })
-      wipeDevAppData()
+    // Only this run's own scratch/appdata directories under runDir are removed.
+    // Shared %APPDATA%/%LOCALAPPDATA% user/development data is never touched.
+    try {
+      isolation.cleanup(keepState)
+    } catch {
+      removeOwnedDir(runDir, scratchDir)
     }
   }
 
@@ -437,6 +534,7 @@ function buildHandle(args: HandleArgs): AppHandle {
     rootPid,
     debugPort,
     scratchDir,
+    dataDir: dataRoot,
     browser,
     page: () => pagePromise,
     evaluate,
