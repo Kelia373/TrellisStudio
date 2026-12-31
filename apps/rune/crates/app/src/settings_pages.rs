@@ -629,9 +629,10 @@ fn terminal(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> Vec<El> {
 }
 
 /// `formatAgentIdleWindow` and the option labels of each limit.
-const IDLE: [(Option<u64>, &str); 6] = [
-    (Some(900), "15 minutes"),
-    (None, "30 minutes"),
+const IDLE: [(Option<u64>, &str); 7] = [
+    (Some(180), "3 minutes"),
+    (None, "10 minutes"),
+    (Some(1800), "30 minutes"),
     (Some(3600), "1 hour"),
     (Some(7200), "2 hours"),
     (Some(21600), "6 hours"),
@@ -679,7 +680,7 @@ fn limit_label(options: &[(Option<u64>, &str)], value: Option<u64>, none: &str) 
 }
 
 fn agents(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
-    let idle = secs(s, "agentIdleWindowSecs").filter(|v| *v != 1800);
+    let idle = secs(s, "agentIdleWindowSecs").filter(|v| *v != 600);
     let idle_select = select(
         s,
         t,
@@ -710,7 +711,7 @@ fn agents(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Ve
                         t,
                         "agent-idle-window",
                         "Close idle chats after",
-                        "A chat with no turn running and no open view closes after this long. Reopen it from the rail.",
+                        "How long the focused chat stays open while the app is visible and you are active. Background or minimized chats close after 3 minutes; pre-warmed chats after 1 minute.",
                         Some(idle_select),
                     ),
                     toggle(

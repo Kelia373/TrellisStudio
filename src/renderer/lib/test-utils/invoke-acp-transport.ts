@@ -248,6 +248,12 @@ export function createInvokeAcpTransport(): AcpTransport {
     setSessionReopenTimeout: (secs) => invoke<void>('acp_set_session_reopen_timeout', { secs }),
     setAgentIdleWindow: (secs) => invoke<void>('acp_set_agent_idle_window', { secs }),
     setFocusedSession: (sessionId) => invoke<void>('acp_set_focused_session', { sessionId }),
+    reportAgentPresence: (report) =>
+      invoke<void>('acp_report_agent_presence', {
+        focusedSessionId: report.focusedSessionId,
+        appVisible: report.appVisible,
+        userActive: report.userActive
+      }),
     setGroupMaxHops: (limit) => invoke<void>('bots_set_group_hop_limit', { limit }),
     getAgentIdleWindow: () =>
       invoke<{ secs: number; source: 'default' | 'setting' | 'env' | 'operator' }>(

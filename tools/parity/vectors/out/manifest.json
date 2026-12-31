@@ -50,7 +50,7 @@
     "shortcuts": {
       "sources": {
         "src/renderer/stores/keyboard-shortcuts-store.ts": "5950ca70d442e27b357a98e274c283b936c51f02",
-        "src/renderer/types/settings.ts": "1217ee7007ea6acbad36d71a5386a286ec399b3c",
+        "src/renderer/types/settings.ts": "69d7e28fba26a6003716e9e1ee2c073a6d7a2eda",
         "src/renderer/lib/platform.ts": "17a189bf41b26507ad845fa1605e303018dd3d67"
       },
       "vectors": [
@@ -175,8 +175,8 @@
     "app-settings": {
       "sources": {
         "src/renderer/stores/app-settings-store.ts": "73298c75d6ed96658a32ef2156b0ec7a5017b230",
-        "src/renderer/hooks/use-app-settings.ts": "693f0bb8f4ed20411ade4f6a313869c0c3056e5b",
-        "src/renderer/types/settings.ts": "1217ee7007ea6acbad36d71a5386a286ec399b3c",
+        "src/renderer/hooks/use-app-settings.ts": "174b16581b786193fc1aadd4cffab282b7a109cb",
+        "src/renderer/types/settings.ts": "69d7e28fba26a6003716e9e1ee2c073a6d7a2eda",
         "src/renderer/lib/terminal-profiles.ts": "1cec5dfe62d3e4be0c3c7174ff19b98559567799",
         "src/renderer/lib/themes/theme-appearance.ts": "e5cc2d761062a7a057a2e0847aef9797c9ea83cf"
       },
@@ -195,7 +195,7 @@
     },
     "settings-routes": {
       "sources": {
-        "src/renderer/lib/acp-transport/ws-transport.ts": "eb50be310d4e30c9684fbc2908e3034bebe2699d",
+        "src/renderer/lib/acp-transport/ws-transport.ts": "c076c9f1038f1977fd0c2caad0233261b2feade9",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [

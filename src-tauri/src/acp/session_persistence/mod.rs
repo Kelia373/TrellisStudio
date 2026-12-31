@@ -1295,6 +1295,44 @@ impl SessionPersistence {
             .ok_or(SessionPersistenceError::SessionNotFound)
     }
 
+    /// Conservative proof that a session was never durable: it is absent from
+    /// the loaded catalog AND an exhaustive on-disk metadata scan found no
+    /// session directory naming it. Any scan/parse failure returns `false`
+    /// (cannot prove), so a temporarily unreadable index never authorizes
+    /// deleting a formal session's binding.
+    #[must_use]
+    pub fn is_proven_never_persisted(&self, session_id: &str) -> bool {
+        if self.inner.catalog.lock().contains_key(session_id) {
+            return false;
+        }
+        let entries = match fs::read_dir(&self.inner.root) {
+            Ok(entries) => entries,
+            Err(_) => return false,
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let metadata_path = path.join(METADATA_FILE);
+            let bytes = match fs::read(&metadata_path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return false,
+            };
+            let Ok(metadata) = serde_json::from_slice::<SessionMetadata>(&bytes) else {
+                return false;
+            };
+            if metadata.session_id == session_id {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Clear `bot_home` on every persisted session of `slug` except
     /// `keep_session_id` (and except a session registered by the same
     /// `keep_txn`). The caller holds `registration_lock`, so the new home
