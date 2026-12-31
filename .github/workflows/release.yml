@@ -389,8 +389,14 @@ jobs:
           expected=(windows-x64)
           manifests=()
           mkdir -p release-assets
+          notes_source="docs/release-notes/v${VERSION}.md"
           {
-            printf '%s\n\n' "$RELEASE_BODY"
+            if [[ -s "$notes_source" ]]; then
+              cat "$notes_source"
+              printf '\n\n'
+            else
+              printf '%s\n\n' "$RELEASE_BODY"
+            fi
             printf '### Installation (Windows x64)\n\n'
             printf 'Download the Windows x64 installer (`.exe` / `.msi`) from the **Assets** section below. Auto-updater signatures (`.sig`) and stable update manifests (`latest.json`, `latest-stable.json`) are included.\n\n'
             printf '> - **高速镜像（Cloudflare R2，国内加速）**: 安装包与更新清单同步发布于 `https://dl.marginworks.org/trellis/`（`latest.json` / `latest-stable.json` 均指向该镜像的版本化路径）；GitHub Releases 作为备用更新源保留。\n'
