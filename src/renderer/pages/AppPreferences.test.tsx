@@ -360,6 +360,17 @@ describe('AppPreferences idle chat window', () => {
   })
 
   it('saves Keep idle chats and pushes the window to the host', async () => {
+    vi.mocked(acpApi.getAgentIdleWindow).mockResolvedValue({
+      secs: 600,
+      source: 'default',
+      activeSecs: 600,
+      backgroundSecs: 180,
+      appBackgroundSecs: 180,
+      warmSecs: 60,
+      oneShotFallbackSecs: 60,
+      maxPrewarmAgents: 1,
+      maxIdleAgents: 3
+    })
     renderPage()
     goTo('Agents')
     fireEvent.change(await screen.findByLabelText('Close idle chats after'), {
@@ -370,6 +381,63 @@ describe('AppPreferences idle chat window', () => {
       expect(useAppSettingsStore.getState().settings.agentIdleWindowSecs).toBe(7200)
       expect(acpApi.setAgentIdleWindow).toHaveBeenCalledWith(7200)
     })
+  })
+
+  it('shows the real default unified policy when nothing is configured', async () => {
+    vi.mocked(acpApi.getAgentIdleWindow).mockResolvedValue({
+      secs: 600,
+      source: 'default',
+      activeSecs: 600,
+      backgroundSecs: 180,
+      appBackgroundSecs: 180,
+      warmSecs: 60,
+      oneShotFallbackSecs: 60,
+      maxPrewarmAgents: 1,
+      maxIdleAgents: 3
+    })
+    renderPage()
+    goTo('Agents')
+
+    expect(await screen.findByText(/Effective idle policy/)).toBeInTheDocument()
+    expect(screen.getAllByText(/Focused and active/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/Background or minimized/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/Pre-warmed/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/Max pre-warm/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/Max idle/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('10 minutes').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('3 minutes').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('1 minute').length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('shows the server env override value and keeps the saved menu from replacing it', async () => {
+    vi.mocked(acpApi.getAgentIdleWindow).mockResolvedValue({
+      secs: 120,
+      source: 'env',
+      activeSecs: 120,
+      backgroundSecs: 120,
+      appBackgroundSecs: 120,
+      warmSecs: 60,
+      oneShotFallbackSecs: 60,
+      maxPrewarmAgents: 1,
+      maxIdleAgents: 3
+    })
+    renderPage()
+    goTo('Agents')
+
+    expect(await screen.findByText(/Server environment sets the idle window/)).toBeInTheDocument()
+    expect(screen.getByText('Effective')).toBeInTheDocument()
+    expect(screen.getByText('2 minutes.')).toBeInTheDocument()
+    expect(screen.getByText(/does not override it/)).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Close idle chats after'), {
+      target: { value: '7200' }
+    })
+    await waitFor(() => {
+      expect(acpApi.setAgentIdleWindow).toHaveBeenCalledWith(7200)
+    })
+    // The host still reports the env-locked value after the refetch.
+    expect(await screen.findByText(/Server environment sets the idle window/)).toBeInTheDocument()
+    expect(screen.getByText('2 minutes.')).toBeInTheDocument()
   })
 
   it('saves and pushes a positive group chat bot reply limit', async () => {
