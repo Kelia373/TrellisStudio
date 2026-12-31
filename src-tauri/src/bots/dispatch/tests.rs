@@ -192,6 +192,7 @@ impl BotDriver for FakeDriver {
                 cwd: turn.cwd.clone(),
                 project_id: turn.project_id.clone(),
                 ref_id: turn.ref_id.clone(),
+                created_new: false,
             });
         }
         // `origin_session_id` is only the permission source; the fake mirrors
@@ -229,6 +230,7 @@ impl BotDriver for FakeDriver {
         } else {
             recorded.or_else(|| state.persisted_sessions.get(&key).cloned())
         };
+        let created_new = existing_id.is_none();
         let session_id = if let Some(id) = existing_id {
             SessionId::new(id)
         } else {
@@ -288,6 +290,7 @@ impl BotDriver for FakeDriver {
             cwd: turn.cwd.clone(),
             project_id: turn.project_id.clone(),
             ref_id: turn.ref_id.clone(),
+            created_new,
         })
     }
 

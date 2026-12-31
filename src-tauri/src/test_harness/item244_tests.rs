@@ -10,7 +10,7 @@ use super::*;
 use crate::acp::api_providers::{
     ApiProviderKind, ApiProviders, SaveApiProviderRequest,
 };
-use crate::acp::session_persistence::BotSessionKind;
+use crate::acp::session_persistence::{BotSessionKind, SessionPersistence};
 use crate::bots::mail::{MailMessageType, MailStatus, MailStore, SendMailRequest};
 use crate::bots::EngineKind;
 use crate::routing::provider_cooldown::install_cooldown_upsert_hook_for_test;
@@ -173,6 +173,46 @@ fn old_binding() -> SessionActiveBinding {
     }
 }
 
+fn submit_reply_receipt(
+    harness: &TestHarness,
+    dispatch: &Arc<BotDispatch>,
+    from_bot: &str,
+    to_bot: &str,
+    origin_session_id: Option<&str>,
+    subject: &str,
+) -> String {
+    let original = dispatch
+        .mail_store()
+        .create_from_bot(
+            to_bot,
+            SendMailRequest {
+                to_bot_slug: from_bot.to_string(),
+                msg_type: MailMessageType::Handoff,
+                subject: format!("original {subject}"),
+                body: format!("Original task: {subject}"),
+                item_id: None,
+                thread_id: None,
+                worktree_path: None,
+                diff_only: false,
+                chat: None,
+                request_id: None,
+            },
+            harness.now_ms(),
+        )
+        .expect("create original mail");
+    dispatch
+        .submit_reply(
+            from_bot,
+            &original.id,
+            "receipt body",
+            origin_session_id,
+            harness.now_ms(),
+        )
+        .expect("submit reply receipt")
+        .mail
+        .id
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn cold_dispatch_replays_target_session_on_its_persisted_binding_not_bot_default() {
     let harness = TestHarness::new().await.expect("harness");
@@ -214,11 +254,20 @@ async fn cold_dispatch_replays_target_session_on_its_persisted_binding_not_bot_d
         .create_bot("arch", EngineBinding::default())
         .expect("arch");
 
-    let home_id = new_bot_chat_session(&harness, "writer", &old_key, true).await;
+    // Home B and ordinary chat A carry independent bindings: different
+    // account, agent and model (Item #247).
+    let home_id = new_bot_chat_session(&harness, "writer", &new_key, true).await;
     let chat_id = new_bot_chat_session(&harness, "writer", &old_key, false).await;
-    let mut home_binding = old_binding();
-    home_binding.agent_id = old_key.clone();
-    let chat_binding = home_binding.clone();
+    let home_binding = SessionActiveBinding {
+        account_id: Some("acct-new".into()),
+        agent_id: new_key.clone(),
+        model_id: Some("model-new".into()),
+        thinking_level: None,
+        pool_id: Some(pool_b.id.clone()),
+    };
+    let mut chat_binding = old_binding();
+    chat_binding.agent_id = old_key.clone();
+    chat_binding.pool_id = Some(pool_a.id.clone());
     harness
         .bindings()
         .set(&home_id, home_binding.clone())
@@ -241,19 +290,20 @@ async fn cold_dispatch_replays_target_session_on_its_persisted_binding_not_bot_d
     let dispatch = harness.dispatch().expect("dispatch");
     let home_mail = submit_chat_mail(&harness, &dispatch, "writer", Some("home"), "Cold home");
     wait_until(
-        || old_agent.prompt_count() >= 1 || mail_terminal(&harness, &home_mail),
+        || new_agent.prompt_count() >= 1 || mail_terminal(&harness, &home_mail),
         "cold home dispatch to settle",
     )
     .await;
-    assert_eq!(old_agent.prompt_count(), 1, "home replay runs on the old agent");
-    assert_eq!(new_agent.prompt_count(), 0, "the new default agent sees no prompt");
+    assert_eq!(new_agent.prompt_count(), 1, "home replay runs on Home B's agent");
+    assert_eq!(old_agent.prompt_count(), 0, "chat A's agent sees no home prompt");
     assert_eq!(
         harness.bindings().get(&home_id).unwrap().unwrap(),
         home_binding,
         "the old Home session binding is never rewritten with the Bot default"
     );
 
-    // 2. Same rule for an explicit old session ID route.
+    // 2. Same rule for an explicit old session ID route, on chat A's own
+    // distinct binding (never Home B's agent or the changed Bot default).
     drop(dispatch);
     let dispatch = harness.dispatch().expect("fresh dispatch");
     let chat_mail = submit_chat_mail(
@@ -264,12 +314,12 @@ async fn cold_dispatch_replays_target_session_on_its_persisted_binding_not_bot_d
         "Cold session",
     );
     wait_until(
-        || old_agent.prompt_count() >= 2 || mail_terminal(&harness, &chat_mail),
+        || old_agent.prompt_count() >= 1 || mail_terminal(&harness, &chat_mail),
         "cold session dispatch to settle",
     )
     .await;
-    assert_eq!(old_agent.prompt_count(), 2, "session replay runs on the old agent");
-    assert_eq!(new_agent.prompt_count(), 0);
+    assert_eq!(old_agent.prompt_count(), 1, "session replay runs on chat A's agent");
+    assert_eq!(new_agent.prompt_count(), 1);
     assert_eq!(
         harness.bindings().get(&chat_id).unwrap().unwrap(),
         chat_binding,
@@ -774,5 +824,626 @@ fn sqlite_paused_is_never_overwritten_by_late_cooldown_across_connections() {
     assert_eq!(
         store_a.get(&key).unwrap().unwrap().status,
         CooldownStatus::Paused
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispatch_open_stale_chat_reroutes_to_home_binding_without_overwriting_it() {
+    let harness = TestHarness::new().await.expect("harness");
+    let agent_a_key = harness.unique_agent_key("reroute-open-a");
+    let agent_b_key = harness.unique_agent_key("reroute-open-b");
+    let agent_a = harness.install_agent(
+        &agent_a_key,
+        HarnessAgentScript::new()
+            .model_config("model-a", &["model-a"], None, &[])
+            .turns(vec![HarnessTurn::Complete]),
+    );
+    let agent_b = harness.install_agent(
+        &agent_b_key,
+        HarnessAgentScript::new()
+            .model_config("model-b", &["model-b"], None, &[])
+            .turns(vec![HarnessTurn::Complete]),
+    );
+    let pool_a = harness
+        .create_pool(
+            "Open A",
+            vec![slot("acct-open-a", &agent_a_key, "model-a", None)],
+            retry_policy(60),
+        )
+        .expect("pool A");
+    let pool_b = harness
+        .create_pool(
+            "Open B",
+            vec![slot("acct-open-b", &agent_b_key, "model-b", None)],
+            retry_policy(60),
+        )
+        .expect("pool B");
+    harness
+        .create_bot(
+            "writer",
+            bot_binding(&pool_a.id, "acct-open-a", &agent_a_key, "model-a", None),
+        )
+        .expect("writer");
+    harness
+        .create_bot("arch", EngineBinding::default())
+        .expect("arch");
+
+    // Home B has its own account/agent/model binding, distinct from chat A.
+    let home_b = new_bot_chat_session(&harness, "writer", &agent_b_key, true).await;
+    let binding_b = SessionActiveBinding {
+        account_id: Some("acct-open-b".into()),
+        agent_id: agent_b_key.clone(),
+        model_id: Some("model-b".into()),
+        thinking_level: None,
+        pool_id: Some(pool_b.id.clone()),
+    };
+    harness
+        .bindings()
+        .set(&home_b, binding_b.clone())
+        .expect("home B binding");
+    let chat_a = new_bot_chat_session(&harness, "writer", &agent_a_key, false).await;
+    let mut binding_a = old_binding();
+    binding_a.account_id = Some("acct-open-a".into());
+    binding_a.agent_id = agent_a_key.clone();
+    binding_a.model_id = Some("model-a".into());
+    binding_a.pool_id = Some(pool_a.id.clone());
+    harness
+        .bindings()
+        .set(&chat_a, binding_a.clone())
+        .expect("chat A binding");
+
+    // Session A stays persisted but its live ACP process no longer knows it:
+    // reopening A at the open stage fails with `session not found`.
+    harness
+        .acp()
+        .close_session(&AgentId(agent_a_key.clone()), SessionId(chat_a.clone()))
+        .await
+        .expect("close live A session");
+
+    let dispatch = harness.dispatch().expect("dispatch");
+    let mail_id = submit_reply_receipt(
+        &harness,
+        &dispatch,
+        "arch",
+        "writer",
+        Some(&chat_a),
+        "open stale A",
+    );
+    wait_until(
+        || {
+            (agent_b.prompt_count() >= 1
+                && dispatch
+                    .queue_store()
+                    .pending_count()
+                    .expect("queue pending")
+                    == 0)
+                || mail_terminal(&harness, &mail_id)
+        },
+        "open-stage stale chat to reroute to Home B",
+    )
+    .await;
+
+    assert_eq!(
+        agent_b.prompt_count(),
+        1,
+        "the receipt must execute on Home B's agent after A reports session not found"
+    );
+    assert_eq!(agent_a.prompt_count(), 0, "stale chat A runs no prompt");
+    let states = agent_b.prompt_states();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].session_id, home_b);
+    assert_eq!(states[0].model.as_deref(), Some("model-b"));
+    assert_eq!(
+        harness.bindings().get(&home_b).unwrap(),
+        Some(binding_b),
+        "reopening Home B must never overwrite its persisted binding with A's"
+    );
+    assert_eq!(
+        harness.bindings().get(&chat_a).unwrap(),
+        Some(binding_a),
+        "the stale chat's own binding stays untouched"
+    );
+    assert_eq!(
+        harness.bindings().list().unwrap().len(),
+        2,
+        "no extra binding row is written for the rerouted turn"
+    );
+    let stored = MailStore::open(harness.data_dir())
+        .expect("mail store")
+        .get(&mail_id)
+        .expect("read mail")
+        .expect("mail exists");
+    assert_eq!(stored.status, MailStatus::Delivered);
+    assert_eq!(stored.session_id.as_deref(), Some(home_b.as_str()));
+    drop(dispatch);
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispatch_delivery_stale_chat_reroutes_to_home_binding_without_overwriting_it() {
+    let harness = TestHarness::new().await.expect("harness");
+    let agent_a_key = harness.unique_agent_key("reroute-deliver-a");
+    let agent_b_key = harness.unique_agent_key("reroute-deliver-b");
+    let agent_a = harness.install_agent(
+        &agent_a_key,
+        HarnessAgentScript::new()
+            .model_config("model-a", &["model-a"], None, &[])
+            .turns(vec![HarnessTurn::Fail(
+                "Invalid params: session not found".to_string(),
+            )]),
+    );
+    let agent_b = harness.install_agent(
+        &agent_b_key,
+        HarnessAgentScript::new()
+            .model_config("model-b", &["model-b"], None, &[])
+            .turns(vec![HarnessTurn::Complete]),
+    );
+    let pool_a = harness
+        .create_pool(
+            "Deliver A",
+            vec![slot("acct-deliver-a", &agent_a_key, "model-a", None)],
+            retry_policy(60),
+        )
+        .expect("pool A");
+    let pool_b = harness
+        .create_pool(
+            "Deliver B",
+            vec![slot("acct-deliver-b", &agent_b_key, "model-b", None)],
+            retry_policy(60),
+        )
+        .expect("pool B");
+    harness
+        .create_bot(
+            "writer",
+            bot_binding(&pool_a.id, "acct-deliver-a", &agent_a_key, "model-a", None),
+        )
+        .expect("writer");
+    harness
+        .create_bot("arch", EngineBinding::default())
+        .expect("arch");
+
+    let home_b = new_bot_chat_session(&harness, "writer", &agent_b_key, true).await;
+    let binding_b = SessionActiveBinding {
+        account_id: Some("acct-deliver-b".into()),
+        agent_id: agent_b_key.clone(),
+        model_id: Some("model-b".into()),
+        thinking_level: None,
+        pool_id: Some(pool_b.id.clone()),
+    };
+    harness
+        .bindings()
+        .set(&home_b, binding_b.clone())
+        .expect("home B binding");
+    let chat_a = new_bot_chat_session(&harness, "writer", &agent_a_key, false).await;
+    let mut binding_a = old_binding();
+    binding_a.account_id = Some("acct-deliver-a".into());
+    binding_a.agent_id = agent_a_key.clone();
+    binding_a.model_id = Some("model-a".into());
+    binding_a.pool_id = Some(pool_a.id.clone());
+    harness
+        .bindings()
+        .set(&chat_a, binding_a.clone())
+        .expect("chat A binding");
+
+    let dispatch = harness.dispatch().expect("dispatch");
+    let mail_id = submit_reply_receipt(
+        &harness,
+        &dispatch,
+        "arch",
+        "writer",
+        Some(&chat_a),
+        "delivery stale A",
+    );
+    wait_until(
+        || {
+            (agent_b.prompt_count() >= 1
+                && dispatch
+                    .queue_store()
+                    .pending_count()
+                    .expect("queue pending")
+                    == 0)
+                || mail_terminal(&harness, &mail_id)
+        },
+        "delivery-stage stale chat to reroute to Home B",
+    )
+    .await;
+
+    assert_eq!(
+        agent_a.prompt_count(),
+        1,
+        "chat A receives the first delivery attempt that reports session not found"
+    );
+    assert_eq!(
+        agent_b.prompt_count(),
+        1,
+        "the retry must execute on Home B's agent after resolving B's binding"
+    );
+    let states = agent_b.prompt_states();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].session_id, home_b);
+    assert_eq!(states[0].model.as_deref(), Some("model-b"));
+    assert_eq!(
+        harness.bindings().get(&home_b).unwrap(),
+        Some(binding_b),
+        "reopening Home B must never overwrite its persisted binding with A's"
+    );
+    assert_eq!(
+        harness.bindings().get(&chat_a).unwrap(),
+        Some(binding_a),
+        "the stale chat's own binding stays untouched"
+    );
+    assert_eq!(
+        harness.bindings().list().unwrap().len(),
+        2,
+        "no extra binding row is written for the rerouted turn"
+    );
+    let stored = MailStore::open(harness.data_dir())
+        .expect("mail store")
+        .get(&mail_id)
+        .expect("read mail")
+        .expect("mail exists");
+    assert_eq!(stored.status, MailStatus::Delivered);
+    assert_eq!(stored.session_id.as_deref(), Some(home_b.as_str()));
+    drop(dispatch);
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispatch_rejects_cached_slot_session_before_recomputing_the_new_target_route() {
+    let harness = TestHarness::new().await.expect("harness");
+    let agent_a_key = harness.unique_agent_key("cache-reject-a");
+    let agent_b_key = harness.unique_agent_key("cache-reject-b");
+    let agent_a = harness.install_agent(
+        &agent_a_key,
+        HarnessAgentScript::new()
+            .model_config("model-a", &["model-a"], None, &[])
+            .turns(vec![HarnessTurn::Complete]),
+    );
+    let agent_b = harness.install_agent(
+        &agent_b_key,
+        HarnessAgentScript::new()
+            .model_config("model-b", &["model-b"], None, &[])
+            .turns(vec![HarnessTurn::Complete]),
+    );
+    let pool_a = harness
+        .create_pool(
+            "Cache A",
+            vec![slot("acct-cache-a", &agent_a_key, "model-a", None)],
+            retry_policy(60),
+        )
+        .expect("pool A");
+    let pool_b = harness
+        .create_pool(
+            "Cache B",
+            vec![slot("acct-cache-b", &agent_b_key, "model-b", None)],
+            retry_policy(60),
+        )
+        .expect("pool B");
+    harness
+        .create_bot(
+            "writer",
+            bot_binding(&pool_a.id, "acct-cache-a", &agent_a_key, "model-a", None),
+        )
+        .expect("writer");
+    harness
+        .create_bot("arch", EngineBinding::default())
+        .expect("arch");
+
+    // Home B is the cached slot session with its own B binding.
+    let home_b = new_bot_chat_session(&harness, "writer", &agent_b_key, true).await;
+    let binding_b = SessionActiveBinding {
+        account_id: Some("acct-cache-b".into()),
+        agent_id: agent_b_key.clone(),
+        model_id: Some("model-b".into()),
+        thinking_level: None,
+        pool_id: Some(pool_b.id.clone()),
+    };
+    harness
+        .bindings()
+        .set(&home_b, binding_b.clone())
+        .expect("home B binding");
+    let expected_a = SessionActiveBinding {
+        account_id: Some("acct-cache-a".into()),
+        agent_id: agent_a_key.clone(),
+        model_id: Some("model-a".into()),
+        thinking_level: None,
+        pool_id: Some(pool_a.id.clone()),
+    };
+
+    let dispatch = harness.dispatch().expect("dispatch");
+    // 1. Cache Home B in the bot_home slot.
+    submit_reply_receipt(
+        &harness,
+        &dispatch,
+        "arch",
+        "writer",
+        Some(&home_b),
+        "seed cached home",
+    );
+    wait_until(
+        || {
+            agent_b.prompt_count() >= 1
+                && dispatch
+                    .queue_store()
+                    .pending_count()
+                    .expect("queue pending")
+                    == 0
+        },
+        "seed receipt to finish on cached Home B",
+    )
+    .await;
+    assert_eq!(agent_b.prompt_count(), 1);
+    assert_eq!(agent_a.prompt_count(), 0);
+    assert_eq!(
+        harness.bindings().get(&home_b).unwrap(),
+        Some(binding_b.clone())
+    );
+
+    // 2. Remove Home's home flag so the new receipt must create a fresh Home
+    // on the Bot default (A), while the slot still caches session B.
+    harness
+        .persistence()
+        .clear_bot_home("writer", None)
+        .await
+        .expect("demote cached Home");
+    assert_ne!(
+        harness.persistence().metadata(&home_b).unwrap().bot_home,
+        Some(true)
+    );
+
+    let mail_id = submit_reply_receipt(
+        &harness,
+        &dispatch,
+        "arch",
+        "writer",
+        None,
+        "fresh home after cache",
+    );
+    wait_until(
+        || {
+            (agent_a.prompt_count() >= 1
+                && dispatch
+                    .queue_store()
+                    .pending_count()
+                    .expect("queue pending")
+                    == 0)
+                || mail_terminal(&harness, &mail_id)
+        },
+        "fresh Home creation to reroute onto the Bot default A",
+    )
+    .await;
+
+    assert_eq!(
+        agent_a.prompt_count(),
+        1,
+        "rejecting the cached session must recompute the fresh Home route on Bot default A"
+    );
+    assert_eq!(
+        agent_b.prompt_count(),
+        1,
+        "the cached B session must not receive the new task"
+    );
+    let states = agent_a.prompt_states();
+    assert_eq!(states.len(), 1);
+    let fresh_home = states[0].session_id.clone();
+    assert_ne!(fresh_home, home_b);
+    assert_eq!(states[0].model.as_deref(), Some("model-a"));
+    assert_eq!(
+        harness.bindings().get(&fresh_home).unwrap(),
+        Some(expected_a),
+        "the new session persists the recomputed A route, not the cached B binding"
+    );
+    assert_eq!(
+        harness.bindings().get(&home_b).unwrap(),
+        Some(binding_b),
+        "the old cached session keeps its own binding untouched"
+    );
+    drop(dispatch);
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn background_new_session_binding_failure_rolls_back_history_and_binding() {
+    let harness = TestHarness::new().await.expect("harness");
+    let agent_key = harness.unique_agent_key("dispatch-rollback");
+    let new_session_id = format!("{agent_key}-new");
+    let agent = harness.install_agent(
+        &agent_key,
+        HarnessAgentScript::new()
+            .new_session_with_id(new_session_id.clone())
+            .turns(vec![HarnessTurn::Complete]),
+    );
+    harness
+        .create_bot(
+            "writer",
+            EngineBinding {
+                kind: EngineKind::Acp,
+                agent_id: Some(agent_key.clone()),
+                provider_id: None,
+                model: None,
+                thought_level: None,
+                pool_id: Some("auto".into()),
+                account_id: None,
+            },
+        )
+        .expect("writer");
+    harness
+        .create_bot("arch", EngineBinding::default())
+        .expect("arch");
+
+    let dispatch = harness.dispatch().expect("dispatch");
+    harness.fail_next_binding_write(&new_session_id);
+    let mail_id = submit_chat_mail(
+        &harness,
+        &dispatch,
+        "writer",
+        Some("new"),
+        "New session rollback",
+    );
+    wait_until(
+        || {
+            mail_terminal(&harness, &mail_id)
+                && dispatch
+                    .queue_store()
+                    .pending_count()
+                    .expect("queue pending")
+                    == 0
+        },
+        "binding failure to roll back the new persistent session",
+    )
+    .await;
+
+    assert_eq!(
+        agent.prompt_count(),
+        0,
+        "a session whose binding failed to persist never receives a prompt"
+    );
+    assert!(
+        !agent.session_ids().contains(&new_session_id),
+        "the rolled-back session is closed on the agent"
+    );
+    assert_eq!(
+        mail_status(&harness, &mail_id),
+        MailStatus::Nacked,
+        "the task fails visibly as Auto-NACK"
+    );
+    assert!(
+        harness
+            .bindings()
+            .get(&new_session_id)
+            .expect("read binding")
+            .is_none(),
+        "no binding row was written"
+    );
+    assert!(
+        harness.persistence().metadata(&new_session_id).is_err(),
+        "the newly created session's persisted history is rolled back, not orphaned"
+    );
+
+    drop(dispatch);
+    harness.shutdown().await;
+    let reopened = SessionPersistence::open(harness.data_dir().join("sessions"))
+        .await
+        .expect("reopen persistence");
+    assert!(
+        reopened.metadata(&new_session_id).is_err(),
+        "after restart the rolled-back session has no history metadata"
+    );
+    assert!(
+        reopened
+            .list_sessions()
+            .iter()
+            .all(|entry| entry.session_id != new_session_id),
+        "after restart the rolled-back session is absent from history"
+    );
+    reopened.shutdown().await.expect("shutdown reopened");
+    let bindings = SessionBindings::new(harness.data_dir());
+    assert!(
+        bindings
+            .get(&new_session_id)
+            .expect("reopened bindings")
+            .is_none(),
+        "after restart no binding record remains"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn background_reopened_session_binding_failure_keeps_history_and_binding() {
+    let harness = TestHarness::new().await.expect("harness");
+    let agent_key = harness.unique_agent_key("dispatch-reopen-keep");
+    let agent = harness.install_agent(
+        &agent_key,
+        HarnessAgentScript::new()
+            .model_config("model-reopen", &["model-reopen"], None, &[])
+            .turns(vec![HarnessTurn::Complete]),
+    );
+    let pool = harness
+        .create_pool(
+            "Reopen keep",
+            vec![slot("acct-reopen", &agent_key, "model-reopen", None)],
+            retry_policy(60),
+        )
+        .expect("pool");
+    harness
+        .create_bot(
+            "writer",
+            bot_binding(&pool.id, "acct-reopen", &agent_key, "model-reopen", None),
+        )
+        .expect("writer");
+    harness
+        .create_bot("arch", EngineBinding::default())
+        .expect("arch");
+    let existing_id = new_bot_chat_session(&harness, "writer", &agent_key, true).await;
+    let existing_binding = SessionActiveBinding {
+        account_id: Some("acct-reopen-existing".into()),
+        agent_id: agent_key.clone(),
+        model_id: Some("model-reopen".into()),
+        thinking_level: None,
+        pool_id: Some(pool.id.clone()),
+    };
+    harness
+        .bindings()
+        .set(&existing_id, existing_binding.clone())
+        .expect("existing binding");
+
+    let dispatch = harness.dispatch().expect("dispatch");
+    // Even if a binding-write failure is armed for the existing session, a
+    // reopen must not attempt the write and must not roll back its history.
+    harness.fail_next_binding_write(&existing_id);
+    let mail_id = submit_chat_mail(
+        &harness,
+        &dispatch,
+        "writer",
+        Some("home"),
+        "Reopen existing",
+    );
+    wait_until(
+        || {
+            (agent.prompt_count() >= 1
+                && dispatch
+                    .queue_store()
+                    .pending_count()
+                    .expect("queue pending")
+                    == 0)
+                || mail_terminal(&harness, &mail_id)
+        },
+        "reopened existing Home to finish",
+    )
+    .await;
+
+    assert_eq!(agent.prompt_count(), 1);
+    let states = agent.prompt_states();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].session_id, existing_id);
+    assert!(harness.persistence().metadata(&existing_id).is_ok());
+    assert_eq!(
+        harness.bindings().get(&existing_id).unwrap(),
+        Some(existing_binding.clone()),
+        "reopening an existing session must not overwrite its binding"
+    );
+    let unconsumed = harness
+        .bindings()
+        .set(&existing_id, existing_binding.clone());
+    assert!(
+        unconsumed.is_err(),
+        "reopen never attempted a binding write (the injected failure is still armed)"
+    );
+    assert!(harness.persistence().metadata(&existing_id).is_ok());
+
+    drop(dispatch);
+    harness.shutdown().await;
+    let reopened = SessionPersistence::open(harness.data_dir().join("sessions"))
+        .await
+        .expect("reopen persistence");
+    assert!(
+        reopened.metadata(&existing_id).is_ok(),
+        "the reopened session's history survives the failed binding-write injection"
+    );
+    reopened.shutdown().await.expect("shutdown reopened");
+    assert_eq!(
+        SessionBindings::new(harness.data_dir())
+            .get(&existing_id)
+            .expect("reopened bindings"),
+        Some(existing_binding)
     );
 }

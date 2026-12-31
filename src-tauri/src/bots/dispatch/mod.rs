@@ -84,6 +84,10 @@ pub struct TaskSession {
     pub cwd: String,
     pub project_id: Option<String>,
     pub ref_id: String,
+    /// Whether this open call created a brand-new persisted session. Reopening
+    /// an existing session returns `false`; only `true` may persist a fresh
+    /// routing binding or roll back session history on later failure.
+    pub created_new: bool,
 }
 
 /// The peer-dispatch origin of one running bot session, derived from the
@@ -169,6 +173,14 @@ pub trait BotDriver: Send + Sync {
     ) -> TurnOutcome;
 
     async fn release(&self, session: &TaskSession);
+
+    /// Roll back a task session that this turn newly created and whose binding
+    /// persistence failed: close it, delete its persisted history and reclaim
+    /// the now-idle process. Reopened existing sessions must never call this;
+    /// they use `release` so their history is preserved.
+    async fn rollback_created_task_session(&self, session: &TaskSession) {
+        self.release(session).await;
+    }
 
     /// Cancel the active turn of `session` and write the host interruption
     /// notice into that same chat. Drivers without a live agent (tests) accept
@@ -1664,55 +1676,11 @@ impl BotDispatch {
         let mut route_override: Option<crate::routing::InitialRouteDecision> = None;
         let mut route_attempts = 0usize;
         let mut session = reuse_session;
+        let mut session_not_found_retried = false;
         loop {
-        route_attempts += 1;
-        if route_attempts > 8 {
-            let reason = "route switch attempts exhausted".to_string();
-            if let Some(active) = session.take() {
-                self.driver.release(&active).await;
-            }
-            self.handle_job_failure(&payload, &target_bot, &reason, now);
-            self.finalize_job(slot_id, &entry.id, None, false, group_job, now);
-            self.kick_background();
-            return;
-        }
-        let explicit_target = turn
-            .target_session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_string);
-        let target_session_id = explicit_target
-            .or_else(|| session.as_ref().map(|active| active.session_id.0.clone()))
-            .or_else(|| {
-                if turn.fresh_session {
-                    return None;
-                }
-                turn.session_ref
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| {
-                        self.driver.existing_task_session_id(
-                            &target_bot,
-                            turn.kind,
-                            &turn.ref_id,
-                            &turn.cwd,
-                            turn.project_id.as_deref(),
-                        )
-                    })
-            });
-        let decision = match self.dispatch_route_decision(
-            &bot,
-            target_session_id.as_deref(),
-            route_override.take(),
-            account_availability.as_ref(),
-            now,
-        ) {
-            Ok(decision) => decision,
-            Err(error) => {
-                let reason = error.to_string();
+            route_attempts += 1;
+            if route_attempts > 8 {
+                let reason = "route switch attempts exhausted".to_string();
                 if let Some(active) = session.take() {
                     self.driver.release(&active).await;
                 }
@@ -1721,225 +1689,253 @@ impl BotDispatch {
                 self.kick_background();
                 return;
             }
-        };
-        let mut attempt_bot = bot.clone();
-        decision.apply_to_bot_package(&mut attempt_bot);
-        let reuse_matches = match (&session, &turn.target_session_id) {
-            (Some(active), Some(target)) => active.session_id.0.as_str() == target.as_str(),
-            (Some(active), None) => match turn.session_ref.as_deref() {
-                Some(recorded) => active.session_id.0.as_str() == recorded,
-                None => !turn.fresh_session,
-            },
-            (None, _) => false,
-        } && session
-            .as_ref()
-            .is_some_and(|active| workspace_matches_session(&workspace, active));
-        if !reuse_matches {
-            if let Some(old) = session.take() {
-                self.driver.release(&old).await;
+            // Reject an unusable cached slot session BEFORE deriving the route
+            // target from it. A stale/unrelated cached session must never leak
+            // its old route into the real target resolved below.
+            let reuse_matches = match (&session, &turn.target_session_id) {
+                (Some(active), Some(target)) => active.session_id.0.as_str() == target.as_str(),
+                (Some(active), None) => match turn.session_ref.as_deref() {
+                    Some(recorded) => active.session_id.0.as_str() == recorded,
+                    None => !turn.fresh_session,
+                },
+                (None, _) => false,
+            } && session
+                .as_ref()
+                .is_some_and(|active| workspace_matches_session(&workspace, active));
+            if !reuse_matches {
+                if let Some(old) = session.take() {
+                    self.driver.release(&old).await;
+                }
             }
-        }
-        let mut session_not_found_retried = false;
-        if session.is_none() {
-            let opened = match self.driver.open_task_session(&target_bot, &attempt_bot, &turn).await {
-                Ok(opened) => Ok(opened),
-                Err(reason)
-                    if mail_job
-                        && !session_not_found_retried
-                        && is_session_not_found_reason(&reason) =>
-                {
-                    log::warn!(
-                        "[bot-dispatch] target session for {} is stale ({reason}); rebuilding a fresh session and retrying once",
-                        entry.id
-                    );
-                    session_not_found_retried = true;
-                    if let JobPayload::Mail(mail) = &payload {
-                        turn = fresh_session_retry_turn(self.driver.as_ref(), &turn, mail);
+            let explicit_target = turn
+                .target_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string);
+            let target_session_id = explicit_target
+                .or_else(|| session.as_ref().map(|active| active.session_id.0.clone()))
+                .or_else(|| {
+                    if turn.fresh_session {
+                        return None;
                     }
-                    self.driver.open_task_session(&target_bot, &attempt_bot, &turn).await
-                }
-                Err(reason) => Err(reason),
-            };
-            match opened {
-                Ok(opened) => {
-                    // Only a newly created session adopts the resolved route
-                    // binding. A cold replay of an existing target session
-                    // keeps its own persisted binding untouched.
-                    let opened_new = target_session_id.as_deref()
-                        != Some(opened.session_id.0.as_str());
-                    let binding = decision.to_session_binding();
-                    if opened_new && !binding.agent_id.trim().is_empty() {
-                        if let Err(error) = crate::routing::SessionBindings::new(&self.app_data)
-                            .set(&opened.session_id.0, binding)
-                        {
-                            let reason = format!(
-                                "could not persist the routing binding for session {}: {error}",
-                                crate::logging::redact_session_id(&opened.session_id.0)
-                            );
-                            log::warn!("[bot-dispatch] {reason}");
-                            self.driver.release(&opened).await;
-                            self.handle_job_failure(&payload, &target_bot, &reason, now);
-                            self.finalize_job(slot_id, &entry.id, None, false, group_job, now);
-                            self.kick_background();
-                            return;
-                        }
+                    turn.session_ref
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            self.driver.existing_task_session_id(
+                                &target_bot,
+                                turn.kind,
+                                &turn.ref_id,
+                                &turn.cwd,
+                                turn.project_id.as_deref(),
+                            )
+                        })
+                });
+            let decision = match self.dispatch_route_decision(
+                &bot,
+                target_session_id.as_deref(),
+                route_override.take(),
+                account_availability.as_ref(),
+                now,
+            ) {
+                Ok(decision) => decision,
+                Err(error) => {
+                    let reason = error.to_string();
+                    if let Some(active) = session.take() {
+                        self.driver.release(&active).await;
                     }
-                    session = Some(opened)
-                }
-                Err(reason) => {
                     self.handle_job_failure(&payload, &target_bot, &reason, now);
                     self.finalize_job(slot_id, &entry.id, None, false, group_job, now);
                     self.kick_background();
                     return;
                 }
-            }
-        }
-        let mut active = session.clone().expect("session checked");
-        if mail_job || group_job {
-            self.publish_session_started(&target_bot, &active.session_id.0);
-        }
-        if let JobPayload::Mail(mail) = &payload {
-            if entry.not_before_ms > 0 {
-                self.resume_quota_item(mail, &active.ref_id, now);
-            }
-        }
-        let group_delegation = matches!(&payload, JobPayload::Group { .. })
-            .then(|| Arc::new(GroupDelegation::new()));
-        if let Ok(mut state) = self.state.lock() {
-            if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == slot_id) {
-                slot.session = Some(active.clone());
-                slot.group_delegation = group_delegation.clone();
-            }
-        }
-        if let JobPayload::Mail(mail) = &payload {
-            let transition = if route_attempts == 1 {
-                match self.mail.mark_delivered(&mail.id, &active.session_id.0, now) {
-                    Ok(true) => Ok(()),
-                    Ok(false) => Err(
-                        "mail was no longer queued (zero-row conditional mark); refusing to deliver"
-                            .to_string(),
-                    ),
-                    Err(error) => Err(format!(
-                        "mail could not be marked delivered; refusing to deliver: {error}"
-                    )),
-                }
-            } else {
-                // A Switch retry continues the already-delivered mail on a new
-                // session: point the delivered record at the replacement.
-                match self.mail.get(&mail.id) {
-                    Ok(Some(current)) if current.status == MailStatus::Cancelled => {
-                        Err("mail was cancelled before the route switch delivered".to_string())
-                    }
-                    Ok(Some(_)) => {
-                        if let Err(error) = self.mail.update_delivered_session(
-                            &mail.id,
-                            &active.session_id.0,
-                            now_ms(),
-                        ) {
-                            log::warn!(
-                                "[bot-dispatch] could not point switched mail {} at its new session: {error}",
-                                mail.id
-                            );
-                        }
-                        Ok(())
-                    }
-                    Ok(None) => Err("mail disappeared before the route switch delivered".to_string()),
-                    Err(error) => Err(format!("mail could not be re-read after route switch: {error}")),
-                }
             };
-            if let Err(reason) = transition {
-                log::warn!("[bot-dispatch] mail {} {reason}", mail.id);
-                let terminal = matches!(
+            let mut attempt_bot = bot.clone();
+            decision.apply_to_bot_package(&mut attempt_bot);
+            if session.is_none() {
+                let opened = match self
+                    .driver
+                    .open_task_session(&target_bot, &attempt_bot, &turn)
+                    .await
+                {
+                    Ok(opened) => Ok(opened),
+                    Err(reason)
+                        if mail_job
+                            && !session_not_found_retried
+                            && is_session_not_found_reason(&reason) =>
+                    {
+                        log::warn!(
+                            "[bot-dispatch] target session for {} is stale ({reason}); resolving the replacement target and retrying once",
+                            entry.id
+                        );
+                        session_not_found_retried = true;
+                        if let JobPayload::Mail(mail) = &payload {
+                            turn = fresh_session_retry_turn(self.driver.as_ref(), &turn, mail);
+                        }
+                        // Re-resolve the final target session and its route on
+                        // the next iteration; never reuse the stale decision.
+                        continue;
+                    }
+                    Err(reason) => Err(reason),
+                };
+                match opened {
+                    Ok(opened) => {
+                        // Only a session explicitly reported as newly created
+                        // adopts the resolved route binding. Reopening an
+                        // existing target session keeps its persisted binding.
+                        let binding = decision.to_session_binding();
+                        if opened.created_new && !binding.agent_id.trim().is_empty() {
+                            if let Err(error) =
+                                crate::routing::SessionBindings::new(&self.app_data)
+                                    .set(&opened.session_id.0, binding)
+                            {
+                                let reason = format!(
+                                    "could not persist the routing binding for session {}: {error}",
+                                    crate::logging::redact_session_id(&opened.session_id.0)
+                                );
+                                log::warn!("[bot-dispatch] {reason}");
+                                self.driver.rollback_created_task_session(&opened).await;
+                                self.handle_job_failure(&payload, &target_bot, &reason, now);
+                                self.finalize_job(
+                                    slot_id,
+                                    &entry.id,
+                                    None,
+                                    false,
+                                    group_job,
+                                    now,
+                                );
+                                self.kick_background();
+                                return;
+                            }
+                        }
+                        session = Some(opened);
+                    }
+                    Err(reason) => {
+                        self.handle_job_failure(&payload, &target_bot, &reason, now);
+                        self.finalize_job(slot_id, &entry.id, None, false, group_job, now);
+                        self.kick_background();
+                        return;
+                    }
+                }
+            }
+            let active = session.clone().expect("session checked");
+            if mail_job || group_job {
+                self.publish_session_started(&target_bot, &active.session_id.0);
+            }
+            if let JobPayload::Mail(mail) = &payload {
+                if entry.not_before_ms > 0 {
+                    self.resume_quota_item(mail, &active.ref_id, now);
+                }
+            }
+            let group_delegation = matches!(&payload, JobPayload::Group { .. })
+                .then(|| Arc::new(GroupDelegation::new()));
+            if let Ok(mut state) = self.state.lock() {
+                if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == slot_id) {
+                    slot.session = Some(active.clone());
+                    slot.group_delegation = group_delegation.clone();
+                }
+            }
+            if let JobPayload::Mail(mail) = &payload {
+                // A stale-target retry re-resolves the target before delivery,
+                // so a later route attempt can still be the first to mark a
+                // queued mail delivered. Only an already-delivered row gets
+                // its session pointer updated.
+                let still_queued = matches!(
                     self.mail.get(&mail.id),
-                    Ok(Some(current))
-                        if matches!(
-                            current.status,
-                            MailStatus::Replied | MailStatus::Nacked | MailStatus::Cancelled
-                        )
+                    Ok(Some(current)) if current.status == MailStatus::Queued
+                );
+                let transition = if route_attempts == 1 || still_queued {
+                    match self.mail.mark_delivered(&mail.id, &active.session_id.0, now) {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err(
+                            "mail was no longer queued (zero-row conditional mark); refusing to deliver"
+                                .to_string(),
+                        ),
+                        Err(error) => Err(format!(
+                            "mail could not be marked delivered; refusing to deliver: {error}"
+                        )),
+                    }
+                } else {
+                    // A Switch retry continues the already-delivered mail on a new
+                    // session: point the delivered record at the replacement.
+                    match self.mail.get(&mail.id) {
+                        Ok(Some(current)) if current.status == MailStatus::Cancelled => {
+                            Err("mail was cancelled before the route switch delivered".to_string())
+                        }
+                        Ok(Some(_)) => {
+                            if let Err(error) = self.mail.update_delivered_session(
+                                &mail.id,
+                                &active.session_id.0,
+                                now_ms(),
+                            ) {
+                                log::warn!(
+                                    "[bot-dispatch] could not point switched mail {} at its new session: {error}",
+                                    mail.id
+                                );
+                            }
+                            Ok(())
+                        }
+                        Ok(None) => {
+                            Err("mail disappeared before the route switch delivered".to_string())
+                        }
+                        Err(error) => Err(format!(
+                            "mail could not be re-read after route switch: {error}"
+                        )),
+                    }
+                };
+                if let Err(reason) = transition {
+                    log::warn!("[bot-dispatch] mail {} {reason}", mail.id);
+                    let terminal = matches!(
+                        self.mail.get(&mail.id),
+                        Ok(Some(current))
+                            if matches!(
+                                current.status,
+                                MailStatus::Replied | MailStatus::Nacked | MailStatus::Cancelled
+                            )
+                    );
+                    self.driver.release(&active).await;
+                    self.finalize_job(slot_id, &entry.id, None, false, !terminal, now);
+                    self.publish_slugs(&[&mail.from_bot_slug, &mail.to_bot_slug]);
+                    self.kick_background();
+                    return;
+                }
+            }
+            let outcome = self.driver.deliver(&active, &attempt_bot, &turn).await;
+            let cancelled_externally = match &payload {
+                JobPayload::Mail(mail) => matches!(
+                    self.mail.get(&mail.id),
+                    Ok(Some(current)) if current.status == MailStatus::Cancelled
+                ),
+                JobPayload::Group { .. } => false,
+            };
+            if !cancelled_externally
+                && mail_job
+                && !session_not_found_retried
+                && is_session_not_found_reason(failure_reason(&outcome))
+            {
+                let reason = failure_reason(&outcome).to_string();
+                log::warn!(
+                    "[bot-dispatch] delivering {} failed because its session is stale ({reason}); resolving the replacement target and retrying once",
+                    entry.id
                 );
                 self.driver.release(&active).await;
-                self.finalize_job(slot_id, &entry.id, None, false, !terminal, now);
-                self.publish_slugs(&[&mail.from_bot_slug, &mail.to_bot_slug]);
-                self.kick_background();
-                return;
-            }
-        }
-        let mut stale_session_released = false;
-        let mut outcome = self.driver.deliver(&active, &attempt_bot, &turn).await;
-        let cancelled_externally = match &payload {
-            JobPayload::Mail(mail) => matches!(
-                self.mail.get(&mail.id),
-                Ok(Some(current)) if current.status == MailStatus::Cancelled
-            ),
-            JobPayload::Group { .. } => false,
-        };
-        if !cancelled_externally
-            && mail_job
-            && !session_not_found_retried
-            && is_session_not_found_reason(failure_reason(&outcome))
-        {
-            let reason = failure_reason(&outcome).to_string();
-            log::warn!(
-                "[bot-dispatch] delivering {} failed because its session is stale ({reason}); rebuilding a fresh session and retrying once",
-                entry.id
-            );
-            self.driver.release(&active).await;
-            stale_session_released = true;
-            session = None;
-            if let JobPayload::Mail(mail) = &payload {
-                turn = fresh_session_retry_turn(self.driver.as_ref(), &turn, mail);
-            }
-            match self.driver.open_task_session(&target_bot, &attempt_bot, &turn).await {
-                Ok(next) => {
-                    let binding = decision.to_session_binding();
-                    let persisted = if binding.agent_id.trim().is_empty() {
-                        Ok(binding)
-                    } else {
-                        crate::routing::SessionBindings::new(&self.app_data)
-                            .set(&next.session_id.0, binding)
-                    };
-                    match persisted {
-                        Ok(_) => {
-                            if let Ok(mut state) = self.state.lock() {
-                                if let Some(slot) =
-                                    state.slots.iter_mut().find(|slot| slot.id == slot_id)
-                                {
-                                    slot.session = Some(next.clone());
-                                }
-                            }
-                            if let JobPayload::Mail(mail) = &payload {
-                                if let Err(error) = self.mail.update_delivered_session(
-                                    &mail.id,
-                                    &next.session_id.0,
-                                    now_ms(),
-                                ) {
-                                    log::warn!(
-                                        "[bot-dispatch] could not point mail {} at replacement session: {error}",
-                                        mail.id
-                                    );
-                                }
-                            }
-                            active = next;
-                            stale_session_released = false;
-                            self.publish_session_started(&target_bot, &active.session_id.0);
-                            outcome = self.driver.deliver(&active, &attempt_bot, &turn).await;
-                        }
-                        Err(error) => {
-                            let reason = format!(
-                                "could not persist the routing binding for replacement session {}: {error}",
-                                crate::logging::redact_session_id(&next.session_id.0)
-                            );
-                            log::warn!("[bot-dispatch] {reason}");
-                            self.driver.release(&next).await;
-                            outcome = TurnOutcome::Failed(reason);
-                        }
+                if let Ok(mut state) = self.state.lock() {
+                    if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == slot_id) {
+                        slot.session = None;
                     }
                 }
-                Err(error) => {
-                    outcome = TurnOutcome::Failed(error);
+                session = None;
+                if let JobPayload::Mail(mail) = &payload {
+                    turn = fresh_session_retry_turn(self.driver.as_ref(), &turn, mail);
                 }
+                // Re-resolve the final target session, routing decision and
+                // attempt bot on the next iteration; never reuse the stale
+                // attempt bot or write the old decision onto the new target.
+                continue;
             }
-        }
         // Close the delegation window even on failure; a reused session starts
         // with a fresh target set for its next prompt.
         let delegated_targets = group_delegation
@@ -2080,9 +2076,7 @@ impl BotDispatch {
             }
         }
         if !completed && !cancelled_externally {
-            if !stale_session_released {
-                self.driver.release(&active).await;
-            }
+            self.driver.release(&active).await;
             session = None;
         }
         self.finalize_job(
