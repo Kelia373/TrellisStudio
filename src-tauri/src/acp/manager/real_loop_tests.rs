@@ -465,31 +465,44 @@ impl Harness {
     /// `None` only when the host opted out via `TERMUL_SKIP_REAL_LOOP_TESTS=1`;
     /// a missing interpreter otherwise panics rather than passing vacuously.
     async fn start() -> Option<Self> {
-        Self::start_inner(false, None, None).await
+        Self::start_inner(false, None, None, &[]).await
     }
 
     /// Like [`Self::start`], but relay and manager share a real
     /// `SessionPersistence` in a temp dir, exactly as on the standalone server.
     async fn start_with_persistence() -> Option<Self> {
-        Self::start_inner(true, None, None).await
+        Self::start_inner(true, None, None, &[]).await
     }
 
     /// Durable harness whose session is created with an explicit project id,
     /// as `create_session` hands over a resolved `projectId`.
     async fn start_with_project(project_id: &str) -> Option<Self> {
-        Self::start_inner(true, Some(project_id), None).await
+        Self::start_inner(true, Some(project_id), None, &[]).await
     }
 
     /// Harness whose session is bound to `bot` (its host-injected
     /// collaboration tools are auto-approved by the host).
     async fn start_bot(bot: crate::bots::SessionPackage) -> Option<Self> {
-        Self::start_inner(false, None, Some(bot)).await
+        Self::start_inner(false, None, Some(bot), &[]).await
+    }
+
+    /// Harness whose scripted mock agent is launched with extra environment
+    /// variables (never process-global env, so parallel tests cannot leak
+    /// their mock script into each other).
+    async fn start_with_env(env: &[(&str, &str)]) -> Option<Self> {
+        Self::start_inner(false, None, None, env).await
+    }
+
+    /// Durable variant of [`Self::start_with_env`].
+    async fn start_with_persistence_env(env: &[(&str, &str)]) -> Option<Self> {
+        Self::start_inner(true, None, None, env).await
     }
 
     async fn start_inner(
         durable: bool,
         project_id: Option<&str>,
         bot: Option<crate::bots::SessionPackage>,
+        mock_env: &[(&str, &str)],
     ) -> Option<Self> {
         let Some(python) = find_python() else {
             if std::env::var(SKIP_ENV).as_deref() == Ok("1") {
@@ -533,7 +546,10 @@ impl Harness {
                 name: "mock-agent".to_string(),
                 command: python.to_string(),
                 args: vec!["-u".to_string(), script.to_string_lossy().to_string()],
-                env: std::collections::HashMap::new(),
+                env: mock_env
+                    .iter()
+                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                    .collect(),
                 allow_terminal: false,
             })
             .await
@@ -1619,37 +1635,12 @@ fn bot_package() -> crate::bots::SessionPackage {
     }
 }
 
-/// Restores one mock-agent environment variable when dropped, so a test that
-/// scripts the Python fake agent never leaks its script to the next harness.
-struct MockEnvGuard {
-    name: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl MockEnvGuard {
-    fn set(name: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(name);
-        std::env::set_var(name, value);
-        Self { name, previous }
-    }
-}
-
-impl Drop for MockEnvGuard {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(value) => std::env::set_var(self.name, value),
-            None => std::env::remove_var(self.name),
-        }
-    }
-}
-
 /// Scenario 1 (OpenCode real Build/Plan sample): the default `build` mode is
 /// conservative Ask (the host surfaces the approval card), and only an
 /// explicit host full-access choice auto-approves later permission requests.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opencode_build_plan_stays_conservative_until_host_full_access_is_confirmed() {
-    let _modes = MockEnvGuard::set("MOCK_MODES", "opencode");
-    let Some(mut h) = Harness::start().await else {
+    let Some(mut h) = Harness::start_with_env(&[("MOCK_MODES", "opencode")]).await else {
         return;
     };
     let dto = h.acp.session_permission(&h.session_id).await;
@@ -1696,8 +1687,7 @@ async fn opencode_build_plan_stays_conservative_until_host_full_access_is_confir
 /// blocks execution with an explicit error instead of faking Ask while allowing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_full_access_downgrade_confirms_or_blocks_on_rejection() {
-    let _modes = MockEnvGuard::set("MOCK_MODES", "claude");
-    let Some(h) = Harness::start().await else {
+    let Some(h) = Harness::start_with_env(&[("MOCK_MODES", "claude")]).await else {
         return;
     };
     let initial = h.acp.session_permission(&h.session_id).await;
@@ -1740,10 +1730,13 @@ async fn native_full_access_downgrade_confirms_or_blocks_on_rejection() {
     // The mock agent reads its script env at spawn, so exercise the rejection
     // through a second harness started with the failure script.
     h.finish().await;
-    drop(_modes);
 
-    let _fail = MockEnvGuard::set("MOCK_SET_MODE_FAIL", "default");
-    let Some(failed) = Harness::start().await else {
+    let Some(failed) = Harness::start_with_env(&[
+        ("MOCK_MODES", "claude"),
+        ("MOCK_SET_MODE_FAIL", "default"),
+    ])
+    .await
+    else {
         return;
     };
     let error = failed
@@ -1774,9 +1767,7 @@ async fn native_full_access_downgrade_confirms_or_blocks_on_rejection() {
 /// permission tier from its durable log instead of another session's default.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reopened_session_restores_its_own_persisted_permission_tier() {
-    let _modes = MockEnvGuard::set("MOCK_MODES", "opencode");
-    let _resume_ok = MockEnvGuard::set("MOCK_RESUME_OK", "1");
-    let Some(h) = Harness::start_with_persistence().await else {
+    let Some(h) = Harness::start_with_persistence_env(&[("MOCK_MODES", "opencode")]).await else {
         return;
     };
     h.acp
@@ -1817,7 +1808,10 @@ async fn reopened_session_restores_its_own_persisted_permission_tier() {
             name: "mock-agent".to_string(),
             command: python.to_string(),
             args: vec!["-u".to_string(), script.to_string_lossy().to_string()],
-            env: std::collections::HashMap::new(),
+            env: std::collections::HashMap::from([(
+                "MOCK_RESUME_OK".to_string(),
+                "1".to_string(),
+            )]),
             allow_terminal: false,
         })
         .await
