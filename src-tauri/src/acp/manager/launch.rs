@@ -12,11 +12,59 @@ use crate::acp::config::{AgentConfig, AgentId, SessionId};
 /// The spawn inputs of one agent, before the host added credentials.
 #[derive(Debug, Clone)]
 pub struct AgentLaunch {
+    /// The actual launch config the process was spawned with (including a
+    /// derived bot config id and its `extraArgs`).
     pub config: AgentConfig,
+    /// The configured base config id: `config.config_id` with a `::bot:<slug>`
+    /// derivation suffix stripped. `None` when the launch carried no id.
+    pub base_config_id: Option<String>,
+    /// The derived config id (`<base>::bot:<slug>`) when the renderer spawned a
+    /// bot-derived config, else `None`.
+    pub derived_config_id: Option<String>,
+    /// The real routing-slot account identity this process was spawned for
+    /// (`codex:<id>`, `commandcode:<id>`, `provider:<id>`, ...), if explicit.
+    pub account_key: Option<String>,
     pub project_id: Option<String>,
     pub claude: ClaudeLaunchAuth,
     pub codex: CodexLaunchAuth,
     pub antigravity: AntigravityLaunchAuth,
+}
+
+impl AgentLaunch {
+    /// Build a launch record, deriving the base/derived config relationship
+    /// from the actual launch config id and recording the real account scope.
+    #[must_use]
+    pub(crate) fn recorded(
+        config: AgentConfig,
+        project_id: Option<String>,
+        account_key: Option<String>,
+        claude: ClaudeLaunchAuth,
+        codex: CodexLaunchAuth,
+        antigravity: AntigravityLaunchAuth,
+    ) -> Self {
+        let (base_config_id, derived_config_id) = match config.config_id.as_deref() {
+            Some(id) => match id.split_once("::bot:") {
+                Some((base, slug)) if !base.is_empty() && !slug.is_empty() => {
+                    (Some(base.to_string()), Some(id.to_string()))
+                }
+                _ => (Some(id.to_string()), None),
+            },
+            None => (None, None),
+        };
+        let account_key = account_key
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty());
+        Self {
+            config,
+            base_config_id,
+            derived_config_id,
+            account_key,
+            project_id,
+            claude,
+            codex,
+            antigravity,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +208,128 @@ impl AcpManager {
         }
         self.launches.lock().get(agent_id).cloned()
     }
+
+    /// Resolve the live agent for a routed session from the actual launch
+    /// record of the process the client named, never by comparing a base
+    /// config id with a process UUID.
+    ///
+    /// The client's `process_agent_id` is reused only when its recorded launch
+    /// matches the route target's base config id, the real account identity,
+    /// and the derived-config relationship (including the bot's `extra_args`).
+    /// Otherwise the target is spawned from the launch/registry config while
+    /// preserving derived args, and the replaced process is reclaimed when it
+    /// is unused.
+    pub async fn resolve_route_agent(
+        &self,
+        process_agent_id: &AgentId,
+        target_config_id: &str,
+        account_key: Option<&str>,
+        project_id: Option<&str>,
+        bot_slug: Option<&str>,
+        extra_args: &[String],
+    ) -> Result<AgentId, String> {
+        let target = target_config_id.trim();
+        if target.is_empty() {
+            return Ok(process_agent_id.clone());
+        }
+        let launch = self.agent_launch(process_agent_id);
+        if launch
+            .as_ref()
+            .is_some_and(|launch| route_launch_matches(launch, target, account_key, extra_args))
+        {
+            return Ok(process_agent_id.clone());
+        }
+        let launch_same_base = launch.as_ref().is_some_and(|launch| {
+            launch
+                .base_config_id
+                .as_deref()
+                .or(launch.config.config_id.as_deref())
+                == Some(target)
+        });
+        let Some(mut config) = lookup_route_launch_config(target).or_else(|| {
+            launch_same_base
+                .then(|| launch.as_ref().map(|launch| launch.config.clone()))
+                .flatten()
+        }) else {
+            return Err(format!("agent {target} is not configured"));
+        };
+        if extra_args.is_empty() {
+            if let Some(existing) = config.config_id.as_deref() {
+                if let Some((base, _)) = existing.split_once("::bot:") {
+                    config.config_id = Some(base.to_string());
+                }
+            }
+        } else {
+            crate::acp::manager::bot_agent::ensure_extra_args(&mut config.args, extra_args);
+            let base_id = config
+                .config_id
+                .as_deref()
+                .and_then(|id| id.split_once("::bot:").map(|(base, _)| base.to_string()))
+                .or_else(|| config.config_id.clone())
+                .unwrap_or_else(|| target.to_string());
+            if let Some(slug) = bot_slug.map(str::trim).filter(|slug| !slug.is_empty()) {
+                config.config_id = Some(format!("{base_id}::bot:{slug}"));
+            }
+        }
+        let outcome = self
+            .spawn_with_command_id(
+                config,
+                None,
+                crate::acp::manager::SpawnScope {
+                    project_id: project_id.map(str::to_string),
+                    account_key: normalize_account_key(account_key).map(str::to_string),
+                    ..crate::acp::manager::SpawnScope::default()
+                },
+            )
+            .await?;
+        if launch.is_some() && &outcome.agent_id != process_agent_id {
+            self.reclaim_agent_if_sessionless(
+                process_agent_id,
+                "route launch replaced an unused stale process",
+            )
+            .await;
+        }
+        Ok(outcome.agent_id)
+    }
+}
+
+fn normalize_account_key(key: Option<&str>) -> Option<&str> {
+    key.map(str::trim).filter(|key| !key.is_empty())
+}
+
+fn route_launch_matches(
+    launch: &AgentLaunch,
+    target_config_id: &str,
+    account_key: Option<&str>,
+    extra_args: &[String],
+) -> bool {
+    let base = launch
+        .base_config_id
+        .as_deref()
+        .or(launch.config.config_id.as_deref());
+    if base != Some(target_config_id) {
+        return false;
+    }
+    if normalize_account_key(launch.account_key.as_deref()) != normalize_account_key(account_key) {
+        return false;
+    }
+    let expected_derived = !extra_args.is_empty();
+    if launch.derived_config_id.is_some() != expected_derived {
+        return false;
+    }
+    if expected_derived && !launch.config.args.ends_with(extra_args) {
+        return false;
+    }
+    true
+}
+
+fn lookup_route_launch_config(target_config_id: &str) -> Option<AgentConfig> {
+    #[cfg(any(test, feature = "test-harness"))]
+    if let Some(config) = crate::test_harness::lookup_harness_launch_config(target_config_id) {
+        return Some(config);
+    }
+    crate::acp::orchestrator::installed()
+        .and_then(|engine| engine.launch_config(target_config_id))
 }
 
 #[cfg(test)]

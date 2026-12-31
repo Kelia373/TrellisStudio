@@ -401,7 +401,7 @@ impl State {
                 request,
                 value: Value::Null,
             }),
-            LauncherCaller::Switch(id) => self.record_switch_marker(id, fx),
+            LauncherCaller::Switch(id) => self.promote_switch(id, fx),
         }
     }
 }

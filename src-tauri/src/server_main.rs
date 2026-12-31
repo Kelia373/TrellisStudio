@@ -590,7 +590,10 @@ fn main() -> ExitCode {
                 codex_agent,
             )
             .with_antigravity_agent(antigravity_agent)
-            .with_optional_acp_install(acp_install.clone()),
+            .with_optional_acp_install(acp_install.clone())
+            .with_session_bindings(termul_manager_lib::routing::SessionBindings::new(
+                &data_paths.state_dir,
+            )),
         );
         termul_manager_lib::claude_limit::start(
             &acp,

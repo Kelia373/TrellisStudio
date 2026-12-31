@@ -33,6 +33,7 @@ import {
   type AgentIdleWindowStatus,
   type CommandCallOptions,
   getAcpTransport,
+  type PromoteSessionCommitOptions,
   type SubagentApprovals,
   type SubagentProfile,
   type SubagentProfileView,
@@ -1479,7 +1480,7 @@ export async function acpDisposeEphemeralSession(
 export async function acpPromoteSession(
   agentId: AgentId,
   sessionId: SessionId,
-  options?: { botHomeTxn?: string }
+  options?: PromoteSessionCommitOptions
 ): Promise<void> {
   const transport = getAcpTransport()
   // Fail loud when a transport lacks the method — a silent no-op would leave
@@ -1494,7 +1495,10 @@ export async function acpPromoteSession(
       (call) =>
         transport.promoteSession?.(agentId, sessionId, {
           ...call,
-          ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {})
+          ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {}),
+          ...(options?.botHome !== undefined ? { botHome: options.botHome } : {}),
+          ...(options?.binding ? { binding: options.binding } : {}),
+          ...(options?.switchRecord ? { switchRecord: options.switchRecord } : {})
         }) ?? Promise.resolve(),
       { acceptedWithoutResult: () => undefined }
     )

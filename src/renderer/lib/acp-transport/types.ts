@@ -275,6 +275,30 @@ export interface SubagentSettingsInput {
   deleteProfiles?: string[]
 }
 
+/** Optional atomic hot-switch commit attached to `promote_session`. */
+export interface PromoteSessionCommitOptions {
+  /** Home-chat launch transaction id (overrides the create-time one). */
+  botHomeTxn?: string
+  /** Claim the promoted session as the Bot's home chat. */
+  botHome?: boolean
+  /** Session active binding persisted in the same host transaction. */
+  binding?: {
+    accountId?: string | null
+    agentId: string
+    modelId?: string | null
+    thinkingLevel?: string | null
+    poolId?: string | null
+  }
+  /** Agent-switch marker + `continued_from` edge committed atomically. */
+  switchRecord?: {
+    sessionId: string
+    fromConfigId: string
+    toConfigId: string
+    newSessionId: string
+    summaryText: string
+  }
+}
+
 export interface AcpTransport {
   installRegistryBinary(
     request: InstallAcpRegistryBinaryRequest
@@ -658,12 +682,14 @@ export interface AcpTransport {
    * Story 8: promote a backend-ephemeral warm-pool session to durable
    * (registers persistence metadata + clears the ephemeral mark server-side),
    * then (web) subscribe so subsequent turns stream to this client.
-   * Idempotent for already-durable sessions.
+   * Idempotent for already-durable sessions. Optional commit fields make the
+   * promotion an atomic hot-switch transaction (Home + binding + switch
+   * relation) under the host registration lock.
    */
   promoteSession?(
     agentId: AgentId,
     sessionId: SessionId,
-    options?: CommandCallOptions & { botHomeTxn?: string }
+    options?: CommandCallOptions & PromoteSessionCommitOptions
   ): Promise<void>
   listSessions(
     agentId: AgentId,

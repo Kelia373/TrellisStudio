@@ -154,6 +154,9 @@ async fn background_bot_session_runs_new_permission_prompt_and_close_on_the_same
             env: Default::default(),
             allow_terminal: false,
         },
+        base_config_id: Some("acp-registry:opencode".into()),
+        derived_config_id: None,
+        account_key: None,
         project_id: None,
         claude: crate::acp::claude_agent::ClaudeLaunchAuth::Unmanaged,
         codex: crate::acp::codex_agent::CodexLaunchAuth::Unmanaged,
@@ -184,6 +187,7 @@ async fn background_bot_session_runs_new_permission_prompt_and_close_on_the_same
         super::BotEntry {
             slug: bot.slug.clone(),
             key: format!("{key_prefix}:mcp-on"),
+            account_key: None,
             _overlay: super::BotOverlayGuard::Instruction(make_overlay()),
         },
     );
@@ -192,6 +196,7 @@ async fn background_bot_session_runs_new_permission_prompt_and_close_on_the_same
         super::BotEntry {
             slug: bot.slug.clone(),
             key: format!("{key_prefix}:mcp-off"),
+            account_key: None,
             _overlay: super::BotOverlayGuard::Instruction(make_overlay()),
         },
     );
@@ -341,6 +346,7 @@ fn forgetting_a_provider_bound_agent_drops_its_process_entry() {
         super::ProviderAgentEntry {
             slug: "dev".into(),
             key: "provider:apip-1:codex-acp:dev:mcp-on".into(),
+            account_key: None,
             _overlay: None,
         },
     );
@@ -425,6 +431,7 @@ fn forgetting_an_agent_drops_its_overlay_entry() {
         super::BotEntry {
             slug: "dev".into(),
             key: "bot:apip-1:dev:mcp-on".into(),
+            account_key: None,
             _overlay: super::BotOverlayGuard::OpenCode(overlay),
         },
     );
@@ -465,6 +472,7 @@ async fn stopping_a_bot_runtime_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "dev".into(),
             key: "bot:apip-1:dev:mcp-on".into(),
+            account_key: None,
             _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
@@ -473,6 +481,7 @@ async fn stopping_a_bot_runtime_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "writer".into(),
             key: "bot:apip-1:writer:mcp-on".into(),
+            account_key: None,
             _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
@@ -632,6 +641,7 @@ async fn stopping_all_bot_agents_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "dev".into(),
             key: "bot:apip-1:dev:mcp-on".into(),
+            account_key: None,
             _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );
@@ -640,6 +650,7 @@ async fn stopping_all_bot_agents_drops_only_that_bots_overlays() {
         super::BotEntry {
             slug: "writer".into(),
             key: "bot:apip-1:writer:mcp-on".into(),
+            account_key: None,
             _overlay: super::BotOverlayGuard::OpenCode(overlay(dir.path())),
         },
     );

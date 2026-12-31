@@ -1229,6 +1229,8 @@ pub(super) async fn run_command_loop(
             AcpCommand::PromoteSession {
                 session_id,
                 bot_home_txn,
+                commit,
+                bindings,
                 reply,
             } => {
                 let slot = reply_slot(reply);
@@ -1238,12 +1240,15 @@ pub(super) async fn run_command_loop(
                 let req_agent_id = agent_id.clone();
                 let req_sinks = sinks.clone();
                 spawn_request(&cx, slot, async move {
-                    let result = promote_session_in_driver(
+                    let result = promote_session_committed_in_driver(
                         &req_state,
                         req_persistence.as_ref(),
                         &req_agent_id,
                         &session_id,
                         bot_home_txn,
+                        commit,
+                        &req_sinks,
+                        bindings.as_ref(),
                     )
                     .await;
                     // Issue #836: a promoted session just installed its

@@ -88,6 +88,13 @@ pub(super) struct PromoteSessionPayload {
     session_id: crate::acp::SessionId,
     #[serde(default)]
     bot_home_txn: Option<String>,
+    /// Strict hot-switch atomic commit fields (additive).
+    #[serde(default)]
+    bot_home: Option<bool>,
+    #[serde(default)]
+    binding: Option<crate::routing::SessionActiveBinding>,
+    #[serde(default)]
+    switch_record: Option<crate::acp::session_persistence::AgentSwitchRecord>,
 }
 
 /// `promote_session` → `AcpManager::promote_session(agent_id, session_id)`.
@@ -117,8 +124,20 @@ pub(super) async fn handle_promote_session(
         }
     };
     let session_id = parsed.session_id.clone();
+    let commit =
+        (parsed.bot_home.is_some() || parsed.binding.is_some() || parsed.switch_record.is_some())
+            .then_some(crate::acp::manager::PromoteCommit {
+                bot_home: parsed.bot_home,
+                binding: parsed.binding,
+                switch_record: parsed.switch_record,
+            });
     match acp
-        .promote_session(&parsed.agent_id, parsed.session_id, parsed.bot_home_txn)
+        .promote_session_with_commit(
+            &parsed.agent_id,
+            parsed.session_id,
+            parsed.bot_home_txn,
+            commit,
+        )
         .await
     {
         Ok(()) => {

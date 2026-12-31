@@ -94,6 +94,44 @@ pub(crate) async fn record_agent_switch(
     session_id: String,
     record: AgentSwitchRecord,
 ) -> Result<(), String> {
+    let event = record_agent_switch_marker_only(
+        persistence,
+        sinks,
+        user_agent_id,
+        session_id.clone(),
+        record,
+    )
+    .await?;
+    // Chain edge for the history fold: the marker is the durable authority,
+    // but a list-fold needs the reverse lookup (target → source), which a
+    // marker scan cannot answer without reading every log. Stamp the new
+    // session's index entry. Non-blocking: the fold heals on the renderer's
+    // own projection / a later open, so an index-cache failure never fails
+    // the recorded switch.
+    if let Err(error) = persistence
+        .note_continued_from(&event.new_session_id, &session_id)
+        .await
+    {
+        log::warn!(
+            "[acp-switch] continued_from stamp failed for session {} (source {}): {error}",
+            crate::logging::redact_session_id(&event.new_session_id),
+            crate::logging::redact_session_id(&session_id)
+        );
+    }
+    Ok(())
+}
+
+/// Write and broadcast ONLY the durable switch marker record. The atomic
+/// commit path stamps `continued_from` as part of the new session's
+/// registration metadata while holding the registration lock, so it must not
+/// re-acquire the lock through `note_continued_from` (which would deadlock).
+pub(crate) async fn record_agent_switch_marker_only(
+    persistence: &SessionPersistence,
+    sinks: &[Arc<dyn EventSink>],
+    user_agent_id: AgentId,
+    session_id: String,
+    record: AgentSwitchRecord,
+) -> Result<AgentSwitchEvent, String> {
     // Same field validation as the Tauri command layer: the WS path reaches
     // this function WITHOUT that pre-check, and a marker missing any
     // identity field is permanently unresolvable (CAP-7 reopen reads them) —
@@ -157,22 +195,6 @@ pub(crate) async fn record_agent_switch(
             );
             "failed to flush agent switch marker".to_string()
         })?;
-    // Chain edge for the history fold: the marker is the durable authority,
-    // but a list-fold needs the reverse lookup (target → source), which a
-    // marker scan cannot answer without reading every log. Stamp the new
-    // session's index entry. Non-blocking: the fold heals on the renderer's
-    // own projection / a later open, so an index-cache failure never fails
-    // the recorded switch.
-    if let Err(error) = persistence
-        .note_continued_from(&event.new_session_id, &session_id)
-        .await
-    {
-        log::warn!(
-            "[acp-switch] continued_from stamp failed for session {} (source {}): {error}",
-            crate::logging::redact_session_id(&event.new_session_id),
-            crate::logging::redact_session_id(&session_id)
-        );
-    }
     log::info!(
         "[acp-switch] marker persisted and broadcast for session {} ({} → {}, new session {}, seq={next_seq})",
         crate::logging::redact_session_id(&switch_session_id),
@@ -180,5 +202,5 @@ pub(crate) async fn record_agent_switch(
         to_config_id,
         crate::logging::redact_session_id(&event.new_session_id),
     );
-    Ok(())
+    Ok(event)
 }

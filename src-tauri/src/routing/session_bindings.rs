@@ -28,6 +28,20 @@ fn bindings_write_guard() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg(test)]
+static FAIL_NEXT_BINDING_WRITE_FOR: LazyLock<Mutex<Option<String>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Test seam: make the next session-binding write for `session_id` fail
+/// before touching disk, modeling a host binding persistence failure for
+/// rollback coverage. Scoped by session id so parallel tests never consume it.
+#[cfg(test)]
+pub(crate) fn fail_next_write_for_test(session_id: &str) {
+    *FAIL_NEXT_BINDING_WRITE_FOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session_id.to_string());
+}
+
 /// The model channel a session is actually running on.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +106,18 @@ impl SessionBindings {
         let id = session_id.trim();
         if id.is_empty() {
             return Err(RoutingError::invalid_input("sessionId is required"));
+        }
+        #[cfg(test)]
+        {
+            let mut target = FAIL_NEXT_BINDING_WRITE_FOR
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if target.as_deref() == Some(id) {
+                *target = None;
+                return Err(RoutingError::invalid_input(
+                    "Could not save session bindings: injected write failure",
+                ));
+            }
         }
         let _guard = bindings_write_guard();
         let mut bindings = self.read()?;

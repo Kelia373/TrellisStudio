@@ -205,6 +205,13 @@ fn the_next_send_runs_the_switch_and_the_tab_follows_the_new_session() {
         let (_, payload) = create.last().expect("the switch creates a session").clone();
         assert_eq!(payload["agentId"], "agent-2");
         answer(&mut rt, WsRequestType::CreateSession, json!({ "sessionId": "chat-2" }));
+        // The switch target is created ephemeral and then promoted; answer
+        // that promotion before the host writes the switch marker.
+        let promote = calls(&rt.state, WsRequestType::PromoteSession);
+        if let Some((_, payload)) = promote.last() {
+            assert_eq!(payload["sessionId"], "chat-2");
+            answer(&mut rt, WsRequestType::PromoteSession, Value::Null);
+        }
         "chat-2".to_owned()
     };
     let markers = calls(&rt.state, WsRequestType::RecordAgentSwitch);

@@ -310,6 +310,7 @@ describe('switchAgent (story 3)', () => {
     vi.mocked(invoke).mockImplementation(async (command: string) => {
       if (command === 'acp_spawn_agent')
         return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+      if (command === 'acp_promote_session') return undefined
       if (command === 'acp_new_session') return { sessionId: 's-new' }
       if (command === 'acp_send_prompt') return 'end_turn'
       if (command === 'acp_record_agent_switch') return undefined
@@ -463,6 +464,7 @@ describe('switchAgent (story 3)', () => {
       vi.mocked(invoke).mockImplementation(async (command: string) => {
         if (command === 'acp_spawn_agent')
           return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+        if (command === 'acp_promote_session') return undefined
         if (command === 'acp_new_session') return { sessionId: 's-new' }
         if (command === 'acp_record_agent_switch') return undefined
         if (command === 'acp_send_prompt') {
@@ -537,6 +539,7 @@ describe('switchAgent (story 3)', () => {
       vi.mocked(invoke).mockImplementation(async (command: string) => {
         if (command === 'acp_spawn_agent')
           return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+        if (command === 'acp_promote_session') return undefined
         if (command === 'acp_new_session') return { sessionId: 's-new' }
         if (command === 'acp_record_agent_switch') return undefined
         if (command === 'acp_send_prompt') {
@@ -645,6 +648,7 @@ describe('switchAgent (story 3)', () => {
     vi.mocked(invoke).mockImplementation(async (command: string) => {
       if (command === 'acp_spawn_agent')
         return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+      if (command === 'acp_promote_session') return undefined
       if (command === 'acp_new_session') throw new Error('new session rejected')
       if (command === 'acp_kill_agent') return undefined
       throw new Error(`unexpected invoke command: ${command}`)
@@ -680,6 +684,7 @@ describe('switchAgent (story 3)', () => {
       }
     }))
     vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === 'acp_promote_session') return undefined
       if (command === 'acp_new_session') throw new Error('new session rejected')
       if (command === 'acp_kill_agent') return undefined
       throw new Error(`unexpected invoke command: ${command}`)
@@ -706,6 +711,7 @@ describe('switchAgent (story 3)', () => {
       openingHistoryIds: { ...s.openingHistoryIds, 's-reopening': true }
     }))
     vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === 'acp_promote_session') return undefined
       if (command === 'acp_new_session') throw new Error('new session rejected')
       if (command === 'acp_kill_agent') return undefined
       throw new Error(`unexpected invoke command: ${command}`)
@@ -721,6 +727,7 @@ describe('switchAgent (story 3)', () => {
     vi.mocked(invoke).mockImplementation(async (command: string) => {
       if (command === 'acp_spawn_agent')
         return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+      if (command === 'acp_promote_session') return undefined
       if (command === 'acp_new_session') return { sessionId: 's-new' }
       if (command === 'acp_send_prompt') return 'end_turn'
       if (command === 'acp_record_agent_switch') throw new Error('marker write failed')
@@ -853,6 +860,7 @@ describe('switchAgent (story 3)', () => {
     vi.mocked(invoke).mockImplementation(async (command: string) => {
       if (command === 'acp_spawn_agent')
         return { agentId: 'agent-3', capabilities: {}, authMethods: [] }
+      if (command === 'acp_promote_session') return undefined
       if (command === 'acp_new_session') return { sessionId: 's-3' }
       if (command === 'acp_send_prompt') return 'end_turn'
       if (command === 'acp_record_agent_switch') return undefined
@@ -1054,6 +1062,7 @@ describe('switchAgent (story 3)', () => {
     vi.mocked(invoke).mockImplementation(async (command: string) => {
       if (command === 'acp_spawn_agent')
         return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+      if (command === 'acp_promote_session') return undefined
       if (command === 'acp_new_session') return { sessionId: 's-new' }
       if (command === 'acp_record_agent_switch') return undefined
       if (command === 'acp_send_prompt') throw new Error('dispatch exploded')
@@ -1153,6 +1162,7 @@ describe('switchAgent (story 3)', () => {
     )
     vi.mocked(invoke).mockImplementation(async (command: string) => {
       if (command === 'acp_spawn_agent') return spawnGate
+      if (command === 'acp_promote_session') return undefined
       if (command === 'acp_new_session') return { sessionId: 's-new' }
       if (command === 'acp_send_prompt') return 'end_turn'
       if (command === 'acp_record_agent_switch') return undefined
@@ -2478,6 +2488,7 @@ describe('switchAgent (story 3)', () => {
     ): Promise<void> {
       vi.mocked(invoke).mockImplementation(async (command: string) => {
         if (command === 'acp_spawn_agent') return { agentId, capabilities: {}, authMethods: [] }
+        if (command === 'acp_promote_session') return undefined
         if (command === 'acp_new_session') return { sessionId }
         if (command === 'acp_send_prompt') return 'end_turn'
         if (command === 'acp_record_agent_switch') {
@@ -2922,6 +2933,7 @@ describe('switchAgent (story 3)', () => {
       vi.mocked(invoke).mockImplementation(async (command: string) => {
         if (command === 'acp_spawn_agent')
           return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+        if (command === 'acp_promote_session') return undefined
         if (command === 'acp_new_session') return { sessionId: 's-new' }
         if (command === 'acp_record_agent_switch') return undefined
         if (command === 'acp_close_session') return undefined
@@ -4268,6 +4280,7 @@ describe('composer option fidelity', () => {
         agentStatus: { 'agent-1': 'connected' }
       })
       vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_promote_session') return undefined
         if (command === 'acp_new_session')
           return {
             sessionId: 's1',
@@ -4705,6 +4718,7 @@ describe('composer option fidelity', () => {
       vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
         if (command === 'acp_spawn_agent')
           return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+        if (command === 'acp_promote_session') return undefined
         if (command === 'acp_new_session')
           return {
             sessionId: 's-new',
@@ -4808,6 +4822,7 @@ describe('composer option fidelity', () => {
       vi.mocked(invoke).mockImplementation(async (command: string) => {
         if (command === 'acp_spawn_agent')
           return { agentId: 'agent-new', capabilities: {}, authMethods: [] }
+        if (command === 'acp_promote_session') return undefined
         if (command === 'acp_new_session')
           return await new Promise((resolve) => {
             resolveNewSession = resolve

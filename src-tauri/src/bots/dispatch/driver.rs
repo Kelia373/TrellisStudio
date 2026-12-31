@@ -173,7 +173,8 @@ impl AcpBotDriver {
         // synthetic launch config under its agent key. Test/harness builds
         // only; production never compiles this lookup.
         #[cfg(any(test, feature = "test-harness"))]
-        if let Some(config) = crate::test_harness::lookup_harness_launch_config(key) {
+        if let Some(mut config) = crate::test_harness::lookup_harness_launch_config(key) {
+            crate::acp::manager::ensure_extra_args(&mut config.args, &bot.extra_args);
             return Ok(Some(config));
         }
         let engine = crate::acp::orchestrator::installed()
@@ -181,7 +182,7 @@ impl AcpBotDriver {
         let mut config = engine
             .launch_config(key)
             .ok_or_else(|| format!("agent {key} is not configured"))?;
-        config.args.extend(bot.extra_args.iter().cloned());
+        crate::acp::manager::ensure_extra_args(&mut config.args, &bot.extra_args);
         Ok(Some(config))
     }
 

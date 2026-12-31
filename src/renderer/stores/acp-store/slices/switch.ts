@@ -18,6 +18,7 @@ import {
 import type { AgentSwitchRecord } from '@/lib/acp-history-persistence'
 import { persistenceApi } from '@/lib/api'
 import { logFrontendError } from '@/lib/log-api'
+import { useSessionBindingsStore } from '@/stores/session-bindings-store'
 import { agentChatTabId, findPaneContainingTab, useWorkspaceStore } from '@/stores/workspace-store'
 import { agentWideValues, modelValuesPatch } from '../composer-options'
 import {
@@ -29,6 +30,7 @@ import {
   MAX_LIVE_TOOL_CALLS,
   plainLastError,
   prepareChatKey,
+  reapOrphanPreparedSession,
   type SwitchMarkerFacts,
   setSwitchRejection,
   spliceSwitchTranscript,
@@ -39,11 +41,13 @@ import {
 } from '../helpers'
 import {
   ensureLiveAgent,
+  ephemeralSessionIds,
   handoffOnlyTurnIds,
   isHistoryCoveredEvent,
   liveSwitchSources,
   nextSeq,
-  persistComposerOptions
+  persistComposerOptions,
+  persistSession
 } from '../shared-state'
 import type { AcpState } from '../types'
 import { runPromptTurn } from './prompt'
@@ -571,16 +575,18 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
         })
         if (!newAgentId) throw new Error(`failed to spawn agent for config ${toConfigId}`)
 
-        // 2. Create the new session on the new agent's process. Bot identity
-        //    (botSlug / botHome / Bot cwd) is restored so the host accepts a
-        //    Bot workspace cwd (not a registered Git project) and the new
-        //    session stays the same bot's chat/home.
+        // 2. Create the target as a backend-ephemeral temporary session on
+        //    the new agent's process. It is NOT registered and does NOT claim
+        //    the Bot's Home yet: only the atomic commit below makes it durable.
+        //    Bot identity (botSlug / Bot cwd) is carried so the host accepts a
+        //    Bot workspace cwd (not a registered Git project).
         newSessionId = await get().createSession(newAgentId, cwd, undefined, oldSession.projectId, {
+          ephemeral: true,
+          backendEphemeral: true,
+          promotable: true,
           worktreePath: oldSession.worktreePath,
           worktreeBranch: oldSession.worktreeBranch,
           ...(oldSession.botSlug ? { botSlug: oldSession.botSlug } : {}),
-          ...(oldSession.botHome ? { botHome: true } : {}),
-          ...(oldSession.botHomeTxn ? { botHomeTxn: oldSession.botHomeTxn } : {}),
           ...(pending?.accountKey ? { accountKey: pending.accountKey } : {}),
           ...(pending?.modelId ? { modelId: pending.modelId } : {})
         })
@@ -608,32 +614,76 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
             thinkingLevel: pending.thinkingLevel ?? null
           })
         }
-        switchCommitted = true
 
-        // 3. Record the durable marker on the OLD session (after the new
-        //    session id exists). Failure is NON-blocking: the conversation is
-        //    already on the new agent — surfacing a warning and continuing
-        //    beats stranding the user (CAP-7 reopen then falls back to the
-        //    original agent for this chat).
+        // 2d. Atomic host commit under the registration lock:
+        //     Home (demote old only if this succeeds) + session binding +
+        //     switch relation (marker + continued_from). Any failure leaves the
+        //     old Home/binding untouched and the temporary session ephemeral.
+        const targetBinding = pending?.binding
+        const switchRecord = targetBinding
+          ? {
+              sessionId,
+              fromConfigId: oldConfigId ?? '',
+              toConfigId,
+              newSessionId,
+              summaryText: handoff.summaryText
+            }
+          : undefined
+        await acpApi.promoteSession(newAgentId, newSessionId, {
+          ...(oldSession.botHomeTxn ? { botHomeTxn: oldSession.botHomeTxn } : {}),
+          ...(oldSession.botHome ? { botHome: true } : {}),
+          ...(targetBinding ? { binding: targetBinding } : {}),
+          ...(switchRecord ? { switchRecord } : {})
+        })
+        switchCommitted = true
+        const committedSessionId = newSessionId
+        ephemeralSessionIds.delete(committedSessionId)
+        if (oldSession.botHome) {
+          set((s) => {
+            const committed = s.sessions[committedSessionId]
+            if (!committed) return {}
+            return {
+              sessions: {
+                ...s.sessions,
+                [committedSessionId]: {
+                  ...committed,
+                  botHome: true,
+                  ...(oldSession.botHomeTxn ? { botHomeTxn: oldSession.botHomeTxn } : {})
+                }
+              }
+            }
+          })
+        }
+        if (targetBinding) {
+          useSessionBindingsStore.getState().applyHostBinding(newSessionId, targetBinding)
+        }
+        persistSession(get(), newSessionId, (entries) => set({ sessionIndex: entries }))
+
+        // 3. Record the durable marker on the OLD session. A hot-switch with a
+        //    binding already committed its switch relation atomically above;
+        //    a plain in-chat switch records the marker here and keeps the
+        //    historical non-blocking failure contract.
         let markerWarned = false
-        try {
-          await acpRecordAgentSwitch(sessionId, {
-            fromConfigId: oldConfigId ?? '',
-            toConfigId,
-            newSessionId,
-            summaryText: handoff.summaryText
-          })
-        } catch (err) {
-          markerWarned = true
-          toast.warning('Could not save the switch marker', {
-            description:
-              'The conversation continues on the new agent, but reopening this chat reconnects to the original agent.'
-          })
-          void logFrontendError({
-            level: 'warn',
-            source: 'acp.switchAgent.failure',
-            message: `Marker write failed for session ${sessionId} → config ${toConfigId}, new session ${newSessionId} (continuing without it): ${err instanceof Error ? err.message : String(err)}`
-          })
+        if (!targetBinding) {
+          try {
+            await acpRecordAgentSwitch(sessionId, {
+              fromConfigId: oldConfigId ?? '',
+              toConfigId,
+              newSessionId,
+              summaryText: handoff.summaryText
+            })
+          } catch (err) {
+            markerWarned = true
+            toast.warning('Could not save the switch marker', {
+              description:
+                'The conversation continues on the new agent, but reopening this chat reconnects to the original agent.'
+            })
+            void logFrontendError({
+              level: 'warn',
+              source: 'acp.switchAgent.failure',
+              message: `Marker write failed for session ${sessionId} → config ${toConfigId}, new session ${newSessionId} (continuing without it): ${err instanceof Error ? err.message : String(err)}`
+            })
+          }
         }
         // (markerWarned feeds only the success log below.)
 
@@ -742,19 +792,15 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
         })
         return newSessionId
       } catch (err) {
-        // Pre-commit failure (spawn / session-new / strict model application):
-        // roll back completely — close+delete the fresh session, keep the
-        // original session live and stamp the rejection banner on it. No
-        // binding is committed by the caller and no handoff prompt is sent.
+        // Pre-commit failure (spawn / session-new / strict model application /
+        // atomic host commit): roll back completely — dispose/delete the
+        // ephemeral temporary session (the host never committed its Home or
+        // binding), keep the original session live and stamp the rejection
+        // banner on it. No handoff prompt is sent.
         if (newSessionId && !switchCommitted) {
           const orphanSession = newSessionId
           try {
-            await get().closeSession(orphanSession)
-          } catch {
-            /* best-effort rollback */
-          }
-          try {
-            await get().deleteHistorySession(orphanSession)
+            await reapOrphanPreparedSession(get, set, orphanSession)
           } catch {
             /* best-effort rollback */
           }

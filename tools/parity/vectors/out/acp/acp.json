@@ -241202,10 +241202,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -241468,7 +241473,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -241700,10 +241705,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -241922,7 +241932,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -242152,7 +242162,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -242394,7 +242404,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -242952,10 +242962,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -243847,7 +243862,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -244098,10 +244113,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -244349,7 +244369,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -244542,10 +244562,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -244704,7 +244729,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -244908,10 +244933,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -245070,7 +245100,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -245311,10 +245341,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -245564,7 +245599,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -245751,10 +245786,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -245868,7 +245908,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -246707,10 +246747,20 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-9 (ephemeral session creation failed)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-9"
      },
      {
       "kind": "killAgent",
@@ -247034,10 +247084,16 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-9 (ephemeral session creation failed)"
      },
      {
       "kind": "killAgent",
@@ -247046,8 +247102,12 @@
      {
       "kind": "log",
       "level": "warn",
-      "source": "acp.switchAgent.rollback",
-      "message": "Could not stop the just-spawned agent agent-9 after a failed session/new: kill failed"
+      "source": "acp-store.reclaimAgent",
+      "message": "Could not stop unused agent agent-9 (ephemeral session creation failed): kill failed"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-9"
      },
      {
       "kind": "log",
@@ -247144,28 +247204,19 @@
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
      "agentStatus": {
-      "agent-1": "connected",
-      "agent-9": "connected"
+      "agent-1": "connected"
      },
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
      "agentOptionsCache": {},
      "configToLiveAgent": {
-      "claude\u0000/work\u0000project\u0000p1": "agent-1",
-      "codex\u0000/work\u0000project\u0000p1": "agent-9"
+      "claude\u0000/work\u0000project\u0000p1": "agent-1"
      },
      "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-9": {
-       "id": "agent-9",
-       "capabilities": {},
-       "authMethods": [],
-       "hostAuthReady": false
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -247725,10 +247776,20 @@
       "agentId": "agent-2",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-2 (ephemeral session creation failed)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-2"
      },
      {
       "kind": "killAgent",
@@ -248230,8 +248291,8 @@
       "agentId": "agent-2",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
      },
@@ -248407,6 +248468,7 @@
      "sessionId": "s2",
      "models": null
     },
+    null,
     {
      "reject": "disk full"
     }
@@ -248575,10 +248637,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -248832,7 +248899,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -248901,6 +248968,7 @@
      "sessionId": "s2",
      "models": null
     },
+    null,
     {
      "hold": true,
      "release": null
@@ -249067,10 +249135,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -249206,7 +249279,7 @@
       "claude\u0000/work\u0000project\u0000p1": "agent-1",
       "codex\u0000/work\u0000project\u0000p1": "agent-9"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
      "agents": {
@@ -249337,7 +249410,7 @@
       "claude\u0000/work\u0000project\u0000p1": "agent-1",
       "codex\u0000/work\u0000project\u0000p1": "agent-9"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
      "agents": {
@@ -249528,7 +249601,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -249597,6 +249670,7 @@
      "sessionId": "s2",
      "models": null
     },
+    null,
     {
      "hold": true,
      "release": null
@@ -249764,10 +249838,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -249903,7 +249982,7 @@
       "claude\u0000/work\u0000project\u0000p1": "agent-1",
       "codex\u0000/work\u0000project\u0000p1": "agent-9"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
      "agents": {
@@ -250029,7 +250108,7 @@
       "claude\u0000/work\u0000project\u0000p1": "agent-1",
       "codex\u0000/work\u0000project\u0000p1": "agent-9"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {},
      "agents": {
@@ -250208,7 +250287,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -250448,10 +250527,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -250694,7 +250778,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -250935,10 +251019,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -251190,7 +251279,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -251428,10 +251517,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -251664,7 +251758,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -252709,10 +252803,15 @@
       "agentId": "agent-1",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-1",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -252948,7 +253047,7 @@
      "configToLiveAgent": {
       "claude\u0000/work\u0000project\u0000p1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -253860,10 +253959,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -254106,7 +254210,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -254377,14 +254481,10 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
-     },
-     {
-      "kind": "persistSession",
-      "sessionId": "s2"
      },
      {
       "kind": "persistModelCatalog",
@@ -254488,6 +254588,15 @@
         "thought_level": "max"
        }
       }
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
+     },
+     {
+      "kind": "persistSession",
+      "sessionId": "s2"
      },
      {
       "kind": "recordAgentSwitch",
@@ -254793,7 +254902,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -255025,10 +255134,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -255267,7 +255381,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -255512,10 +255626,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -255754,7 +255873,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [
@@ -256008,10 +256127,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -256260,7 +256384,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s1": [
@@ -256665,10 +256789,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -256911,7 +257040,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s1": [
@@ -257659,10 +257788,15 @@
       "agentId": "agent-9",
       "cwd": "/work",
       "mcpServers": [],
-      "ephemeral": false,
-      "promotable": false,
+      "ephemeral": true,
+      "promotable": true,
       "projectId": "p1",
       "additionalDirectories": []
+     },
+     {
+      "kind": "promoteSession",
+      "agentId": "agent-9",
+      "sessionId": "s2"
      },
      {
       "kind": "persistSession",
@@ -258910,7 +259044,7 @@
       "codex\u0000/work\u0000project\u0000p1": "agent-9",
       "claude\u0000/work\u0000project\u0000p1\u0000agent-1": "agent-1"
      },
-     "activeSessionId": "s2",
+     "activeSessionId": null,
      "preparedSessions": {},
      "agentSwitches": {
       "s2": [

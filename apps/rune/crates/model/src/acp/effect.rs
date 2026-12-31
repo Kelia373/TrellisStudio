@@ -431,6 +431,9 @@ pub enum Effect {
     PromoteSession {
         agent_id: String,
         session_id: String,
+        /// The hot switch whose atomic commit this promotion carries.
+        #[serde(skip)]
+        switch: Option<super::switch_run::SwitchId>,
     },
     /// Send `Event::ReplayEnd` with this effect once the events already
     /// queued have been applied, so replayed chunks racing the reply still

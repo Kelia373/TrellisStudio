@@ -492,7 +492,10 @@ export function createInvokeAcpTransport(): AcpTransport {
         {
           agentId,
           sessionId,
-          ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {})
+          ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {}),
+          ...(options?.botHome !== undefined ? { botHome: options.botHome } : {}),
+          ...(options?.binding ? { binding: options.binding } : {}),
+          ...(options?.switchRecord ? { switchRecord: options.switchRecord } : {})
         },
         options
       ),

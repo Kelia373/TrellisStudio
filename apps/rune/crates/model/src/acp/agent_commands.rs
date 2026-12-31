@@ -35,7 +35,7 @@ fn flight_key(agent_id: &str, method_id: &str) -> String {
 }
 
 /// Who asked for a kill, which its outcome moves on.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Killer {
     /// The user's `killAgent`.
     User,
@@ -45,6 +45,10 @@ pub enum Killer {
     Evict(CreateId),
     /// A cleanup whose failure nobody sees.
     Quiet,
+    /// `reclaimAgentIfUnused`: a failed kill is logged with its reason.
+    Reclaim(String),
+    /// The ephemeral create failure's reclaim: reject the create once settled.
+    CreateReclaim(CreateId, String),
     /// The rollback of a switch whose session failed to open.
     Switch(super::switch_run::SwitchId),
     /// A reload or crashed-chat Retry releasing the chat's old process.
@@ -275,6 +279,10 @@ impl State {
                 Disposer::OneShot(oneshot) => self.on_oneshot_disposed(oneshot, None, fx),
                 reap @ Disposer::Reap { .. } => self.on_reaped(reap, None, fx),
             },
+            Effect::PromoteSession {
+                switch: Some(switch),
+                ..
+            } => self.on_switch_promoted(switch, fx),
             Effect::SpawnAgent { config, ensure, .. } => {
                 // `spawnAgent` reads `result.agentId`; a null reply throws
                 // the engine's TypeError before any agent is registered.
@@ -301,9 +309,12 @@ impl State {
             Effect::KillAgent { agent_id, by } => {
                 self.on_agent_killed(&agent_id);
                 match by {
-                    Killer::User | Killer::Quiet => {}
+                    Killer::User | Killer::Quiet | Killer::Reclaim(_) => {}
                     Killer::Ensure(ensure) => self.finish_spawn(ensure, Ok(None), fx),
                     Killer::Evict(create) => self.on_create_evicted(create, fx),
+                    Killer::CreateReclaim(create, _) => {
+                        self.on_create_reclaim_settled(create, fx)
+                    }
                     Killer::Switch(id) => self.on_switch_kill(id, None, fx),
                     Killer::Restart(id) => self.on_restart_kill(id, None, fx),
                 }
@@ -381,6 +392,30 @@ impl State {
                 by: Killer::Quiet, ..
             } => return,
             Effect::KillAgent {
+                agent_id,
+                by: Killer::Reclaim(reason),
+            } => {
+                fx.push(Effect::warn(
+                    "acp-store.reclaimAgent",
+                    format!(
+                        "Could not stop unused agent {agent_id} ({reason}): {message}"
+                    ),
+                ));
+                return;
+            }
+            Effect::KillAgent {
+                agent_id,
+                by: Killer::CreateReclaim(create, reason),
+            } => {
+                fx.push(Effect::warn(
+                    "acp-store.reclaimAgent",
+                    format!(
+                        "Could not stop unused agent {agent_id} ({reason}): {message}"
+                    ),
+                ));
+                return self.on_create_reclaim_settled(create, fx);
+            }
+            Effect::KillAgent {
                 by: Killer::Switch(id),
                 ..
             } => return self.on_switch_kill(id, Some(message), fx),
@@ -431,6 +466,14 @@ impl State {
                     }
                     reap @ Disposer::Reap { .. } => self.on_reaped(reap, Some(message), fx),
                 };
+            }
+            Effect::PromoteSession {
+                session_id,
+                switch: Some(switch),
+                ..
+            } => {
+                let _ = session_id;
+                return self.on_switch_promote_failed(switch, message, fx);
             }
             Effect::PromoteSession { session_id, .. } => {
                 return self.on_promotion_failed(&session_id, fx);

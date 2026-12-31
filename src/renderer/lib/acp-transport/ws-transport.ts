@@ -132,6 +132,7 @@ import {
   type AgentIdleWindowStatus,
   COMMAND_IN_PROGRESS_CODE,
   type CommandCallOptions,
+  type PromoteSessionCommitOptions,
   parseVisibleAt,
   type ReopenCallOptions,
   type SessionCursor,
@@ -1794,14 +1795,17 @@ export class WsAcpTransport implements AcpTransport {
   async promoteSession(
     agentId: AgentId,
     sessionId: SessionId,
-    options?: CommandCallOptions & { botHomeTxn?: string }
+    options?: CommandCallOptions & PromoteSessionCommitOptions
   ): Promise<void> {
     await this.request(
       'promote_session',
       {
         agentId,
         sessionId,
-        ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {})
+        ...(options?.botHomeTxn ? { botHomeTxn: options.botHomeTxn } : {}),
+        ...(options?.botHome !== undefined ? { botHome: options.botHome } : {}),
+        ...(options?.binding ? { binding: options.binding } : {}),
+        ...(options?.switchRecord ? { switchRecord: options.switchRecord } : {})
       },
       undefined,
       options

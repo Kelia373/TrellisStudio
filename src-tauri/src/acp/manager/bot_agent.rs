@@ -45,10 +45,49 @@ pub(super) fn bot_agent_args(bot: &SessionPackage) -> Vec<String> {
     args
 }
 
+/// The real account identity a bot process runs on: the routing-slot account
+/// key (`codex:<id>`, `commandcode:<id>`, `provider:<id>`, ...), or `None` for
+/// the agent's auto/default account. Two accounts of the same provider must
+/// never share a live process or instruction overlay.
+#[must_use]
+pub(super) fn bot_account_identity(bot: &SessionPackage) -> Option<String> {
+    bot.engine_binding
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// Append the real account identity to a process reuse key. Kept as a suffix
+/// so existing keys for an auto/default-account bot keep their historical
+/// shape while any explicit account is isolated.
+fn account_key_suffix(account: Option<&str>) -> String {
+    match account {
+        Some(account) if !account.is_empty() => format!(":account:{account}"),
+        _ => String::new(),
+    }
+}
+
+/// Append `extra` only when the launch args do not already end with it. A
+/// derived bot launch config spawned by the renderer already carries the bot's
+/// flags; the host overlay paths must preserve them, never duplicate them.
+pub(crate) fn ensure_extra_args(args: &mut Vec<String>, extra: &[String]) {
+    if extra.is_empty() || args.ends_with(extra) {
+        return;
+    }
+    // A derived config may carry a stale flag set after a bot edit; strip a
+    // trailing copy of the new set only when it is already the tail. The base
+    // config args stay untouched in every other case.
+    args.extend(extra.iter().cloned());
+}
+
 /// The process identity of a bot's OpenCode channel. The compiled
 /// instructions/skills digest is part of the key, so editing the bot's files
 /// makes the next chat start a fresh process instead of reusing a live one
-/// that still carries the old instructions.
+/// that still carries the old instructions. The real account identity is part
+/// of the key too: switching the same bot to another account must never reuse
+/// the previous account's authenticated process.
 #[must_use]
 pub(super) fn bot_agent_key(bot: &SessionPackage, disable_mcp: bool) -> String {
     let provider = bot
@@ -56,11 +95,13 @@ pub(super) fn bot_agent_key(bot: &SessionPackage, disable_mcp: bool) -> String {
         .provider_id
         .as_deref()
         .unwrap_or("none");
+    let account = bot_account_identity(bot);
     format!(
-        "bot:{provider}:{}:{}:{}",
+        "bot:{provider}:{}:{}:{}{}",
         bot.fingerprint,
         bot.slug,
-        if disable_mcp { "mcp-off" } else { "mcp-on" }
+        if disable_mcp { "mcp-off" } else { "mcp-on" },
+        account_key_suffix(account.as_deref())
     )
 }
 
@@ -68,7 +109,8 @@ pub(super) fn bot_agent_key(bot: &SessionPackage, disable_mcp: bool) -> String {
 /// Code / Pi). Provider id + body id in the key keeps a provider's live agent
 /// isolated from another key and from the user's default OAuth process; the
 /// compiled instructions/skills digest keeps an edited bot from reusing a
-/// process started with its old text.
+/// process started with its old text; the account identity keeps two accounts
+/// of the same bot apart.
 #[must_use]
 pub(super) fn provider_agent_key(
     provider_id: &str,
@@ -76,19 +118,23 @@ pub(super) fn provider_agent_key(
     bot: &SessionPackage,
     disable_mcp: bool,
 ) -> String {
+    let account = bot_account_identity(bot);
     format!(
-        "provider:{provider_id}:{agent_id}:{}:{}:{}",
+        "provider:{provider_id}:{agent_id}:{}:{}:{}{}",
         bot.slug,
         if disable_mcp { "mcp-off" } else { "mcp-on" },
-        bot.fingerprint
+        bot.fingerprint,
+        account_key_suffix(account.as_deref())
     )
 }
 
-/// One live provider-bound ACP agent: whose bot it serves, its reuse key, and
-/// the isolated instruction directory (Pi) it owns for its process lifetime.
+/// One live provider-bound ACP agent: whose bot it serves, its reuse key, the
+/// real account it runs on, and the isolated instruction directory (Pi) it
+/// owns for its process lifetime.
 pub(super) struct ProviderAgentEntry {
     pub(super) slug: String,
     pub(super) key: String,
+    pub(super) account_key: Option<String>,
     pub(super) _overlay: Option<InstructionOverlay>,
 }
 
@@ -135,24 +181,31 @@ impl AcpManager {
         base: AgentConfig,
         background: bool,
     ) -> Result<BotAgentLaunch, String> {
+        let account = bot_account_identity(bot);
         let key = format!(
-            "bot:acp-opencode:{}:{}:{}:{}",
+            "bot:acp-opencode:{}:{}:{}:{}{}",
             bot.fingerprint,
             bot.slug,
             base.config_id.as_deref().unwrap_or("opencode"),
-            if background { "mcp-off" } else { "mcp-on" }
+            if background { "mcp-off" } else { "mcp-on" },
+            account_key_suffix(account.as_deref())
         );
-        let candidates: Vec<(AgentId, String)> = self
+        let candidates: Vec<(AgentId, String, Option<String>)> = self
             .bot_overlays
             .lock()
             .iter()
-            .map(|(agent, entry)| (agent.clone(), entry.key.clone()))
+            .map(|(agent, entry)| {
+                (
+                    agent.clone(),
+                    entry.key.clone(),
+                    entry.account_key.clone(),
+                )
+            })
             .collect();
-        if let Some(agent) = reusable_agent(
-            candidates
-                .iter()
-                .map(|(agent, key)| (agent, key.as_str())),
+        if let Some(agent) = reusable_bot_agent(
+            &candidates,
             &key,
+            account.as_deref(),
             |agent| self.agents.lock().contains_key(agent),
         ) {
             return Ok(BotAgentLaunch {
@@ -200,7 +253,7 @@ impl AcpManager {
         config.env.insert(variable, directory);
         config.config_id = Some(key.clone());
         config.name = format!("{} (OpenCode)", bot.name);
-        config.args.extend(bot.extra_args.iter().cloned());
+        ensure_extra_args(&mut config.args, &bot.extra_args);
         let outcome = self.spawn_bot_scoped(config, bot).await?;
         log::info!(
             "[bots] started isolated OpenCode ACP runtime for bot {}",
@@ -211,6 +264,7 @@ impl AcpManager {
             BotEntry {
                 slug: bot.slug.clone(),
                 key,
+                account_key: account,
                 _overlay: BotOverlayGuard::OpenCode(overlay),
             },
         );
@@ -233,24 +287,31 @@ impl AcpManager {
         engine: InstructionEngine,
         background: bool,
     ) -> Result<BotAgentLaunch, String> {
+        let account = bot_account_identity(bot);
         let key = format!(
-            "bot:acp-{}:{}:{}:{}",
+            "bot:acp-{}:{}:{}:{}{}",
             engine.tag(),
             bot.fingerprint,
             bot.slug,
-            if background { "mcp-off" } else { "mcp-on" }
+            if background { "mcp-off" } else { "mcp-on" },
+            account_key_suffix(account.as_deref())
         );
-        let candidates: Vec<(AgentId, String)> = self
+        let candidates: Vec<(AgentId, String, Option<String>)> = self
             .bot_overlays
             .lock()
             .iter()
-            .map(|(agent, entry)| (agent.clone(), entry.key.clone()))
+            .map(|(agent, entry)| {
+                (
+                    agent.clone(),
+                    entry.key.clone(),
+                    entry.account_key.clone(),
+                )
+            })
             .collect();
-        if let Some(agent) = reusable_agent(
-            candidates
-                .iter()
-                .map(|(agent, key)| (agent, key.as_str())),
+        if let Some(agent) = reusable_bot_agent(
+            &candidates,
             &key,
+            account.as_deref(),
             |agent| self.agents.lock().contains_key(agent),
         ) {
             return Ok(BotAgentLaunch {
@@ -264,7 +325,7 @@ impl AcpManager {
         overlay.apply_to_env(&mut config.env);
         config.config_id = Some(key.clone());
         config.name = format!("{} ({})", bot.name, engine.tag());
-        config.args.extend(bot.extra_args.iter().cloned());
+        ensure_extra_args(&mut config.args, &bot.extra_args);
         let outcome = self.spawn_bot_scoped(config, bot).await?;
         log::info!(
             "[bots] started isolated {} ACP runtime for bot {}",
@@ -276,6 +337,7 @@ impl AcpManager {
             BotEntry {
                 slug: bot.slug.clone(),
                 key,
+                account_key: account,
                 _overlay: BotOverlayGuard::Instruction(overlay),
             },
         );
@@ -340,19 +402,25 @@ impl AcpManager {
         }
 
         let key = bot_agent_key(bot, background);
+        let account = bot_account_identity(bot);
         // A spawn gets its own random agent id, so the reuse key cannot be the
         // id: find the live process that was started for this key instead.
-        let candidates: Vec<(AgentId, String)> = self
+        let candidates: Vec<(AgentId, String, Option<String>)> = self
             .bot_overlays
             .lock()
             .iter()
-            .map(|(agent, entry)| (agent.clone(), entry.key.clone()))
+            .map(|(agent, entry)| {
+                (
+                    agent.clone(),
+                    entry.key.clone(),
+                    entry.account_key.clone(),
+                )
+            })
             .collect();
-        if let Some(agent) = reusable_agent(
-            candidates
-                .iter()
-                .map(|(agent, key)| (agent, key.as_str())),
+        if let Some(agent) = reusable_bot_agent(
+            &candidates,
             &key,
+            account.as_deref(),
             |agent| self.agents.lock().contains_key(agent),
         ) {
             return Ok(BotAgentLaunch {
@@ -430,6 +498,7 @@ impl AcpManager {
             BotEntry {
                 slug: bot.slug.clone(),
                 key,
+                account_key: account,
                 _overlay: BotOverlayGuard::OpenCode(overlay),
             },
         );
@@ -454,18 +523,24 @@ impl AcpManager {
         api_key: &str,
     ) -> Result<BotAgentLaunch, String> {
         let key = provider_agent_key(provider_id, effective_agent, bot, background);
+        let account = bot_account_identity(bot);
         let known_engine = InstructionEngine::from_agent_id(effective_agent);
-        let candidates: Vec<(AgentId, String)> = self
+        let candidates: Vec<(AgentId, String, Option<String>)> = self
             .provider_agents
             .lock()
             .iter()
-            .map(|(agent, entry)| (agent.clone(), entry.key.clone()))
+            .map(|(agent, entry)| {
+                (
+                    agent.clone(),
+                    entry.key.clone(),
+                    entry.account_key.clone(),
+                )
+            })
             .collect();
-        if let Some(agent) = reusable_agent(
-            candidates
-                .iter()
-                .map(|(agent, key)| (agent, key.as_str())),
+        if let Some(agent) = reusable_bot_agent(
+            &candidates,
             &key,
+            account.as_deref(),
             |agent| self.agents.lock().contains_key(agent),
         ) {
             return Ok(BotAgentLaunch {
@@ -488,7 +563,7 @@ impl AcpManager {
             })?;
         apply_provider_runtime_env(config, api_key, &mut launch)
             .map_err(|error| format!("API_PROVIDER_RUNTIME_INVALID: {error}"))?;
-        launch.args.extend(bot.extra_args.iter().cloned());
+        ensure_extra_args(&mut launch.args, &bot.extra_args);
         let overlay_engine = known_engine.or_else(|| {
             super::AgentRuntimeProfile::resolve(&launch).instruction_engine()
         });
@@ -511,6 +586,7 @@ impl AcpManager {
             ProviderAgentEntry {
                 slug: bot.slug.clone(),
                 key,
+                account_key: account,
                 _overlay: overlay,
             },
         );
@@ -689,15 +765,21 @@ fn path_within_bot_dir(candidate: &Path, root: &Path) -> bool {
     candidate.starts_with(&prefix)
 }
 
-/// The OpenCode bot runtime's config id is `bot:<provider>:<digest>:<slug>:mcp-on|off`.
+/// The OpenCode bot runtime's config id is
+/// `bot:<provider>:<digest>:<slug>:mcp-on|off[:account:<account>]`.
 fn bot_runtime_matches_slug(config_id: &str, slug: &str) -> bool {
     let Some(rest) = config_id.strip_prefix("bot:") else {
         return false;
     };
-    let parts: Vec<&str> = rest.split(':').collect();
-    parts.len() >= 3
-        && matches!(parts[parts.len() - 1], "mcp-on" | "mcp-off")
-        && parts[parts.len() - 2] == slug
+    let mut parts = rest.split(':');
+    let mut previous: Option<&str> = None;
+    for part in &mut parts {
+        if matches!(part, "mcp-on" | "mcp-off") {
+            return previous == Some(slug);
+        }
+        previous = Some(part);
+    }
+    false
 }
 
 /// The overlay guard a live bot process owns; dropped with its map entry so
@@ -710,10 +792,12 @@ pub(super) enum BotOverlayGuard {
 }
 
 /// One live bot process: the slug it belongs to, the reuse key it was started
-/// for, and the overlay whose guard owns its temporary config directory.
+/// for, the real account identity it was started on, and the overlay whose
+/// guard owns its temporary config directory.
 pub(super) struct BotEntry {
     pub(super) slug: String,
     pub(super) key: String,
+    pub(super) account_key: Option<String>,
     /// Held, never read: its Drop removes the generated directory when the
     /// process goes away.
     pub(super) _overlay: BotOverlayGuard,
@@ -735,6 +819,7 @@ pub(super) fn selected_servers(
 
 /// The live agent started for `key`, if any: the entry must carry the key and
 /// its agent must still be registered.
+#[cfg(test)]
 pub(super) fn reusable_agent<'a>(
     entries: impl IntoIterator<Item = (&'a AgentId, &'a str)>,
     key: &str,
@@ -744,6 +829,26 @@ pub(super) fn reusable_agent<'a>(
         .into_iter()
         .find(|(agent, candidate)| *candidate == key && is_live(agent))
         .map(|(agent, _)| agent.clone())
+}
+
+/// Strict bot-process reuse: the reuse key AND the actual account identity
+/// must both match, and the process must still be live. A key collision or an
+/// entry recorded without the account can never hand the call to another
+/// account's authenticated process.
+pub(super) fn reusable_bot_agent(
+    entries: &[(AgentId, String, Option<String>)],
+    key: &str,
+    account_key: Option<&str>,
+    is_live: impl Fn(&AgentId) -> bool,
+) -> Option<AgentId> {
+    entries
+        .iter()
+        .find(|(agent, candidate_key, candidate_account)| {
+            candidate_key == key
+                && candidate_account.as_deref() == account_key
+                && is_live(agent)
+        })
+        .map(|(agent, _, _)| agent.clone())
 }
 
 /// The map the manager keeps: one entry per live bot process, keyed by the

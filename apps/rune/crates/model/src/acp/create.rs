@@ -93,6 +93,8 @@ pub(crate) struct CreateBook {
     /// Calls whose agent is being killed after a broken connection, with
     /// the error their caller sees once the kill is over.
     evicting: BTreeMap<CreateId, HostError>,
+    /// Ephemeral create failures waiting for the reclaim kill to settle.
+    reclaiming: BTreeMap<CreateId, HostError>,
 }
 
 /// `selectMcpServersForAgent`: the enabled registry servers the agent can
@@ -508,15 +510,33 @@ impl State {
             )
         {
             // A failed warm/ephemeral session leaves no session on the process:
-            // stop it when it has no other live work.
-            self.reclaim_agent_if_unused(
+            // stop it when it has no other live work. The caller sees the
+            // failure only after that reclaim settles (matching the awaited
+            // host command before the switch rollback continues).
+            let reason = "ephemeral session creation failed";
+            let reclaiming = self.reclaim_agent_if_unused_with(
                 &agent_id,
-                "ephemeral session creation failed",
+                reason,
                 false,
+                super::agent_commands::Killer::CreateReclaim(
+                    create,
+                    reason.to_owned(),
+                ),
                 fx,
             );
+            if reclaiming {
+                self.book.creates.reclaiming.insert(create, error);
+                return;
+            }
         }
         self.reject_create(create, &error, fx);
+    }
+
+    /// The ephemeral create failure's reclaim kill is over.
+    pub(crate) fn on_create_reclaim_settled(&mut self, create: CreateId, fx: &mut Vec<Effect>) {
+        if let Some(error) = self.book.creates.reclaiming.remove(&create) {
+            self.reject_create(create, &error, fx);
+        }
     }
 
     /// The eviction's kill is over, done or not: the caller sees the error.

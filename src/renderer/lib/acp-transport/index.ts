@@ -37,6 +37,7 @@ export {
   type CommandCallOptions,
   isOutcomeUncertainError,
   isTransientAcpTransportError,
+  type PromoteSessionCommitOptions,
   parseVisibleAt,
   type SessionCursor,
   type SubagentApprovals,
