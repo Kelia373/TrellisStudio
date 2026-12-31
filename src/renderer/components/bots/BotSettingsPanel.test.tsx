@@ -86,16 +86,16 @@ vi.mock('sonner', () => ({
 }))
 
 import { BotSettingsPanel } from '@/components/bots/BotSettingsPanel'
-import { resetFallbackMemoryChangelogForTests } from '@/pages/bot-settings/bot-memory-adapter'
-import {
-  resetBotSettingsDrillForTests,
-  useBotSettingsDrillStore
-} from '@/pages/bot-settings/bot-settings-drill-store'
+import { resetFallbackMemoryChangelogForTests } from '@/components/bots/bot-settings/bot-memory-adapter'
 import { resetBotConnectorsStoreForTests } from '@/stores/bot-connectors-store'
 import {
   resetBotSettingsDraftsForTests,
   useBotSettingsDraftStore
 } from '@/stores/bot-settings-draft-store'
+import {
+  resetBotSettingsDrillForTests,
+  useBotSettingsDrillStore
+} from '@/stores/bot-settings-drill-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
 

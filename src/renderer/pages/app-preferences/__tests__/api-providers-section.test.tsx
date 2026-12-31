@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
 
@@ -106,6 +106,7 @@ vi.mock('@/components/ui/select', async () => {
   }
 })
 
+import { ApiProviderQuotaView } from '@/components/settings/provider/ApiProviderQuotaView'
 import { normalizeApiProviderQuota } from '@/components/settings/provider/api-provider-quota'
 import {
   OpenCodeProviderSettings as ApiProvidersSection,
@@ -116,6 +117,7 @@ import {
   reconcileDefaultModel,
   sameBaseUrlOrigin
 } from '@/components/settings/provider/OpenCodeProviderSettings'
+import { resetDomTranslatorForTest, syncDocumentLanguage } from '@/lib/i18n'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { DEFAULT_APP_SETTINGS } from '@/types/settings'
@@ -225,6 +227,7 @@ describe('ApiProvidersSection', () => {
   })
 
   afterEach(() => {
+    resetDomTranslatorForTest()
     vi.clearAllMocks()
     useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
   })
@@ -278,7 +281,12 @@ describe('ApiProvidersSection', () => {
     expect(screen.queryByRole('button', { name: 'Test Relay' })).toBeNull()
     expect(screen.queryByText('Test')).toBeNull()
     expect(cardFooter).toHaveTextContent('Updated just now')
-    // Unsupported quota stays silent without occupying space.
+    // Slim card: no baseUrl, model count or default model row.
+    expect(row).not.toHaveTextContent('https://api.example.com/v1')
+    expect(row).not.toHaveTextContent('2 models')
+    expect(row).not.toHaveTextContent('gpt-5')
+    // Unsupported quota shows the shared fallback copy instead of staying silent.
+    expect(within(row).getByText('Usage is not available right now.')).toBeInTheDocument()
     expect(screen.queryByTestId('api-quota-view')).toBeNull()
 
     api.fetchApiProviderQuota.mockClear()
@@ -322,6 +330,12 @@ describe('ApiProvidersSection', () => {
                 label: '5-hour',
                 percent: 42,
                 resetsAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+              },
+              {
+                id: 'weekly',
+                label: 'Weekly',
+                percent: 64,
+                resetsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString()
               }
             ],
             checkedAt: Date.now()
@@ -351,6 +365,27 @@ describe('ApiProvidersSection', () => {
     )
     expect(await screen.findByTestId('api-quota-balance')).toHaveTextContent('¥18.50')
 
+    const minimaxRow = screen.getByTestId('api-provider-apip-minimax')
+    const deepseekRow = screen.getByTestId('api-provider-apip-deepseek')
+    expect(minimaxRow).not.toHaveTextContent('api.minimax.chat/v1')
+    expect(minimaxRow).not.toHaveTextContent('2 models')
+    expect(minimaxRow).not.toHaveTextContent('gpt-5')
+    expect(within(minimaxRow).getByRole('progressbar', { name: '5-hour usage' })).toHaveAttribute(
+      'aria-valuenow',
+      '42'
+    )
+    expect(within(minimaxRow).getByRole('progressbar', { name: 'Weekly usage' })).toHaveAttribute(
+      'aria-valuenow',
+      '64'
+    )
+    expect(within(minimaxRow).getByText('5-hour')).toBeInTheDocument()
+    expect(within(minimaxRow).getByText('Weekly')).toBeInTheDocument()
+    expect(minimaxRow).toHaveTextContent(/resets in \d/)
+    expect(deepseekRow).not.toHaveTextContent('api.deepseek.com/v1')
+    expect(deepseekRow).not.toHaveTextContent('2 models')
+    expect(deepseekRow).not.toHaveTextContent('gpt-5')
+    expect(within(deepseekRow).getByTestId('api-quota-balance')).toHaveTextContent('¥18.50')
+
     // Footer refresh re-queries every saved API account: quota + live health
     // and model discovery in one click.
     api.fetchApiProviderQuota.mockClear()
@@ -370,6 +405,113 @@ describe('ApiProvidersSection', () => {
       kind: 'openai-compatible',
       baseUrl: 'https://api.deepseek.com/v1'
     })
+  })
+
+  it('hides baseUrl/models and shows the standard fallback for unsupported, error, empty and missing quotas', async () => {
+    const BAILIAN = {
+      ...RELAY,
+      id: 'apip-bailian',
+      name: 'Bailian Plan',
+      baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic'
+    }
+    const FAILED = {
+      ...RELAY,
+      id: 'apip-error',
+      name: 'Broken Plan',
+      baseUrl: 'https://api.broken.example/v1'
+    }
+    const EMPTY = {
+      ...RELAY,
+      id: 'apip-empty',
+      name: 'Empty Plan',
+      baseUrl: 'https://api.empty.example/v1'
+    }
+    const MISSING = {
+      ...RELAY,
+      id: 'apip-missing',
+      name: 'Keyless Plan',
+      baseUrl: 'https://api.missing.example/v1',
+      hasApiKey: false
+    }
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [BAILIAN, FAILED, EMPTY, MISSING] })
+    api.fetchApiProviderQuota.mockImplementation(async (providerId: string) => {
+      if (providerId === 'apip-bailian') {
+        return {
+          ok: true,
+          data: { status: 'unsupported', message: '该服务暂不支持自动查额度' }
+        }
+      }
+      if (providerId === 'apip-error') {
+        return {
+          ok: true,
+          data: { status: 'error', message: 'Quota endpoint failed' }
+        }
+      }
+      if (providerId === 'apip-empty') {
+        return { ok: true, data: { status: 'ok', windows: [], checkedAt: Date.now() } }
+      }
+      return { ok: true, data: { status: 'unsupported' } }
+    })
+
+    renderSection()
+
+    await waitFor(() => expect(api.fetchApiProviderQuota).toHaveBeenCalledTimes(3))
+    expect(api.fetchApiProviderQuota).not.toHaveBeenCalledWith('apip-missing')
+
+    const cases: Array<[string, string]> = [
+      ['apip-bailian', BAILIAN.baseUrl],
+      ['apip-error', FAILED.baseUrl],
+      ['apip-empty', EMPTY.baseUrl],
+      ['apip-missing', MISSING.baseUrl]
+    ]
+    for (const [id, baseUrl] of cases) {
+      const row = await screen.findByTestId(`api-provider-${id}`)
+      expect(within(row).getByText('Usage is not available right now.')).toBeInTheDocument()
+      expect(row).not.toHaveTextContent(baseUrl)
+      expect(row).not.toHaveTextContent('2 models')
+      expect(row).not.toHaveTextContent('gpt-5')
+      expect(row).not.toHaveTextContent('该服务暂不支持自动查额度')
+      expect(row).not.toHaveTextContent('Quota endpoint failed')
+    }
+    expect(screen.queryByTestId('api-quota-view')).toBeNull()
+  })
+
+  it('translates the standard fallback to zh-CN through the DOM translator', async () => {
+    syncDocumentLanguage('zh-CN')
+    api.listApiProviders.mockResolvedValue({
+      ok: true,
+      data: [{ ...RELAY, name: '百炼Plan' }]
+    })
+    api.fetchApiProviderQuota.mockResolvedValue({
+      ok: true,
+      data: { status: 'unsupported', message: '该服务暂不支持自动查额度' }
+    })
+
+    renderSection()
+
+    const row = await screen.findByTestId('api-provider-apip-1')
+    expect(await within(row).findByText('当前无法获取用量信息。')).toBeInTheDocument()
+    expect(within(row).queryByText('Usage is not available right now.')).toBeNull()
+    expect(row).not.toHaveTextContent('该服务暂不支持自动查额度')
+    expect(row).not.toHaveTextContent('https://api.example.com/v1')
+    expect(row).not.toHaveTextContent('2 models')
+    expect(row).not.toHaveTextContent('gpt-5')
+  })
+
+  it('keeps row actions and health verdict feedback after slimming the card', async () => {
+    api.listApiProviders.mockResolvedValue({ ok: true, data: [RELAY] })
+
+    renderSection()
+
+    const row = await screen.findByTestId('api-provider-apip-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh API accounts usage' }))
+    const verdict = await screen.findByRole('status')
+    expect(verdict).toHaveTextContent('Connected (95 ms · 4 models detected)')
+    expect(row).toContainElement(verdict)
+
+    openApiRowMenu('Relay')
+    expect(await screen.findByRole('menuitem', { name: 'Edit' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument()
   })
 
   it('only lists really installed compatible agents in both the row picker and dialog', async () => {
@@ -1003,6 +1145,32 @@ describe('draftOf', () => {
         agentId: 'codex-acp'
       }
     )
+  })
+})
+
+describe('ApiProviderQuotaView fallback', () => {
+  it('renders the standard unavailable copy for missing, error and empty ok quotas', () => {
+    const { rerender } = render(<ApiProviderQuotaView quota={undefined} />)
+    expect(screen.getByText('Usage is not available right now.')).toBeInTheDocument()
+
+    rerender(
+      <ApiProviderQuotaView
+        quota={{ status: 'unsupported', checkedAt: null, message: '该服务暂不支持自动查额度' }}
+      />
+    )
+    expect(screen.getByText('Usage is not available right now.')).toBeInTheDocument()
+    expect(screen.queryByText('该服务暂不支持自动查额度')).toBeNull()
+
+    rerender(
+      <ApiProviderQuotaView
+        quota={{ status: 'error', checkedAt: 1, message: 'raw backend error' }}
+      />
+    )
+    expect(screen.getByText('Usage is not available right now.')).toBeInTheDocument()
+    expect(screen.queryByText('raw backend error')).toBeNull()
+
+    rerender(<ApiProviderQuotaView quota={{ status: 'ok', checkedAt: 1 }} />)
+    expect(screen.getByText('Usage is not available right now.')).toBeInTheDocument()
   })
 })
 

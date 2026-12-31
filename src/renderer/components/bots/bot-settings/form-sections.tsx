@@ -1,6 +1,6 @@
 import type { BotSettingsPage } from '@/lib/bot-settings-pages'
+import type { BotSettingsDrillView } from '@/stores/bot-settings-drill-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
-import type { BotSettingsDrillView } from './bot-settings-drill-store'
 import { BotConnectorsSection } from './connectors-section'
 import { BotGeneralSection } from './general-section'
 import { BotMemorySection } from './memory-section'

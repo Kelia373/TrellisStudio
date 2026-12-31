@@ -78,10 +78,10 @@ vi.mock('sonner', () => ({
 
 import { SidePanelColumn } from '@/components/shell/SidePanelColumn'
 import { botToVirtualProject, parseWorkspaceTarget } from '@/lib/workspace-target'
-import { resetBotSettingsDrillForTests } from '@/pages/bot-settings/bot-settings-drill-store'
 import { resetBotConnectorsStoreForTests } from '@/stores/bot-connectors-store'
 import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import { resetBotSettingsDraftsForTests } from '@/stores/bot-settings-draft-store'
+import { resetBotSettingsDrillForTests } from '@/stores/bot-settings-drill-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useProjectStore } from '@/stores/project-store'
 import {

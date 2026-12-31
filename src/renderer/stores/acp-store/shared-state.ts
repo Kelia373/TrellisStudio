@@ -1080,11 +1080,15 @@ export function runsCurrentLaunch(
   agentId: AgentId,
   configId: string,
   cwd: string,
-  projectId?: string | null
+  projectId?: string | null,
+  accountKey?: string | null
 ): boolean {
   const recorded = liveAgentSignatures.get(agentId)
   if (recorded === undefined) return true
-  return currentLaunch(state, configId, cwd.trim(), projectId)?.signature === recorded
+  return (
+    currentLaunch(state, configId, cwd.trim(), projectId, undefined, accountKey)?.signature ===
+    recorded
+  )
 }
 
 /**

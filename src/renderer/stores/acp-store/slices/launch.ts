@@ -590,7 +590,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         }
         const agentId = await ensureLiveAgent(get, set, effectiveConfigId, trimmedCwd, {
           projectId: effectiveProjectId,
-          holder: 'warm'
+          holder: 'warm',
+          ...(opts?.accountKey ? { accountKey: opts.accountKey } : {})
         })
         heldAgentId = agentId
         if (inFlightPrepared.get(key) !== task) {
@@ -641,7 +642,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
                 promotable: true,
                 ...(opts?.botSlug ? { botSlug: opts.botSlug } : {}),
                 ...(opts?.botHome ? { botHome: true } : {}),
-                ...(opts?.botHomeTxn ? { botHomeTxn: opts.botHomeTxn } : {})
+                ...(opts?.botHomeTxn ? { botHomeTxn: opts.botHomeTxn } : {}),
+                ...(opts?.initialRoute ? { initialRoute: opts.initialRoute } : {})
               }
         )
         createdSessionId = sessionId
@@ -690,7 +692,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             sessionAgentId,
             effectiveConfigId,
             trimmedCwd,
-            effectiveProjectId
+            effectiveProjectId,
+            opts?.accountKey
           )
         ) {
           // The Project's Claude account changed while this warm session was
