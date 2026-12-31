@@ -41,10 +41,11 @@ fn install_dir_is_none_when_it_is_troupes_own_folder() {
 }
 
 #[test]
-fn installer_hooks_only_keep_the_preuninstall_hook() {
+fn installer_hooks_drop_legacy_migration_and_keep_uninstall_safety() {
     assert!(HOOKS.contains("!macro NSIS_HOOK_PREUNINSTALL"));
+    assert!(HOOKS.contains("!macro NSIS_HOOK_POSTINSTALL"));
+    assert!(HOOKS.contains("!macro NSIS_HOOK_POSTUNINSTALL"));
     assert!(!HOOKS.contains("!macro NSIS_HOOK_PREINSTALL"));
-    assert!(!HOOKS.contains("!macro NSIS_HOOK_POSTINSTALL"));
     // The removed legacy migration no longer leaves its runtime helpers behind.
     assert!(!HOOKS.contains("$TroupeLegacyDir"));
     assert!(!HOOKS.contains("$TroupeLegacyBinary"));
