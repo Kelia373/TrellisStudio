@@ -116,7 +116,10 @@ fn an_unrelated_host_row_is_not_hidden_by_an_inflight_placeholder() {
         &mut state,
         vec![
             host_row("sess-main", json!({})),
-            host_row("sess-side", json!({ "botHome": null, "title": "Side chat" })),
+            host_row(
+                "sess-side",
+                json!({ "botHome": null, "title": "Side chat" }),
+            ),
         ],
     );
     let ids = index_ids(&state);

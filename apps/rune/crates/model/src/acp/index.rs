@@ -244,9 +244,9 @@ fn merge_index(
                     return true;
                 };
                 local_ids.contains(id)
-                    || !placeholders
-                        .iter()
-                        .any(|placeholder| host_entry_matches_launch_placeholder(entry, placeholder))
+                    || !placeholders.iter().any(|placeholder| {
+                        host_entry_matches_launch_placeholder(entry, placeholder)
+                    })
             })
             .collect()
     };
