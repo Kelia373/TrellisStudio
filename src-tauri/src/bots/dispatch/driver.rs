@@ -623,6 +623,7 @@ impl BotDriver for AcpBotDriver {
                 cwd,
                 project_id,
                 ref_id: turn.ref_id.clone(),
+                created_new: false,
             });
         }
         // `turn.origin_session_id` is only the permission source (see
@@ -745,6 +746,7 @@ impl BotDriver for AcpBotDriver {
                         cwd,
                         project_id: turn.project_id.clone(),
                         ref_id: turn.ref_id.clone(),
+                        created_new: false,
                     });
                 }
             }
@@ -821,6 +823,7 @@ impl BotDriver for AcpBotDriver {
                     cwd,
                     project_id: turn.project_id.clone(),
                     ref_id: turn.ref_id.clone(),
+                    created_new: true,
                 })
             }
             Err(error) => {
@@ -946,6 +949,12 @@ impl BotDriver for AcpBotDriver {
             .close_session(&session.agent_id, session.session_id.clone())
             .await;
         let _ = self.manager.kill(&session.agent_id).await;
+    }
+
+    async fn rollback_created_task_session(&self, session: &TaskSession) {
+        self.manager
+            .rollback_created_session(&session.agent_id, session.session_id.clone(), false)
+            .await;
     }
 
     async fn interrupt_task(&self, session: &TaskSession, notice: &str) -> Result<(), String> {
@@ -1359,6 +1368,7 @@ mod tests {
             cwd: cwd.clone(),
             project_id: None,
             ref_id: "item:7".to_string(),
+            created_new: false,
         };
         let turn = TurnRequest {
             job_id: "mail-item-7".to_string(),
