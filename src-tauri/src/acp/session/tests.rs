@@ -490,7 +490,7 @@ fn a_bot_preamble_is_sent_exactly_once() {
 }
 
 #[test]
-fn bypass_and_all_frontend_full_access_modes_are_recognized() {
+fn bypass_and_all_verified_frontend_full_access_modes_are_recognized() {
     for mode in [
         "bypasspermissions",
         "bypasspermission",
@@ -498,7 +498,6 @@ fn bypass_and_all_frontend_full_access_modes_are_recognized() {
         "dontask",
         "fullaccess",
         "yolo",
-        "auto",
         "agentfullaccess",
         "dangerfullaccess",
         "fullauto",
@@ -514,10 +513,17 @@ fn bypass_and_all_frontend_full_access_modes_are_recognized() {
     ] {
         assert!(super::is_full_access_mode(mode), "{mode} must be full access");
     }
-    assert!(!super::is_full_access_mode("default"));
+    for mode in ["default", "build", "turbo", "auto"] {
+        assert!(
+            !super::is_full_access_mode(mode),
+            "{mode} must not be guessed as full access"
+        );
+    }
 
     let registry = super::SessionAccessRegistry::default();
-    registry.set_mode("bypass-session", Some("bypass"));
-    assert!(registry.has_full_access("bypass-session"));
     assert!(!registry.has_full_access("plain-session"));
+    registry.set_full_access("full-session", true);
+    assert!(registry.has_full_access("full-session"));
+    registry.forget("full-session");
+    assert!(!registry.has_full_access("full-session"));
 }
