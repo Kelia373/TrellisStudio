@@ -28,7 +28,7 @@ export interface PermissionAnalysis {
   fallbackSummary: PermissionSummaryFallback | null
   /** Complete raw command/argv exactly as received, or null when absent. */
   rawCommand: string | null
-  /** Display-safe command with hidden characters visible and extra period trimmed. */
+  /** Display-safe command with hidden characters visible, otherwise verbatim. */
   displayCommand: string | null
   lines: string[]
   lineCount: number
@@ -123,11 +123,6 @@ export function escapeForDisplay(text: string): string {
     }
   }
   return out
-}
-
-/** Remove one redundant trailing English period for display only (copy keeps it). */
-function trimDisplayPeriod(text: string): string {
-  return text.replace(/\.(?=\s*$)/, '')
 }
 
 function splitCommandLines(text: string): string[] {
@@ -753,8 +748,7 @@ export function analyzePermission(toolCall: unknown): PermissionAnalysis {
     }
   }
 
-  const rawDisplaySource = rawCommand !== null ? trimDisplayPeriod(rawCommand) : null
-  const displayCommand = rawDisplaySource !== null ? escapeForDisplay(rawDisplaySource) : null
+  const displayCommand = rawCommand !== null ? escapeForDisplay(rawCommand) : null
   const lines = displayCommand !== null ? splitCommandLines(displayCommand) : []
   const lineCount = lines.length
 
