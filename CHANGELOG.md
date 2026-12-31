@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-31
+
+### Highlights
+
+- **Routing pools and automatic failover.** Configure multiple accounts, models and thinking levels by priority; rate limits or exhausted quota trigger a global cooldown and switch to the next available account, with in-chat hot switching that keeps context.
+- **Categorized Bot templates.** Create Bots from built-in categorized assistant templates and fine-tune them quickly.
+- **PDF and common file attachments.** Attach PDFs and common documents from drag-and-drop, the file picker or the sidebar explorer.
+- **Unified model picker and sidebar interaction.** Consistent model selection across projects, Bot chats and Bot settings, with clearer sidebar navigation and unified chat status badges.
+- **Lower runtime resource usage.** Batched streaming updates and idle-time graphics scheduling greatly reduce WebView2 CPU, memory and GPU usage.
+- **Reliability fixes.** Account eligibility and hot-switch protection, workspace navigation and main chat state, backup handling for locked files, and Bot right-panel settings.
+
 ## [0.6.1] - 2026-12-17
 
 ### Highlights

@@ -117,3 +117,21 @@ git push origin vX.Y.Z
 4. **验证旧版应用内自动更新**：在另一台测试机/另一个用户配置上先安装上一个 Trellis 正式版（`vX.Y.Z-1`），再发布新版本；打开旧版，在「设置 → 关于 / 检查更新」或「帮助 → Check for Updates」触发检查，确认检测到新版本 `vX.Y.Z`，下载并安装重启后版本变为新版本且用户数据保留。看 `%LOCALAPPDATA%\com.trellis-studio.app\logs\termul.log` 的 `[updater]` 记录和 Release 的 `latest.json` 请求日志。若旧版检查报 404，先检查 GitHub Release 是否被误设为 prerelease。
    - **0.6.1 首次正式版说明**：0.6.1 是 Trellis 第一个正式版，旧 Troupe（旧 identifier/旧仓库 updater endpoint）不会自动迁移到它；本次验收重点是「本机从 Release 页新装 0.6.1 + `latest.json` 可达 + 与 `bun run dev` 隔离」。旧版→新版的自动更新检测从下一个正式版（如 0.6.2/0.7.0）开始按上述步骤强制验证。
 5. **记录凭证**：把安装后的版本截图/命令行版本输出、`latest.json` 关键字段、更新前后日志片段和 PR 链接贴到发版 PR / 交付回报中；验证失败先停手回报，不要擅自删 Release、改 tag 或绕过签名。
+
+## 7. 发布说明写作与生成规范
+
+发版 PR 同时提供两份面向用户的发布说明：`docs/release-notes/vX.Y.Z.md` 是 GitHub Release 正文（`release.yml` 优先读取该非空文件，再附加安装说明；文件不存在或为空时回退到 git-cliff 自动生成的变更日志），`docs/release-notes/vX.Y.Z.json` 是应用内更新弹窗使用的本地化文本（`zh-CN` 与 `en`）。两份文件都必须写给真实用户看，并遵循以下规范：
+
+1. **写作原则**：面向真实用户写自然语言的结果描述，说明用户能感知到的变化、能做什么以及问题如何被解决，不要写成提交日志或实现清单。自动过滤 `chore`、`ci`、`test`、`release`、`docs`、`refactor` 等工程杂项，以及内部模块名、文件名、函数名、协议字段等代码标识符；除非用户日常直接接触某个产品概念，否则不要堆砌技术缩写。
+2. **大小版本分流模板**：
+   - **功能/常规版**（如 `v1.1.0` 或包含多项新能力的版本）：按「✨ 新功能 / ⚡ 体验与性能优化 / 🐛 问题修复」三段组织，每段用简洁的加粗小标题条目描述一项用户可感知的变化。
+   - **极简补丁版**（纯修复）：直接用精简要点列表说明修复了什么用户问题，不必硬凑三段结构。
+3. **图片与媒体红线**：`docs/release-notes/vX.Y.Z.md` 中若包含 `Before → After` 对比图或动图，**严禁使用仓库相对路径**（GitHub Release 页面会裂图），必须使用完整的 `https://` 外链或 Cloudflare R2 资源地址（例如 `https://dl.marginworks.org/trellis/...`）。
+4. **发版前 AI 固定起草口令（一次产出双文件）**：每次打 tag 前，使用下面的标准提示词读取 `<上一Tag>..HEAD` 的 PR 与改动，按上述分流规则**一次同时生成** `docs/release-notes/vX.Y.Z.md`（GitHub Release 正文）与 `docs/release-notes/vX.Y.Z.json`（应用内更新弹窗，含 `zh-CN` 与 `en`），自动过滤工程杂项并改写为面向用户的自然语言描述；若本版有明显 UI 视觉变化，在对应条目旁标出 `[待补 Before/After 图]`。
+
+   ```text
+   你要为 Trellis vX.Y.Z 起草发布说明。请读取 git 范围 <上一Tag>..HEAD 内的提交、PR 标题与描述、以及对应的用户可见改动，读取 docs/RELEASING.md 第 7 节《发布说明写作与生成规范》，然后一次产出以下两个文件：
+   1. docs/release-notes/vX.Y.Z.md：GitHub Release 中文正文，面向真实用户写自然语言结果描述，自动过滤 chore/ci/test/release/docs/refactor 等工程杂项以及内部模块名、文件名和代码标识符。若本版包含多项新功能或较大版本变化，按「## ✨ 新功能 / ## ⚡ 体验与性能优化 / ## 🐛 问题修复」三段组织；若只是极简修复补丁，用精简要点列表直接说明修复了什么用户问题。若本版有明显 UI 视觉变化，在对应条目旁标出 `[待补 Before/After 图]`；任何 Before → After 对比图或动图都严禁使用仓库相对路径，必须使用完整 https:// 外链或 Cloudflare R2 地址。
+   2. docs/release-notes/vX.Y.Z.json：严格沿用 docs/release-notes/v1.0.1.json 的 `{ "zh-CN": "...", "en": "..." }` 结构，用精炼的要点列表概括本版重点变化，供应用内更新弹窗展示；中英文内容对应，每条以 `\n- ` 分隔，保持合法 JSON。
+   不要写入与用户无关的内部重构、测试或 CI 内容；完成后校验 JSON 可解析并输出两份文件的变更摘要。
+   ```
