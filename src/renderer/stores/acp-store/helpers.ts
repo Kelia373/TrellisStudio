@@ -1106,6 +1106,45 @@ function mergeTurnActive(
 }
 
 /**
+ * Whether a host index row is the durable session of an in-flight launch that
+ * a local `launch-*` placeholder already projects. The host has no way to name
+ * the placeholder, so the identity is matched on the fields both rows carry
+ * (bot/project/cwd/kind/home pin). While a launch is in flight the placeholder
+ * is the only row the sidebar may show for it: the real row replaces it in
+ * place when `finalizeChatLaunch` swaps the placeholder.
+ */
+function hostEntryMatchesLaunchPlaceholder(
+  hostEntry: SessionIndexEntry,
+  placeholder: SessionIndexEntry
+): boolean {
+  if (hostEntry.discovered === true) return false
+  if ((hostEntry.botSlug ?? '') !== (placeholder.botSlug ?? '')) return false
+  if ((hostEntry.botHome === true) !== (placeholder.botHome === true)) return false
+  const hostQuick = hostEntry.kind === 'quick'
+  const placeholderQuick = placeholder.kind === 'quick'
+  if (hostQuick !== placeholderQuick) return false
+  if (!placeholderQuick) {
+    if ((hostEntry.projectId ?? '') !== (placeholder.projectId ?? '')) return false
+    if (normalizeCwd(hostEntry.cwd ?? '') !== normalizeCwd(placeholder.cwd ?? '')) return false
+  }
+  const hostKind = hostEntry.botSessionKind ?? 'chat'
+  const placeholderKind = placeholder.botSessionKind ?? 'chat'
+  return hostKind === placeholderKind
+}
+
+/** Local launch placeholders whose launch is still in flight. */
+function activeLaunchPlaceholders(
+  local: readonly SessionIndexEntry[],
+  launchingSessionIds?: Record<string, true>
+): SessionIndexEntry[] {
+  return local.filter((entry) => {
+    if (entry.id.startsWith('launch-') !== true) return false
+    if (launchingSessionIds) return launchingSessionIds[entry.id] === true
+    return entry.status === 'initializing'
+  })
+}
+
+/**
  * Merge a host session-index response with the locally-known projection so a
  * stale async load cannot remove a just-created row or revert a
  * freshly-titled session to `Untitled Chat`. Preserves local entries that are
@@ -1117,11 +1156,28 @@ function mergeTurnActive(
 export function mergeSessionIndexEntries(
   local: SessionIndexEntry[],
   host: SessionIndexEntry[],
-  liveSessionIds: Set<SessionId>
+  liveSessionIds: Set<SessionId>,
+  launchingSessionIds?: Record<string, true>
 ): SessionIndexEntry[] {
+  const localIds = new Set(local.map((entry) => entry.id))
+  const placeholders = activeLaunchPlaceholders(local, launchingSessionIds)
+  // A host snapshot that lands mid-launch (session_created / promote) must not
+  // add the durable row beside the placeholder that already represents it:
+  // both carry the bot's home pin, so chatsOfBot would briefly list the
+  // placeholder as a second ordinary chat until the atomic replacement runs.
+  const hostWithoutInflightRows =
+    placeholders.length === 0
+      ? host
+      : host.filter(
+          (entry) =>
+            localIds.has(entry.id) ||
+            !placeholders.some((placeholder) =>
+              hostEntryMatchesLaunchPlaceholder(entry, placeholder)
+            )
+        )
   // A pending local home reset hides stale host home pins even on a cold index
   // load (empty local projection).
-  const effectiveHost = host.map((entry): SessionIndexEntry => {
+  const effectiveHost = hostWithoutInflightRows.map((entry): SessionIndexEntry => {
     if (
       entry.botHome !== true ||
       (!isHomeSuppressedByPendingReset(entry.botSlug) && !isHomeDemoted(entry.botSlug, entry.id))

@@ -1742,7 +1742,7 @@ async function applyIndexEntries(
   const current = get().sessionIndex
   const liveSessionIds = new Set(Object.keys(get().sessions) as SessionId[])
   const merged = stampLiveTurnOnIndex(
-    mergeSessionIndexEntries(current, visibleEntries, liveSessionIds),
+    mergeSessionIndexEntries(current, visibleEntries, liveSessionIds, get().launchingSessionIds),
     get().sessions
   )
   // A live session installed before the host titled it still holds the
