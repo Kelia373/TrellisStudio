@@ -45,6 +45,10 @@ pub const AGENT_USER_ACTIVITY_TTL_SECS: u64 = 120;
 pub const MAX_PREWARM_AGENTS: usize = 1;
 /// Cross-agent budget: at most three evidence-free formal/idle processes.
 pub const MAX_IDLE_AGENTS: usize = 3;
+/// Minimum interval between conservative orphan-binding disk scans (10 min).
+/// The first sweep after startup may scan once; later deadline wakes reuse
+/// the throttle so sub-minute reaper schedules never rescan the disk.
+pub const ORPHAN_BINDING_CLEANUP_INTERVAL_SECS: u64 = 600;
 
 /// Unified idle policy derived from the live base (active, visible chat)
 /// window. Overrides shorter than a tier cap every tier so an explicit env /

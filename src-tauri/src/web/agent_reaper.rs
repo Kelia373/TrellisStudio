@@ -306,7 +306,7 @@ async fn reap_idle_agents_with_policy(
     let windows = TierWindows::from_base(base_window, policy);
     // Conservative orphan-binding cleanup for historical ephemeral residue
     // (proven no durable record on index or disk, and not live on any agent).
-    let _ = acp.cleanup_orphaned_session_bindings().await;
+    let _ = acp.cleanup_orphaned_session_bindings_at(now).await;
 
     let focus = acp.focus_snapshot_at(now);
     let mut probes: Vec<AgentProbe> = Vec::new();
@@ -330,11 +330,15 @@ async fn reap_idle_agents_with_policy(
         }
     }
     // Cross-agent budgets: pure prewarm <= 1, evidence-free formal <= 3, LRU
-    // first. Only safe-to-unload, evidence-free agents count as candidates.
+    // first. Only safe-to-unload, evidence-free agents count as candidates,
+    // and agents already selected by a tier deadline this round leave the
+    // budget pool so mixed tiers never reap an extra young focused process.
     let mut prewarm: Vec<usize> = probes
         .iter()
         .enumerate()
-        .filter(|(_, probe)| probe.class == AgentClass::Prewarm)
+        .filter(|(index, probe)| {
+            probe.class == AgentClass::Prewarm && !selected.contains(index)
+        })
         .map(|(index, _)| index)
         .collect();
     prewarm.sort_by(|a, b| {
@@ -354,7 +358,11 @@ async fn reap_idle_agents_with_policy(
     let mut idle: Vec<usize> = probes
         .iter()
         .enumerate()
-        .filter(|(_, probe)| probe.class == AgentClass::Durable && probe.recoverable)
+        .filter(|(index, probe)| {
+            probe.class == AgentClass::Durable
+                && probe.recoverable
+                && !selected.contains(index)
+        })
         .map(|(index, _)| index)
         .collect();
     idle.sort_by(|a, b| {
@@ -404,7 +412,13 @@ async fn reap_idle_agents_with_policy(
                     || now
                         .checked_duration_since(activity.last_active_at)
                         .is_some_and(|quiet| quiet >= probe.window);
-                evidence_free && within
+                // A budget-only candidate (not past its tier window) must also
+                // show the exact same activity stamp it had at the first probe:
+                // a fresh update between probes is real activity even when no
+                // turn/ticket evidence is currently outstanding.
+                let unchanged =
+                    require_window || activity.last_active_at == probe.activity.last_active_at;
+                evidence_free && within && unchanged
             }
             Err(_) => false,
         };

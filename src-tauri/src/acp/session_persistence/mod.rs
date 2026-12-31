@@ -7,6 +7,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::{Condvar, Mutex as StdMutex};
@@ -180,6 +182,10 @@ struct Inner {
     /// Test seam: runs as the writer applies an append to the caches.
     #[cfg(test)]
     cache_apply_hook: Mutex<Option<session_cache::CacheScanTestCallback>>,
+    /// Test seam: number of full on-disk metadata scans for orphan binding
+    /// conservation checks.
+    #[cfg(test)]
+    disk_scan_count: AtomicUsize,
 }
 
 /// One session whose `bot_home` pin was cleared, kept so a failed home
@@ -377,6 +383,8 @@ impl SessionPersistence {
                 writer_gate: Mutex::new(None),
                 #[cfg(test)]
                 cache_apply_hook: Mutex::new(None),
+                #[cfg(test)]
+                disk_scan_count: AtomicUsize::new(0),
             }),
             #[cfg(test)]
             replay_hook: Mutex::new(None),
@@ -1295,6 +1303,46 @@ impl SessionPersistence {
             .ok_or(SessionPersistenceError::SessionNotFound)
     }
 
+    /// Every session id present in the loaded catalog.
+    #[must_use]
+    pub fn catalog_session_ids(&self) -> HashSet<String> {
+        self.inner.catalog.lock().keys().cloned().collect()
+    }
+
+    /// One full on-disk metadata scan returning every session id whose
+    /// on-disk session directory still exists. `None` when the root cannot be
+    /// read or any metadata file cannot be parsed — a caller must treat that
+    /// as "cannot prove" and keep every binding. Callers run this in
+    /// `spawn_blocking` and reuse the set across all uncataloged bindings.
+    #[must_use]
+    pub fn scan_disk_known_session_ids(&self) -> Option<HashSet<String>> {
+        #[cfg(test)]
+        self.inner.disk_scan_count.fetch_add(1, Ordering::Relaxed);
+        let mut known = HashSet::new();
+        let entries = fs::read_dir(&self.inner.root).ok()?;
+        for entry in entries {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let metadata_path = path.join(METADATA_FILE);
+            let bytes = match fs::read(&metadata_path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+            };
+            let metadata = serde_json::from_slice::<SessionMetadata>(&bytes).ok()?;
+            known.insert(metadata.session_id);
+        }
+        Some(known)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disk_scan_count(&self) -> usize {
+        self.inner.disk_scan_count.load(Ordering::Relaxed)
+    }
+
     /// Conservative proof that a session was never durable: it is absent from
     /// the loaded catalog AND an exhaustive on-disk metadata scan found no
     /// session directory naming it. Any scan/parse failure returns `false`
@@ -1305,32 +1353,8 @@ impl SessionPersistence {
         if self.inner.catalog.lock().contains_key(session_id) {
             return false;
         }
-        let entries = match fs::read_dir(&self.inner.root) {
-            Ok(entries) => entries,
-            Err(_) => return false,
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                return false;
-            };
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let metadata_path = path.join(METADATA_FILE);
-            let bytes = match fs::read(&metadata_path) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return false,
-            };
-            let Ok(metadata) = serde_json::from_slice::<SessionMetadata>(&bytes) else {
-                return false;
-            };
-            if metadata.session_id == session_id {
-                return false;
-            }
-        }
-        true
+        self.scan_disk_known_session_ids()
+            .is_some_and(|known| !known.contains(session_id))
     }
 
     /// Clear `bot_home` on every persisted session of `slug` except

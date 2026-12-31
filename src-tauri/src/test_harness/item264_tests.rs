@@ -365,16 +365,19 @@ async fn orphan_binding_cleanup_is_conservative_about_missing_index_entries() {
     let sample = harness.start_chat_session("writer").await.expect("formal session");
     let sample_metadata = harness.persistence().metadata(&sample.session_id.0).expect("meta");
     let index_missing_id = "formal-index-temporarily-missing";
-    let mut metadata_json = serde_json::to_value(&sample_metadata).expect("metadata json");
-    metadata_json["sessionId"] = serde_json::Value::String(index_missing_id.to_string());
-    let storage_key = uuid::Uuid::new_v4().to_string();
-    let dir = harness.persistence().root().join(&storage_key);
-    std::fs::create_dir_all(&dir).expect("session dir");
-    std::fs::write(
-        dir.join("metadata.json"),
-        serde_json::to_vec(&metadata_json).expect("encode metadata"),
-    )
-    .expect("write metadata");
+    let index_missing_id_two = "formal-index-temporarily-missing-2";
+    for id in [index_missing_id, index_missing_id_two] {
+        let mut metadata_json = serde_json::to_value(&sample_metadata).expect("metadata json");
+        metadata_json["sessionId"] = serde_json::Value::String(id.to_string());
+        let storage_key = uuid::Uuid::new_v4().to_string();
+        let dir = harness.persistence().root().join(&storage_key);
+        std::fs::create_dir_all(&dir).expect("session dir");
+        std::fs::write(
+            dir.join("metadata.json"),
+            serde_json::to_vec(&metadata_json).expect("encode metadata"),
+        )
+        .expect("write metadata");
+    }
 
     let bindings = harness.bindings();
     let binding = SessionActiveBinding {
@@ -388,8 +391,14 @@ async fn orphan_binding_cleanup_is_conservative_about_missing_index_entries() {
         .set(index_missing_id, binding.clone())
         .expect("formal missing-index binding");
     bindings
+        .set(index_missing_id_two, binding.clone())
+        .expect("second formal missing-index binding");
+    bindings
         .set("orphan-ephemeral-residue", binding.clone())
         .expect("orphan binding");
+    bindings
+        .set("orphan-ephemeral-residue-2", binding.clone())
+        .expect("second orphan binding");
     assert!(bindings.get(&sample.session_id.0).expect("read").is_some());
     assert!(
         !harness
@@ -401,14 +410,27 @@ async fn orphan_binding_cleanup_is_conservative_about_missing_index_entries() {
         .persistence()
         .is_proven_never_persisted("orphan-ephemeral-residue"));
 
+    let scans_before = harness.persistence().disk_scan_count();
     let removed = harness.acp().cleanup_orphaned_session_bindings().await;
-    assert_eq!(removed, 1, "only the proven ephemeral orphan is removed");
+    assert_eq!(removed, 2, "only the two proven ephemeral orphans are removed");
+    assert_eq!(
+        harness.persistence().disk_scan_count(),
+        scans_before + 1,
+        "one round scans the disk at most once for all uncataloged bindings"
+    );
     assert!(
         bindings
             .get(index_missing_id)
             .expect("read")
             .is_some(),
-        "on-disk metadata proves the formal session still exists"
+        "on-disk metadata proves the first formal session still exists"
+    );
+    assert!(
+        bindings
+            .get(index_missing_id_two)
+            .expect("read")
+            .is_some(),
+        "on-disk metadata proves the second formal session still exists"
     );
     assert!(
         bindings
@@ -419,10 +441,48 @@ async fn orphan_binding_cleanup_is_conservative_about_missing_index_entries() {
     );
     assert!(
         bindings
+            .get("orphan-ephemeral-residue-2")
+            .expect("read")
+            .is_none(),
+        "second proven orphan residue is cleaned"
+    );
+    assert!(
+        bindings
             .get(&sample.session_id.0)
             .expect("read")
             .is_some(),
         "cataloged formal binding is untouched"
+    );
+
+    // Throttle: an immediate second round does not rescan or delete a new
+    // orphan until the independent 10-minute interval elapses.
+    bindings
+        .set("orphan-ephemeral-residue-3", binding.clone())
+        .expect("third orphan binding");
+    let scans_after_first = harness.persistence().disk_scan_count();
+    assert_eq!(
+        harness.acp().cleanup_orphaned_session_bindings().await,
+        0,
+        "throttled round skips the disk scan"
+    );
+    assert_eq!(
+        harness.persistence().disk_scan_count(),
+        scans_after_first,
+        "no disk scan during throttle window"
+    );
+    assert_eq!(
+        harness
+            .acp()
+            .cleanup_orphaned_session_bindings_at(
+                std::time::Instant::now() + Duration::from_secs(601)
+            )
+            .await,
+        1,
+        "after the interval the orphan is cleaned"
+    );
+    assert_eq!(
+        harness.persistence().disk_scan_count(),
+        scans_after_first + 1
     );
     harness.shutdown().await;
 }

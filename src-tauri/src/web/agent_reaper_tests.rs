@@ -697,6 +697,61 @@ async fn cross_agent_budgets_reap_lru_excess_and_protect_active_work() {
     reset_agent_idle_window_for_tests();
 }
 
+/// Review fix P2: mixed tiers must not reap an extra young focused process
+/// after a due background process has already left the idle budget pool, and
+/// a budget-only candidate whose activity stamp advanced between probes is
+/// kept.
+#[tokio::test]
+async fn budget_excludes_due_selected_and_rechecks_activity_stamp() {
+    let _guard = IDLE_WINDOW_TEST_LOCK.lock().await;
+    reset_agent_idle_window_for_tests();
+
+    // 1 due newer background (3m tier) + 1 older focused/active (10m tier)
+    // + 2 recent background agents. The due background must leave the budget
+    // pool first so the older focused agent is not an extra LRU victim.
+    let manager = Arc::new(AcpManager::new(vec![]));
+    let base = Instant::now();
+    let (due_background, _) =
+        quiet_agent_at(&manager, "due-background", &["due"], false, later(base, 100));
+    let (focused_oldest, _) =
+        quiet_agent_at(&manager, "focused-oldest", &["f1"], false, base);
+    let (recent_mid, _) =
+        quiet_agent_at(&manager, "recent-mid", &["f2"], false, later(base, 250));
+    let (recent_new, _) =
+        quiet_agent_at(&manager, "recent-new", &["f3"], false, later(base, 260));
+    report(&manager, Some("f1"), true, true, later(base, 299));
+    let reaped = reap_idle_agents(&manager, later(base, 300), default_window()).await;
+    assert_eq!(
+        reaped,
+        vec![due_background],
+        "only the due background process is reaped; the remaining 3 fit the budget"
+    );
+    assert_eq!(manager.list_agents().len(), 3);
+    assert!(manager.list_agents().contains(&focused_oldest));
+    assert!(manager.list_agents().contains(&recent_mid));
+    assert!(manager.list_agents().contains(&recent_new));
+
+    // 2. Budget-only candidate whose activity stamp advances between probes.
+    let manager = Arc::new(AcpManager::new(vec![]));
+    let base = Instant::now();
+    let (oldest, oldest_record) =
+        quiet_agent_at(&manager, "budget-star", &["b1"], false, later(base, 1));
+    let (_second, _) = quiet_agent_at(&manager, "budget-two", &["b2"], false, later(base, 2));
+    let (_third, _) = quiet_agent_at(&manager, "budget-three", &["b3"], false, later(base, 3));
+    let (_fourth, _) = quiet_agent_at(&manager, "budget-four", &["b4"], false, later(base, 4));
+    // Probe 2 (the pre-stop recheck) advances last_active_at by 1s.
+    *oldest_record.touch_at_probe.lock() = Some(2);
+    let reaped = reap_idle_agents(&manager, later(base, 5), default_window()).await;
+    assert!(
+        reaped.is_empty(),
+        "a budget-only candidate with a newer activity stamp must be kept"
+    );
+    assert!(manager.list_agents().contains(&oldest));
+    assert_eq!(*oldest_record.probes.lock(), 2);
+
+    reset_agent_idle_window_for_tests();
+}
+
 /// Scenario 3: a durable session is unloaded only when the adapter declares
 /// safe recovery; unrecoverable durable sessions are never reaped.
 #[tokio::test]

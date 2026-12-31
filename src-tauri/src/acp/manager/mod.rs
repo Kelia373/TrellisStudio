@@ -742,6 +742,10 @@ pub(crate) struct ReapRecord {
     /// When `Some(n)`, a turn begins as the n-th probe is answered (that
     /// answer already reports it), modelling activity landing mid-sweep.
     pub turn_begins_at_probe: parking_lot::Mutex<Option<usize>>,
+    /// When `Some(n)`, the activity stamp advances as the n-th probe is
+    /// answered without adding turn/ticket evidence, modelling a fresh update
+    /// landing between the first probe and the pre-stop re-probe.
+    pub touch_at_probe: parking_lot::Mutex<Option<usize>>,
 }
 
 /// Registry entry for a live agent.
@@ -848,6 +852,10 @@ pub struct AcpManager {
     /// Main-canvas focus and user-presence state for the idle reaper (see
     /// `web::agent_reaper` and `focus.rs`). Pure in-memory hint.
     focus: Mutex<focus::FocusState>,
+    /// Throttle clock for the conservative orphan-binding disk scan (first
+    /// sweep after startup runs once; later scans are spaced independently of
+    /// the reaper's short deadline wakes).
+    orphan_binding_cleanup_last: Mutex<Option<std::time::Instant>>,
     /// Which live agent each known session belongs to (launch recipes and
     /// test fixtures), so a focus switch resolves the old agent synchronously.
     session_agents: Mutex<HashMap<SessionId, AgentId>>,
@@ -919,6 +927,7 @@ impl AcpManager {
             reopen_gates: Arc::default(),
             parent_activity: Mutex::new(None),
             focus: Mutex::new(focus::FocusState::default()),
+            orphan_binding_cleanup_last: Mutex::new(None),
             session_agents: Mutex::new(HashMap::new()),
             session_access: Arc::new(crate::acp::session::SessionAccessRegistry::default()),
         }
@@ -991,6 +1000,7 @@ impl AcpManager {
             reopen_gates: Arc::default(),
             parent_activity: Mutex::new(None),
             focus: Mutex::new(focus::FocusState::default()),
+            orphan_binding_cleanup_last: Mutex::new(None),
             session_agents: Mutex::new(HashMap::new()),
             session_access: Arc::new(crate::acp::session::SessionAccessRegistry::default()),
         }
@@ -2957,7 +2967,15 @@ impl AcpManager {
     /// metadata references it, with a clean scan) and no live agent owns it.
     /// Never runs on process exit or a temporarily incomplete index alone.
     pub async fn cleanup_orphaned_session_bindings(&self) -> usize {
-        let Some(persistence) = self.persistence.as_ref() else {
+        self.cleanup_orphaned_session_bindings_at(std::time::Instant::now())
+            .await
+    }
+
+    /// [`Self::cleanup_orphaned_session_bindings`] with an explicit clock for
+    /// the 10-minute scan throttle (the reaper passes its sweep clock; the
+    /// first sweep after startup scans once).
+    pub async fn cleanup_orphaned_session_bindings_at(&self, now: std::time::Instant) -> usize {
+        let Some(persistence) = self.persistence.as_ref().map(Arc::clone) else {
             return 0;
         };
         let Some(store) = self.session_bindings_store() else {
@@ -2969,12 +2987,46 @@ impl AcpManager {
         if bindings.is_empty() {
             return 0;
         }
+        let catalog_ids = persistence.catalog_session_ids();
+        let unknown: Vec<String> = bindings
+            .keys()
+            .filter(|session_id| !catalog_ids.contains(*session_id))
+            .cloned()
+            .collect();
+        if unknown.is_empty() {
+            return 0;
+        }
+        {
+            let mut last = self.orphan_binding_cleanup_last.lock();
+            let interval = std::time::Duration::from_secs(
+                crate::web::config::ORPHAN_BINDING_CLEANUP_INTERVAL_SECS,
+            );
+            if last.is_some_and(|at| now.saturating_duration_since(at) < interval) {
+                return 0;
+            }
+            *last = Some(now);
+        }
+        // One full on-disk metadata scan per round, off the async worker.
+        let disk_known = tokio::task::spawn_blocking(move || {
+            persistence.scan_disk_known_session_ids()
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(disk_known) = disk_known else {
+            // Scan/parse failure cannot prove anything: keep every binding.
+            return 0;
+        };
+        let candidates: Vec<String> = unknown
+            .into_iter()
+            .filter(|session_id| !disk_known.contains(session_id))
+            .collect();
+        if candidates.is_empty() {
+            return 0;
+        }
         let live_agents = self.list_agents();
         let mut removed = 0usize;
-        for session_id in bindings.keys() {
-            if !persistence.is_proven_never_persisted(session_id) {
-                continue;
-            }
+        for session_id in &candidates {
             let mut live = false;
             for agent_id in &live_agents {
                 match self
@@ -4148,6 +4200,7 @@ impl AcpManager {
             }),
             probes: Mutex::new(0),
             turn_begins_at_probe: Mutex::new(None),
+            touch_at_probe: Mutex::new(None),
         });
         let record_for_task = record.clone();
         self.remember_test_sessions(&agent_id, &sessions);
@@ -4172,6 +4225,10 @@ impl AcpManager {
                         };
                         if *record_for_task.turn_begins_at_probe.lock() == Some(probe) {
                             record_for_task.activity.lock().active_turns = 1;
+                        }
+                        if *record_for_task.touch_at_probe.lock() == Some(probe) {
+                            record_for_task.activity.lock().last_active_at +=
+                                std::time::Duration::from_secs(1);
                         }
                         let _ = reply.send(Ok(*record_for_task.activity.lock()));
                     }

@@ -33,7 +33,17 @@ vi.mock('@/lib/api', () => ({
     setSessionReopenTimeout: vi.fn().mockResolvedValue({ success: true }),
     setAgentIdleWindow: vi.fn().mockResolvedValue(undefined),
     setGroupMaxHops: vi.fn().mockResolvedValue(undefined),
-    getAgentIdleWindow: vi.fn().mockResolvedValue({ secs: 1800, source: 'default' }),
+    getAgentIdleWindow: vi.fn().mockResolvedValue({
+      secs: 600,
+      source: 'default',
+      activeSecs: 600,
+      backgroundSecs: 180,
+      appBackgroundSecs: 180,
+      warmSecs: 60,
+      oneShotFallbackSecs: 60,
+      maxPrewarmAgents: 1,
+      maxIdleAgents: 3
+    }),
     getSubagentSettings: vi
       .fn()
       .mockResolvedValue({ enabled: true, maxRunning: 4, maxDepth: 2, profiles: [] }),
