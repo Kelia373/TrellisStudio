@@ -879,8 +879,6 @@ function ApiAccountRow({
   onRequestDelete: () => void
 }): React.JSX.Element {
   const busy = agentSaving
-  const modelCount = provider.models.length
-  const modelCountLabel = modelCount === 1 ? '1 model' : `${modelCount} models`
   const meta = `${provider.hasApiKey ? 'Key saved' : 'No key'} · ${PROVIDER_KIND_LABEL[provider.kind]}`
 
   return (
@@ -897,28 +895,6 @@ function ApiAccountRow({
       meta={meta}
       body={
         <div className="flex min-w-0 flex-col gap-1">
-          <span
-            title={provider.baseUrl}
-            className="min-w-0 truncate font-mono text-xs leading-4 text-secondary-foreground"
-          >
-            {provider.baseUrl}
-          </span>
-          {modelCount > 0 && (
-            <div className="flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
-              <span className="shrink-0 tabular-nums">{modelCountLabel}</span>
-              {provider.defaultModel && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span
-                    title={provider.defaultModel}
-                    className="min-w-0 truncate rounded bg-muted/80 px-1.5 py-0.5 font-mono text-xs leading-none text-secondary-foreground"
-                  >
-                    {provider.defaultModel}
-                  </span>
-                </>
-              )}
-            </div>
-          )}
           <ApiProviderQuotaView quota={quota} />
           {verdict && (
             <div

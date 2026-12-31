@@ -6,7 +6,8 @@
  *   as OAuth groups.
  * - Pay-as-you-go balances (e.g. DeepSeek / Moonshot / OpenRouter / SiliconFlow)
  *   render a restrained, tabular balance reading.
- * - `unsupported` or missing quota stays completely silent and occupies zero space.
+ * - Missing, unsupported, failed or empty quotas share the same localized fallback
+ *   copy as Command Code instead of showing raw backend messages.
  */
 
 import type { ClaudeUsageWindow } from '@shared/types/claude-accounts.types'
@@ -42,7 +43,7 @@ export function ApiProviderQuotaView({
   quota
 }: {
   quota?: ApiProviderQuota | null
-}): React.JSX.Element | null {
+}): React.JSX.Element {
   const meterWindows = useMemo<ProviderUsageMeterWindow[]>(() => {
     if (quota?.status !== 'ok' || !quota.windows?.length) return []
     return quota.windows.map((window) => {
@@ -64,31 +65,18 @@ export function ApiProviderQuotaView({
     })
   }, [quota])
 
-  if (!quota) return null
-  if (quota.status === 'unsupported') {
-    const note = quota.message?.trim()
-    if (!note) return null
+  const hasWindows = meterWindows.length > 0
+  const hasBalance = Boolean(quota?.status === 'ok' && quota.balance)
+  if (quota?.status !== 'ok' || (!hasWindows && !hasBalance)) {
     return (
       <p
-        data-testid="api-quota-unsupported"
+        data-testid="api-quota-unavailable"
         className="mt-1 text-xs leading-4 text-muted-foreground"
       >
-        {note}
+        Usage is not available right now.
       </p>
     )
   }
-
-  if (quota.status === 'error') {
-    return (
-      <p data-testid="api-quota-error" className="mt-1 text-xs leading-4 text-muted-foreground">
-        {quota.message?.trim() || 'Quota is not available right now.'}
-      </p>
-    )
-  }
-
-  const hasWindows = meterWindows.length > 0
-  const hasBalance = Boolean(quota.balance)
-  if (!hasWindows && !hasBalance) return null
 
   return (
     <div data-testid="api-quota-view" className="mt-1.5 flex min-w-0 flex-col gap-1.5">

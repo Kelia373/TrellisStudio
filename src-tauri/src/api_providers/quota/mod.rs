@@ -187,10 +187,11 @@ pub async fn fetch_quota_with_timeout(
     };
     if is_known_unsupported_quota_host(host) {
         // Alibaba Cloud Bailian / DashScope Token Plan has no public quota
-        // endpoint wired here; answer unsupported with clear copy instead of
-        // probing generic endpoints and surfacing a misleading failure.
+        // endpoint wired here; answer unsupported without probing generic
+        // endpoints and surfacing a misleading failure. UI copy stays in the
+        // renderer's i18n layer.
         log::debug!("[quota] host={host} has no supported quota API");
-        return unsupported_quota_with_message(now_ms, "该服务暂不支持自动查额度");
+        return unsupported_quota(now_ms);
     }
     let mut origin = format!("{}://{}", parsed.scheme(), host);
     if let Some(port) = parsed.port() {
@@ -302,18 +303,6 @@ fn unsupported_quota(checked_at: i64) -> ApiProviderQuota {
         balance: None,
         checked_at,
         message: None,
-    }
-}
-
-fn unsupported_quota_with_message(checked_at: i64, message: &str) -> ApiProviderQuota {
-    ApiProviderQuota {
-        status: QuotaStatus::Unsupported,
-        provider_label: None,
-        kind: None,
-        windows: None,
-        balance: None,
-        checked_at,
-        message: Some(message.to_string()),
     }
 }
 
