@@ -104,9 +104,10 @@ describe('pickBotPermissionMode', () => {
         modes('review', ['review', 'Draft'], ['auto', 'YOLO', 'Auto-approve all tools'])
       )
     ).toEqual({ modeId: HOST_FULL_ACCESS_MODE_ID, policy: 'full-access' })
-    expect(
-      pickBotPermissionMode('full-access', modes('build', 'build', 'plan'))
-    ).toEqual({ modeId: HOST_FULL_ACCESS_MODE_ID, policy: 'full-access' })
+    expect(pickBotPermissionMode('full-access', modes('build', 'build', 'plan'))).toEqual({
+      modeId: HOST_FULL_ACCESS_MODE_ID,
+      policy: 'full-access'
+    })
   })
 
   it('falls back to host-managed tiers when the engine advertises no matching mode', () => {

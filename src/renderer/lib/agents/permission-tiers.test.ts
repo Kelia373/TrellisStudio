@@ -26,13 +26,7 @@ describe('tierFromRawMode', () => {
     for (const id of ['acceptEdits', 'accept-edits', 'auto-edit', 'workspace-write', 'agent']) {
       expect(tierFromRawMode(id), id).toBe('accept-edits')
     }
-    for (const id of [
-      'bypassPermissions',
-      'dontAsk',
-      'full-access',
-      'yolo',
-      'agent-full-access'
-    ]) {
+    for (const id of ['bypassPermissions', 'dontAsk', 'full-access', 'yolo', 'agent-full-access']) {
       expect(tierFromRawMode(id), id).toBe('full-access')
     }
     // Unverified aliases must never be guessed as highest permission.

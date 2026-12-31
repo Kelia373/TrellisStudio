@@ -164,7 +164,9 @@ describe('OpenCode build/plan permission flow (integration)', () => {
     expect(calls.map((call) => call.command)).not.toContain('acp_set_mode')
     const fullCall = calls.find((call) => call.command === 'acp_set_session_full_access')
     expect(fullCall?.args).toMatchObject({ sessionId: 'sess-opencode', enabled: true })
-    await waitFor(() => expect(trigger(/^Full access$/)).toHaveAttribute('data-mode-risk', 'danger'))
+    await waitFor(() =>
+      expect(trigger(/^Full access$/)).toHaveAttribute('data-mode-risk', 'danger')
+    )
     const state = useAcpStore.getState().sessions['sess-opencode']
     expect(state.hostFullAccess).toBe(true)
     expect(state.hostPermissionTier).toBe('full-access')
@@ -205,7 +207,9 @@ describe('OpenCode build/plan permission flow (integration)', () => {
     render(<OpenCodeModeChip />)
     fireEvent.click(trigger(/^Ask for approval$/))
     clickOption('Full access')
-    await waitFor(() => expect(trigger(/^Full access$/)).toHaveAttribute('data-mode-risk', 'danger'))
+    await waitFor(() =>
+      expect(trigger(/^Full access$/)).toHaveAttribute('data-mode-risk', 'danger')
+    )
     expect(calls.map((call) => call.command)).toContain('acp_set_session_full_access')
 
     // Add a model catalog and switch models inside the same agent/session.
