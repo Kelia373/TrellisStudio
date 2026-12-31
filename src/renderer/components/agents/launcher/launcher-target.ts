@@ -2,6 +2,7 @@ import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
 import { useMemo } from 'react'
 import { botWorkspaceId } from '@/lib/bot-workspace'
 import type { EngineBinding, PermissionBias } from '@/lib/bots-api'
+import type { InitialRouteDecision } from '@/lib/model-pools-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { getDefaultCwdForProject, getProjectRootPath } from '@/lib/worktree-context'
 import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
@@ -36,6 +37,12 @@ export type LauncherTarget =
   | ({ kind: 'bot'; paneId: string } & LauncherTargetBot)
 
 export const QUICK_LAUNCHER_TARGET: LauncherTarget = { kind: 'quick' }
+
+/** Route fields a custom-pool bot's warm prepare must use (same decision as launch). */
+export interface LauncherWarmRoute {
+  accountKey?: string | null
+  initialRoute?: InitialRouteDecision
+}
 
 /** Everything the launcher reads from its target, resolved in one place. */
 export interface LauncherPlace {
@@ -77,7 +84,7 @@ export interface LauncherPlace {
    * real model list is available before Send.
    * `null` when nothing can be warmed (no active project for a pane).
    */
-  warm: ((configId: string) => void) | null
+  warm: ((configId: string, route?: LauncherWarmRoute) => void) | null
 }
 
 /** The {@link LauncherPlace} of `target`. */
@@ -157,7 +164,7 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
         surface: { kind: 'pane', paneId },
         chatHostSelector: '[data-pane-content]',
         dismiss: () => useWorkspaceStore.getState().hideAgentLauncher(),
-        warm: (configId) => {
+        warm: (configId, route) => {
           // A bot chat runs as the bot in its own managed folder with its own
           // warm-pool key (`::bot:<slug>`), so a prepared session can never be
           // claimed by another bot or a plain project chat.
@@ -166,7 +173,9 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
             silent: true,
             botSlug,
             botHome: botHome === true,
-            ...(botHomeTxn ? { botHomeTxn } : {})
+            ...(botHomeTxn ? { botHomeTxn } : {}),
+            ...(route?.accountKey ? { accountKey: route.accountKey } : {}),
+            ...(route?.initialRoute ? { initialRoute: route.initialRoute } : {})
           })
         }
       }
