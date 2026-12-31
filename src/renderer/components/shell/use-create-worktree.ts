@@ -4,15 +4,13 @@ import { logFrontendError } from '@/lib/log-api'
 import { randomUUID } from '@/lib/uuid'
 import { worktreeApi } from '@/lib/worktree-api'
 import { reconcileProjectWorktrees, worktreeKey } from '@/lib/worktree-reconciler'
+import { setupWorktreeSymlinks } from '@/lib/worktree-symlinks'
 import { useProjectStore } from '@/stores/project-store'
 import { useShellLayoutStore } from '@/stores/shell-layout-store'
 import { useWorktreeProgressStore } from '@/stores/worktree-progress-store'
 import type { Project } from '@/types/project'
 
 const LOG_SOURCE = 'shell-worktree-switcher'
-
-/** Windows `MAX_PATH` is 260; leave room for the files inside the worktree. */
-const MAX_TARGET_PATH = 240
 
 export type CreateWorktreeStatus = 'created' | 'refused' | 'failed'
 
@@ -30,9 +28,6 @@ function refusalFor(project: CreateProject, name: string, locked: boolean): stri
   if (locked) return 'Another worktree operation is in progress'
   const exists = (project.worktrees ?? []).some((w) => w.branch === name || w.name === name)
   if (exists) return `A worktree for branch "${name}" already exists`
-  if (`${project.path ?? ''}/.termul/worktrees/${name}/`.length > MAX_TARGET_PATH) {
-    return 'Path too long'
-  }
   return null
 }
 
@@ -84,6 +79,7 @@ export function useCreateWorktree(project: CreateProject): UseCreateWorktree {
         if (!result.success || !result.data) {
           const reason = !result.success ? result.error : 'Unknown error'
           progress.finish(progressId, reason)
+          setError(reason)
           reportFailure(reason)
           return 'failed'
         }
@@ -92,16 +88,14 @@ export function useCreateWorktree(project: CreateProject): UseCreateWorktree {
 
         await reconcileProjectWorktrees(project.id)
 
-        const symlinkDirs = useProjectStore
-          .getState()
-          .projects.find((p) => p.id === project.id)?.symlinkDirs
-        if (symlinkDirs && symlinkDirs.length > 0) {
-          try {
-            await worktreeApi.createSymlinks(project.path, created.path, symlinkDirs)
-          } catch {
-            // Non-blocking, as in the modal: the worktree itself exists.
-          }
-        }
+        const symlinkDirs =
+          useProjectStore.getState().projects.find((p) => p.id === project.id)?.symlinkDirs ?? []
+        const symlinkOutcome = await setupWorktreeSymlinks({
+          projectPath: project.path,
+          worktreePath: created.path,
+          symlinkDirs,
+          source: `${LOG_SOURCE}.symlinks`
+        })
 
         const reconciled = useProjectStore.getState().projects.find((p) => p.id === project.id)
         const key = worktreeKey(created.path)
@@ -115,11 +109,25 @@ export function useCreateWorktree(project: CreateProject): UseCreateWorktree {
               '[workspace-switcher] created worktree is not listed after reconcile; not picked'
           })
         }
-        toast.success('Worktree created')
+        if (symlinkOutcome.status === 'warnings') {
+          toast.warning('Worktree created with symlink warnings', {
+            description: `${symlinkOutcome.created} symlink(s) created, ${symlinkOutcome.skipped} skipped, ${symlinkOutcome.failed} failed.`
+          })
+        } else if (symlinkOutcome.status === 'issues' || symlinkOutcome.status === 'threw') {
+          toast.warning('Worktree created with symlink warnings', {
+            description:
+              symlinkOutcome.status === 'issues'
+                ? 'Symlink setup had issues.'
+                : 'Symlink setup skipped.'
+          })
+        } else {
+          toast.success('Worktree created')
+        }
         return 'created'
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err)
         progress.finish(progressId, reason)
+        setError(reason)
         reportFailure(reason)
         return 'failed'
       } finally {

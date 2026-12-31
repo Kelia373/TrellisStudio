@@ -93,6 +93,34 @@ fn create_rejects_a_new_branch_that_looks_like_a_git_option() {
 }
 
 #[test]
+fn create_rejects_a_multibyte_target_path_over_200_utf8_bytes() {
+    if which_git().is_err() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    // 60 CJK characters: 60 UTF-16 units / 180 UTF-8 bytes in the project path alone.
+    let project = root.path().join("中".repeat(60));
+    std::fs::create_dir_all(&project).unwrap();
+    git_in(&project, &["init", "--quiet"]);
+    let p = project.to_str().unwrap();
+    let target = format!("{}/.termul/worktrees/feat/", p);
+    assert!(
+        target.chars().count() <= 200,
+        "test path must stay under 200 chars: {:?}",
+        target.chars().count()
+    );
+    assert!(
+        target.len() > 200,
+        "test path must exceed 200 UTF-8 bytes: {}",
+        target.len()
+    );
+    let err = WorktreeManager::create(p, "feat", "feat", true, None, None, None)
+        .expect_err("over 200 UTF-8 bytes must be rejected");
+    assert!(matches!(err, WorktreeError::PathTooLong));
+    assert_eq!(err.error_code(), "PATH_TOO_LONG");
+}
+
+#[test]
 fn a_branch_ref_collision_is_branch_exists() {
     let err = parse_git_stderr(
         "Preparing worktree (new branch 'chat/ab12cd34')\nfatal: a branch named 'chat/ab12cd34' already exists",
