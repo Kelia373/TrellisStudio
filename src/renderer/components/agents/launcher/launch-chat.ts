@@ -191,6 +191,10 @@ async function removeLaunchWorktree(
  */
 export function launchChat(request: ChatLaunchRequest): ChatLaunch {
   const { configId, projectId, surface, newWorktree } = request
+  const quick = surface.kind === 'quick'
+  // A quick chat is always a plain, non-bot chat: never carry bot identity,
+  // instructions or launch options onto its placeholder or first turn.
+  const botRequest: Partial<ChatLaunchRequest> = quick ? {} : request
   const ops = surfaceOps(surface)
   const progressId = newWorktree ? randomUUID() : undefined
   const store = useAcpStore.getState()
@@ -201,14 +205,14 @@ export function launchChat(request: ChatLaunchRequest): ChatLaunch {
     projectId,
     worktreeProgressId: progressId,
     // `finalizeChatLaunch` starts a quick placeholder with `startQuickChat`.
-    ...(surface.kind === 'quick' ? { kind: 'quick' as const } : {}),
+    ...(quick ? { kind: 'quick' as const } : {}),
     // Keep the bot identity on a failed placeholder so Retry stays a bot chat.
-    ...(request.botSlug ? { botSlug: request.botSlug } : {}),
-    ...(request.botHome ? { botHome: true } : {}),
-    ...(request.botHomeTxn ? { botHomeTxn: request.botHomeTxn } : {}),
-    ...(request.botThoughtLevel ? { botThoughtLevel: request.botThoughtLevel } : {}),
-    ...(request.botPermissionBias ? { botPermissionBias: request.botPermissionBias } : {}),
-    ...(request.botInitialRoute ? { initialRoute: request.botInitialRoute } : {})
+    ...(botRequest.botSlug ? { botSlug: botRequest.botSlug } : {}),
+    ...(botRequest.botHome ? { botHome: true } : {}),
+    ...(botRequest.botHomeTxn ? { botHomeTxn: botRequest.botHomeTxn } : {}),
+    ...(botRequest.botThoughtLevel ? { botThoughtLevel: botRequest.botThoughtLevel } : {}),
+    ...(botRequest.botPermissionBias ? { botPermissionBias: botRequest.botPermissionBias } : {}),
+    ...(botRequest.botInitialRoute ? { initialRoute: botRequest.botInitialRoute } : {})
   })
   ops.open(placeholderId)
   request.onOpened?.(placeholderId)
@@ -268,13 +272,13 @@ export function launchChat(request: ChatLaunchRequest): ChatLaunch {
       },
       worktreePath: checkout.worktreePath,
       worktreeBranch: firstTurn.worktreeBranch ?? checkout.worktreeBranch,
-      ...(request.botSlug ? { botSlug: request.botSlug } : {}),
-      ...(request.botHome ? { botHome: true } : {}),
-      ...(request.botHomeTxn ? { botHomeTxn: request.botHomeTxn } : {}),
-      ...(request.botThoughtLevel ? { botThoughtLevel: request.botThoughtLevel } : {}),
-      ...(request.botPermissionBias ? { botPermissionBias: request.botPermissionBias } : {}),
-      ...(request.botAccountKey ? { accountKey: request.botAccountKey } : {}),
-      ...(request.botInitialRoute ? { initialRoute: request.botInitialRoute } : {})
+      ...(botRequest.botSlug ? { botSlug: botRequest.botSlug } : {}),
+      ...(botRequest.botHome ? { botHome: true } : {}),
+      ...(botRequest.botHomeTxn ? { botHomeTxn: botRequest.botHomeTxn } : {}),
+      ...(botRequest.botThoughtLevel ? { botThoughtLevel: botRequest.botThoughtLevel } : {}),
+      ...(botRequest.botPermissionBias ? { botPermissionBias: botRequest.botPermissionBias } : {}),
+      ...(botRequest.botAccountKey ? { accountKey: botRequest.botAccountKey } : {}),
+      ...(botRequest.botInitialRoute ? { initialRoute: botRequest.botInitialRoute } : {})
     })
   })().catch((err: unknown) => {
     const message = err instanceof Error ? err.message : String(err)

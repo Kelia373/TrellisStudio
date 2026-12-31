@@ -102,6 +102,19 @@ pub(crate) async fn handle_create_session(
             "a quick chat cannot be ephemeral",
         );
     }
+    if quick
+        && parsed
+            .bot_slug
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|slug| !slug.is_empty())
+    {
+        return WsReply::err(
+            id,
+            WsErrorCode::Unsupported,
+            "a quick chat cannot run as a bot",
+        );
+    }
     // A quick chat never uses a client cwd. The host mints
     // `~/.troupe/quick-chats/<id>` and the session runs there.
     let prepared_quick = if quick {

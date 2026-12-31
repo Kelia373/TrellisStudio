@@ -399,8 +399,9 @@ export function AgentLauncher({
   const [worktreeCreating, setWorktreeCreating] = useState(false)
 
   const botLauncherSlug = botLauncher?.slug
+  const quickLauncher = place.quick
   useEffect(() => {
-    if (botLauncherSlug) {
+    if (botLauncherSlug || quickLauncher) {
       setBots([])
       setBotSlug('')
       return
@@ -412,7 +413,7 @@ export function AgentLauncher({
     return () => {
       alive = false
     }
-  }, [botLauncherSlug])
+  }, [botLauncherSlug, quickLauncher])
   // New chat inside the exit window restores this exiting instance. When its
   // last launch already handed off to a chat tab, that launch can still hold
   // the in-flight flag (a claimed warm session holds it until the first turn
@@ -433,7 +434,7 @@ export function AgentLauncher({
   // excluded from worktree symlinks, so resolve against the main project root
   // — not the worktree CWD which has no .agents/skills/.
   const skillsRoot = place.skillsRoot
-  const launcherBotSlug = place.bot?.slug ?? (botSlug || undefined)
+  const launcherBotSlug = place.quick ? undefined : (place.bot?.slug ?? (botSlug || undefined))
   const launcherSkillsRoot = place.bot ? undefined : skillsRoot
   const connectors = useComposerConnectors(launcherBotSlug ?? null)
   const { skills } = useAgentSkills(launcherSkillsRoot, launcherBotSlug)
@@ -1600,7 +1601,7 @@ export function AgentLauncher({
 
     // Open the chat immediately; worktree prepare + ACP spawn/session/send
     // continue in the chat view.
-    const launchBotSlug = place.bot?.slug ?? (botSlug || undefined)
+    const launchBotSlug = place.quick ? undefined : (place.bot?.slug ?? (botSlug || undefined))
     const claimedId =
       !place.quick && !launchBotSlug && preparedKeySnapshot != null && isolationMode === 'current'
         ? useAcpStore.getState().claimPreparedChat(preparedKeySnapshot, projectIdSnapshot)
@@ -2114,7 +2115,7 @@ export function AgentLauncher({
                   start={
                     <>
                       {contextStrip('pl-0 pt-0')}
-                      {!place.bot && bots.length > 0 ? (
+                      {!place.bot && !place.quick && bots.length > 0 ? (
                         <Select
                           value={botSlug || NO_BOT}
                           onValueChange={(value) => setBotSlug(value === NO_BOT ? '' : value)}
