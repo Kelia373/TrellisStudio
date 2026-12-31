@@ -156,10 +156,10 @@ pub fn native_mode_tier(mode_id: &str) -> PermissionTier {
 /// downgrade. Selection is a fixed priority lookup (never array order), so a
 /// reordered `availableModes` list resolves identically.
 #[must_use]
-pub fn conservative_native_mode<'a>(
-    advertised_modes: &'a [String],
+pub fn conservative_native_mode(
+    advertised_modes: &[String],
     target: PermissionTier,
-) -> Option<&'a str> {
+) -> Option<&str> {
     let priority: &[&str] = match target {
         PermissionTier::Ask => &ASK_MODE_IDS,
         PermissionTier::AcceptEdits => &ACCEPT_EDITS_MODE_IDS,
