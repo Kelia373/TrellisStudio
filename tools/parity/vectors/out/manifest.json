@@ -175,7 +175,7 @@
     "app-settings": {
       "sources": {
         "src/renderer/stores/app-settings-store.ts": "73298c75d6ed96658a32ef2156b0ec7a5017b230",
-        "src/renderer/hooks/use-app-settings.ts": "d9dd816cd0a26c87cddbb308be1381e4f938145a",
+        "src/renderer/hooks/use-app-settings.ts": "693f0bb8f4ed20411ade4f6a313869c0c3056e5b",
         "src/renderer/types/settings.ts": "1217ee7007ea6acbad36d71a5386a286ec399b3c",
         "src/renderer/lib/terminal-profiles.ts": "1cec5dfe62d3e4be0c3c7174ff19b98559567799",
         "src/renderer/lib/themes/theme-appearance.ts": "e5cc2d761062a7a057a2e0847aef9797c9ea83cf"

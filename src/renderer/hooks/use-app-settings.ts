@@ -2,6 +2,7 @@ import type { IpcResult } from '@shared/types/ipc.types'
 import { PersistenceKeys } from '@shared/types/persistence.types'
 import { useCallback, useEffect } from 'react'
 import { acpApi, persistenceApi } from '@/lib/api'
+import { normalizeAppLanguage } from '@/lib/localized-release-notes'
 import { logFrontendError } from '@/lib/log-api'
 import { useSharedKeySync } from '@/lib/shared-key-sync'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -11,7 +12,7 @@ import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useShellLayoutStore } from '@/stores/shell-layout-store'
 import { setSidebarVisible } from '@/stores/sidebar-store'
 import { setSSHPanelVisible } from '@/stores/ssh-panel-store'
-import type { AppSettings, AppSettingsUpdate } from '@/types/settings'
+import type { AppLanguage, AppSettings, AppSettingsUpdate } from '@/types/settings'
 import {
   DEFAULT_APP_SETTINGS,
   QUOTA_PROBE_INTERVAL_OPTIONS,
@@ -119,6 +120,17 @@ const RETIRED_SETTING_KEYS = [
 ] as const
 
 /**
+ * The UI language a first launch should start in. Only `normalizeAppLanguage`
+ * decides which locale tags map to `zh-CN`; the system's preferred language
+ * wins, falling back to the browser/WebView locale when the list is empty.
+ */
+function detectSystemAppLanguage(): AppLanguage {
+  if (typeof navigator === 'undefined') return normalizeAppLanguage(undefined)
+  const preferred = navigator.languages?.[0] || navigator.language
+  return normalizeAppLanguage(preferred)
+}
+
+/**
  * Fills a stored settings record in from the defaults and drops or rewrites
  * what an older version wrote. `changed` tells that the stored record differs
  * from the result.
@@ -184,11 +196,15 @@ function normalizeStoredSettings(data: AppSettings): { settings: AppSettings; ch
     changed = true
   }
 
-  if (settings.language !== 'en' && settings.language !== 'zh-CN') {
+  const storedLanguage = (data as Partial<AppSettings>).language
+  if (storedLanguage === undefined) {
+    // Older records predate the language field: derive it from the system
+    // locale in memory (a write from another migration or any settings change
+    // persists it; an untouched record keeps following the system until then).
+    settings = { ...settings, language: detectSystemAppLanguage() }
+  } else if (settings.language !== 'en' && settings.language !== 'zh-CN') {
     settings = { ...settings, language: 'en' }
-    if ((data as Partial<AppSettings>).language !== undefined) {
-      changed = true
-    }
+    changed = true
   }
 
   if (
@@ -260,8 +276,11 @@ export function useAppSettingsLoader(): void {
           void persistenceApi.writeDebounced(PersistenceKeys.appSettings, settings)
         }
       } else {
-        settings = DEFAULT_APP_SETTINGS
         const failedCode = result.success || result.code === 'KEY_NOT_FOUND' ? null : result.code
+        settings =
+          failedCode === null
+            ? { ...DEFAULT_APP_SETTINGS, language: detectSystemAppLanguage() }
+            : DEFAULT_APP_SETTINGS
         setSettings(settings, failedCode === null ? 'missing' : 'failed')
         if (failedCode !== null) {
           void logFrontendError({

@@ -62,7 +62,13 @@ describe('normalizeAppLanguage', () => {
   it('maps Chinese locales to zh-CN and everything else to en', () => {
     expect(normalizeAppLanguage('zh-CN')).toBe('zh-CN')
     expect(normalizeAppLanguage('zh-Hans')).toBe('zh-CN')
+    expect(normalizeAppLanguage('zh-TW')).toBe('zh-CN')
+    expect(normalizeAppLanguage('ZH-cn')).toBe('zh-CN')
     expect(normalizeAppLanguage('en')).toBe('en')
+    expect(normalizeAppLanguage('en-US')).toBe('en')
+    expect(normalizeAppLanguage('ja-JP')).toBe('en')
+    expect(normalizeAppLanguage('')).toBe('en')
+    expect(normalizeAppLanguage(null)).toBe('en')
     expect(normalizeAppLanguage(undefined)).toBe('en')
   })
 })
