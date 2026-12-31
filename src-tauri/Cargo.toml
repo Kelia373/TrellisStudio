@@ -34,6 +34,16 @@ name = "troupe-server"
 path = "src/server_main.rs"
 required-features = ["standalone-server"]
 
+# Windows uninstall launcher installed as uninstall.exe by the NSIS POSTINSTALL
+# hook. It starts the real uninstaller (uninstall-helper.exe) with a
+# normal-integrity temp directory so a Low-integrity %TEMP% cannot make every
+# NSIS delete/registry operation fail. Kept outside src/bin/ like troupe-server
+# so command discovery does not treat it as a subcommand; it is tiny and has no
+# dependencies.
+[[bin]]
+name = "uninstall-launcher"
+path = "src/windows_uninstall_launcher.rs"
+
 [features]
 default = []
 # Enables the troupe-server binary entry (server_main.rs, required-features on

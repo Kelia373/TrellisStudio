@@ -129,24 +129,46 @@ fn preuninstall_unlinks_without_recursing_and_keeps_data_on_failure() {
     assert!(check < sweep);
     assert!(!hook.contains("Call un.TroupeUnlinkDirLinks"));
 
+    let instructions = |text: &str| {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with(';'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
     // A root that is itself a link is unlinked, never entered.
     let start = HOOKS
         .find("Function un.TroupeUnlinkAppData")
         .expect("root check exists");
     let root = &HOOKS[start..];
     let root = &root[..root.find("FunctionEnd").unwrap()];
-    assert!(root.contains("& 0x400"));
-    assert!(root.contains(r#"RMDir "$R0""#));
-    assert!(!root.to_lowercase().contains("rmdir /r"));
+    let root_code = instructions(root);
+    assert!(root_code.contains("& 0x400"));
+    assert!(root_code.contains("& 0x10"));
+    assert!(root_code.contains("kernel32::RemoveDirectoryW(w R0)"));
+    assert!(!root_code.to_lowercase().contains("rmdir"));
 
     let start = HOOKS
         .find("Function un.TroupeUnlinkDirLinks")
         .expect("walker exists");
     let walker = &HOOKS[start..];
     let walker = &walker[..walker.find("FunctionEnd").unwrap()];
-    assert!(walker.contains("& 0x400"));
-    assert!(walker.contains(r#"RMDir "$R3""#));
-    assert!(!walker.to_lowercase().contains("rmdir /r"));
+    let walker_code = instructions(walker);
+    assert!(walker_code.contains("& 0x400"));
+    assert!(walker_code.contains("& 0x10"));
+    assert!(walker_code.contains("kernel32::RemoveDirectoryW(w R3)"));
+    // Empty-target directories are not matched by "$R3\*.*"; query attributes
+    // directly so every directory link is unlinked before RmDir /r.
+    assert!(!walker_code.contains(r#"$R3\*.*"#));
+    assert!(!walker_code.to_lowercase().contains("rmdir"));
+
+    // The installer swaps in the uninstall launcher and keeps the NSIS helper
+    // under a second name; the helper removes both in POSTUNINSTALL.
+    assert!(HOOKS.contains("!macro NSIS_HOOK_POSTINSTALL"));
+    assert!(HOOKS.contains("!macro NSIS_HOOK_POSTUNINSTALL"));
+    assert!(HOOKS.contains(r#"Rename "$INSTDIR\uninstall.exe" "$INSTDIR\uninstall-helper.exe""#));
+    assert!(HOOKS.contains(r#"Rename "$INSTDIR\uninstall-launcher.exe" "$INSTDIR\uninstall.exe""#));
+    assert!(HOOKS.contains(r#"Delete "$INSTDIR\uninstall-helper.exe""#));
 }
 
 #[test]
