@@ -5,14 +5,14 @@
  */
 
 import { BotAvatar } from '@/components/bots/BotAvatar'
+import { BotSettingsSections } from '@/components/bots/bot-settings/form-sections'
+import { useBotSettings } from '@/components/bots/bot-settings/use-bot-settings'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Info } from '@/components/icons'
 import { SettingsLayout } from '@/components/settings/SettingsLayout'
 import { SettingsWindow } from '@/components/settings/SettingsWindow'
 import { Button } from '@/components/ui/button'
 import { useT } from '@/lib/i18n'
-import { BotSettingsSections } from './bot-settings/form-sections'
-import { useBotSettings } from './bot-settings/use-bot-settings'
 
 export function BotSettingsModal(): React.JSX.Element {
   const t = useT()

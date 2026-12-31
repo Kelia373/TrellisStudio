@@ -4,7 +4,7 @@ import {
   type BotSettingsDrillView,
   drillViewFromStoredPage,
   useBotSettingsDrillStore
-} from '@/pages/bot-settings/bot-settings-drill-store'
+} from '@/stores/bot-settings-drill-store'
 import { useShellLayoutStore } from '@/stores/shell-layout-store'
 
 /** The Bot Settings level currently shown for a workspace (drill view, then persisted page). */

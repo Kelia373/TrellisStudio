@@ -95,7 +95,147 @@
       "linter": {
         "rules": {
           "style": {
-            "noRestrictedImports": "off"
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@/pages",
+                      "@/pages/**",
+                      "@renderer/pages",
+                      "@renderer/pages/**",
+                      "../pages",
+                      "../pages/**",
+                      "../../pages",
+                      "../../pages/**",
+                      "../../../pages",
+                      "../../../pages/**",
+                      "../../../../pages",
+                      "../../../../pages/**",
+                      "../../../../../pages",
+                      "../../../../../pages/**",
+                      "../../../../../../pages",
+                      "../../../../../../pages/**"
+                    ],
+                    "message": "src/renderer/lib must not import pages/. Move shared code into lib/, stores/ or components/."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/renderer/components/**",
+        "src/renderer/layouts/**",
+        "src/renderer/stores/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@tauri-apps", "@tauri-apps/**"],
+                    "message": "Import Tauri APIs only via src/renderer/lib/ facades (Story 1.6)."
+                  },
+                  {
+                    "group": [
+                      "@/pages",
+                      "@/pages/**",
+                      "@renderer/pages",
+                      "@renderer/pages/**",
+                      "../pages",
+                      "../pages/**",
+                      "../../pages",
+                      "../../pages/**",
+                      "../../../pages",
+                      "../../../pages/**",
+                      "../../../../pages",
+                      "../../../../pages/**",
+                      "../../../../../pages",
+                      "../../../../../pages/**",
+                      "../../../../../../pages",
+                      "../../../../../../pages/**"
+                    ],
+                    "message": "Shared/lower layers must not import pages/. Move shared code into components/, stores/ or lib/."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/renderer/pages/app-preferences/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@tauri-apps", "@tauri-apps/**"],
+                    "message": "Import Tauri APIs only via src/renderer/lib/ facades (Story 1.6)."
+                  },
+                  {
+                    "group": [
+                      "@/pages/project-settings",
+                      "@/pages/project-settings/**",
+                      "@renderer/pages/project-settings",
+                      "@renderer/pages/project-settings/**",
+                      "../project-settings/**",
+                      "../../project-settings/**",
+                      "../../../project-settings/**",
+                      "../../../../project-settings/**",
+                      "**/pages/project-settings/**"
+                    ],
+                    "message": "Page directories must not import another page's private components. Move shared UI into components/."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/renderer/pages/project-settings/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@tauri-apps", "@tauri-apps/**"],
+                    "message": "Import Tauri APIs only via src/renderer/lib/ facades (Story 1.6)."
+                  },
+                  {
+                    "group": [
+                      "@/pages/app-preferences",
+                      "@/pages/app-preferences/**",
+                      "@renderer/pages/app-preferences",
+                      "@renderer/pages/app-preferences/**",
+                      "../app-preferences/**",
+                      "../../app-preferences/**",
+                      "../../../app-preferences/**",
+                      "../../../../app-preferences/**",
+                      "**/pages/app-preferences/**"
+                    ],
+                    "message": "Page directories must not import another page's private components. Move shared UI into components/."
+                  }
+                ]
+              }
+            }
           }
         }
       }

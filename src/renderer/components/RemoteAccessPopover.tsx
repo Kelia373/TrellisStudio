@@ -1,6 +1,7 @@
 import { QRCodeSVG } from 'qrcode.react'
 import { useEffect, useState } from 'react'
 import { AlertCircle, Check, Copy, Monitor, ShieldAlert } from '@/components/icons'
+import { TunnelAddressSettings } from '@/components/settings/TunnelAddressSettings'
 import { ToolStrip } from '@/components/shell/tool-strip/ToolStrip'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -9,7 +10,6 @@ import { remotePolicyAdminText, useServerRemotePolicy } from '@/hooks/use-server
 import { useTunnelAddress } from '@/hooks/use-tunnel-address'
 import { remoteServerApi } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { TunnelAddressSettings } from '@/pages/app-preferences/server-section'
 import { useRemoteStatus, useRemoteStatusStore } from '@/stores/remote-status-store'
 
 /**

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TunnelAddressSettings } from '@/pages/app-preferences/server-section'
+import { TunnelAddressSettings } from '@/components/settings/TunnelAddressSettings'
 import { ServerQrPanel } from './ServerQrPanel'
 
 vi.mock('@/components/ui/select', () => ({

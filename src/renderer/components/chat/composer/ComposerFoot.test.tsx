@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotConnectorsConfig, ConnectorStatus } from '@/lib/bots-api'
-import { useBotSettingsDrillStore } from '@/pages/bot-settings/bot-settings-drill-store'
+import { useBotSettingsDrillStore } from '@/stores/bot-settings-drill-store'
 import { useProjectStore } from '@/stores/project-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
 import { ComposerConnectorsButton, ComposerWorktreeLabel } from './ComposerFoot'
