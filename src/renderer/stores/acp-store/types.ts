@@ -45,6 +45,7 @@ import type {
   ModeUpdateEvent,
   PermissionOption,
   PermissionRequestEvent,
+  PermissionStateEvent,
   PlanEntry,
   PlanUpdateEvent,
   ProbeStatus,
@@ -59,6 +60,7 @@ import type {
   SessionInfoUpdateEvent,
   SessionModelState,
   SessionModeState,
+  SessionPermissionState,
   SessionUsage,
   StopReason,
   ToolCall,
@@ -290,6 +292,12 @@ export interface AcpSession {
    * takes display precedence over the engine's raw current mode.
    */
   hostPermissionTier?: PermissionTierId
+  /**
+   * Authoritative permission DTO last confirmed by the Rust `DriverState`
+   * (`acp:permission_state`). Absent until the host reports it; the store
+   * never fabricates this DTO locally.
+   */
+  permission?: SessionPermissionState
   models?: SessionModelState | null
   configOptions: SessionConfigOption[]
   lastError: string | null
@@ -1332,6 +1340,7 @@ export interface AcpState {
   _onPlanUpdate: (e: PlanUpdateEvent) => void
   _onCommandsUpdate: (e: CommandsUpdateEvent, point?: LogPoint) => void
   _onModeUpdate: (e: ModeUpdateEvent) => void
+  _onPermissionState: (e: PermissionStateEvent) => void
   _onModelsUpdate: (e: ModelsUpdateEvent) => void
   _onConfigOptionsUpdate: (e: ConfigOptionsUpdateEvent) => void
   _onSessionInfoUpdate: (e: SessionInfoUpdateEvent) => void

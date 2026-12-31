@@ -9,7 +9,9 @@ use crate::acp::legacy_models::{
 };
 use agent_client_protocol::schema::v1::PromptResponse;
 
-use crate::acp::session::PendingElicitation;
+use crate::acp::session::{
+    conservative_native_mode, is_full_access_mode, PendingElicitation, PermissionTier,
+};
 
 /// Record on the driver state that a reopened session belongs to a bot when
 /// the persisted metadata says so, so its host collaboration tools are
@@ -26,6 +28,69 @@ fn note_persisted_bot_session(
     if is_bot {
         state.lock().mark_bot_session(session_id.to_string());
     }
+}
+
+/// Fan out the authoritative permission DTO of a session after a host or
+/// executor-confirmed permission change. Every surface reads this instead of
+/// building its own OR-merged permission state.
+fn emit_permission_state(
+    sinks: &[Arc<dyn EventSink>],
+    agent_id: &AgentId,
+    state: &Mutex<DriverState>,
+    session_id: &SessionId,
+) {
+    let permission = state.lock().permission_dto(&session_id.0);
+    let event = events::PermissionStateEvent {
+        agent_id: agent_id.clone(),
+        session_id: session_id.clone(),
+        permission,
+    };
+    events::fan_out(
+        sinks,
+        Some(session_id.0.as_str()),
+        events::EVENT_PERMISSION_STATE,
+        &event,
+    );
+}
+
+/// A durable `mode_update` carrying the session's selected permission mode id
+/// (the synthetic host tier id when a host override is active). The relay
+/// persists it so a reopened session recovers its own permission from its log.
+fn emit_permission_mode_update(
+    sinks: &[Arc<dyn EventSink>],
+    agent_id: &AgentId,
+    state: &Mutex<DriverState>,
+    session_id: &SessionId,
+) {
+    let current_mode_id = state.lock().permission_selected_mode_id(&session_id.0);
+    let event = events::ModeUpdateEvent {
+        agent_id: agent_id.clone(),
+        session_id: session_id.clone(),
+        current_mode_id: agent_client_protocol::schema::v1::SessionModeId::new(current_mode_id),
+        available_modes: Vec::new(),
+    };
+    events::fan_out(
+        sinks,
+        Some(session_id.0.as_str()),
+        events::EVENT_MODE_UPDATE,
+        &event,
+    );
+}
+
+/// Restore a session's own persisted host-managed permission tier from its
+/// durable log after a reopen/restart. Only synthetic host tiers are restored
+/// here; native modes come from the engine's own reopen outcome.
+async fn restore_persisted_host_permission(
+    state: &Mutex<DriverState>,
+    persistence: &Option<Arc<SessionPersistence>>,
+    session_id: &str,
+) -> Option<PermissionTier> {
+    let persisted = persistence.as_ref()?.current_mode_id(session_id).await?;
+    let tier = PermissionTier::from_mode_id(&persisted)?;
+    state
+        .lock()
+        .set_session_permission_tier(session_id, tier);
+    Some(tier)
 }
 
 /// The agent driver's main loop: complete `initialize`, then service commands
@@ -231,7 +296,16 @@ pub(super) async fn run_command_loop(
                                 resolve_models(response.config_options.as_deref(), sent.legacy);
                             let session_id = SessionId::from(response.session_id);
                             if let Some(modes) = response.modes.as_ref() {
-                                req_state.lock().set_session_mode(
+                                let mut state = req_state.lock();
+                                state.set_session_advertised_modes(
+                                    &session_id.0,
+                                    modes
+                                        .available_modes
+                                        .iter()
+                                        .map(|mode| mode.id.0.to_string())
+                                        .collect(),
+                                );
+                                state.set_session_mode(
                                     &session_id.0,
                                     modes.current_mode_id.0.as_ref(),
                                 );
@@ -388,7 +462,7 @@ pub(super) async fn run_command_loop(
                             }
 
                             let event = SessionCreatedEvent {
-                                agent_id: req_agent_id,
+                                agent_id: req_agent_id.clone(),
                                 session_id: session_id.clone(),
                                 modes: response.modes.clone(),
                                 models: resolved.models.clone(),
@@ -399,6 +473,12 @@ pub(super) async fn run_command_loop(
                                 Some(event.session_id.0.as_str()),
                                 events::EVENT_SESSION_CREATED,
                                 &event,
+                            );
+                            emit_permission_state(
+                                &req_sinks,
+                                &req_agent_id,
+                                &req_state,
+                                &session_id,
                             );
                             send_reply(
                                 &task_slot,
@@ -562,7 +642,16 @@ pub(super) async fn run_command_loop(
                     .await;
                     if let Ok(outcome) = &result {
                         if let Some(modes) = outcome.modes.as_ref() {
-                            req_state.lock().set_session_mode(
+                            let mut state = req_state.lock();
+                            state.set_session_advertised_modes(
+                                &session_id.0,
+                                modes
+                                    .available_modes
+                                    .iter()
+                                    .map(|mode| mode.id.0.to_string())
+                                    .collect(),
+                            );
+                            state.set_session_mode(
                                 &session_id.0,
                                 modes.current_mode_id.0.as_ref(),
                             );
@@ -586,6 +675,20 @@ pub(super) async fn run_command_loop(
                                 state.auto_approve(session_id.0.clone());
                             }
                         }
+                    }
+                    if result.is_ok() {
+                        let _ = restore_persisted_host_permission(
+                            &req_state,
+                            &req_persistence,
+                            &session_id.0,
+                        )
+                        .await;
+                        emit_permission_state(
+                            &req_sinks,
+                            &req_agent_id,
+                            &req_state,
+                            &session_id,
+                        );
                     }
                     if import_history && result.is_ok() {
                         if let Err(error) = finish_history_import(
@@ -637,6 +740,8 @@ pub(super) async fn run_command_loop(
                 let req_cx = cx.clone();
                 let req_state = driver_state.clone();
                 let req_persistence = persistence.clone();
+                let req_sinks = sinks.clone();
+                let req_agent_id = agent_id.clone();
                 // Story 3 replay contract: same admission split as
                 // session/load above — reserve the session synchronously in
                 // the command loop, BEFORE the request task is spawned, so a
@@ -725,7 +830,16 @@ pub(super) async fn run_command_loop(
                     .await;
                     if let (Ok(outcome), Some(persistence)) = (&result, &req_persistence) {
                         if let Some(modes) = outcome.modes.as_ref() {
-                            req_state.lock().set_session_mode(
+                            let mut state = req_state.lock();
+                            state.set_session_advertised_modes(
+                                &session_id.0,
+                                modes
+                                    .available_modes
+                                    .iter()
+                                    .map(|mode| mode.id.0.to_string())
+                                    .collect(),
+                            );
+                            state.set_session_mode(
                                 &session_id.0,
                                 modes.current_mode_id.0.as_ref(),
                             );
@@ -735,6 +849,18 @@ pub(super) async fn run_command_loop(
                             .await;
                     }
                     if result.is_ok() {
+                        let _ = restore_persisted_host_permission(
+                            &req_state,
+                            &req_persistence,
+                            &session_id.0,
+                        )
+                        .await;
+                        emit_permission_state(
+                            &req_sinks,
+                            &req_agent_id,
+                            &req_state,
+                            &session_id,
+                        );
                         note_persisted_bot_session(
                             &req_state,
                             &req_persistence,
@@ -893,6 +1019,19 @@ pub(super) async fn run_command_loop(
                 accepted,
                 reply,
             } => {
+                // A session whose permission downgrade could not be confirmed
+                // is blocked: never execute a new turn under an unconfirmed
+                // permission state.
+                if let Some(reason) =
+                    driver_state.lock().permission_blocked_reason(&session_id.0)
+                {
+                    let error = format!(
+                        "ACP_PERMISSION_BLOCKED: {reason}; execution blocked until a permission is confirmed"
+                    );
+                    let _ = accepted.send(Err(error.clone()));
+                    let _ = reply.send(Err(error));
+                    continue;
+                }
                 // Single-flight per session: reject a second prompt while a turn
                 // is in flight (M4). Story 3 replay contract: also reject while
                 // a replay window is open (a live turn must never overlap
@@ -1577,48 +1716,229 @@ pub(super) async fn run_command_loop(
                 // set_mode command for engines with no native mode for that
                 // tier; the driver intercepts them and never sends them to
                 // the agent.
-                if let Some(tier) =
-                    crate::acp::session::HostPermissionTier::from_mode_id(&mode_id)
-                {
-                    driver_state
-                        .lock()
-                        .set_session_permission_tier(&session_id.0, tier);
-                    let _ = reply.send(Ok(()));
-                } else {
-                let slot = reply_slot(reply);
-                let task_slot = slot.clone();
-                let req_cx = cx.clone();
-                let req_sinks = sinks.clone();
-                let req_agent_id = agent_id.clone();
-                let req_state = driver_state.clone();
-                spawn_request(&cx, slot, async move {
-                    let mode_id = agent_client_protocol::schema::v1::SessionModeId::new(mode_id);
-                    let request = SetSessionModeRequest::new(&session_id, mode_id.clone());
-                    match req_cx.send_request(request).block_task().await {
-                        Ok(_) => {
-                            let mut state = req_state.lock();
-                            state.clear_host_permission_tier(&session_id.0);
-                            state.set_session_mode(&session_id.0, mode_id.0.as_ref());
-                            // The durable log learns the switch here: the
-                            // agent need not echo a `current_mode_update`.
-                            let event = events::ModeUpdateEvent {
-                                agent_id: req_agent_id,
-                                session_id,
-                                current_mode_id: mode_id,
-                                available_modes: Vec::new(),
-                            };
-                            drop(state);
-                            events::fan_out(
-                                &req_sinks,
-                                Some(event.session_id.0.as_str()),
-                                events::EVENT_MODE_UPDATE,
-                                &event,
-                            );
-                            send_reply(&task_slot, Ok(()));
+                if let Some(tier) = PermissionTier::from_mode_id(&mode_id) {
+                    // Downgrading from a verified native full-access mode to a
+                    // host-managed non-full tier must also confirm the native
+                    // executor downgraded; otherwise the session would look
+                    // like Ask while the engine still runs unrestricted.
+                    let native_downgrade = {
+                        let state = driver_state.lock();
+                        if !tier.is_full_access()
+                            && state.native_permission_exceeds(&session_id.0, tier)
+                        {
+                            let advertised = state.tracked_advertised_modes(&session_id.0);
+                            match conservative_native_mode(&advertised, tier) {
+                                Some(native) => Ok(Some(native.to_string())),
+                                None => Err(format!(
+                                    "no conservative native mode is available to confirm the downgrade to {}",
+                                    tier.as_mode_id()
+                                )),
+                            }
+                        } else {
+                            Ok(None)
                         }
-                        Err(e) => send_reply(&task_slot, Err(e.to_string())),
+                    };
+                    match native_downgrade {
+                        Err(reason) => {
+                            driver_state
+                                .lock()
+                                .block_permission_session(&session_id.0, reason.clone());
+                            emit_permission_state(
+                                &sinks,
+                                &agent_id,
+                                &driver_state,
+                                &session_id,
+                            );
+                            let _ = reply.send(Err(format!(
+                                "ACP_PERMISSION_DOWNGRADE_FAILED: {reason}; execution blocked until a permission is confirmed"
+                            )));
+                        }
+                        Ok(Some(native_target)) => {
+                            let slot = reply_slot(reply);
+                            let task_slot = slot.clone();
+                            let req_cx = cx.clone();
+                            let req_sinks = sinks.clone();
+                            let req_agent_id = agent_id.clone();
+                            let req_state = driver_state.clone();
+                            spawn_request(&cx, slot, async move {
+                                let native_mode =
+                                    agent_client_protocol::schema::v1::SessionModeId::new(
+                                        native_target.clone(),
+                                    );
+                                let request =
+                                    SetSessionModeRequest::new(&session_id, native_mode);
+                                let outcome = tokio::time::timeout(
+                                    mode_switch_timeout(),
+                                    req_cx.send_request(request).block_task(),
+                                )
+                                .await
+                                .unwrap_or_else(|_| {
+                                    Err(agent_client_protocol::Error::internal_error().data(
+                                        "timed out waiting for the agent to confirm the mode switch",
+                                    ))
+                                });
+                                match outcome {
+                                    Ok(_) => {
+                                        {
+                                            let mut state = req_state.lock();
+                                            state.confirm_session_mode(
+                                                &session_id.0,
+                                                &native_target,
+                                            );
+                                            state.set_session_permission_tier(
+                                                &session_id.0,
+                                                tier,
+                                            );
+                                        }
+                                        emit_permission_mode_update(
+                                            &req_sinks,
+                                            &req_agent_id,
+                                            &req_state,
+                                            &session_id,
+                                        );
+                                        emit_permission_state(
+                                            &req_sinks,
+                                            &req_agent_id,
+                                            &req_state,
+                                            &session_id,
+                                        );
+                                        send_reply(&task_slot, Ok(()));
+                                    }
+                                    Err(error) => {
+                                        let reason = format!(
+                                            "permission downgrade to {} failed: {error}",
+                                            tier.as_mode_id()
+                                        );
+                                        req_state.lock().mark_permission_downgrade_failed(
+                                            &session_id.0,
+                                            reason.clone(),
+                                        );
+                                        emit_permission_state(
+                                            &req_sinks,
+                                            &req_agent_id,
+                                            &req_state,
+                                            &session_id,
+                                        );
+                                        send_reply(
+                                            &task_slot,
+                                            Err(format!(
+                                                "ACP_PERMISSION_DOWNGRADE_FAILED: {reason}; execution blocked until a permission is confirmed"
+                                            )),
+                                        );
+                                    }
+                                }
+                            });
+                        }
+                        Ok(None) => {
+                            driver_state
+                                .lock()
+                                .set_session_permission_tier(&session_id.0, tier);
+                            emit_permission_mode_update(
+                                &sinks,
+                                &agent_id,
+                                &driver_state,
+                                &session_id,
+                            );
+                            emit_permission_state(
+                                &sinks,
+                                &agent_id,
+                                &driver_state,
+                                &session_id,
+                            );
+                            let _ = reply.send(Ok(()));
+                        }
                     }
-                });
+                } else {
+                    let was_full = {
+                        let state = driver_state.lock();
+                        state.is_full_access(&session_id.0)
+                            || state.native_mode_is_full_access(&session_id.0)
+                    };
+                    let target_full = is_full_access_mode(&mode_id);
+                    let slot = reply_slot(reply);
+                    let task_slot = slot.clone();
+                    let req_cx = cx.clone();
+                    let req_sinks = sinks.clone();
+                    let req_agent_id = agent_id.clone();
+                    let req_state = driver_state.clone();
+                    spawn_request(&cx, slot, async move {
+                        let mode_id =
+                            agent_client_protocol::schema::v1::SessionModeId::new(mode_id);
+                        let request = SetSessionModeRequest::new(&session_id, mode_id.clone());
+                        let outcome = tokio::time::timeout(
+                            mode_switch_timeout(),
+                            req_cx.send_request(request).block_task(),
+                        )
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(agent_client_protocol::Error::internal_error().data(
+                                "timed out waiting for the agent to confirm the mode switch",
+                            ))
+                        });
+                        match outcome {
+                            Ok(_) => {
+                                {
+                                    let mut state = req_state.lock();
+                                    state.confirm_session_mode(
+                                        &session_id.0,
+                                        mode_id.0.as_ref(),
+                                    );
+                                }
+                                // The durable log learns the switch here: the
+                                // agent need not echo a `current_mode_update`.
+                                let event = events::ModeUpdateEvent {
+                                    agent_id: req_agent_id.clone(),
+                                    session_id: session_id.clone(),
+                                    current_mode_id: mode_id,
+                                    available_modes: Vec::new(),
+                                };
+                                events::fan_out(
+                                    &req_sinks,
+                                    Some(event.session_id.0.as_str()),
+                                    events::EVENT_MODE_UPDATE,
+                                    &event,
+                                );
+                                emit_permission_state(
+                                    &req_sinks,
+                                    &req_agent_id,
+                                    &req_state,
+                                    &session_id,
+                                );
+                                send_reply(&task_slot, Ok(()));
+                            }
+                            Err(error) => {
+                                // A failed downgrade must never leave the
+                                // session pretending to be Ask while the old
+                                // permissive executor may still be active:
+                                // block prompt execution and auto-approval
+                                // and return an explicit error.
+                                if was_full && !target_full {
+                                    let reason = format!(
+                                        "permission downgrade to mode {} failed: {error}",
+                                        mode_id.0.as_ref()
+                                    );
+                                    req_state.lock().mark_permission_downgrade_failed(
+                                        &session_id.0,
+                                        reason.clone(),
+                                    );
+                                    emit_permission_state(
+                                        &req_sinks,
+                                        &req_agent_id,
+                                        &req_state,
+                                        &session_id,
+                                    );
+                                    send_reply(
+                                        &task_slot,
+                                        Err(format!(
+                                            "ACP_PERMISSION_DOWNGRADE_FAILED: {reason}; execution blocked until a permission is confirmed"
+                                        )),
+                                    );
+                                } else {
+                                    send_reply(&task_slot, Err(error.to_string()));
+                                }
+                            }
+                        }
+                    });
                 }
             }
 
@@ -1630,7 +1950,17 @@ pub(super) async fn run_command_loop(
                 driver_state
                     .lock()
                     .set_session_full_access(&session_id.0, enabled);
+                // Durable per-session record of the host tier (or the
+                // underlying native mode once the switch is cleared) plus the
+                // authoritative DTO event.
+                emit_permission_mode_update(&sinks, &agent_id, &driver_state, &session_id);
+                emit_permission_state(&sinks, &agent_id, &driver_state, &session_id);
                 let _ = reply.send(Ok(()));
+            }
+
+            AcpCommand::SessionPermission { session_id, reply } => {
+                let dto = driver_state.lock().permission_dto(&session_id.0);
+                let _ = reply.send(Ok(dto));
             }
 
             AcpCommand::SetModel {

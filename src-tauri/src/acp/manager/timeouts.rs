@@ -105,6 +105,20 @@ pub(super) fn session_new_timeout() -> Duration {
         .unwrap_or(SESSION_NEW_TIMEOUT)
 }
 
+/// Upper bound for a `session/set_mode` round-trip (including a native
+/// downgrade that must be confirmed by the executor). A silent agent must not
+/// wedge a permission switch forever: a timed-out downgrade is reported as
+/// unconfirmed and blocks execution instead of pretending the switch worked.
+const MODE_SWITCH_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub(super) fn mode_switch_timeout() -> Duration {
+    crate::brand_env::value("ACP_MODE_SWITCH_TIMEOUT_SECS")
+        .and_then(|v| v.parse().ok())
+        .filter(|secs: &u64| *secs > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(MODE_SWITCH_TIMEOUT)
+}
+
 /// `session/load` / `session/resume` timeout. Precedence:
 /// `TROUPE_ACP_SESSION_REOPEN_TIMEOUT_SECS` (env, operator/diagnostic;
 /// seconds, must be > 0) → in-process UI override

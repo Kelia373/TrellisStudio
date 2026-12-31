@@ -10,6 +10,7 @@ import {
   wireConfigValue
 } from '@/components/chat/chat-input-bar-config'
 import type { SessionConfigOption, SessionModelState, SessionModeState } from '@/lib/acp-api'
+import { isHostPermissionModeId } from '@/lib/agents/permission-tiers'
 import {
   agentWideValues,
   type OptionValues,
@@ -254,7 +255,14 @@ export function restoredLauncherOptions(input: {
       : null
   if (modelId && modelConfigId) configValues[modelConfigId] = modelId
   let modeId = saved.modeId
-  if (modeId && input.modes && !input.modes.availableModes.some((m) => m.id === modeId)) {
+  // Synthetic host-managed permission tiers are not engine-advertised modes:
+  // a new session's saved default may legitimately be one of them.
+  if (
+    modeId &&
+    input.modes &&
+    !isHostPermissionModeId(modeId) &&
+    !input.modes.availableModes.some((m) => m.id === modeId)
+  ) {
     onDrop('mode')
     modeId = undefined
   }

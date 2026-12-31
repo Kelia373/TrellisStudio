@@ -119,7 +119,10 @@ export interface PermissionTierOption extends PermissionTierDefinition {
   enabled: boolean
   /** Raw engine mode id sent through `session/set_mode` when the tier is enabled. */
   rawModeId: string | null
-  /** Set when the tier was mapped onto the engine's most permissive unclassified mode. */
+  /**
+   * Legacy flag kept for DTO compatibility. Always false: unknown native
+   * modes are never mapped onto full access.
+   */
   fallback: boolean
   /**
    * True when the host manages this tier instead of a native engine mode
@@ -166,7 +169,10 @@ const ASK_MODE_IDS = new Set([
   'askbefore',
   'confirm',
   'readonly',
-  'review'
+  'review',
+  // OpenCode's native default working mode. It is a conservative
+  // ask-for-approval mode, never a full-access alias.
+  'build'
 ])
 
 const ACCEPT_EDITS_MODE_IDS = new Set([
@@ -188,7 +194,6 @@ const FULL_ACCESS_MODE_IDS = new Set([
   'dontask',
   'fullaccess',
   'yolo',
-  'auto',
   'agentfullaccess',
   'dangerfullaccess',
   'fullauto',
@@ -223,8 +228,7 @@ const FULL_ACCESS_PRIORITY = [
   'skippermissions',
   'skipall',
   'fullauto',
-  'alldangerous',
-  'auto'
+  'alldangerous'
 ]
 
 const ASK_PRIORITY = [
@@ -239,7 +243,8 @@ const ASK_PRIORITY = [
   'askpermission',
   'confirm',
   'readonly',
-  'review'
+  'review',
+  'build'
 ]
 
 const ACCEPT_EDITS_PRIORITY = [
@@ -266,7 +271,10 @@ const PRIORITIES: Record<PermissionTierId, readonly string[]> = {
  * Recognised ids (case / punctuation insensitive):
  * - `default`, `ask`, `standard`, `manual`, `read-only` → `ask`
  * - `acceptEdits`, `accept-edits`, `auto-edit`, `workspace-write`, `agent` → `accept-edits`
- * - `bypassPermissions`, `dontAsk`, `full-access`, `yolo`, `auto` → `full-access`
+ * - `bypassPermissions`, `dontAsk`, `full-access`, `yolo` → `full-access`
+ *
+ * Only verified ids map to a tier. Unverified aliases (for example `auto`) and
+ * unknown modes stay `null` and never grant full access.
  *
  * `plan` and unknown ids return `null`; plan is handled as its own optional row.
  */
@@ -301,13 +309,9 @@ function classifyMode(mode: RawPermissionMode): ModeClassification {
   const text = modeText(mode)
   if (/方案模式|\bplan\b|plan mode|plan carefully/.test(text)) return 'plan'
   if (/接受编辑|accept[- ]?edits?|auto[- ]?edit/.test(text)) return 'accept-edits'
-  if (
-    /yolo|bypass|full[- ]?access|don'?t ask|dont ask|auto[- ]?approve|approve all|never ask|skip .*permission|unrestricted|完全访问/.test(
-      text
-    )
-  ) {
-    return 'full-access'
-  }
+  // Full access is never inferred from names, descriptions or marketing copy:
+  // only verified mode ids (FULL_ACCESS_MODE_IDS) or an explicit host choice
+  // may grant it.
   if (
     /default permission prompt|request approval|permission prompt|\bask\b|ask first|ask before|read[- ]?only|请求批准/.test(
       text
@@ -338,18 +342,6 @@ function pickBestCandidate(
   return best
 }
 
-function pickPermissiveFallback(rawModes: readonly RawPermissionMode[]): RawPermissionMode | null {
-  // Engines order their modes from strictest to broadest. Only an
-  // unclassified raw mode (not ask / accept-edits / plan) can stand in for
-  // full-access; an engine whose strictest modes are all we see (Antigravity's
-  // default + plan + accept edits) falls back to the host-managed switch.
-  for (let index = rawModes.length - 1; index >= 0; index -= 1) {
-    const mode = rawModes[index]
-    if (mode && classifyMode(mode) === null) return mode
-  }
-  return null
-}
-
 export function resolvePlanModeOption(
   rawModes: readonly RawPermissionMode[] | null | undefined
 ): PermissionPlanOption | null {
@@ -365,15 +357,15 @@ export function resolvePlanModeOption(
 
 /**
  * Always returns the same three tiers in the same order. A tier the engine
- * cannot express as a native mode stays enabled through the host-managed
- * fallback (for engines like OpenCode that report no modes at all), so every
- * body can show and switch the same Trellis permission tiers.
+ * cannot express through a verified native mode stays enabled through the
+ * host-managed tier (for engines like OpenCode that report no bypass mode),
+ * so every body can show and switch the same Trellis permission tiers without
+ * ever promoting an unknown mode to full access.
  */
 export function resolvePermissionTierOptions(
   rawModes: readonly RawPermissionMode[] | null | undefined
 ): PermissionTierOption[] {
   const list = rawModes ?? []
-  const fallbackMode = pickPermissiveFallback(list)
   return PERMISSION_TIERS.map((definition) => {
     const direct = pickBestCandidate(definition.id, list)
     if (direct) {
@@ -382,16 +374,6 @@ export function resolvePermissionTierOptions(
         enabled: true,
         rawModeId: direct.id,
         fallback: false,
-        hostManaged: false,
-        hostFullAccess: false
-      }
-    }
-    if (definition.id === 'full-access' && fallbackMode) {
-      return {
-        ...definition,
-        enabled: true,
-        rawModeId: fallbackMode.id,
-        fallback: true,
         hostManaged: false,
         hostFullAccess: false
       }
@@ -431,8 +413,18 @@ export function resolvePermissionSelection(
       rawModeId: hostPermissionModeId(hostTier)
     }
   }
-  if (!currentRawModeId && !hostFullAccess) {
-    // An engine that reports no modes at all (OpenCode) starts on the unified
+  // The host's confirmed full-access choice governs the session even when the
+  // engine's underlying native mode is a working mode such as build/plan.
+  if (hostFullAccess && fullAccessOption?.enabled) {
+    return {
+      kind: 'tier',
+      tier: 'full-access',
+      option: fullAccessOption,
+      rawModeId: HOST_FULL_ACCESS_MODE_ID
+    }
+  }
+  if (!currentRawModeId) {
+    // An engine that reports no modes at all starts on the unified
     // Ask-for-approval tier so the chip is visible immediately.
     if (list.length === 0) {
       const askOption = options.find((entry) => entry.id === 'ask')
@@ -460,14 +452,6 @@ export function resolvePermissionSelection(
       description: PLAN_MODE_DESCRIPTION
     }
     return { kind: 'plan', plan, rawModeId: currentRawModeId ?? plan.rawModeId }
-  }
-  if (hostFullAccess && fullAccessOption?.enabled) {
-    return {
-      kind: 'tier',
-      tier: 'full-access',
-      option: fullAccessOption,
-      rawModeId: HOST_FULL_ACCESS_MODE_ID
-    }
   }
   if (!classified) {
     const fallback = options.find(

@@ -495,7 +495,21 @@ impl State {
             return self.finish_run(run, fx);
         }
         let options = live.map(config_options).unwrap_or_default();
-        let agent_wide = saved_agent_wide_values(&saved, options);
+        // Agent-level composer options are new-session defaults only: an
+        // existing session never replays its permission mode (host tier or
+        // mode-category permission option) from the shared agent record.
+        let agent_wide: Values = saved_agent_wide_values(&saved, options)
+            .into_iter()
+            .filter(|(id, _)| {
+                match options
+                    .iter()
+                    .find(|option| option_id(option) == Some(id.as_str()))
+                {
+                    Some(option) => category(option) != Some(MODE_CATEGORY),
+                    None => id != "permission",
+                }
+            })
+            .collect();
         let target = saved
             .get("modelId")
             .and_then(Value::as_str)

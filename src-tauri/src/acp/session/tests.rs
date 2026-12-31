@@ -527,3 +527,63 @@ fn bypass_and_all_verified_frontend_full_access_modes_are_recognized() {
     registry.forget("full-session");
     assert!(!registry.has_full_access("full-session"));
 }
+
+#[test]
+fn driver_permission_state_is_single_source_for_host_and_subagents() {
+    let mut state = super::DriverState::new();
+    assert_eq!(
+        state.host_permission_tier("s"),
+        super::PermissionTier::Ask
+    );
+    assert!(!state.is_full_access("s"));
+
+    // Unverified native modes never grant full access.
+    for mode in ["auto", "turbo", "build"] {
+        state.set_session_mode("s", mode);
+        assert!(!state.is_full_access("s"), "{mode} must stay conservative");
+        assert_eq!(state.host_permission_tier("s"), super::PermissionTier::Ask);
+    }
+
+    // Verified native full access applies without any host switch.
+    state.set_session_mode("s", "bypassPermissions");
+    assert!(state.is_full_access("s"));
+    assert!(state.access.has_full_access("s"));
+
+    // Observing a non-full native mode recomputes the effective state; no
+    // stale host OR keeps the old full-access permission alive.
+    state.set_session_mode("s", "default");
+    assert!(!state.is_full_access("s"));
+    assert!(!state.access.has_full_access("s"));
+
+    // Native subagents inherit the root's CURRENT permission dynamically; a
+    // root downgrade immediately clears the child too (no copied stale OR).
+    let _ = state.register_subagent("root", "child");
+    state.set_session_full_access("root", true);
+    assert!(state.is_full_access("root"));
+    assert!(state.is_full_access("child"));
+    assert_eq!(
+        state.permission_dto("child").effective_tier,
+        super::PermissionTier::FullAccess
+    );
+    state.set_session_full_access("root", false);
+    assert!(!state.is_full_access("root"));
+    assert!(!state.is_full_access("child"));
+    assert_eq!(
+        state.permission_dto("child").effective_tier,
+        super::PermissionTier::Ask
+    );
+
+    // A native subagent's own mode notification can never escalate the root.
+    state.set_session_mode("child", "bypassPermissions");
+    assert!(!state.is_full_access("root"));
+    assert!(!state.is_full_access("child"));
+
+    // A failed downgrade blocks auto-approval and reports why.
+    state.mark_permission_downgrade_failed("root", "executor rejected".to_string());
+    assert_eq!(
+        state.permission_blocked_reason("child").as_deref(),
+        Some("executor rejected")
+    );
+    state.set_session_permission_tier("root", super::PermissionTier::Ask);
+    assert!(state.permission_blocked_reason("root").is_none());
+}

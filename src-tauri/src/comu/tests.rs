@@ -1577,7 +1577,11 @@ async fn bypass_mode_registry_session_waives_comu_consent_without_prompt() {
     let tickets = ScriptedTickets::new([]);
     let backend = FakeComuBackend::new(sample_windows());
     let registry = Arc::new(crate::acp::session::SessionAccessRegistry::default());
-    registry.set_mode("bypass-s", Some("bypass"));
+    // The driver's permission authority is the sole writer: observing the
+    // verified native `bypass` mode mirrors confirmed full access into the
+    // shared registry the Comu consent checker reads.
+    let mut driver = crate::acp::session::DriverState::new_with_access(Arc::clone(&registry));
+    driver.set_session_mode("bypass-s", "bypass");
     let registry_for_checker = Arc::clone(&registry);
     let checker: SessionFullAccessChecker =
         Arc::new(move |sid| registry_for_checker.has_full_access(sid));

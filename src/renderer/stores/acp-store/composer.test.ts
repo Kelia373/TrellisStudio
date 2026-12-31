@@ -459,7 +459,7 @@ describe('acp-store: composer-selection persistence', () => {
     expect(
       resolvePermissionSelection(initial.modes?.availableModes ?? [], initial.modes?.currentModeId)
     ).toMatchObject({ kind: 'tier', tier: 'ask', rawModeId: 'build' })
-    expect(initial.hostFullAccess).toBe(false)
+    expect(initial.hostFullAccess).not.toBe(true)
 
     const calls: string[] = []
     ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
@@ -476,7 +476,9 @@ describe('acp-store: composer-selection persistence', () => {
 
     calls.length = 0
     await useAcpStore.getState().setMode('sess-opencode', HOST_ACCEPT_EDITS_MODE_ID)
-    expect(calls).toEqual(['acp_set_session_full_access', 'acp_set_mode'])
+    // The synthetic host tier replaces the host override atomically on the
+    // host; no separate full-access-off round trip is needed.
+    expect(calls).toEqual(['acp_set_mode'])
     expect(useAcpStore.getState().sessions['sess-opencode'].hostPermissionTier).toBe('accept-edits')
     expect(useAcpStore.getState().sessions['sess-opencode'].hostFullAccess).toBe(false)
 
@@ -1449,7 +1451,7 @@ describe('per-model option values (spec-model-options-persist-with-model)', () =
     expect(effortOf('s1')).toBe('high')
   })
 
-  it('live reapply restores a saved host full-access tier onto the restarted agent', async () => {
+  it('live reapply never replays a saved host full-access tier onto an existing session', async () => {
     seedChat('s1', 'opus', 'high')
     stored[RECORD_KEY] = { modeId: HOST_FULL_ACCESS_MODE_ID }
     const calls: string[] = []
@@ -1460,12 +1462,15 @@ describe('per-model option values (spec-model-options-persist-with-model)', () =
 
     await reapplyPersistedComposerOptions(useAcpStore.getState as never, 's1', CONFIG)
 
-    expect(calls).toContain('acp_set_session_full_access')
-    expect(useAcpStore.getState().sessions.s1.hostFullAccess).toBe(true)
-    expect(useAcpStore.getState().sessions.s1.hostPermissionTier).toBe('full-access')
+    // Agent-level composer options are new-session defaults only; history
+    // sessions restore their own permission from their durable log.
+    expect(calls).not.toContain('acp_set_session_full_access')
+    expect(calls).not.toContain('acp_set_mode')
+    expect(useAcpStore.getState().sessions.s1.hostFullAccess).not.toBe(true)
+    expect(useAcpStore.getState().sessions.s1.hostPermissionTier).not.toBe('full-access')
   })
 
-  it('live reapply sets the saved model first, then that model’s values and the agent-wide mode', async () => {
+  it('live reapply sets the saved model first, then that model’s values, never the agent-wide permission', async () => {
     seedChat('s1', 'sonnet', 'medium')
     const record = {
       modelId: 'opus',
@@ -1477,7 +1482,8 @@ describe('per-model option values (spec-model-options-persist-with-model)', () =
     await reapplyPersistedComposerOptions(useAcpStore.getState as never, 's1', CONFIG)
     await settleWrites()
 
-    expect(wire).toEqual(['model=opus', 'permission=bypass', 'effort=high'])
+    expect(wire).toEqual(['model=opus', 'effort=high'])
+    expect(currentOf('s1', 'permission')).toBe('default')
     expect(effortOf('s1')).toBe('high')
     // A restore, not a pick: the saved record is left as it was.
     expect(stored[RECORD_KEY]).toBe(record)
@@ -1496,7 +1502,7 @@ describe('per-model option values (spec-model-options-persist-with-model)', () =
     expect(wire).toEqual(['model=opus', 'effort=high'])
   })
 
-  it('live reapply skips a saved model the agent no longer offers, and its values, but heals the mode', async () => {
+  it('live reapply skips a saved model the agent no longer offers and never heals the agent-wide permission', async () => {
     seedChat('s1', 'sonnet', 'medium')
     stored[RECORD_KEY] = {
       modelId: 'retired',
@@ -1506,7 +1512,8 @@ describe('per-model option values (spec-model-options-persist-with-model)', () =
 
     await reapplyPersistedComposerOptions(useAcpStore.getState as never, 's1', CONFIG)
 
-    expect(wire).toEqual(['permission=bypass'])
+    expect(wire).toEqual([])
+    expect(currentOf('s1', 'permission')).toBe('default')
     expect(warnsFrom('acp.reapplyComposerOptions')).toEqual([
       "saved model is not advertised on session s1; kept the session's model and its values"
     ])
@@ -1521,7 +1528,7 @@ describe('per-model option values (spec-model-options-persist-with-model)', () =
     expect(wire).toEqual(['effort=low'])
   })
 
-  it('a reopened chat keeps its own model and values from the agent-wide reapply until it is closed', async () => {
+  it('a reopened chat keeps its own model, values and permission from the agent-wide reapply', async () => {
     seedChat('s1', 'opus', 'low')
     reopenRestores.set('s1', 'restored')
     stored[RECORD_KEY] = {
@@ -1531,12 +1538,14 @@ describe('per-model option values (spec-model-options-persist-with-model)', () =
     }
 
     await reapplyPersistedComposerOptions(useAcpStore.getState as never, 's1', CONFIG)
-    // Mode is agent-level: it still heals.
-    expect(wire).toEqual(['permission=bypass'])
+    // Neither the agent-wide permission nor (while reopened) its model apply.
+    expect(wire).toEqual([])
+    expect(currentOf('s1', 'permission')).toBe('default')
 
     dropSessionBookkeeping('s1')
     await reapplyPersistedComposerOptions(useAcpStore.getState as never, 's1', CONFIG)
-    expect(wire).toEqual(['permission=bypass', 'model=sonnet', 'effort=low'])
+    expect(wire).toEqual(['model=sonnet', 'effort=low'])
+    expect(currentOf('s1', 'permission')).toBe('default')
   })
 
   it('a launcher value whose option is advertised but not the value is skipped with a warn', async () => {
@@ -1687,6 +1696,67 @@ describe('per-model option values (spec-model-options-persist-with-model)', () =
     await settleWrites()
 
     expect(stored[RECORD_KEY]).toEqual({ configValues: { effort: 'low' } })
+  })
+
+  it('records a synthetic host permission update without clobbering the native mode', () => {
+    seedChat('A', 'opus', 'high')
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        A: {
+          ...s.sessions.A,
+          modes: {
+            currentModeId: 'build',
+            availableModes: [
+              { id: 'build', name: 'Build' },
+              { id: 'plan', name: 'Plan' }
+            ]
+          }
+        }
+      }
+    }))
+    useAcpStore.getState()._onModeUpdate({
+      agentId: 'agent-1',
+      sessionId: 'A',
+      currentModeId: HOST_FULL_ACCESS_MODE_ID
+    })
+    const session = useAcpStore.getState().sessions.A
+    expect(session.modes?.currentModeId).toBe('build')
+    expect(session.hostFullAccess).toBe(true)
+    expect(session.hostPermissionTier).toBe('full-access')
+  })
+
+  it('keeps same-agent session permissions isolated across reapply and host events', async () => {
+    seedChat('A', 'opus', 'high')
+    seedChat('B', 'opus', 'high')
+    useAcpStore.getState()._onModeUpdate({
+      agentId: 'agent-1',
+      sessionId: 'A',
+      currentModeId: HOST_ASK_MODE_ID
+    })
+    useAcpStore.getState()._onPermissionState({
+      agentId: 'agent-1',
+      sessionId: 'B',
+      permission: {
+        desiredTier: 'full-access',
+        nativeMode: 'build',
+        effectiveTier: 'full-access',
+        hostOverride: 'full-access',
+        confirmed: true,
+        scope: 'session'
+      }
+    })
+    // Another session's pick wrote full access as the agent-level default.
+    stored[RECORD_KEY] = { modeId: HOST_FULL_ACCESS_MODE_ID }
+    await reapplyPersistedComposerOptions(useAcpStore.getState as never, 'A', CONFIG)
+    await settleWrites()
+
+    const state = useAcpStore.getState()
+    expect(state.sessions.A.hostPermissionTier).toBe('ask')
+    expect(state.sessions.A.hostFullAccess).not.toBe(true)
+    expect(state.sessions.B.hostFullAccess).toBe(true)
+    expect(state.sessions.B.hostPermissionTier).toBe('full-access')
+    expect(wire).toEqual([])
   })
 
   describe('an armed agent switch', () => {

@@ -10,6 +10,7 @@ import { matchModelId } from '@/components/chat/agent-model-selector/selector-mo
 import { runningBackgroundCommands } from '@/components/chat/background-commands'
 import {
   flattenConfigOptionValues,
+  MODE_CATEGORY,
   MODEL_CATEGORY,
   sessionModelSnapshot,
   wireConfigValue
@@ -55,11 +56,6 @@ import {
   isClaudeAccountSignedOutError,
   isCodexAccountSignedOutError
 } from '@/lib/agents/acp-spawn-errors'
-import {
-  HOST_FULL_ACCESS_MODE_ID,
-  hostPermissionModeId,
-  isHostPermissionModeId
-} from '@/lib/agents/permission-tiers'
 import { isHomeDemoted, isHomeSuppressedByPendingReset } from '@/lib/bot-home-txn'
 import { serializeSelectionContexts } from '@/lib/composer/selection-context'
 import { restoreConversationLabels, stripConversationEnvelopes } from '@/lib/conversation-envelope'
@@ -1982,28 +1978,23 @@ export async function reapplyPersistedComposerOptions(
     const live = get().sessions[sessionId]
     const current = currentSessionModel(live)
     if (current !== modelAtReadStart) return // model changed during read
-    // Host-managed permission tiers (OpenCode / Antigravity full access and
-    // ask/accept-edits) are not engine config options; restore them from the
-    // saved mode id so a resumed/new process really runs with full access.
-    if (saved.modeId && isHostPermissionModeId(saved.modeId)) {
-      const liveHostMode = live?.hostPermissionTier
-        ? hostPermissionModeId(live.hostPermissionTier)
-        : live?.hostFullAccess
-          ? HOST_FULL_ACCESS_MODE_ID
-          : undefined
-      if (liveHostMode !== saved.modeId) {
-        try {
-          await get().setMode(sessionId, saved.modeId)
-        } catch (err) {
-          void logFrontendError({
-            level: 'warn',
-            source: 'acp.reapplyComposerOptions',
-            message: `failed to re-apply host permission tier on session ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
-          })
+    // The agent-level composer record is the default for NEW sessions only.
+    // Existing/historical sessions never replay its permission mode (host
+    // tier or mode-category permission option) — each session keeps and
+    // restores its own permission from its durable log. Replaying the
+    // agent-wide record here would let another session of the same agent
+    // silently overwrite this chat's permission.
+    const options = live?.configOptions ?? []
+    const agentWide = Object.fromEntries(
+      Object.entries(savedAgentWideValues(saved, options)).filter(([optionId]) => {
+        const option = options.find((o) => o.id === optionId)
+        if (option?.category === MODE_CATEGORY) return false
+        if (optionId === 'permission' && (option == null || option.category === MODE_CATEGORY)) {
+          return false
         }
-      }
-    }
-    const agentWide = savedAgentWideValues(saved, live?.configOptions ?? [])
+        return true
+      })
+    )
     const applyValues = (values: OptionValues, modelId: string | null) =>
       applyOptionValues(get, sessionId, values, {
         source: 'acp.reapplyComposerOptions',

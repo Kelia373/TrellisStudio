@@ -1446,3 +1446,266 @@ describe('failed session lifecycle (story 5)', () => {
     })
   })
 })
+
+describe('launch permission confirmation gate (P0-04)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ;(invoke as ReturnType<typeof vi.fn>).mockReset()
+    _resetAcpTransportForTests(null)
+    _resetAcpAuthForTesting()
+    _resetInFlightPreparedForTesting()
+    _resetSessionIndexLoadGenerationForTesting()
+    _resetDroppedLaunchPlaceholdersForTesting()
+    _clearPayloadCacheForTesting()
+    useAcpStore.setState(FRESH)
+  })
+
+  const OPENCODE_MODES = {
+    currentModeId: 'build',
+    availableModes: [
+      { id: 'build', name: 'Build' },
+      { id: 'plan', name: 'Plan' }
+    ]
+  }
+
+  async function startLaunch(input: {
+    pending?: {
+      modelId?: string
+      modeId?: string
+      configValues: Record<string, string>
+    }
+    botPermissionBias?: 'full-access' | 'accept-edits' | 'ask'
+    modes?: typeof OPENCODE_MODES
+    kind?: 'quick'
+    onCommand?: (command: string, args: unknown) => Promise<unknown> | unknown
+  }) {
+    await useAcpStore
+      .getState()
+      .saveAgentConfig({ id: 'cfg-1', name: 'OpenCode', command: 'opencode', args: [], env: {} })
+    const quick = input.kind === 'quick'
+    const placeholderId = useAcpStore.getState().createLaunchPlaceholder({
+      configId: 'cfg-1',
+      cwd: quick ? '' : '/work',
+      projectId: quick ? '__unassigned__' : 'p1',
+      ...(quick ? { kind: 'quick' as const } : {}),
+      ...(input.botPermissionBias ? { botPermissionBias: input.botPermissionBias } : {}),
+      initialUserBlocks: [{ type: 'text', text: 'hello agent' }]
+    })
+    const commands: string[] = []
+    vi.mocked(invoke).mockImplementation(async (command: string, args: unknown) => {
+      commands.push(command)
+      const custom = await input.onCommand?.(command, args)
+      if (custom !== undefined) return custom
+      if (command === 'acp_spawn_agent')
+        return { agentId: 'agent-1', capabilities: {}, authMethods: [], modes: input.modes }
+      if (command === 'acp_new_session')
+        return { sessionId: 'sess-real', modes: input.modes ?? null }
+      if (command === 'acp_send_prompt') return 'end_turn'
+      if (command === 'acp_set_mode' || command === 'acp_set_session_full_access') return undefined
+      return null
+    })
+    const launch = useAcpStore.getState().finalizeChatLaunch({
+      placeholderId,
+      configId: 'cfg-1',
+      cwd: quick ? '' : '/work',
+      projectId: quick ? '__unassigned__' : 'p1',
+      pending: input.pending,
+      botPermissionBias: input.botPermissionBias,
+      initialBlocks: [{ type: 'text', text: 'hello agent' }]
+    })
+    return { launch, commands }
+  }
+
+  it('blocks the first message when the host rejects the requested permission mode', async () => {
+    const { launch, commands } = await startLaunch({
+      pending: { modeId: 'plan', configValues: {} },
+      modes: OPENCODE_MODES,
+      onCommand: (command) => {
+        if (command === 'acp_set_mode') throw new Error('permission mode rejected')
+      }
+    })
+    await expect(launch).rejects.toThrow(/Could not confirm permission mode "plan"/)
+    expect(commands).not.toContain('acp_send_prompt')
+    const session = useAcpStore.getState().sessions['sess-real']
+    expect(session.status).toBe('error')
+    expect(session.lastError).toMatch(/Could not confirm permission mode "plan"/)
+  })
+
+  it('blocks the first message when full access cannot be confirmed (timeout/reject)', async () => {
+    const { launch, commands } = await startLaunch({
+      pending: { modeId: '__host_full_access__', configValues: {} },
+      modes: OPENCODE_MODES,
+      onCommand: (command) => {
+        if (command === 'acp_set_session_full_access') throw new Error('permission timeout')
+      }
+    })
+    await expect(launch).rejects.toThrow(/Could not confirm full access/)
+    expect(commands).not.toContain('acp_send_prompt')
+    expect(useAcpStore.getState().sessions['sess-real'].status).toBe('error')
+  })
+
+  it('blocks a bot launch when its permission bias fails to apply', async () => {
+    const { launch, commands } = await startLaunch({
+      botPermissionBias: 'full-access',
+      modes: OPENCODE_MODES,
+      onCommand: (command) => {
+        if (command === 'acp_set_session_full_access') throw new Error('bias rejected')
+      }
+    })
+    await expect(launch).rejects.toThrow(/Could not confirm the bot's permission \(full-access\)/)
+    expect(commands).not.toContain('acp_send_prompt')
+  })
+
+  it('blocks the first message when the host reports an unconfirmed/blocked permission state', async () => {
+    const { launch, commands } = await startLaunch({
+      pending: { modeId: 'plan', configValues: {} },
+      modes: OPENCODE_MODES,
+      onCommand: (command) => {
+        if (command !== 'acp_set_mode') return undefined
+        // The host applied the mode but reports the permission as unconfirmed
+        // (for example after a failed downgrade / uncertain restart).
+        useAcpStore.getState()._onPermissionState({
+          agentId: 'agent-1',
+          sessionId: 'sess-real',
+          permission: {
+            nativeMode: 'plan',
+            effectiveTier: 'full-access',
+            hostOverride: 'full-access',
+            confirmed: false,
+            scope: 'session',
+            blockedReason: 'permission downgrade to plan could not be confirmed'
+          }
+        })
+        return undefined
+      }
+    })
+    await expect(launch).rejects.toThrow(/permission downgrade to plan could not be confirmed/)
+    expect(commands).not.toContain('acp_send_prompt')
+  })
+
+  it('sends the first message after full access is explicitly confirmed by the host', async () => {
+    const onCommand = (command: string, args: unknown) => {
+      if (command !== 'acp_set_session_full_access') return undefined
+      expect(args).toMatchObject({ sessionId: 'sess-real', enabled: true })
+      useAcpStore.getState()._onPermissionState({
+        agentId: 'agent-1',
+        sessionId: 'sess-real',
+        permission: {
+          desiredTier: 'full-access',
+          nativeMode: 'build',
+          effectiveTier: 'full-access',
+          hostOverride: 'full-access',
+          confirmed: true,
+          scope: 'session'
+        }
+      })
+      return undefined
+    }
+    const { launch, commands } = await startLaunch({
+      pending: { modeId: '__host_full_access__', configValues: {} },
+      modes: OPENCODE_MODES,
+      onCommand
+    })
+    await expect(launch).resolves.toBe('sess-real')
+    expect(commands).toContain('acp_send_prompt')
+    expect(useAcpStore.getState().sessions['sess-real'].hostFullAccess).toBe(true)
+  })
+
+  it('rejects a follow-up prompt while the host reports an unconfirmed/blocked permission', async () => {
+    seedSession('s-blocked', 'agent-1', false)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        's-blocked': {
+          ...s.sessions['s-blocked'],
+          permission: {
+            nativeMode: 'bypassPermissions',
+            effectiveTier: 'full-access',
+            confirmed: false,
+            scope: 'session',
+            blockedReason: 'permission downgrade to ask was rejected'
+          }
+        }
+      }
+    }))
+    const invocations: string[] = []
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      invocations.push(command)
+      return undefined
+    })
+    await expect(useAcpStore.getState().sendPrompt('s-blocked', 'hello')).rejects.toThrow(
+      /permission downgrade to ask was rejected/
+    )
+    expect(invocations).not.toContain('acp_send_prompt')
+  })
+
+  it('Quick Chat shares the launch permission gate: a rejected permission blocks its first message', async () => {
+    const { launch, commands } = await startLaunch({
+      kind: 'quick',
+      pending: { modeId: '__host_full_access__', configValues: {} },
+      modes: OPENCODE_MODES,
+      onCommand: (command) => {
+        if (command === 'acp_set_session_full_access') throw new Error('quick permission rejected')
+      }
+    })
+    await expect(launch).rejects.toThrow(/Could not confirm full access/)
+    expect(commands).not.toContain('acp_send_prompt')
+    const session = useAcpStore.getState().sessions['sess-real']
+    expect(session.status).toBe('error')
+    expect(session.lastError).toMatch(/Could not confirm full access/)
+  })
+
+  it('Quick Chat sends after explicit confirmation and keeps its permission isolated per session', async () => {
+    seedSession('s-sibling', 'agent-2', false)
+    useAcpStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        's-sibling': {
+          ...s.sessions['s-sibling'],
+          permission: {
+            nativeMode: 'bypassPermissions',
+            effectiveTier: 'full-access',
+            confirmed: false,
+            scope: 'session',
+            blockedReason: 'sibling downgrade failed'
+          }
+        }
+      }
+    }))
+    const onCommand = (command: string) => {
+      if (command !== 'acp_set_session_full_access') return undefined
+      // Confirm only the quick session; a sibling session with a blocked DTO
+      // must stay blocked and untouched.
+      useAcpStore.getState()._onPermissionState({
+        agentId: 'agent-1',
+        sessionId: 'sess-real',
+        permission: {
+          desiredTier: 'full-access',
+          nativeMode: 'build',
+          effectiveTier: 'full-access',
+          hostOverride: 'full-access',
+          confirmed: true,
+          scope: 'session'
+        }
+      })
+      return undefined
+    }
+    const { launch, commands } = await startLaunch({
+      kind: 'quick',
+      pending: { modeId: '__host_full_access__', configValues: {} },
+      modes: OPENCODE_MODES,
+      onCommand
+    })
+    await expect(launch).resolves.toBe('sess-real')
+    expect(commands).toContain('acp_send_prompt')
+    const quick = useAcpStore.getState().sessions['sess-real']
+    expect(quick.kind).toBe('quick')
+    expect(quick.hostFullAccess).toBe(true)
+    expect(quick.hostPermissionTier).toBe('full-access')
+    // The sibling session keeps its own blocked permission untouched.
+    const sibling = useAcpStore.getState().sessions['s-sibling']
+    expect(sibling.permission?.confirmed).toBe(false)
+    expect(sibling.permission?.blockedReason).toBe('sibling downgrade failed')
+    expect(sibling.hostFullAccess).not.toBe(true)
+  })
+})

@@ -43,6 +43,7 @@ import {
   trimLiveToolCalls,
   withSwitchMarker
 } from '../helpers'
+import { reconfirmSwitchedAgentPermission } from '../launch-permission'
 import {
   ensureLiveAgent,
   ephemeralSessionIds,
@@ -672,6 +673,18 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
             thinkingLevel: pending.thinkingLevel ?? null
           })
         }
+
+        // 2c-bis. Permission re-confirmation on the NEW agent. The old
+        // agent's confirmation is invalid; the desired tier is re-issued
+        // through the new agent's advertised modes (or host-managed tier)
+        // and verified before commit / handoff. A failure rolls back.
+        await reconfirmSwitchedAgentPermission({
+          oldSession,
+          sessionId: newSessionId,
+          armedOptions,
+          getSession: () => get().sessions[newSessionId as SessionId],
+          setMode: (id, modeId) => get().setMode(id, modeId)
+        })
 
         // 2d. Atomic host commit under the registration lock:
         //     Home (demote old only if this succeeds) + session binding +

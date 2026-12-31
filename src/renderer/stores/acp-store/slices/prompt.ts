@@ -1067,6 +1067,22 @@ function rejectOlderChat(get: () => AcpState, sessionId: SessionId): Promise<nev
   return null
 }
 
+/** Reject a prompt while the host reports an unconfirmed/blocked permission. */
+function unconfirmedPermissionRejection(
+  get: () => AcpState,
+  sessionId: SessionId
+): Promise<never> | null {
+  const permission = get().sessions[sessionId]?.permission
+  if (!permission || (permission.confirmed && !permission.blockedReason)) return null
+  return Promise.reject(
+    new Error(
+      `Permission is not confirmed for this chat: ${
+        permission.blockedReason ?? 'the host has not confirmed the selected permission'
+      }`
+    )
+  )
+}
+
 /** A ticket resolved elsewhere: both permissions and questions treat this
  * `already_resolved` reply as terminal, while ordinary/retryable errors stay
  * retryable. */
@@ -1104,6 +1120,8 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
     }
     const older = rejectOlderChat(get, sessionId)
     if (older) return older
+    const blocked = unconfirmedPermissionRejection(get, sessionId)
+    if (blocked) return blocked
     rememberRoutingTurn(sessionId, options?.routingTurnId)
     // Staged switch-on-send (CAP-1/CAP-4): an armed switch intercepts the
     // NEXT send — the composer's text becomes the pending draft carried into
@@ -1138,6 +1156,8 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
     }
     const older = rejectOlderChat(get, sessionId)
     if (older) return older
+    const blocked = unconfirmedPermissionRejection(get, sessionId)
+    if (blocked) return blocked
     rememberRoutingTurn(sessionId, options?.routingTurnId)
     // Staged switch-on-send (CAP-1/CAP-4): the composer already built the
     // wire/display pair — route them straight into the armed switch rather
@@ -1421,7 +1441,17 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
         return {
           sessions: {
             ...s.sessions,
-            [sessionId]: { ...current, hostPermissionTier: hostTier, hostFullAccess: false }
+            [sessionId]: {
+              ...current,
+              hostPermissionTier: hostTier,
+              hostFullAccess: false,
+              // Never overwrite an unconfirmed/blocked host DTO with a local
+              // optimistic projection.
+              permission:
+                current.permission?.blockedReason || current.permission?.confirmed === false
+                  ? current.permission
+                  : undefined
+            }
           }
         }
       })
@@ -1447,7 +1477,15 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
         return {
           sessions: {
             ...s.sessions,
-            [sessionId]: { ...current, hostFullAccess: true, hostPermissionTier: 'full-access' }
+            [sessionId]: {
+              ...current,
+              hostFullAccess: true,
+              hostPermissionTier: 'full-access',
+              permission:
+                current.permission?.blockedReason || current.permission?.confirmed === false
+                  ? current.permission
+                  : undefined
+            }
           }
         }
       })
@@ -1478,6 +1516,10 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
             ...current,
             hostFullAccess: false,
             hostPermissionTier: undefined,
+            permission:
+              current.permission?.blockedReason || current.permission?.confirmed === false
+                ? current.permission
+                : undefined,
             modes: { ...current.modes, currentModeId: modeId }
           }
         }
@@ -1506,7 +1548,11 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
           [sessionId]: {
             ...current,
             hostFullAccess: enabled,
-            hostPermissionTier: enabled ? 'full-access' : undefined
+            hostPermissionTier: enabled ? 'full-access' : undefined,
+            permission:
+              current.permission?.blockedReason || current.permission?.confirmed === false
+                ? current.permission
+                : undefined
           }
         }
       }
