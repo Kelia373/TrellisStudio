@@ -13,6 +13,7 @@ import {
   type WorkspaceCloseDialogsProps
 } from '@/layouts/workspace-layout/WorkspaceCloseDialogs'
 import { WorktreeCreateModalHost } from '@/layouts/workspace-layout/WorktreeCreateModalHost'
+import { AppPreferencesModal, BotSettingsModal, ProjectSettingsModal } from '@/lazy-settings-modals'
 import { projectTargetId } from '@/lib/workspace-target'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useReportBugOpen, useReportBugStore } from '@/stores/report-bug-store'
@@ -31,15 +32,6 @@ const CommandPalette = lazy(() =>
 )
 const ThemePicker = lazy(() =>
   import('@/components/ThemePicker').then((m) => ({ default: m.ThemePicker }))
-)
-const ProjectSettingsModal = lazy(() =>
-  import('@/pages/ProjectSettings').then((m) => ({ default: m.ProjectSettingsModal }))
-)
-const AppPreferencesModal = lazy(() =>
-  import('@/pages/AppPreferences').then((m) => ({ default: m.AppPreferencesModal }))
-)
-const BotSettingsModal = lazy(() =>
-  import('@/pages/BotSettings').then((m) => ({ default: m.BotSettingsModal }))
 )
 const ReportBugDialog = lazy(() =>
   import('@/components/bug-report/ReportBugDialog').then((m) => ({ default: m.ReportBugDialog }))

@@ -14,6 +14,7 @@
     "tests/e2e/**/*.test.ts",
     "tests/e2e/seeded-server-args.ts",
     "scripts/acp-reference.ts",
+    "scripts/ci/sql-boundaries.ts",
     "scripts/validate-pr-body.ts",
     "scripts/rebrand/*.ts",
     "scripts/termul-dev-redirect/*.ts",

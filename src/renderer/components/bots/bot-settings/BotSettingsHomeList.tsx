@@ -27,9 +27,9 @@ import type { PermissionBias } from '@/lib/bots-api'
 import { annotatePoolSlots, isKnownCustomPool, routeDisplayName } from '@/lib/routing-model'
 import { cn } from '@/lib/utils'
 import { useBotConnectorsStore } from '@/stores/bot-connectors-store'
+import type { BotSettingsDrillView } from '@/stores/bot-settings-drill-store'
 import { useModelPoolsStore } from '@/stores/model-pools-store'
 import { parseMemoryMarkdown } from './bot-memory-adapter'
-import type { BotSettingsDrillView } from './bot-settings-drill-store'
 import type { useBotSettings } from './use-bot-settings'
 
 type BotSettingsController = ReturnType<typeof useBotSettings>

@@ -4,7 +4,7 @@
       "sources": {
         "src/renderer/stores/acp-store/slices/transcript.ts": "6f5113c019238fba408cf610b0f8767106bb13d6",
         "src/renderer/stores/acp-store/helpers.ts": "de640cca4eb24375421cc1733f044a128f6feef7",
-        "src/renderer/stores/acp-store/shared-state.ts": "b55eb9103df88e7a9362c59837a682ebe1774303",
+        "src/renderer/stores/acp-store/shared-state.ts": "4d256a8bf069e128601e6b51c01d6bd7726c33d0",
         "src/renderer/stores/acp-store/rate-limit.ts": "29fce98761782e12f4d2ac499bb3788453d50124",
         "src/renderer/stores/prompt-queue-orchestration.ts": "2ebe2b07b8c9d4f60fdfce5e74af2de8f8281810",
         "src/renderer/lib/plan-session.ts": "dfb90b25a7e8e3003da4775afec16f84293619f6",
@@ -43,7 +43,7 @@
         "src/renderer/stores/acp-store/slices/mcp.ts": "a0c6e6daa0b96171edd28c548d539f808aee1626",
         "src/renderer/lib/acp-mcp-persistence.ts": "bed8fcce03497836ea8c5d4ad6bfcb815fe70ec0",
         "src/renderer/lib/mcp-install-request.ts": "39fbc1fb23e5bf1a8704eaa8450de163df2c9647",
-        "src/renderer/stores/acp-store/slices/launch.ts": "270ccd5c35036eca076d6168ed7cf924bfdfaac8",
+        "src/renderer/stores/acp-store/slices/launch.ts": "128c7cdf0ab0cd4cc7983a08a6a5761e4db8db73",
         "src/renderer/stores/acp-store/slices/config.ts": "1d9b8d7f5d044c17ce2ff9f0a62859db1871c1ad",
         "src/renderer/lib/env-parser.ts": "22f02e7cd11210b5c1065f38d37a9cd1f5434d75",
         "src/renderer/lib/agents/agent-aliases.ts": "795a16564a69c15d2a83dee9f9fa6bfb2b0be2fb",

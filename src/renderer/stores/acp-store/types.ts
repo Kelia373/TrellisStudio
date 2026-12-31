@@ -877,6 +877,10 @@ export interface AcpState {
       botSlug?: string
       botHome?: boolean
       botHomeTxn?: string
+      /** Explicit routing-slot account key for a route-managed warm prepare. */
+      accountKey?: string
+      /** Host-resolved initial-route decision for a route-managed warm prepare. */
+      initialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
     }
   ) => void
   /**

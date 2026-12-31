@@ -110,7 +110,7 @@ import { useOskViewport } from '@/hooks/use-osk-viewport'
 import { useResolvedSupportedAcpAgents } from '@/hooks/use-resolved-supported-acp-agents'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
 import { engineBindingAvailability } from '@/lib/account-availability'
-import type { ContentBlock } from '@/lib/acp-api'
+import type { ContentBlock, SessionConfigOption } from '@/lib/acp-api'
 import { installSupportedAgent, isInstallable } from '@/lib/agents/agent-setup'
 import { deriveAgentUpdates, deriveSpawnBasis } from '@/lib/agents/agent-update-utils'
 import {
@@ -135,7 +135,7 @@ import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
 import { type BotView, type EngineBinding, listBots } from '@/lib/bots-api'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
 import { logFrontendError } from '@/lib/log-api'
-import { resolveInitialRoute } from '@/lib/model-pools-api'
+import { type InitialRouteDecision, resolveInitialRoute } from '@/lib/model-pools-api'
 import { isAutoPoolId } from '@/lib/routing-model'
 import { platform as osPlatform } from '@/lib/tauri-os'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -154,7 +154,11 @@ import {
 /** Radix Select reserves the empty string: "no bot" needs a value. */
 const NO_BOT = '__no_bot__'
 
-/** The bot's bound agent for the first frame: prefer its saved id before configs load. */
+/**
+ * The bot's bound agent for the first frame: prefer its saved id before configs load.
+ * A custom-pool bot has no static agent — its slot is resolved by the host route
+ * decision — so it never falls back to the last-selected chat agent.
+ */
 function botConfigIdForLauncher(
   binding: EngineBinding,
   configs:
@@ -162,12 +166,81 @@ function botConfigIdForLauncher(
     | undefined,
   lastSelected: string | null
 ): string {
+  if (!isAutoPoolId(binding.poolId)) return ''
   const bound = binding.agentId?.trim()
   const list = configs ?? []
   if (bound && (list.length === 0 || list.some((config) => config.id === bound))) {
     return bound
   }
   return agentForBot(binding, list, lastSelected) ?? ''
+}
+
+interface BotRoutePreviewState {
+  key: string
+  status: 'ready' | 'error'
+  decision?: InitialRouteDecision
+  message?: string
+  code?: string
+}
+
+/** Stable identity of the route-managed bot binding the preview resolved for. */
+function botRoutePreviewKey(slug: string, binding: EngineBinding): string {
+  return [
+    slug,
+    binding.kind,
+    binding.poolId ?? '',
+    binding.agentId ?? '',
+    binding.providerId ?? '',
+    binding.model ?? '',
+    binding.thoughtLevel ?? '',
+    binding.accountId ?? ''
+  ].join('\u0000')
+}
+
+/** Project the host's route decision into the binding shape the preview uses. */
+function initialRoutePreviewBinding(decision: InitialRouteDecision): EngineBinding {
+  const providerId = decision.providerId?.trim() || null
+  return {
+    kind: providerId ? 'opencode-api' : 'acp',
+    agentId: decision.agentId?.trim() || null,
+    providerId,
+    model: decision.modelId?.trim() || null,
+    thoughtLevel: decision.thinkingLevel?.trim() || null,
+    poolId: decision.poolId,
+    accountId: decision.accountKey ?? null
+  }
+}
+
+/**
+ * A route-managed launch takes its model and thinking level from the host's
+ * initial-route decision, never from the launcher's displayed option snapshot
+ * (which may still belong to another slot/agent). Only user-owned non-route
+ * options ride the pending payload.
+ */
+function routeManagedLaunchPending(
+  pending: PendingLauncherOptions,
+  configOptions: readonly { id: string; category?: string | null }[]
+): PendingLauncherOptions {
+  const routeOwnedOptionIds = new Set(
+    configOptions
+      .filter(
+        (option) =>
+          option.category === 'model' ||
+          option.category === 'thought_level' ||
+          option.id === 'model' ||
+          option.id === 'thought_level'
+      )
+      .map((option) => option.id)
+  )
+  const configValues = Object.fromEntries(
+    Object.entries(pending.configValues).filter(
+      ([optionId]) => optionId !== OPTIMISTIC_THOUGHT_LEVEL_ID && !routeOwnedOptionIds.has(optionId)
+    )
+  )
+  return {
+    ...(pending.modeId ? { modeId: pending.modeId } : {}),
+    configValues
+  }
 }
 
 import {
@@ -254,6 +327,9 @@ export function AgentLauncher({
       configValues: { ...(saved.configValues ?? {}) }
     }
   })
+  // Custom-pool bot preview: the host's current initial-route decision (the
+  // same service launch uses) drives the first frame's agent/model/effort.
+  const [botRoutePreview, setBotRoutePreview] = useState<BotRoutePreviewState | null>(null)
   // Bot workspace: once the user picks an agent or option here, the bot's
   // saved binding stops re-seeding the composer. Keyed by bot slug so switching
   // bots starts from the new bot's binding on the first frame.
@@ -342,21 +418,71 @@ export function AgentLauncher({
   const acpConfigs = useAcpStore((s) => s.agentConfigs)
   const availability = useAccountAvailability()
   const accountSnapshot = availability.loaded ? availability.snapshot : null
+  const botRouteManaged = Boolean(botLauncher && !isAutoPoolId(botLauncher.binding.poolId))
+  const botRouteKey =
+    botLauncher && botRouteManaged
+      ? botRoutePreviewKey(botLauncher.slug, botLauncher.binding)
+      : null
+  const botRouteBinding = botLauncher?.binding
+  useEffect(() => {
+    if (!botRouteManaged || !botRouteBinding || !botRouteKey) {
+      setBotRoutePreview(null)
+      return
+    }
+    let alive = true
+    const key = botRouteKey
+    void resolveInitialRoute(botRouteBinding).then((outcome) => {
+      if (!alive) return
+      if (outcome.ok && outcome.data) {
+        setBotRoutePreview({ key, status: 'ready', decision: outcome.data })
+        return
+      }
+      setBotRoutePreview({
+        key,
+        status: 'error',
+        message: outcome.message ?? 'Check the routing pool and its available accounts.',
+        code: outcome.code
+      })
+    })
+    return () => {
+      alive = false
+    }
+  }, [botRouteManaged, botRouteBinding, botRouteKey])
+  // A state from another binding/bot is stale on the first render after a
+  // switch: treat it as still resolving, never paint the previous bot's slot.
+  const botRoute = botRouteManaged && botRoutePreview?.key === botRouteKey ? botRoutePreview : null
+  const botRouteStatus = botRouteManaged ? (botRoute?.status ?? 'resolving') : null
+  const botRouteDecision = botRoute?.status === 'ready' ? botRoute.decision : undefined
+  const botRouteBindingPreview = useMemo(
+    () => (botRouteDecision ? initialRoutePreviewBinding(botRouteDecision) : null),
+    [botRouteDecision]
+  )
+  const effectiveBotBinding = botLauncher
+    ? botRouteManaged
+      ? botRouteBindingPreview
+      : botLauncher.binding
+    : null
   // Bot mode follows the bound agent synchronously (derived, never an effect
   // swap): the first frame and a bot switch never flash the default engine.
+  // A custom-pool bot has no static agent; it only shows the host-resolved one.
   const botBoundConfigId = botLauncher
-    ? botConfigIdForLauncher(botLauncher.binding, acpConfigs, cachedLastSelectedAgentId())
+    ? botRouteManaged
+      ? (botRouteBindingPreview?.agentId?.trim() ?? '')
+      : botConfigIdForLauncher(botLauncher.binding, acpConfigs, cachedLastSelectedAgentId())
     : ''
   const effectiveSelectedConfigId = botLauncher
-    ? botUserPickedAgentForRef.current === botLauncher.slug
-      ? selectedConfigId
-      : botBoundConfigId
+    ? botRouteManaged
+      ? botBoundConfigId
+      : botUserPickedAgentForRef.current === botLauncher.slug
+        ? selectedConfigId
+        : botBoundConfigId
     : selectedConfigId
-  const botRouteManaged = Boolean(botLauncher && !isAutoPoolId(botLauncher.binding.poolId))
+  const botRouteUnavailable = botRouteManaged && botRouteStatus === 'error'
   const botBindingUnavailable = Boolean(
     botLauncher &&
-      !botRouteManaged &&
-      !engineBindingAvailability(botLauncher.binding, accountSnapshot, acpConfigs).available
+      (botRouteUnavailable ||
+        (!botRouteManaged &&
+          !engineBindingAvailability(botLauncher.binding, accountSnapshot, acpConfigs).available))
   )
   const saveAgentConfig = useAcpStore((s) => s.saveAgentConfig)
   const { projectId: activeProjectId, project: activeProject, projectRoot } = place
@@ -567,30 +693,58 @@ export function AgentLauncher({
     botLauncher && botUserPickedOptionsForRef.current === botLauncher.slug
   )
   const botBindingPending = useMemo(() => {
-    if (!botLauncher || botOptionsPicked) return null
-    const pending = pendingOptionsForBinding(botLauncher.binding, baseConfigOptions)
+    if (!botLauncher || !effectiveBotBinding || botOptionsPicked) return null
+    const pending = pendingOptionsForBinding(effectiveBotBinding, baseConfigOptions)
     return {
       ...(pending.modelId ? { modelId: pending.modelId } : {}),
       configValues: pending.configValues
     } satisfies PendingLauncherOptions
-  }, [botLauncher, baseConfigOptions, botOptionsPicked])
+  }, [botLauncher, effectiveBotBinding, baseConfigOptions, botOptionsPicked])
   const effectivePendingOptions = useMemo<PendingLauncherOptions>(
     () => botBindingPending ?? pendingOptions,
     [botBindingPending, pendingOptions]
   )
   const optimisticThoughtLevel =
-    (!botOptionsPicked && botLauncher ? botLauncher.binding.thoughtLevel?.trim() : undefined) ||
-    effectivePendingOptions.configValues[OPTIMISTIC_THOUGHT_LEVEL_ID]
+    (!botOptionsPicked && effectiveBotBinding
+      ? effectiveBotBinding.thoughtLevel?.trim()
+      : undefined) || effectivePendingOptions.configValues[OPTIMISTIC_THOUGHT_LEVEL_ID]
   const optimisticModelId = effectivePendingOptions.modelId
+  // A route-managed bot has an authoritative model id from the host decision.
+  // Paint it optimistically when the target agent's options cache is cold (or
+  // lacks that model) so the preview never falls back to another agent's model.
+  const routeDisplayConfigOptions = useMemo<SessionConfigOption[]>(() => {
+    const routeModelId =
+      botRouteManaged && !botOptionsPicked ? (effectiveBotBinding?.model?.trim() ?? '') : ''
+    if (!routeModelId) return baseConfigOptions
+    const hasModelOption = baseConfigOptions.some(
+      (option) => option.category === 'model' || option.id === 'model'
+    )
+    if (hasModelOption) return baseConfigOptions
+    const offeredByNativeModels =
+      baseModels?.availableModels?.some((model) => model.modelId === routeModelId) ?? false
+    if (offeredByNativeModels) return baseConfigOptions
+    const label = baseModels?.availableModels?.find((model) => model.modelId === routeModelId)?.name
+    return [
+      ...baseConfigOptions,
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: routeModelId,
+        options: [{ value: routeModelId, name: label ?? routeModelId }]
+      }
+    ]
+  }, [botRouteManaged, baseConfigOptions, baseModels, botOptionsPicked, effectiveBotBinding])
   const displayBase = useMemo(
     () =>
       optimisticLauncherDisplay({
         models: baseModels,
-        configOptions: baseConfigOptions,
+        configOptions: routeDisplayConfigOptions,
         modelId: optimisticModelId,
         thoughtLevel: optimisticThoughtLevel
       }),
-    [baseModels, baseConfigOptions, optimisticModelId, optimisticThoughtLevel]
+    [baseModels, routeDisplayConfigOptions, optimisticModelId, optimisticThoughtLevel]
   )
   const {
     models: effectiveModels,
@@ -1096,11 +1250,27 @@ export function AgentLauncher({
   const failedPersistRef = useRef(new Set<string>())
 
   // A legacy saved id resolves to the canonical entry. An empty selection
-  // stays false, so the placeholder default is not warmed.
+  // stays false, so the placeholder default is not warmed. A custom-pool bot
+  // warms only the host-resolved target agent, never the cached last pick.
+  const warmSelectionId = botRouteManaged
+    ? botRouteStatus === 'ready'
+      ? effectiveSelectedConfigId
+      : ''
+    : selectedConfigId
   const warmSavedSelection =
     selectedEntry != null &&
-    selectedConfigId !== '' &&
-    entryServesConfigId(selectedEntry, selectedConfigId)
+    warmSelectionId !== '' &&
+    entryServesConfigId(selectedEntry, warmSelectionId)
+  const routeWarm = useMemo(
+    () =>
+      botRouteManaged && botRouteDecision
+        ? {
+            accountKey: botRouteDecision.accountKey ?? undefined,
+            initialRoute: botRouteDecision
+          }
+        : undefined,
+    [botRouteManaged, botRouteDecision]
+  )
 
   const warm = place.warm
   useEffect(() => {
@@ -1150,7 +1320,7 @@ export function AgentLauncher({
         // prepares its quick draft session so its real models load before Send.
         // A quick launcher cancels its draft on close/agent switch below. A
         // pane keeps warm work ready for the next chat.
-        warm(activeConfigId)
+        warm(activeConfigId, routeWarm)
       } catch (err) {
         console.warn('[acp] failed to warm', activeConfigId, err)
       }
@@ -1166,7 +1336,8 @@ export function AgentLauncher({
     selectedConfig,
     warmSavedSelection,
     selectedEntry?.status,
-    userPickedConfigId
+    userPickedConfigId,
+    routeWarm
   ])
 
   // A quick launcher owns its temporary quick draft: selecting another agent
@@ -1261,12 +1432,14 @@ export function AgentLauncher({
       store.prepareChat(activeConfigId, prepareCwd, undefined, '', {
         botSlug: place.bot.slug,
         botHome: place.bot.home,
-        ...(place.bot.homeTxn ? { botHomeTxn: place.bot.homeTxn } : {})
+        ...(place.bot.homeTxn ? { botHomeTxn: place.bot.homeTxn } : {}),
+        ...(routeWarm?.accountKey ? { accountKey: routeWarm.accountKey } : {}),
+        ...(routeWarm?.initialRoute ? { initialRoute: routeWarm.initialRoute } : {})
       })
     } else {
       store.prepareChat(activeConfigId, prepareCwd, undefined, activeProjectId)
     }
-  }, [activeConfigId, preparedKey, prepareCwd, place.quick, place.bot, activeProjectId])
+  }, [activeConfigId, preparedKey, prepareCwd, place.quick, place.bot, activeProjectId, routeWarm])
 
   // Factory inline-key auth (AgentAuthPolicy.inlineKeyFormMethodId): the key
   // is stored on the host and the chat re-prepares on save. The special case
@@ -1365,9 +1538,12 @@ export function AgentLauncher({
 
   // If prepare finishes while the launcher is still open, flush queued selections.
   useEffect(() => {
-    if (!preparedSessionId || !hasPendingLauncherOptions(effectivePendingOptions)) return
+    const pendingForWarmSession = botRouteManaged
+      ? routeManagedLaunchPending(effectivePendingOptions, effectiveConfigOptions)
+      : effectivePendingOptions
+    if (!preparedSessionId || !hasPendingLauncherOptions(pendingForWarmSession)) return
     let cancelled = false
-    const snapshot = effectivePendingOptions
+    const snapshot = pendingForWarmSession
     void (async () => {
       try {
         await useAcpStore.getState().applyPendingLauncherOptions(preparedSessionId, snapshot)
@@ -1383,11 +1559,19 @@ export function AgentLauncher({
     }
     // Flush once when a prepared session appears; pending is snapshotted above.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
-  }, [preparedSessionId, effectivePendingOptions])
+  }, [preparedSessionId, effectivePendingOptions, botRouteManaged, effectiveConfigOptions])
 
   const launch = useCallback(async () => {
     if ((!activeProjectId && !place.bot) || place.launchCwd === null) {
       toast.error('No active project')
+      return
+    }
+    if (botRouteManaged && botRouteStatus !== 'ready') {
+      if (botRouteStatus === 'error') {
+        toast.error('Could not resolve the bot route', {
+          description: botRoute?.message ?? 'Check the routing pool and its available accounts.'
+        })
+      }
       return
     }
     if ((!selectedConfig && !place.bot) || launchInFlightRef.current) return
@@ -1463,10 +1647,14 @@ export function AgentLauncher({
       modes: baseModes,
       configOptions: baseConfigOptions
     }).modelId
-    const launchSnapshot = launchPending(pendingSnapshot, effectivePendingOptions, {
+    const displayedLaunchSnapshot = launchPending(pendingSnapshot, effectivePendingOptions, {
       modelId: baseModelId,
       options: configOptionsSnapshot
     })
+    const routeManagedBotLaunch = Boolean(place.bot && !isAutoPoolId(place.bot.binding.poolId))
+    const launchSnapshot = routeManagedBotLaunch
+      ? routeManagedLaunchPending(displayedLaunchSnapshot, configOptionsSnapshot)
+      : displayedLaunchSnapshot
     const preparedKeySnapshot = preparedKey
     const paneSnapshot = paneId
     const surfaceSnapshot = place.surface
@@ -1715,6 +1903,9 @@ export function AgentLauncher({
     place.quick,
     selectedConfig,
     selectedEntry?.status,
+    botRouteManaged,
+    botRouteStatus,
+    botRoute?.message,
     acpConfigs,
     saveAgentConfig,
     paneId,
@@ -1776,7 +1967,10 @@ export function AgentLauncher({
   )
 
   const canLaunch =
-    Boolean(botRouteManaged || (selectedConfig && selectedEntry?.status === 'ready')) &&
+    Boolean(
+      (!botRouteManaged && selectedConfig && selectedEntry?.status === 'ready') ||
+        (botRouteManaged && botRouteStatus === 'ready')
+    ) &&
     (prompt.trim().length > 0 || attachments.length > 0) &&
     // CAP-2: worktree mode requires an explicit base branch before launch —
     // covers detached HEAD (no current) and any case where the picker has
@@ -2003,6 +2197,19 @@ export function AgentLauncher({
                 </div>
               )}
               <ComposerRaised raised={!isMobileShell}>
+                {botRouteUnavailable && (
+                  <div
+                    role="alert"
+                    data-testid="bot-route-unavailable"
+                    className="border-b border-border/60 px-5 py-3 text-xs text-muted-foreground"
+                  >
+                    <span className="font-medium text-foreground">路由池不可用</span>
+                    <span className="ml-1.5">
+                      {botRoute?.code ? `${botRoute.code}: ` : ''}
+                      {botRoute?.message ?? '当前路由池没有可用槽位，请检查路由池与账号可用性。'}
+                    </span>
+                  </div>
+                )}
                 <LauncherStatusBanners
                   selectedEntry={selectedEntry}
                   manualInstallContext={manualInstallContext}
