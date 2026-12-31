@@ -12,7 +12,9 @@ mod util;
 
 pub use launch_registry::{take_launch_created, worktree_path_key};
 pub use manager::WorktreeManager;
-pub(crate) use ownership::{resolve_registered_worktree_roots, verify_registered_linked_worktree};
+pub(crate) use ownership::{
+    inspect_linked_worktree, resolve_registered_worktree_roots, verify_registered_linked_worktree,
+};
 pub use types::{
     ArchiveEntry, ArchiveManifest, BaseBranchInfo, BranchEntry, ConflictFile, DirtyStatus,
     GitWorktreeEntry, GitignoreDir, IncludeCopyResult, IncludeSkipReason, MergePreview,
@@ -53,6 +55,9 @@ mod launch_registry_tests;
 
 #[cfg(test)]
 mod merge_tests;
+
+#[cfg(test)]
+mod ownership_tests;
 
 #[cfg(test)]
 mod rename_tests;

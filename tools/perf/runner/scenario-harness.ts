@@ -293,7 +293,7 @@ export async function runScenario(opts: RunScenarioOptions): Promise<string> {
     }
 
     await scenario.drive(ctx)
-    endSnapshot = await captureEndSnapshot(page, handle.rootPid, agentStatsDir)
+    endSnapshot = await captureEndSnapshot(page, handle.rootPid, agentStatsDir, handle.dataDir)
     if (flags['heap-snapshot'] === true) {
       await writeHeapSnapshot(page, path.join(runDir, 'end.heapsnapshot'))
     }

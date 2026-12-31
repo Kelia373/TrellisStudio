@@ -3,7 +3,7 @@
     "acp": {
       "sources": {
         "src/renderer/stores/acp-store/slices/transcript.ts": "6f5113c019238fba408cf610b0f8767106bb13d6",
-        "src/renderer/stores/acp-store/helpers.ts": "de640cca4eb24375421cc1733f044a128f6feef7",
+        "src/renderer/stores/acp-store/helpers.ts": "3c63b6e21f3f780168c30af209c5abe5b633c520",
         "src/renderer/stores/acp-store/shared-state.ts": "4d256a8bf069e128601e6b51c01d6bd7726c33d0",
         "src/renderer/stores/acp-store/rate-limit.ts": "29fce98761782e12f4d2ac499bb3788453d50124",
         "src/renderer/stores/prompt-queue-orchestration.ts": "2ebe2b07b8c9d4f60fdfce5e74af2de8f8281810",
@@ -31,7 +31,7 @@
         "src/renderer/components/chat/subagent-strip.ts": "7967ca6dbe626c7bbc2fb68ed4baaa9047c4e77a",
         "src/renderer/components/chat/tool-call-summary.ts": "dd533b9f18653865f0c872a940e2a90adabb558c",
         "src/renderer/lib/agents/acp-spawn-errors.ts": "d118af488500f3944155cfb92faf2693a12edf7f",
-        "src/renderer/lib/acp-api.ts": "b7568a68ba9aa637a1019244671c6076362d9d6f",
+        "src/renderer/lib/acp-api.ts": "003db579897f91cd751007d1563ef26074d7c50d",
         "src/shared/types/web-protocol.types.ts": "6e9b93478e1ebfdb201770f4b929cb168154d607",
         "src/renderer/stores/acp-store/composer-options.ts": "324f2f7eb28823137033797ef800208cab0619dc",
         "src/renderer/stores/acp-store/chat-tab-prune.ts": "d71996dd7ade033932cd54eab92b0db45edcae62",
@@ -51,7 +51,7 @@
         "src/renderer/lib/acp-transport/tauri-verdicts.ts": "2ea6b118cea8cdf7700c162cc74fef4a86f5f11c",
         "src/renderer/lib/agents/acp-registry.ts": "4578e9fb6dec97664c41eeb8573f269f6f0ed016",
         "src/renderer/stores/acp-store/slices/misc.ts": "af89ac71622c2c4afd59b9610a4fd6f9af97f8a4",
-        "src/renderer/stores/acp-store/slices/switch.ts": "0af07e3c1661e73fc3766535453d0014116f033d",
+        "src/renderer/stores/acp-store/slices/switch.ts": "a63e690975235c0973433af83d3af794d9283b10",
         "src/renderer/stores/acp-store/registry-mcp-fingerprints.ts": "7626335c928a55bab4e0a460f23a8ceaa837a434",
         "src/renderer/stores/acp-store/ephemeral-ids.ts": "60d8281e7c6d76945ba08760580aa441605644f7",
         "src/renderer/stores/acp-store/slices/prompt-reconcile.ts": "1ba7b70dc6fdccc028c95b5128d2453b527e398b"

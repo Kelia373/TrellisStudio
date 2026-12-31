@@ -1,5 +1,5 @@
 import type { ShellInfo } from '@shared/types/ipc.types'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { CanvasMountLayer } from '@/components/canvas/CanvasMountLayer'
 import { Onboarding } from '@/components/onboarding/Onboarding'
@@ -271,10 +271,11 @@ export default function WorkspaceLayout(): React.JSX.Element {
   // chat is open: the quick view follows the route.
   useQuickChatRouteSync(location.pathname)
 
-  // Report the focused main-canvas chat to the host idle reaper: the focused
-  // session's agent is never reaped, the previous focused agent keeps 2 hours,
-  // and every other idle agent keeps the default window. No visible chat =>
-  // null. Uses the one shared visible-chat selector (overlay-aware).
+  // Report focused main-canvas chat + app visibility + real user activity to
+  // the host idle policy. Focus alone never pins an agent forever: the active
+  // 10-minute tier needs a visible app and fresh real user input; otherwise the
+  // host falls back to the 3-minute background window. No visible chat => null.
+  // Uses the one shared visible-chat selector (overlay-aware).
   const visibleFocusedSessionId = useWorkspaceStore((state) =>
     selectVisibleActiveChatSessionId(state, isMobileWebShell)
   )
@@ -284,10 +285,67 @@ export default function WorkspaceLayout(): React.JSX.Element {
     if (isLaunchPlaceholderSessionId(visibleFocusedSessionId)) return null
     return visibleFocusedSessionId
   }, [isWorkspaceRoute, ssh.workspaceOpen, visibleFocusedSessionId])
+  const [appVisible, setAppVisible] = useState(() =>
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
+  )
+  const focusedSessionRef = useRef(focusedSessionId)
+  const appVisibleRef = useRef(appVisible)
+  const windowFocusedRef = useRef(true)
+  const lastUserActivityReportAtRef = useRef(0)
+  focusedSessionRef.current = focusedSessionId
+  appVisibleRef.current = appVisible
   useEffect(() => {
-    const report = acpApi.setFocusedSession?.(focusedSessionId)
+    const report = acpApi.reportAgentPresence?.({
+      focusedSessionId,
+      appVisible,
+      userActive: false
+    })
     if (report) void report.catch(() => undefined)
-  }, [focusedSessionId])
+  }, [focusedSessionId, appVisible])
+  useEffect(() => {
+    const reportActivity = (): void => {
+      const now = Date.now()
+      if (now - lastUserActivityReportAtRef.current < 1000) return
+      lastUserActivityReportAtRef.current = now
+      const report = acpApi.reportAgentPresence?.({
+        focusedSessionId: focusedSessionRef.current,
+        appVisible: appVisibleRef.current,
+        userActive: true
+      })
+      if (report) void report.catch(() => undefined)
+    }
+    const refreshVisibility = (): void => {
+      const visible = document.visibilityState !== 'hidden' && windowFocusedRef.current
+      setAppVisible(visible)
+    }
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') windowFocusedRef.current = false
+      refreshVisibility()
+    }
+    const onFocus = (): void => {
+      windowFocusedRef.current = true
+      refreshVisibility()
+    }
+    const onBlur = (): void => {
+      windowFocusedRef.current = false
+      refreshVisibility()
+    }
+    const activityEvents = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('blur', onBlur)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    for (const eventName of activityEvents) {
+      window.addEventListener(eventName, reportActivity, { passive: true })
+    }
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('blur', onBlur)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      for (const eventName of activityEvents) {
+        window.removeEventListener(eventName, reportActivity)
+      }
+    }
+  }, [])
 
   useWorkspaceKeyboard({
     activeTab,

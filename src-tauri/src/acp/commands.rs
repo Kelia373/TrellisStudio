@@ -738,14 +738,32 @@ pub fn acp_get_agent_idle_window() -> crate::web::agent_reaper::AgentIdleWindowS
 }
 
 /// Report the main canvas's focused session to the idle reaper (`None`: no
-/// live chat focused). The focused agent is never reaped; the previous focused
-/// agent keeps the 2-hour window (no extra setting).
+/// live chat focused). Compatibility wrapper: focus counts as a visible app
+/// and a real user action. Prefer `acp_report_agent_presence`.
 #[tauri::command]
 pub fn acp_set_focused_session(
     manager: State<'_, Arc<AcpManager>>,
     session_id: Option<crate::acp::SessionId>,
 ) -> Result<(), String> {
     manager.set_focused_session(session_id);
+    Ok(())
+}
+
+/// Report focused session + app visibility + real user activity to the idle
+/// reaper (pure in-memory hint; stale/missing report falls back to the
+/// 3-minute background window).
+#[tauri::command]
+pub fn acp_report_agent_presence(
+    manager: State<'_, Arc<AcpManager>>,
+    focused_session_id: Option<crate::acp::SessionId>,
+    app_visible: bool,
+    user_active: bool,
+) -> Result<(), String> {
+    manager.report_agent_presence(crate::acp::manager::AgentPresenceReport {
+        focused_session_id,
+        app_visible,
+        user_active,
+    });
     Ok(())
 }
 

@@ -142,7 +142,6 @@ describe('resolvePermissionTierOptions', () => {
     expect(tiers[2]).toMatchObject({
       enabled: true,
       rawModeId: null,
-      fallback: false,
       hostManaged: true,
       hostFullAccess: true
     })
@@ -232,7 +231,6 @@ describe('resolvePermissionTierOptions', () => {
       id: 'full-access',
       enabled: true,
       rawModeId: null,
-      fallback: false,
       hostManaged: true,
       hostFullAccess: true
     })
@@ -256,7 +254,7 @@ describe('resolvePermissionTierOptions', () => {
         ['accept-edits', true, null],
         ['full-access', true, null]
       ])
-      expect(tiers[2]).toMatchObject({ hostManaged: true, hostFullAccess: true, fallback: false })
+      expect(tiers[2]).toMatchObject({ hostManaged: true, hostFullAccess: true })
       const initial = resolvePermissionSelection(raw, 'build')
       expect(initial).toMatchObject({ kind: 'tier', tier: 'ask', rawModeId: 'build' })
       expect(initial?.kind === 'tier' && initial.tier).not.toBe('full-access')

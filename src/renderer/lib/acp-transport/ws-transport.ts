@@ -1147,6 +1147,17 @@ export class WsAcpTransport implements AcpTransport {
     }
   }
 
+  async reportAgentPresence(report: {
+    focusedSessionId: string | null
+    appVisible: boolean
+    userActive: boolean
+  }): Promise<void> {
+    const res = await postJson<unknown>('/host/agent-presence', report)
+    if (!res.success) {
+      throw new AcpTransportError(res.code, res.error)
+    }
+  }
+
   async setGroupMaxHops(limit: number): Promise<void> {
     if (!Number.isInteger(limit) || limit < 1) {
       throw new AcpTransportError('INVALID_GROUP_HOP_LIMIT', 'group chat limit must be positive')

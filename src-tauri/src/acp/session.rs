@@ -52,9 +52,9 @@ pub(crate) use unprompted::UnpromptedWork;
 pub(crate) use unprompted::UNPROMPTED_QUIET;
 #[allow(unused_imports)]
 pub use permission::{
-    conservative_native_mode, is_full_access_mode, native_mode_tier, HostPermissionTier,
-    PermissionTier, SessionPermissionDto, HOST_ACCEPT_EDITS_MODE_ID, HOST_ASK_MODE_ID,
-    HOST_FULL_ACCESS_MODE_ID,
+    conservative_native_mode, is_full_access_mode, native_mode_for_tier, native_mode_tier,
+    HostPermissionTier, PermissionTier, SessionPermissionDto, HOST_ACCEPT_EDITS_MODE_ID,
+    HOST_ASK_MODE_ID, HOST_FULL_ACCESS_MODE_ID,
 };
 
 /// A permission request awaiting the user's decision.
@@ -233,6 +233,16 @@ pub(crate) struct DriverState {
     /// carries at creation time. Promotion compares the commit binding against
     /// this record and rejects any drift instead of reselecting a default.
     ephemeral_accounts: HashMap<String, Option<String>>,
+    /// Temporary routing binding resolved at create time for an ephemeral
+    /// session. Memory only — an ephemeral session never writes a permanent
+    /// binding before promotion. Cleared on promotion, close and disposal.
+    ephemeral_bindings: HashMap<String, crate::routing::SessionActiveBinding>,
+    /// Ephemeral sessions created as one-shot model queries. They are released
+    /// right after the result; the reaper's warm fallback enforces the timeout.
+    one_shot_sessions: HashSet<String>,
+    /// Promotions currently holding the driver's lifecycle gate, reported as
+    /// activity evidence so the idle reaper never stops an agent mid-promotion.
+    promotions_in_flight: usize,
     /// When this agent last showed host-observed activity (see
     /// [`AgentActivity`]). The idle reaper's only clock.
     last_active: ActivityClock,
@@ -973,6 +983,42 @@ impl DriverState {
             .flatten()
     }
 
+    /// Remember the temporary route binding of an ephemeral session (memory
+    /// only; persisted atomically by `promote_session`).
+    pub(crate) fn note_ephemeral_binding(
+        &mut self,
+        session_id: String,
+        binding: crate::routing::SessionActiveBinding,
+    ) {
+        self.ephemeral_bindings.insert(session_id, binding);
+    }
+
+    /// The temporary route binding captured at create time, if any.
+    pub(crate) fn ephemeral_binding(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::routing::SessionActiveBinding> {
+        self.ephemeral_bindings.get(session_id).cloned()
+    }
+
+    /// Mark an ephemeral session as a one-shot model query.
+    pub(crate) fn mark_one_shot(&mut self, session_id: String) {
+        self.one_shot_sessions.insert(session_id);
+    }
+
+    /// Track entry into an in-flight promotion (paired with
+    /// [`Self::end_promotion`]).
+    pub(crate) fn begin_promotion(&mut self) {
+        self.promotions_in_flight += 1;
+        self.last_active.touch();
+    }
+
+    /// Track exit from an in-flight promotion.
+    pub(crate) fn end_promotion(&mut self) {
+        self.promotions_in_flight = self.promotions_in_flight.saturating_sub(1);
+        self.last_active.touch();
+    }
+
     /// Clear the ephemeral mark (the session was promoted to durable). Also
     /// drops the stashed registration metadata. No-op for non-ephemeral
     /// sessions.
@@ -980,6 +1026,8 @@ impl DriverState {
         self.ephemeral_sessions.remove(session_id);
         self.promotable_sessions.remove(session_id);
         self.ephemeral_accounts.remove(session_id);
+        self.ephemeral_bindings.remove(session_id);
+        self.one_shot_sessions.remove(session_id);
         self.tool_policies.forget(session_id);
     }
 
@@ -1094,6 +1142,8 @@ impl DriverState {
         self.legacy_models.remove(session_id);
         self.promotable_sessions.remove(session_id);
         self.ephemeral_accounts.remove(session_id);
+        self.ephemeral_bindings.remove(session_id);
+        self.one_shot_sessions.remove(session_id);
         self.tool_policies.forget(session_id);
         self.last_commands.forget(session_id);
         self.subagents.forget_root(session_id);
@@ -1477,6 +1527,7 @@ impl DriverState {
             running_background_commands: self.background_commands.running_count(),
             // Filled by `AcpManager::agent_activity` from the orchestrator.
             running_orchestrated_runs: 0,
+            promotions_in_flight: self.promotions_in_flight,
             last_active_at: self.last_active.last(),
         }
     }

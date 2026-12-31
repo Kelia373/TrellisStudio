@@ -40,7 +40,7 @@ pub use normalize::{defaults, normalize};
 /// The host store key (`PersistenceKeys.appSettings`).
 pub const KEY: &str = "settings/app";
 /// The window the host uses when nothing is set (`AGENT_IDLE_WINDOW_OPTIONS`' null row).
-pub const DEFAULT_IDLE_WINDOW_SECS: u64 = 1800;
+pub const DEFAULT_IDLE_WINDOW_SECS: u64 = 600;
 
 /// What the boot read of `settings/app` found (`AppSettingsHostRead`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

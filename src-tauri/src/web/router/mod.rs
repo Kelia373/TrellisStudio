@@ -65,8 +65,8 @@ pub(crate) mod server_config;
 use gate::maybe_gate_api;
 pub(crate) use gate::requires_token;
 use host_routes::{
-    agent_idle_window, focused_session, group_hop_limit, health_check, set_agent_idle_window,
-    set_focused_session, set_group_hop_limit,
+    agent_idle_window, focused_session, group_hop_limit, health_check, report_agent_presence,
+    set_agent_idle_window, set_focused_session, set_group_hop_limit,
 };
 use crate::web::release_notes_api::release_notes;
 use server_config::{server_config_get, server_config_post, server_tunnel_share, server_tunnel_status, server_tunnel_post};
@@ -217,6 +217,7 @@ pub fn router(
             "/host/focused-session",
             get(focused_session).post(set_focused_session),
         )
+        .route("/host/agent-presence", post(report_agent_presence))
         .route(
             "/host/bot-group-hop-limit",
             get(group_hop_limit).post(set_group_hop_limit),
@@ -823,6 +824,7 @@ pub fn router_with_static(
             "/host/focused-session",
             get(focused_session).post(set_focused_session),
         )
+        .route("/host/agent-presence", post(report_agent_presence))
         .route(
             "/host/bot-group-hop-limit",
             get(group_hop_limit).post(set_group_hop_limit),

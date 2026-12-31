@@ -1109,7 +1109,8 @@ describe('AgentLauncher ACP new thread', () => {
     await waitFor(() => expect(mockSendPrompt).toHaveBeenCalled())
     expect(mockApplyPendingLauncherOptions).toHaveBeenCalledWith('prepared-1', {
       modelId: 'm1',
-      modeId: 'agent',
+      modeId: undefined,
+      permissionTier: 'accept-edits',
       configValues: { model: 'm1', thinking: 'medium' }
     })
     expect(mockApplyPendingLauncherOptions.mock.invocationCallOrder[0]).toBeLessThan(

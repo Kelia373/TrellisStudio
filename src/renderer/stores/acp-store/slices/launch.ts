@@ -15,6 +15,12 @@ import {
   SETUP_ERROR_LABELS
 } from '@/lib/agents/acp-spawn-errors'
 import { findStoredAgentConfig } from '@/lib/agents/agent-aliases'
+import {
+  HOST_FULL_ACCESS_MODE_ID,
+  hostPermissionModeId,
+  hostPermissionTierFromModeId,
+  rawModeIdForTier
+} from '@/lib/agents/permission-tiers'
 import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
 import { listBots } from '@/lib/bots-api'
 import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-context'
@@ -44,7 +50,7 @@ import {
   usesNativeModelRoute,
   waitForReadvertisedOptions
 } from '../helpers'
-import { assertLaunchPermissionConfirmed } from '../launch-permission'
+import { assertLaunchPermissionConfirmed, sessionPermissionTier } from '../launch-permission'
 import { readModelCatalog } from '../model-catalog'
 import { clearQuickDraftSession, markQuickDraftSession } from '../quick-draft-marker'
 import {
@@ -1155,18 +1161,81 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         message: `Skipped option '${label}' on session ${sessionId}: the ${what} is not advertised by this session`
       })
     }
-    if (pending.modeId) {
+    const modeFailure = (modeId: string, err: unknown): never => {
+      const detail = err instanceof Error ? err.message : String(err)
+      const hostTier = hostPermissionTierFromModeId(modeId)
+      if (
+        modeId === HOST_FULL_ACCESS_MODE_ID ||
+        hostTier === 'full-access' ||
+        modeId === 'full-access'
+      ) {
+        throw new Error(`Could not confirm full access on session ${sessionId}: ${detail}`)
+      }
+      throw new Error(
+        `Could not confirm permission mode "${modeId}" on session ${sessionId}: ${detail}`
+      )
+    }
+    const tierFailure = (tier: string, err: unknown): never => {
+      const detail = err instanceof Error ? err.message : String(err)
+      if (tier === 'full-access') {
+        throw new Error(`Could not confirm full access on session ${sessionId}: ${detail}`)
+      }
+      throw new Error(`Could not confirm permission "${tier}" on session ${sessionId}: ${detail}`)
+    }
+    let explicitModeId = pending.modeId
+    let permissionTier = pending.permissionTier
+    const legacyHostTier = hostPermissionTierFromModeId(explicitModeId)
+    if (legacyHostTier) {
+      permissionTier = permissionTier ?? legacyHostTier
+      explicitModeId = undefined
+    }
+    if (explicitModeId) {
       const session = live()
       // Skip the wire call when the session already shows this mode.
       if (
         session &&
         session.status !== 'closed' &&
-        currentSessionModeId(session) !== pending.modeId
+        currentSessionModeId(session) !== explicitModeId
       ) {
         try {
-          await get().setMode(sessionId, pending.modeId)
+          await get().setMode(sessionId, explicitModeId)
         } catch (err) {
-          warnOptionFailure('mode', err)
+          throw modeFailure(explicitModeId, err)
+        }
+      }
+    }
+    if (permissionTier) {
+      const session = live()
+      if (session && session.status !== 'closed') {
+        const currentTier = sessionPermissionTier(session)
+        const blocked = Boolean(
+          session.permission && (!session.permission.confirmed || session.permission.blockedReason)
+        )
+        if (currentTier !== permissionTier || blocked) {
+          const desiredModeId =
+            rawModeIdForTier(session.modes?.availableModes ?? [], permissionTier) ??
+            hostPermissionModeId(permissionTier)
+          try {
+            await get().setMode(sessionId, desiredModeId)
+          } catch (err) {
+            throw tierFailure(permissionTier, err)
+          }
+          const after = live()
+          if (after && after.status !== 'closed') {
+            const actualTier = sessionPermissionTier(after)
+            const afterBlocked = Boolean(
+              after.permission && (!after.permission.confirmed || after.permission.blockedReason)
+            )
+            if (actualTier !== permissionTier || afterBlocked) {
+              throw tierFailure(
+                permissionTier,
+                new Error(
+                  after.permission?.blockedReason ??
+                    `the session reports "${actualTier}" instead of "${permissionTier}"`
+                )
+              )
+            }
+          }
         }
       }
     }

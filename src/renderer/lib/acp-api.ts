@@ -31,6 +31,7 @@ import {
 import { invoke } from '@tauri-apps/api/core'
 import {
   type AgentIdleWindowStatus,
+  type AgentPresenceReport,
   type CommandCallOptions,
   getAcpTransport,
   type PromoteSessionCommitOptions,
@@ -55,6 +56,7 @@ import { webServerMcpOAuth } from '@/lib/web-server-api'
 
 export type {
   AgentIdleWindowStatus,
+  AgentPresenceReport,
   SubagentApprovals,
   SubagentProfile,
   SubagentProfileView,
@@ -1830,6 +1832,13 @@ export async function acpSetFocusedSession(sessionId: SessionId | null): Promise
   await getAcpTransport().setFocusedSession?.(sessionId)
 }
 
+// Report focused session + app visibility + real user activity to the host
+// idle policy. Desktop updates the reaper directly; the web transport posts
+// the same report to the host route.
+export async function acpReportAgentPresence(report: AgentPresenceReport): Promise<void> {
+  await getAcpTransport().reportAgentPresence?.(report)
+}
+
 // Save the group-chat consecutive bot reply ceiling (positive integer).
 export async function acpSetGroupMaxHops(limit: number): Promise<void> {
   await getAcpTransport().setGroupMaxHops(limit)
@@ -1901,6 +1910,7 @@ export const acpApi = {
   setSessionReopenTimeout: acpSetSessionReopenTimeout,
   setAgentIdleWindow: acpSetAgentIdleWindow,
   setFocusedSession: acpSetFocusedSession,
+  reportAgentPresence: acpReportAgentPresence,
   setGroupMaxHops: acpSetGroupMaxHops,
   getAgentIdleWindow: acpGetAgentIdleWindow,
   getSubagentSettings: acpGetSubagentSettings,

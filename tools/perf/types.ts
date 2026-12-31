@@ -95,13 +95,41 @@ export interface PageMetrics {
   eventKinds?: string[]
 }
 
-export interface ProcessMetrics {
-  /** Renderer private bytes series (Windows counter, by ms since t0). */
+/** WebView2 process roles (from Win32_Process CommandLine `--type=`). */
+export type WebViewRole = 'Renderer' | 'GPU' | 'Browser' | 'Utility' | 'Other'
+/** Roles the process collector reports series for, plus the aggregate. */
+export type ProcessMetricRole = WebViewRole | 'Total'
+
+export interface ProcessRoleSeries {
   privateBytes: MetricSample[]
   workingSet: MetricSample[]
   cpuPercent: MetricSample[]
-  /** Which processes the counters were sampled from (pid → name). */
-  processes: Array<{ pid: number; name: string; parentPid: number | null }>
+}
+
+export interface ProcessChurnEvent {
+  t: number
+  addedPids: number[]
+  exitedPids: number[]
+}
+
+export interface ProcessMetrics {
+  /** Total WebView2 private bytes series (Windows counter, by ms since t0). */
+  privateBytes: MetricSample[]
+  workingSet: MetricSample[]
+  cpuPercent: MetricSample[]
+  /** Per-WebView2-role series plus Total (legacy top-level series alias Total). */
+  roles?: Record<ProcessMetricRole, ProcessRoleSeries>
+  /** Child processes that appeared/exited between samples within this window. */
+  childEvents?: ProcessChurnEvent[]
+  addedChildCount?: number
+  exitedChildCount?: number
+  /** Which processes the counters were sampled from (pid → name/role). */
+  processes: Array<{
+    pid: number
+    name: string
+    parentPid: number | null
+    role?: WebViewRole | null
+  }>
 }
 
 export interface ReactMetrics {

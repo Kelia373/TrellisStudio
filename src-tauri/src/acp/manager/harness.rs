@@ -375,11 +375,17 @@ struct HarnessAgentState {
     disposed_sessions: Vec<String>,
     full_access_calls: Vec<(String, bool)>,
     mode_calls: Vec<(String, String)>,
+    /// Authoritative permission projection of each fake session, updated by
+    /// the same commands the real `DriverState` handles.
+    session_permissions: HashMap<String, crate::acp::session::SessionPermissionDto>,
     /// Captured durable metadata for a promotable ephemeral session, consumed
     /// by the real host promotion/commit transaction.
     registrations: HashMap<String, SessionRegistration>,
     /// Canonical real account each ephemeral session was created carrying.
     ephemeral_accounts: HashMap<String, Option<String>>,
+    /// Create-time temporary route binding for an ephemeral session. Mirrors
+    /// the real driver's memory-only `ephemeral_bindings` metadata.
+    ephemeral_bindings: HashMap<String, crate::routing::SessionActiveBinding>,
     /// Current model/effort selection of each session when the script
     /// advertises a model catalog.
     session_models: HashMap<String, HarnessSessionModels>,
@@ -695,6 +701,7 @@ fn spawn_fake_process(
     let task_state = Arc::clone(&state);
     let task_agent_id = agent_id.clone();
     let sinks = manager.sinks.clone();
+    let host_plan_server = manager.host_plan_server.clone();
     let persistence = manager.persistence.clone();
     let script_model_config = script.model_config.clone();
     let rejected_models: HashSet<String> = script.rejected_models.iter().cloned().collect();
@@ -716,6 +723,7 @@ fn spawn_fake_process(
                     runtime_agent_id,
                     project_id,
                     ephemeral,
+                    ephemeral_binding,
                     account_key,
                     worktree_path,
                     worktree_branch,
@@ -782,6 +790,9 @@ fn spawn_fake_process(
                                     .map(|key| key.trim().to_string())
                                     .filter(|key| !key.is_empty()),
                             );
+                            if let Some(binding) = ephemeral_binding {
+                                inner.ephemeral_bindings.insert(session_id.clone(), binding);
+                            }
                             if let Some(registration) = durable_registration.take() {
                                 inner.registrations.insert(session_id.clone(), registration);
                             }
@@ -818,6 +829,23 @@ fn spawn_fake_process(
                     } else {
                         (None, None)
                     };
+                    if let Some(tier) = bot
+                        .as_ref()
+                        .and_then(|package| package.permission_bias.explicit_tier())
+                    {
+                        task_state.lock().session_permissions.insert(
+                            session_id.clone(),
+                            crate::acp::session::SessionPermissionDto {
+                                desired_tier: Some(tier),
+                                native_mode: None,
+                                effective_tier: tier,
+                                host_override: Some(tier),
+                                confirmed: true,
+                                scope: "session".to_string(),
+                                blocked_reason: None,
+                            },
+                        );
+                    }
                     events::fan_out(
                         &sinks,
                         Some(session_id.as_str()),
@@ -885,14 +913,17 @@ fn spawn_fake_process(
                     let close_lifecycle = Arc::clone(&lifecycle);
                     let close_sinks = sinks.clone();
                     let close_agent = task_agent_id.clone();
+                    let close_plan_server = Arc::clone(&host_plan_server);
                     tokio::spawn(async move {
                         let _guard = close_lifecycle.lock().await;
                         let mut inner = close_state.lock();
                         inner.sessions.remove(&session_id.0);
                         inner.ephemeral.remove(&session_id.0);
                         inner.ephemeral_accounts.remove(&session_id.0);
+                        inner.ephemeral_bindings.remove(&session_id.0);
                         inner.closed_sessions.push(session_id.0.clone());
                         drop(inner);
+                        close_plan_server.unregister_session(&session_id.0);
                         emit_session_closed(&close_sinks, &close_agent, &session_id);
                         let _ = reply.send(Ok(()));
                     });
@@ -902,6 +933,7 @@ fn spawn_fake_process(
                     let dispose_lifecycle = Arc::clone(&lifecycle);
                     let dispose_sinks = sinks.clone();
                     let dispose_agent = task_agent_id.clone();
+                    let dispose_plan_server = Arc::clone(&host_plan_server);
                     tokio::spawn(async move {
                         let _guard = dispose_lifecycle.lock().await;
                         let mut inner = dispose_state.lock();
@@ -912,8 +944,10 @@ fn spawn_fake_process(
                         }
                         inner.sessions.remove(&session_id.0);
                         inner.ephemeral_accounts.remove(&session_id.0);
+                        inner.ephemeral_bindings.remove(&session_id.0);
                         inner.disposed_sessions.push(session_id.0.clone());
                         drop(inner);
+                        dispose_plan_server.unregister_session(&session_id.0);
                         emit_session_closed(&dispose_sinks, &dispose_agent, &session_id);
                         let _ = reply.send(Ok(()));
                     });
@@ -921,7 +955,7 @@ fn spawn_fake_process(
                 AcpCommand::PromoteSession {
                     session_id,
                     bot_home_txn,
-                    commit,
+                    mut commit,
                     bindings,
                     reply,
                 } => {
@@ -931,8 +965,8 @@ fn spawn_fake_process(
                     let promote_sinks = sinks.clone();
                     tokio::spawn(async move {
                         let _guard = promote_lifecycle.lock().await;
-                        let (registration, carried_account_key) = {
-                            let mut inner = promote_state.lock();
+                        let (registration, carried_account_key, stored_binding) = {
+                            let inner = promote_state.lock();
                             if !inner.sessions.contains(&session_id.0) {
                                 drop(inner);
                                 let _ = reply
@@ -945,14 +979,27 @@ fn spawn_fake_process(
                                 return;
                             }
                             (
-                                inner.registrations.remove(&session_id.0),
+                                inner.registrations.get(&session_id.0).cloned(),
                                 inner
                                     .ephemeral_accounts
                                     .get(&session_id.0)
                                     .cloned()
                                     .flatten(),
+                                inner.ephemeral_bindings.get(&session_id.0).cloned(),
                             )
                         };
+                        if let Some(binding) = stored_binding {
+                            match commit.as_mut() {
+                                Some(existing) if existing.binding.is_some() => {}
+                                Some(existing) => existing.binding = Some(binding),
+                                None => {
+                                    commit = Some(crate::acp::manager::PromoteCommit {
+                                        binding: Some(binding),
+                                        ..crate::acp::manager::PromoteCommit::default()
+                                    });
+                                }
+                            }
+                        }
                         let Some(registration) = registration else {
                             let _ = reply.send(Err(format!(
                                 "session {} is ephemeral but has no promotable registration (driver bug)",
@@ -985,6 +1032,8 @@ fn spawn_fake_process(
                                 let mut inner = promote_state.lock();
                                 inner.ephemeral.remove(&session_id.0);
                                 inner.ephemeral_accounts.remove(&session_id.0);
+                                inner.ephemeral_bindings.remove(&session_id.0);
+                                inner.registrations.remove(&session_id.0);
                                 drop(inner);
                                 let _ = reply.send(Ok(()));
                             }
@@ -1016,6 +1065,22 @@ fn spawn_fake_process(
                 AcpCommand::IsEphemeralSession { session_id, reply } => {
                     let _ = reply.send(Ok(task_state.lock().ephemeral.contains(&session_id.0)));
                 }
+                AcpCommand::ActivityProbe { reply } => {
+                    let _ = reply.send(Ok(crate::acp::AgentActivity {
+                        active_turns: 0,
+                        pending_permissions: 0,
+                        pending_questions: 0,
+                        pending_elicitations: 0,
+                        running_terminals: 0,
+                        running_subagents: 0,
+                        reopens_in_flight: 0,
+                        unprompted_sessions: 0,
+                        running_background_commands: 0,
+                        running_orchestrated_runs: 0,
+                        promotions_in_flight: 0,
+                        last_active_at: std::time::Instant::now(),
+                    }));
+                }
                 AcpCommand::WorkingSessionIds { reply } => {
                     let _ = reply.send(Ok(Vec::new()));
                 }
@@ -1030,10 +1095,39 @@ fn spawn_fake_process(
                     mode_id,
                     reply,
                 } => {
-                    task_state
-                        .lock()
+                    let mut inner = task_state.lock();
+                    inner
                         .mode_calls
-                        .push((session_id.0.clone(), mode_id));
+                        .push((session_id.0.clone(), mode_id.clone()));
+                    let previous_native = inner
+                        .session_permissions
+                        .get(&session_id.0)
+                        .and_then(|dto| dto.native_mode.clone());
+                    let dto = if let Some(tier) =
+                        crate::acp::session::PermissionTier::from_mode_id(&mode_id)
+                    {
+                        crate::acp::session::SessionPermissionDto {
+                            desired_tier: Some(tier),
+                            native_mode: previous_native,
+                            effective_tier: tier,
+                            host_override: Some(tier),
+                            confirmed: true,
+                            scope: "session".to_string(),
+                            blocked_reason: None,
+                        }
+                    } else {
+                        let tier = crate::acp::session::native_mode_tier(&mode_id);
+                        crate::acp::session::SessionPermissionDto {
+                            desired_tier: Some(tier),
+                            native_mode: Some(mode_id),
+                            effective_tier: tier,
+                            host_override: None,
+                            confirmed: true,
+                            scope: "session".to_string(),
+                            blocked_reason: None,
+                        }
+                    };
+                    inner.session_permissions.insert(session_id.0.clone(), dto);
                     let _ = reply.send(Ok(()));
                 }
                 AcpCommand::SetSessionFullAccess {
@@ -1041,14 +1135,47 @@ fn spawn_fake_process(
                     enabled,
                     reply,
                 } => {
-                    task_state
-                        .lock()
+                    let mut inner = task_state.lock();
+                    inner
                         .full_access_calls
                         .push((session_id.0.clone(), enabled));
+                    let previous = inner
+                        .session_permissions
+                        .get(&session_id.0)
+                        .cloned()
+                        .unwrap_or_default();
+                    let effective = if enabled {
+                        crate::acp::session::PermissionTier::FullAccess
+                    } else {
+                        previous
+                            .native_mode
+                            .as_deref()
+                            .map(crate::acp::session::native_mode_tier)
+                            .unwrap_or(crate::acp::session::PermissionTier::Ask)
+                    };
+                    let dto = crate::acp::session::SessionPermissionDto {
+                        desired_tier: Some(effective),
+                        native_mode: previous.native_mode,
+                        effective_tier: effective,
+                        host_override: enabled.then_some(crate::acp::session::PermissionTier::FullAccess),
+                        confirmed: true,
+                        scope: "session".to_string(),
+                        blocked_reason: None,
+                    };
+                    inner.session_permissions.insert(session_id.0.clone(), dto);
                     let _ = reply.send(Ok(()));
                 }
-                AcpCommand::SessionPermission { reply, .. } => {
-                    let _ = reply.send(Ok(crate::acp::session::SessionPermissionDto::default()));
+                AcpCommand::SessionPermission { session_id, reply } => {
+                    let dto = task_state
+                        .lock()
+                        .session_permissions
+                        .get(&session_id.0)
+                        .cloned()
+                        .unwrap_or_default();
+                    let _ = reply.send(Ok(dto));
+                }
+                AcpCommand::SessionAdvertisedModes { reply, .. } => {
+                    let _ = reply.send(Ok(Vec::new()));
                 }
                 AcpCommand::LoadSession {
                     session_id, reply, ..

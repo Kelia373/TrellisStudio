@@ -209,6 +209,21 @@ export interface SessionCursor {
 export interface AgentIdleWindowStatus {
   secs: number
   source: 'default' | 'setting' | 'env' | 'operator'
+  /** Unified idle policy fields (host is the single source of truth). */
+  activeSecs?: number
+  backgroundSecs?: number
+  appBackgroundSecs?: number
+  warmSecs?: number
+  oneShotFallbackSecs?: number
+  maxPrewarmAgents?: number
+  maxIdleAgents?: number
+}
+
+/** Main-canvas focus + app visibility + real user activity report. */
+export interface AgentPresenceReport {
+  focusedSessionId: SessionId | null
+  appVisible: boolean
+  userActive: boolean
 }
 
 /**
@@ -368,6 +383,11 @@ export interface AcpTransport {
    * agent for the 2-hour keep-alive tier. Optional for partial test doubles.
    */
   setFocusedSession?(sessionId: SessionId | null): Promise<void>
+  /**
+   * Report focused session, app visibility and real user activity to the host
+   * idle policy. Optional for partial test doubles.
+   */
+  reportAgentPresence?(report: AgentPresenceReport): Promise<void>
   /**
    * Save the group-chat consecutive bot reply ceiling (positive integer).
    * Desktop updates the live dispatcher through its Tauri command; the web

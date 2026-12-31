@@ -239830,21 +239830,8 @@
       "modeId": "code"
      },
      {
-      "kind": "log",
-      "level": "warn",
-      "source": "acp.applyPendingLauncherOptions",
-      "message": "Skipping option 'mode' on session s1 after apply failure: mode code is gated"
-     },
-     {
-      "kind": "setConfigOption",
-      "agentId": "agent-1",
-      "sessionId": "s1",
-      "configId": "model",
-      "value": "m2"
-     },
-     {
-      "kind": "actionResolved",
-      "value": null
+      "kind": "actionRejected",
+      "message": "Error: Could not confirm permission mode \"code\" on session s1: mode code is gated"
      }
     ],
     "state": {
@@ -239876,7 +239863,7 @@
          "name": "model",
          "category": "model",
          "type": "select",
-         "currentValue": "m2",
+         "currentValue": "m1",
          "options": [
           {
            "value": "m1",

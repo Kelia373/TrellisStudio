@@ -323,10 +323,9 @@ async function installCatalogAgentOverChannel(
  * `buildSupportedAcpAgents` treats as `ready`), then seed
  * `agents/last-selected` so the launcher picks it.
  *
- * No-op-cost when the binary already installs to the dev-identifier dir —
- * the request is idempotent-ish but we still send it every run because the
- * dev app-data dir is wiped at teardown (isolation), so the binary must be
- * reinstalled into the fresh profile.
+ * Sends the request every run because the app runs against a per-run
+ * isolated app-data root (TERMUL_PERF_APP_DATA_ROOT in debug builds) that is
+ * removed at teardown, so the binary is reinstalled into that fresh profile.
  */
 export async function installAndSelectCatalogAgent(
   handle: AppHandle,

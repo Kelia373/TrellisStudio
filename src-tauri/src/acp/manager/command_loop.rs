@@ -234,6 +234,8 @@ pub(super) async fn run_command_loop(
                 runtime_agent_id,
                 project_id,
                 ephemeral,
+                one_shot_query,
+                ephemeral_binding,
                 account_key,
                 child_origin,
                 worktree_path,
@@ -408,14 +410,13 @@ pub(super) async fn run_command_loop(
                                 state.set_session_root(session_id.0.clone(), PathBuf::from(&cwd));
                                 if let Some(package) = &bot {
                                     state.mark_bot_session(session_id.0.clone());
-                                    // A bot configured for full access gets
-                                    // the host bypass from session creation:
-                                    // the first tool call can arrive before
-                                    // any frontend mode pick round-trip.
-                                    if package.permission_bias
-                                        == crate::bots::PermissionBias::FullAccess
-                                    {
-                                        state.set_session_full_access(&session_id.0, true);
+                                    // An explicit bot permission policy gets its
+                                    // unified DriverState tier at creation so
+                                    // the first tool call can never race a
+                                    // frontend mode pick round-trip. Same-as-chat
+                                    // keeps the chat's own permission.
+                                    if let Some(tier) = package.permission_bias.explicit_tier() {
+                                        state.set_session_permission_tier(&session_id.0, tier);
                                     }
                                 }
                                 if ephemeral {
@@ -424,6 +425,15 @@ pub(super) async fn run_command_loop(
                                         session_id.0.clone(),
                                         account_key.clone(),
                                     );
+                                    if one_shot_query {
+                                        state.mark_one_shot(session_id.0.clone());
+                                    }
+                                    if let Some(binding) = ephemeral_binding {
+                                        state.note_ephemeral_binding(
+                                            session_id.0.clone(),
+                                            binding,
+                                        );
+                                    }
                                     if let Some(allowlist) = tool_allowlist {
                                         state.set_tool_allowlist(session_id.0.clone(), allowlist);
                                     }
@@ -1389,7 +1399,13 @@ pub(super) async fn run_command_loop(
                 let req_persistence = persistence.clone();
                 let req_agent_id = agent_id.clone();
                 let req_sinks = sinks.clone();
+                // Report the promotion as live evidence from the moment the
+                // command is accepted until the task settles, so the idle
+                // reaper never stops an agent mid-promotion.
+                driver_state.lock().begin_promotion();
+                let _promotion_guard = PromotionGuard(driver_state.clone());
                 spawn_request(&cx, slot, async move {
+                    let _guard = _promotion_guard;
                     let result = promote_session_committed_in_driver(
                         &req_state,
                         req_persistence.as_ref(),
@@ -1963,6 +1979,11 @@ pub(super) async fn run_command_loop(
                 let _ = reply.send(Ok(dto));
             }
 
+            AcpCommand::SessionAdvertisedModes { session_id, reply } => {
+                let modes = driver_state.lock().tracked_advertised_modes(&session_id.0);
+                let _ = reply.send(Ok(modes));
+            }
+
             AcpCommand::SetModel {
                 session_id,
                 model_id,
@@ -2436,6 +2457,16 @@ pub(super) async fn run_command_loop(
     }
 
     Ok(())
+}
+
+/// Clears the driver's in-flight promotion count however the promotion task
+/// ends (success, error or cancelled task).
+struct PromotionGuard(Arc<Mutex<DriverState>>);
+
+impl Drop for PromotionGuard {
+    fn drop(&mut self) {
+        self.0.lock().end_promotion();
+    }
 }
 
 /// Clears the agent's `ask_user` idle signal however the command loop ends.

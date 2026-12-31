@@ -1472,6 +1472,7 @@ describe('launch permission confirmation gate (P0-04)', () => {
     pending?: {
       modelId?: string
       modeId?: string
+      permissionTier?: 'ask' | 'accept-edits' | 'full-access'
       configValues: Record<string, string>
     }
     botPermissionBias?: 'full-access' | 'accept-edits' | 'ask'
@@ -1542,6 +1543,38 @@ describe('launch permission confirmation gate (P0-04)', () => {
     await expect(launch).rejects.toThrow(/Could not confirm full access/)
     expect(commands).not.toContain('acp_send_prompt')
     expect(useAcpStore.getState().sessions['sess-real'].status).toBe('error')
+  })
+
+  it('blocks the first message when a standard permission tier apply is rejected', async () => {
+    const { launch, commands } = await startLaunch({
+      pending: { permissionTier: 'accept-edits', configValues: {} },
+      modes: OPENCODE_MODES,
+      onCommand: (command) => {
+        if (command === 'acp_set_mode') throw new Error('tier rejected')
+      }
+    })
+    await expect(launch).rejects.toThrow(/Could not confirm permission "accept-edits"/)
+    expect(commands).not.toContain('acp_send_prompt')
+    expect(useAcpStore.getState().sessions['sess-real'].status).toBe('error')
+  })
+
+  it('applies a standard permission tier explicitly before the first message', async () => {
+    const onCommand = (command: string, args: unknown) => {
+      if (command !== 'acp_set_session_full_access') return undefined
+      expect(args).toMatchObject({ sessionId: 'sess-real', enabled: true })
+      return undefined
+    }
+    const { launch, commands } = await startLaunch({
+      pending: { permissionTier: 'full-access', configValues: {} },
+      modes: OPENCODE_MODES,
+      onCommand
+    })
+    await expect(launch).resolves.toBe('sess-real')
+    expect(commands).toContain('acp_set_session_full_access')
+    expect(commands).toContain('acp_send_prompt')
+    const session = useAcpStore.getState().sessions['sess-real']
+    expect(session.hostFullAccess).toBe(true)
+    expect(session.hostPermissionTier).toBe('full-access')
   })
 
   it('blocks a bot launch when its permission bias fails to apply', async () => {

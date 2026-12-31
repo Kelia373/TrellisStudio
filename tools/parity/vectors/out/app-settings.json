@@ -5,7 +5,7 @@
   "context": {
    "idleWindow": [
     {
-     "secs": 1800,
+     "secs": 600,
      "source": "default"
     }
    ]
@@ -151,7 +151,7 @@
   "context": {
    "idleWindow": [
     {
-     "secs": 1800,
+     "secs": 600,
      "source": "default"
     }
    ]
@@ -305,7 +305,7 @@
   "context": {
    "idleWindow": [
     {
-     "secs": 1800,
+     "secs": 600,
      "source": "default"
     }
    ]
@@ -460,7 +460,7 @@
   "context": {
    "idleWindow": [
     {
-     "secs": 1800,
+     "secs": 600,
      "source": "default"
     }
    ]
@@ -716,11 +716,11 @@
   "context": {
    "idleWindow": [
     {
-     "secs": 1800,
+     "secs": 600,
      "source": "default"
     },
     {
-     "secs": 1800,
+     "secs": 600,
      "source": "default"
     }
    ]
@@ -1331,7 +1331,7 @@
        "acpTurnIdleTimeoutSecs": null,
        "acpSessionNewTimeoutSecs": null,
        "acpSessionReopenTimeoutSecs": null,
-       "agentIdleWindowSecs": null,
+       "agentIdleWindowSecs": 1800,
        "groupMaxHops": 6,
        "quotaProbeInterval": "5m",
        "notifyOnTerminalIdle": true,
@@ -1377,7 +1377,7 @@
       "acpTurnIdleTimeoutSecs": null,
       "acpSessionNewTimeoutSecs": null,
       "acpSessionReopenTimeoutSecs": null,
-      "agentIdleWindowSecs": null,
+      "agentIdleWindowSecs": 1800,
       "groupMaxHops": 6,
       "quotaProbeInterval": "5m",
       "notifyOnTerminalIdle": true,
@@ -1584,7 +1584,7 @@
   "context": {
    "idleWindow": [
     {
-     "secs": 1800,
+     "secs": 600,
      "source": "default"
     }
    ]
@@ -2414,7 +2414,7 @@
   "context": {
    "idleWindow": [
     {
-     "secs": 1800,
+     "secs": 600,
      "source": "default"
     }
    ]
@@ -2746,7 +2746,7 @@
   "context": {
    "idleWindow": [
     {
-     "secs": 1800,
+     "secs": 600,
      "source": "default"
     }
    ]
@@ -3093,7 +3093,7 @@
   "context": {
    "idleWindow": [
     {
-     "secs": 1800,
+     "secs": 600,
      "source": "default"
     },
     {

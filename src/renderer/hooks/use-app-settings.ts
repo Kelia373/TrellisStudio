@@ -14,6 +14,7 @@ import { setSidebarVisible } from '@/stores/sidebar-store'
 import { setSSHPanelVisible } from '@/stores/ssh-panel-store'
 import type { AppLanguage, AppSettings, AppSettingsUpdate } from '@/types/settings'
 import {
+  DEFAULT_AGENT_IDLE_WINDOW_SECS,
   DEFAULT_APP_SETTINGS,
   QUOTA_PROBE_INTERVAL_OPTIONS,
   REGION_FONT_SIZE_MAX,
@@ -341,7 +342,10 @@ export function useAppSettingsLoader(): void {
           const live = await acpApi.getAgentIdleWindow()
           if (epoch !== idleWindowEpoch) return
           if (live.source === 'setting' || live.source === 'default') {
-            const next = live.source === 'default' || live.secs === 1800 ? null : live.secs
+            const next =
+              live.source === 'default' || live.secs === DEFAULT_AGENT_IDLE_WINDOW_SECS
+                ? null
+                : live.secs
             if (next !== settings.agentIdleWindowSecs) {
               useAppSettingsStore.getState().updateSetting('agentIdleWindowSecs', next)
               await persistenceApi.writeDebounced(

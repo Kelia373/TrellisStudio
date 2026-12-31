@@ -858,16 +858,14 @@ describe('composer option fidelity', () => {
       expect(invokeCallsFor('acp_set_mode')).toEqual([])
     })
 
-    it('isolates per-option failures: one rejected pick does not abort the rest', async () => {
+    it('isolates per-option config failures: one rejected option does not abort the rest', async () => {
       seedOptionsSession('s1', 'agent-1', {
-        modes: { currentModeId: 'agent', availableModes: [makeMode('agent'), makeMode('plan')] },
         configOptions: [
           makeConfigOption('opt-a', 'a1', ['a1', 'a2']),
           makeConfigOption('opt-b', 'b1', ['b1', 'b2'])
         ]
       })
       vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
-        if (command === 'acp_set_mode') throw new Error('mode rejected')
         if (command === 'acp_set_config_option') {
           const { configId } = args as { configId: string }
           if (configId === 'opt-a') throw new Error('opt-a rejected')
@@ -880,21 +878,41 @@ describe('composer option fidelity', () => {
       })
 
       await useAcpStore.getState().applyPendingLauncherOptions('s1', {
-        modeId: 'plan',
         configValues: { 'opt-a': 'a2', 'opt-b': 'b2' }
       })
 
-      // opt-b still applied despite the mode + opt-a failures.
+      // opt-b still applied despite the opt-a failure.
       const configCalls = invokeCallsFor('acp_set_config_option')
       expect(configCalls.map((c) => c.configId)).toEqual(['opt-a', 'opt-b'])
       const session = useAcpStore.getState().sessions['s1']
       expect(session.configOptions.find((o) => o.id === 'opt-b')?.currentValue).toBe('b2')
-      // Each failed option produced a warn log; the launch does not fail.
       const warns = vi
         .mocked(logFrontendError)
         .mock.calls.map((c) => c[0])
         .filter((l) => l.source === 'acp.applyPendingLauncherOptions')
-      expect(warns.length).toBeGreaterThanOrEqual(2)
+      expect(warns.length).toBeGreaterThanOrEqual(1)
+    })
+
+    it('throws and stops when applying the pending mode is rejected', async () => {
+      seedOptionsSession('s1', 'agent-1', {
+        modes: { currentModeId: 'agent', availableModes: [makeMode('agent'), makeMode('plan')] },
+        configOptions: [makeConfigOption('opt-a', 'a1', ['a1', 'a2'])]
+      })
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_set_mode') throw new Error('mode rejected')
+        if (command === 'acp_set_config_option')
+          return [makeConfigOption('opt-a', 'a2', ['a1', 'a2'])]
+        throw new Error(`unexpected invoke command: ${command}`)
+      })
+
+      await expect(
+        useAcpStore.getState().applyPendingLauncherOptions('s1', {
+          modeId: 'plan',
+          configValues: { 'opt-a': 'a2' }
+        })
+      ).rejects.toThrow(/Could not confirm permission mode "plan"/)
+      expect(invokeCallsFor('acp_set_config_option')).toEqual([])
+      expect(useAcpStore.getState().sessions['s1'].modes?.currentModeId).toBe('agent')
     })
 
     it('sends a stored boolean option as a boolean', async () => {
@@ -1066,6 +1084,73 @@ describe('composer option fidelity', () => {
       const description = String((options as { description?: string } | undefined)?.description)
       expect(description).toContain('model option "model"')
       expect(description).not.toContain('no model config option exists')
+    })
+
+    it('applies a standard permission tier through the native mode it advertises', async () => {
+      seedOptionsSession('s1', 'agent-1', {
+        modes: {
+          currentModeId: 'default',
+          availableModes: [
+            makeMode('default'),
+            makeMode('acceptEdits'),
+            makeMode('bypassPermissions')
+          ]
+        }
+      })
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_set_mode') return undefined
+        throw new Error(`unexpected invoke command: ${command}`)
+      })
+
+      await useAcpStore.getState().applyPendingLauncherOptions('s1', {
+        permissionTier: 'accept-edits',
+        configValues: {}
+      })
+      expect(invokeCallsFor('acp_set_mode')).toEqual([
+        expect.objectContaining({ sessionId: 's1', modeId: 'acceptEdits' })
+      ])
+      const session = useAcpStore.getState().sessions['s1']
+      expect(session.modes?.currentModeId).toBe('acceptEdits')
+      expect(session.hostPermissionTier).toBeUndefined()
+    })
+
+    it('applies host-managed full access for an engine without a native bypass mode', async () => {
+      seedOptionsSession('s1', 'agent-1', {
+        modes: { currentModeId: 'build', availableModes: [makeMode('build'), makeMode('plan')] }
+      })
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_set_session_full_access') return undefined
+        throw new Error(`unexpected invoke command: ${command}`)
+      })
+
+      await useAcpStore.getState().applyPendingLauncherOptions('s1', {
+        permissionTier: 'full-access',
+        configValues: {}
+      })
+      expect(invokeCallsFor('acp_set_session_full_access')).toEqual([
+        expect.objectContaining({ sessionId: 's1', enabled: true })
+      ])
+      const session = useAcpStore.getState().sessions['s1']
+      expect(session.hostPermissionTier).toBe('full-access')
+      expect(session.hostFullAccess).toBe(true)
+      expect(session.modes?.currentModeId).toBe('build')
+    })
+
+    it('throws when a requested permission tier cannot be confirmed', async () => {
+      seedOptionsSession('s1', 'agent-1', {
+        modes: { currentModeId: 'build', availableModes: [makeMode('build'), makeMode('plan')] }
+      })
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === 'acp_set_session_full_access') throw new Error('host rejected full access')
+        throw new Error(`unexpected invoke command: ${command}`)
+      })
+
+      await expect(
+        useAcpStore.getState().applyPendingLauncherOptions('s1', {
+          permissionTier: 'full-access',
+          configValues: {}
+        })
+      ).rejects.toThrow(/Could not confirm full access/)
     })
   })
 
@@ -1468,6 +1553,33 @@ describe('per-model option values (spec-model-options-persist-with-model)', () =
     expect(calls).not.toContain('acp_set_mode')
     expect(useAcpStore.getState().sessions.s1.hostFullAccess).not.toBe(true)
     expect(useAcpStore.getState().sessions.s1.hostPermissionTier).not.toBe('full-access')
+  })
+
+  it.each([
+    HOST_ACCEPT_EDITS_MODE_ID,
+    HOST_ASK_MODE_ID,
+    HOST_FULL_ACCESS_MODE_ID,
+    'default',
+    'acceptEdits',
+    'bypassPermissions',
+    'plan'
+  ])('live reapply never inherits a saved %s permission/mode onto an existing session', async (savedModeId) => {
+    seedChat('s1', 'opus', 'high')
+    stored[RECORD_KEY] = { modeId: savedModeId }
+    const calls: string[] = []
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+      calls.push(command)
+      return undefined
+    })
+
+    await reapplyPersistedComposerOptions(useAcpStore.getState as never, 's1', CONFIG)
+
+    expect(calls).not.toContain('acp_set_mode')
+    expect(calls).not.toContain('acp_set_session_full_access')
+    const session = useAcpStore.getState().sessions.s1
+    expect(session.hostFullAccess).not.toBe(true)
+    expect(session.hostPermissionTier).not.toBe('full-access')
+    expect(currentOf('s1', 'permission')).toBe('default')
   })
 
   it('live reapply sets the saved model first, then that model’s values, never the agent-wide permission', async () => {
