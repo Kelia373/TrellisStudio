@@ -24,28 +24,35 @@
 Var TroupeLinkLeft
 
 ; Unlinks every directory junction or symlink below the directory on the stack.
-; Never enters a reparse point: RMDir without /r removes only the link.
+; Never enters a reparse point: GetFileAttributesW identifies the link itself,
+; and RemoveDirectoryW unlinks only that reparse point without touching target
+; contents. Do not use RMDir /r: NSIS recurses through junctions and deletes
+; the target's contents.
 Function un.TroupeUnlinkDirLinks
   Exch $R0
   Push $R1
   Push $R2
   Push $R3
   Push $R4
+  Push $R5
 
   FindFirst $R1 $R2 "$R0\*"
   ${DoWhile} $R2 != ""
     ${If} $R2 != "."
     ${AndIf} $R2 != ".."
       StrCpy $R3 "$R0\$R2"
-      ; Only directories (and links to them) match "\*.*"; files are left to
-      ; the template, and DeleteFile on a file symlink removes only the link.
-      ${If} ${FileExists} "$R3\*.*"
-        System::Call 'kernel32::GetFileAttributesW(w R3) i .R4'
-        ${If} $R4 <> -1
-          IntOp $R4 $R4 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
-          ${If} $R4 <> 0
+      ; Query the entry itself instead of probing "$R3\*.*": that wildcard is
+      ; false for a junction whose target directory is empty, which would skip
+      ; the link and leave it for RmDir /r to follow.
+      System::Call 'kernel32::GetFileAttributesW(w R3) i .R4'
+      ${If} $R4 <> -1
+        IntOp $R5 $R4 & 0x10 ; FILE_ATTRIBUTE_DIRECTORY
+        ${If} $R5 <> 0
+          IntOp $R5 $R4 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+          ${If} $R5 <> 0
             DetailPrint "Unlinking $R3"
-            RMDir "$R3"
+            System::Call 'kernel32::RemoveDirectoryW(w R3) i .R4'
+            ; Verify the link is gone instead of trusting the return value.
             System::Call 'kernel32::GetFileAttributesW(w R3) i .R4'
             ${If} $R4 <> -1
               StrCpy $TroupeLinkLeft 1
@@ -61,6 +68,7 @@ Function un.TroupeUnlinkDirLinks
   ${Loop}
   FindClose $R1
 
+  Pop $R5
   Pop $R4
   Pop $R3
   Pop $R2
@@ -70,27 +78,32 @@ FunctionEnd
 
 ; Unlinks the directory links in an app data root (on the stack). A root that
 ; is itself a link is unlinked and never entered, so RmDir /r has nothing to
-; follow there.
+; follow there. Missing roots are ignored.
 Function un.TroupeUnlinkAppData
   Exch $R0
   Push $R1
+  Push $R2
 
   System::Call 'kernel32::GetFileAttributesW(w R0) i .R1'
   ${If} $R1 <> -1
-    IntOp $R1 $R1 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
-    ${If} $R1 <> 0
-      DetailPrint "Unlinking $R0"
-      RMDir "$R0"
-      System::Call 'kernel32::GetFileAttributesW(w R0) i .R1'
-      ${If} $R1 <> -1
-        StrCpy $TroupeLinkLeft 1
+    IntOp $R2 $R1 & 0x10 ; FILE_ATTRIBUTE_DIRECTORY
+    ${If} $R2 <> 0
+      IntOp $R2 $R1 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+      ${If} $R2 <> 0
+        DetailPrint "Unlinking $R0"
+        System::Call 'kernel32::RemoveDirectoryW(w R0) i .R1'
+        System::Call 'kernel32::GetFileAttributesW(w R0) i .R1'
+        ${If} $R1 <> -1
+          StrCpy $TroupeLinkLeft 1
+        ${EndIf}
+      ${Else}
+        Push $R0
+        Call un.TroupeUnlinkDirLinks
       ${EndIf}
-    ${Else}
-      Push $R0
-      Call un.TroupeUnlinkDirLinks
     ${EndIf}
   ${EndIf}
 
+  Pop $R2
   Pop $R1
   Pop $R0
 FunctionEnd
@@ -113,19 +126,39 @@ FunctionEnd
     !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
     StrCpy $TroupeLinkLeft 0
-    ${If} ${FileExists} "$APPDATA\${BUNDLEID}\*.*"
-      Push "$APPDATA\${BUNDLEID}"
-      Call un.TroupeUnlinkAppData
-    ${EndIf}
-    ${If} ${FileExists} "$LOCALAPPDATA\${BUNDLEID}\*.*"
-      Push "$LOCALAPPDATA\${BUNDLEID}"
-      Call un.TroupeUnlinkAppData
-    ${EndIf}
+    Push "$APPDATA\${BUNDLEID}"
+    Call un.TroupeUnlinkAppData
+    Push "$LOCALAPPDATA\${BUNDLEID}"
+    Call un.TroupeUnlinkAppData
     ; A link that is still there would be followed by RmDir /r. Keeping all
-    ; app data is safer than deleting through it.
+    ; app data is safer than deleting through it. This only clears the app-data
+    ; block: the template still deletes the app, shortcuts and uninstall key.
     ${If} $TroupeLinkLeft = 1
       DetailPrint "A linked folder in the app data could not be unlinked; app data is kept"
       StrCpy $DeleteAppDataCheckboxState 0
     ${EndIf}
   ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  ; The NSIS uninstaller copies itself to %TEMP% before running. When %TEMP%
+  ; is a Low-integrity directory (for example a sandboxed temp folder), that
+  ; copy runs at Low integrity and every file/registry delete fails. Keep the
+  ; real NSIS uninstaller under a helper name and install the launcher as
+  ; uninstall.exe; the launcher starts the helper with a normal-integrity
+  ; temp directory (see src-tauri/src/windows_uninstall_launcher.rs).
+  ${If} ${FileExists} "$INSTDIR\uninstall-launcher.exe"
+    ClearErrors
+    Delete "$INSTDIR\uninstall-helper.exe"
+    Rename "$INSTDIR\uninstall.exe" "$INSTDIR\uninstall-helper.exe"
+    Rename "$INSTDIR\uninstall-launcher.exe" "$INSTDIR\uninstall.exe"
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ; Done last so the template's earlier RMDir "$INSTDIR" can finish after the
+  ; helper executable is removed.
+  Delete "$INSTDIR\uninstall-helper.exe"
+  Delete "$INSTDIR\uninstall-launcher.exe"
+  RMDir "$INSTDIR"
 !macroend
