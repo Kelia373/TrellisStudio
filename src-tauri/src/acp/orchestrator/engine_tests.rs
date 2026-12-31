@@ -1051,6 +1051,43 @@ async fn an_installed_agent_the_registry_lacks_is_listed_under_its_config_id() {
     assert_eq!(config.command, "/opt/opencode/bin/opencode");
 }
 
+/// A route decision or Bot binding can name the bare catalog id (`opencode`,
+/// the default API-provider body) while a registry-installed agent is listed
+/// under its `acp-registry:` config id. `launch_config` accepts both names and
+/// resolves them to the same installed config id.
+#[tokio::test]
+async fn a_registry_installed_agent_launches_by_bare_and_config_id() {
+    let (engine, _data) = engine_with_installed(&[], &["opencode"]).await;
+    let by_config = engine
+        .launch_config("acp-registry:opencode")
+        .expect("the installed agent resolves by its registry config id");
+    assert_eq!(
+        by_config.config_id.as_deref(),
+        Some("acp-registry:opencode")
+    );
+    assert_eq!(by_config.command, "/opt/opencode/bin/opencode");
+    let by_bare = engine
+        .launch_config("opencode")
+        .expect("the installed agent resolves by its bare catalog id");
+    assert_eq!(by_bare.config_id.as_deref(), Some("acp-registry:opencode"));
+    assert_eq!(by_bare.command, "/opt/opencode/bin/opencode");
+}
+
+/// An agent that is neither in the known-agents registry nor installed still
+/// has no launch config, and `resolve_agent` reports it as unknown.
+#[tokio::test]
+async fn an_unknown_agent_key_still_fails_to_resolve() {
+    let (engine, _data) = engine_with_installed(&[], &["opencode"]).await;
+    assert!(engine.launch_config("ghost").is_none());
+    assert_eq!(
+        engine.resolve_agent("ghost").unwrap_err(),
+        crate::acp::orchestrator::StartError::UnknownAgent {
+            agent: "ghost".to_string(),
+            allowed: Vec::new(),
+        }
+    );
+}
+
 /// Before the listing keyed installed agents by config id, an agent the
 /// registry lacked had one row under its bare id, so its switch saved the
 /// bare key. That block holds, also after a chat records the agent.

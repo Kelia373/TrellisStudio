@@ -160,34 +160,38 @@ impl OrchestratorEngine {
     }
 
     /// Resolve the launch config of `agent`: the known-agents registry
-    /// first, then the installed-agents overlay.
+    /// first, then the installed-agents overlay. A bare catalog id the
+    /// registry does not know resolves to its installed agent's config id
+    /// (`acp-registry:<id>`), the same rule the listing and sub-agent start
+    /// use, unless a launchable agent already owns that exact key.
     pub(super) fn resolve_agent(&self, agent: &str) -> Result<AgentConfig, StartError> {
         // The spawn path records launch configs into the automation
         // service's registry; read the file it writes, not a startup copy.
         self.registry.reload();
-        if !self
-            .launchable()
-            .agents
-            .iter()
-            .any(|known| known.key == agent)
-        {
+        let launchable = self.launchable();
+        let key = if launchable.agents.iter().any(|known| known.key == agent) {
+            agent.to_string()
+        } else {
+            self.canonical_agent(agent)
+        };
+        if !launchable.agents.iter().any(|known| known.key == key) {
             return Err(StartError::UnknownAgent {
                 agent: agent.to_string(),
                 allowed: Vec::new(),
             });
         }
-        if let Some(config) = self.registry.resolve(agent) {
+        if let Some(config) = self.registry.resolve(&key) {
             return Ok(config);
         }
         if let Some(config) = super::stored_agents::read(self.store.as_deref())
             .unwrap_or_default()
             .into_iter()
-            .find(|config| config.config_id.as_deref() == Some(agent))
+            .find(|config| config.config_id.as_deref() == Some(key.as_str()))
         {
             return Ok(config);
         }
         if let Some(installed) = &self.installed {
-            let registry_id = agent.strip_prefix(REGISTRY_PREFIX).unwrap_or(agent);
+            let registry_id = key.strip_prefix(REGISTRY_PREFIX).unwrap_or(&key);
             if let Some(config) = installed
                 .installed_agents()
                 .into_iter()
