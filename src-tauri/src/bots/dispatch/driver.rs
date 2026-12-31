@@ -1246,43 +1246,20 @@ mod tests {
     }
 
     #[test]
-    fn permission_bias_maps_to_host_full_access_only_for_full_access() {
-        assert!(AcpBotDriver::bias_requests_full_access(PermissionBias::FullAccess));
-        assert!(!AcpBotDriver::bias_requests_full_access(PermissionBias::Ask));
-        assert!(!AcpBotDriver::bias_requests_full_access(PermissionBias::AcceptEdits));
-        assert!(!AcpBotDriver::bias_requests_full_access(PermissionBias::SameAsChat));
-    }
-
-    #[test]
-    fn same_as_chat_dispatch_inherits_the_dispatching_chats_full_access() {
-        let full = |id: &str| id == "origin-full";
-        assert!(AcpBotDriver::effective_full_access_with(
-            PermissionBias::SameAsChat,
-            Some("origin-full"),
-            full
-        ));
-        assert!(!AcpBotDriver::effective_full_access_with(
-            PermissionBias::SameAsChat,
-            Some("origin-ask"),
-            full
-        ));
-        assert!(!AcpBotDriver::effective_full_access_with(
-            PermissionBias::SameAsChat,
-            None,
-            full
-        ));
-        // An explicit Ask bot never inherits its caller's full access.
-        assert!(!AcpBotDriver::effective_full_access_with(
-            PermissionBias::Ask,
-            Some("origin-full"),
-            full
-        ));
-        // An explicit FullAccess bot always gets the host bypass.
-        assert!(AcpBotDriver::effective_full_access_with(
-            PermissionBias::FullAccess,
-            None,
-            full
-        ));
+    fn permission_bias_maps_to_the_unified_permission_tiers() {
+        assert_eq!(
+            PermissionBias::Ask.explicit_tier(),
+            Some(PermissionTier::Ask)
+        );
+        assert_eq!(
+            PermissionBias::AcceptEdits.explicit_tier(),
+            Some(PermissionTier::AcceptEdits)
+        );
+        assert_eq!(
+            PermissionBias::FullAccess.explicit_tier(),
+            Some(PermissionTier::FullAccess)
+        );
+        assert_eq!(PermissionBias::SameAsChat.explicit_tier(), None);
     }
 
     #[tokio::test(start_paused = true)]

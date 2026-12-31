@@ -339,20 +339,35 @@ fn a_bot_tool_name_seen_only_on_the_earlier_tool_call_answers_a_bare_permission_
 }
 
 #[test]
-fn auto_allow_prefers_allow_once_then_allow_always_and_never_rejects() {
+fn auto_allow_prefers_allow_once_and_only_full_access_may_fall_back_to_allow_always() {
     assert_eq!(
-        selected(super::auto_allow_outcome(&all_options())),
+        selected(super::auto_allow_outcome(&all_options(), false)),
         Some("once".into())
     );
+    // Full access is the explicit unrestricted bypass: it may use allow_always
+    // when the agent offers no allow_once.
     assert_eq!(
-        selected(super::auto_allow_outcome(&options(&[
-            ("always", "allow_always"),
-            ("no", "reject_once"),
-        ]))),
+        selected(super::auto_allow_outcome(
+            &options(&[("always", "allow_always"), ("no", "reject_once")]),
+            true
+        )),
         Some("always".into())
     );
+    // Single-call policies (accept-edits, host bot tools) must never widen a
+    // request that lacks allow_once into allow_always.
     assert_eq!(
-        selected(super::auto_allow_outcome(&options(&[("no", "reject_once")]))),
+        selected(super::auto_allow_outcome(
+            &options(&[("always", "allow_always"), ("no", "reject_once")]),
+            false
+        )),
+        None,
+        "single-call approval without allow_once must not choose allow_always"
+    );
+    assert_eq!(
+        selected(super::auto_allow_outcome(
+            &options(&[("no", "reject_once")]),
+            true
+        )),
         None
     );
 }
