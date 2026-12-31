@@ -1921,6 +1921,7 @@ impl BotDispatch {
                     "[bot-dispatch] delivering {} failed because its session is stale ({reason}); resolving the replacement target and retrying once",
                     entry.id
                 );
+                session_not_found_retried = true;
                 self.driver.release(&active).await;
                 if let Ok(mut state) = self.state.lock() {
                     if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == slot_id) {
