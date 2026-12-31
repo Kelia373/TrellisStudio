@@ -1,5 +1,6 @@
 import type { PersistedComposerOptions } from '@shared/types/persistence.types'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type { SessionConfigOption } from '@/lib/acp-api'
 import { sameAgentId } from '@/lib/agents/agent-aliases'
 import { agentInstallProbe } from '@/lib/agents/agent-probe'
@@ -57,6 +58,25 @@ const NO_FAVORITES: readonly FavoriteModel[] = []
 function sameConfig(left: string | null, right: string | null): boolean {
   if (left == null || right == null) return left === right
   return sameAgentId(left, right)
+}
+
+/**
+ * The configured agent behind a tab/list id, so every catalog (the effective
+ * agent, another tab, a search hit or a favorite) passes through the same
+ * OpenCode API-account projection (`resolveAgentCatalog`).
+ */
+function catalogConfig(
+  configId: string | null,
+  agentConfigs: readonly StoredAgentConfig[],
+  tabs: readonly AgentTab[]
+): StoredAgentConfig | null {
+  if (!configId) return null
+  const base = baseAgentConfigId(configId) ?? configId
+  return (
+    agentConfigs.find((config) => config.id === base) ??
+    tabs.find((tab) => agentTabSelected(tab, configId))?.config ??
+    null
+  )
 }
 
 export interface ModelHit {
@@ -304,6 +324,7 @@ export function useSelectorPanelState(
     for (const configId of lookupIdsKey.split('\n')) if (configId) loadPersistedCatalog(configId)
   }, [lookupIdsKey])
   const knownCwd = sw.workspace.quick ? QUICK_CHAT_AGENT_CWD : sw.workspace.cwd
+  // `useKnownCatalogs` already applies the OpenCode API-account projection.
   const known = useKnownCatalogs(knownCwd, lookupIds)
   const knownById = new Map(lookupIds.map((id, i) => [id, known[i] ?? null]))
 
@@ -420,10 +441,7 @@ export function useSelectorPanelState(
   }
 
   const capabilities = capabilitySummary(props.capabilities)
-  const effectiveConfig =
-    sw.agentConfigs.find((config) => config.id === baseAgentConfigId(effectiveId)) ??
-    tabOf(effectiveId)?.config ??
-    null
+  const effectiveConfig = catalogConfig(effectiveId, sw.agentConfigs, allTabs)
   const rawCatalog: ModelCatalog | null = modelOption
     ? {
         id: modelOption.id,
@@ -434,6 +452,14 @@ export function useSelectorPanelState(
     : null
   const effectiveCatalog = resolveAgentCatalog(rawCatalog, effectiveConfig, apiProviders)
   const modelChoices = effectiveCatalog?.options ?? []
+  // Another tab's list comes from `useKnownCatalogs` (projected); the current
+  // agent's live catalog is projected here because it does not.
+  const otherCatalog = other.catalog
+  const currentCatalog = resolveAgentCatalog(
+    sw.liveCatalog,
+    catalogConfig(sw.currentConfigId, sw.agentConfigs, allTabs),
+    apiProviders
+  )
 
   const installView = (
     entry: SupportedAcpAgentEntry,
@@ -523,13 +549,13 @@ export function useSelectorPanelState(
       }
     }
   } else if (viewKind === 'current') {
-    body = { kind: 'current', catalog: sw.liveCatalog }
+    body = { kind: 'current', catalog: currentCatalog }
   } else if (viewEntry && viewTab && !isInstalledTab(viewTab)) {
     body = installView(viewEntry, viewTab, sw.blocked)
-  } else if (other.catalog) {
+  } else if (otherCatalog) {
     body = {
       kind: 'other',
-      catalog: other.catalog,
+      catalog: otherCatalog,
       confirming: Boolean(confirm && confirm.configId === viewId)
     }
   } else if (other.error) {
@@ -551,7 +577,7 @@ export function useSelectorPanelState(
 
   const ownFooter = searching || (!showingMore && sameConfig(viewId, effectiveId))
   const otherHintTab =
-    !ownFooter && !showingMore && viewTab && (viewKind === 'current' || other.catalog)
+    !ownFooter && !showingMore && viewTab && (viewKind === 'current' || otherCatalog)
       ? viewTab
       : null
   const refreshId = searching ? null : (viewId ?? effectiveId)

@@ -9,7 +9,14 @@ import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
 import { prepareChatKey } from '@/stores/acp-store/helpers'
 import { readModelCatalog } from '@/stores/acp-store/model-catalog'
-import { catalogFromPersisted, catalogFromSessionState, type ModelCatalog } from './selector-model'
+import { useQuotaStore } from '@/stores/quota-store'
+import {
+  baseAgentConfigId,
+  catalogFromPersisted,
+  catalogFromSessionState,
+  type ModelCatalog,
+  resolveAgentCatalog
+} from './selector-model'
 
 /**
  * Saved model lists, read on demand. `undefined` = not read yet; `null` = read,
@@ -89,7 +96,9 @@ function useMemoryState(
 
 /**
  * Model lists for several other agents, from memory or the saved lists only.
- * Never starts an agent (search uses this).
+ * Never starts an agent (search uses this). Every list goes through the same
+ * OpenCode provider projection as the current agent's list, so another tab or
+ * a search result never falls back to stale unchecked built-in models.
  */
 export function useKnownCatalogs(
   cwd: string,
@@ -97,14 +106,19 @@ export function useKnownCatalogs(
 ): Array<ModelCatalog | null> {
   const memory = useMemoryState(cwd, configIds)
   const saved = usePersistedCatalogs(useShallow((s) => configIds.map((id) => s.byConfig[id])))
+  const agentConfigs = useAcpStore((s) => s.agentConfigs)
+  const apiProviders = useQuotaStore((s) => s.api.providers)
   return useMemo(
     () =>
-      configIds.map(
-        (_, i) =>
+      configIds.map((configId, i) => {
+        const cached =
           catalogFromSessionState(memory[i].models, memory[i].configOptions) ??
           catalogFromPersisted(saved[i])
-      ),
-    [configIds, memory, saved]
+        const config =
+          agentConfigs?.find((candidate) => candidate.id === baseAgentConfigId(configId)) ?? null
+        return resolveAgentCatalog(cached, config, apiProviders)
+      }),
+    [configIds, memory, saved, agentConfigs, apiProviders]
   )
 }
 
