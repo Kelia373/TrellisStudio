@@ -199,7 +199,9 @@ async fn chat_bot_and_background_dispatch_share_one_permission_tier_contract() {
             "bot {} dispatch permission must be confirmed",
             bot.meta.slug
         );
-        driver.release(&opened).await;
+        // The harness reuses one installed agent process per key; release
+        // kills it in production, so keep it for the next assertion loop and
+        // let shutdown reap it once.
     }
     assert_eq!(
         agent.prompt_count(),

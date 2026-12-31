@@ -1946,7 +1946,7 @@ async fn host_accept_edits_missing_allow_once_is_not_escalated_to_allow_always()
     let _ = tokio::time::timeout(RUN_TIMEOUT, waiter).await;
     let events = h.events_through_terminator().await;
     assert!(
-        kinds(&events).contains(&"permission_request"),
+        events.iter().any(|(kind, _)| kind == "permission_request"),
         "single-call approval without allow_once must ask the user: {events:?}"
     );
     h.finish().await;
@@ -1973,7 +1973,7 @@ async fn bot_host_tool_missing_allow_once_is_not_escalated_to_allow_always() {
     let _ = tokio::time::timeout(RUN_TIMEOUT, waiter).await;
     let events = h.events_through_terminator().await;
     assert!(
-        kinds(&events).contains(&"permission_request"),
+        events.iter().any(|(kind, _)| kind == "permission_request"),
         "bot host tool without allow_once must ask the user: {events:?}"
     );
     h.finish().await;
@@ -2005,7 +2005,7 @@ async fn host_full_access_may_fall_back_to_allow_always_explicitly() {
     );
     let events = h.events_through_terminator().await;
     assert!(
-        !kinds(&events).contains(&"permission_request"),
+        !events.iter().any(|(kind, _)| kind == "permission_request"),
         "full access answers in the host without a card: {events:?}"
     );
     assert!(
@@ -2046,7 +2046,9 @@ async fn unified_permission_tiers_apply_and_confirm_on_opencode() {
         .expect("cancel ask");
     let _ = tokio::time::timeout(RUN_TIMEOUT, waiter).await;
     let ask_events = h.events_through_terminator().await;
-    assert!(kinds(&ask_events).contains(&"permission_request"));
+    assert!(ask_events
+        .iter()
+        .any(|(kind, _)| kind == "permission_request"));
 
     h.acp
         .apply_session_permission_tier(
@@ -2067,7 +2069,9 @@ async fn unified_permission_tiers_apply_and_confirm_on_opencode() {
         StopReason::EndTurn
     );
     let accept_events = h.events_through_terminator().await;
-    assert!(!kinds(&accept_events).contains(&"permission_request"));
+    assert!(!accept_events
+        .iter()
+        .any(|(kind, _)| kind == "permission_request"));
 
     h.acp
         .apply_session_permission_tier(
@@ -2088,7 +2092,9 @@ async fn unified_permission_tiers_apply_and_confirm_on_opencode() {
         StopReason::EndTurn
     );
     let full_events = h.events_through_terminator().await;
-    assert!(!kinds(&full_events).contains(&"permission_request"));
+    assert!(!full_events
+        .iter()
+        .any(|(kind, _)| kind == "permission_request"));
     h.finish().await;
 }
 

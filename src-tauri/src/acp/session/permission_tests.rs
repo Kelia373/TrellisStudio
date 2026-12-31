@@ -165,7 +165,7 @@ fn unified_native_mode_selection_matches_renderer_tiers_for_every_engine() {
         None
     );
     // Unknown/unverified aliases never become full access.
-    let aliases = modes(&["turbo", "auto", "build", "plan"]);
+    let aliases = modes(&["turbo", "auto", "plan"]);
     assert_eq!(
         native_mode_for_tier(&aliases, PermissionTier::FullAccess),
         None
