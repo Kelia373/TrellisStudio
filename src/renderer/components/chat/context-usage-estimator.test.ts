@@ -8,6 +8,7 @@ import {
   type EstimatorMessage,
   estimateContentBlocksTokens,
   estimateTextTokens,
+  IncrementalContextUsageEstimator,
   inferModelContextWindow,
   resolveEffectiveSessionUsage,
   resolveReportedCacheUsage
@@ -380,5 +381,264 @@ describe('computeContextTokenBreakdown', () => {
     const userSeg = breakdown.segments.find((s) => s.key === 'userMessages')!
     expect(userSeg.tokens).toBeGreaterThanOrEqual(1_000)
     expect(segmentSum(breakdown)).toBe(20_000)
+  })
+})
+
+describe('IncrementalContextUsageEstimator', () => {
+  function expectExactMatch(
+    estimator: IncrementalContextUsageEstimator,
+    messages: EstimatorMessage[],
+    toolCalls: ToolCall[],
+    options: { reportedUsage?: SessionUsage | null; modelId?: string } = {}
+  ): void {
+    const modelId = options.modelId ?? 'claude-sonnet-4-5'
+    const reportedUsage = options.reportedUsage ?? null
+    estimator.update(messages, toolCalls)
+    const incrementalEffective = estimator.resolveEffectiveSessionUsage({
+      reportedUsage,
+      modelId,
+      now: 42
+    })
+    const expectedEffective = resolveEffectiveSessionUsage({
+      reportedUsage,
+      messages,
+      toolCalls,
+      modelId,
+      now: 42
+    })
+    expect(incrementalEffective).toEqual(expectedEffective)
+    const incrementalBreakdown = estimator.computeContextTokenBreakdown({
+      usage: incrementalEffective,
+      modelId,
+      injectedContextTokens: 123,
+      skillTokens: 45
+    })
+    const expectedBreakdown = computeContextTokenBreakdown({
+      usage: expectedEffective,
+      messages,
+      toolCalls,
+      modelId,
+      injectedContextTokens: 123,
+      skillTokens: 45
+    })
+    expect(incrementalBreakdown).toEqual(expectedBreakdown)
+  }
+
+  function codeBlock(language: string, code: string): { type: 'text'; text: string } {
+    return { type: 'text', text: `\`\`\`${language}\n${code}\n\`\`\`` }
+  }
+
+  it('matches the full-scan estimator across multi-turn text, code, media, skill/context blocks and large tool output', () => {
+    const messages: EstimatorMessage[] = [
+      userMessage('请帮我检查 src/app.ts 的类型问题'),
+      assistantMessage('好的，我先读取文件。'),
+      { role: 'thought', blocks: [{ type: 'text', text: '先看导出类型与调用链' }] },
+      {
+        role: 'agent',
+        blocks: [
+          { type: 'text', text: '发现一处问题：' },
+          codeBlock('ts', 'export const app: number = "x"'),
+          { type: 'skill', text: 'skill body 技能内容' },
+          { type: 'context', text: 'injected context 注入上下文' }
+        ]
+      },
+      {
+        role: 'user',
+        subagentUpdate: { kind: 'progress' },
+        blocks: [{ type: 'text', text: 'ignored' }]
+      },
+      {
+        role: 'user',
+        blocks: [
+          { type: 'image', data: 'base64' },
+          { type: 'text', text: '截图' }
+        ]
+      },
+      userMessage('继续'),
+      assistantMessage('完成。')
+    ]
+    const toolCalls: ToolCall[] = [
+      {
+        toolCallId: 't1',
+        title: 'read_file',
+        status: 'completed',
+        rawInput: { path: 'src/app.ts' },
+        rawOutput: 'x'.repeat(8192)
+      },
+      {
+        toolCallId: 't2',
+        title: 'edit_file',
+        status: 'pending',
+        rawInput: { path: 'src/app.ts', diff: '...' },
+        content: [{ type: 'diff', path: 'src/app.ts', oldText: 'a', newText: 'b' }]
+      }
+    ]
+    const estimator = new IncrementalContextUsageEstimator()
+    expectExactMatch(estimator, messages, toolCalls)
+    expectExactMatch(estimator, messages, toolCalls, {
+      reportedUsage: reported({
+        used: 80_000,
+        cacheReadTokens: 50_000,
+        uncachedInputTokens: 20_000
+      })
+    })
+    expect(
+      estimator.resolveEffectiveSessionUsage({
+        reportedUsage: reported({ used: 80_000 }),
+        modelId: 'claude-sonnet-4-5'
+      })?.estimated
+    ).toBe(false)
+    expect(
+      estimator.resolveEffectiveSessionUsage({
+        reportedUsage: reported({ used: 80_000 }),
+        modelId: 'claude-sonnet-4-5'
+      })?.cacheReadTokens
+    ).toBeNull()
+  })
+
+  it('tracks streaming appends, tail edits, tool pending→completed, truncation, replay and reset without drift', () => {
+    const estimator = new IncrementalContextUsageEstimator()
+    const tools: ToolCall[] = [
+      {
+        toolCallId: 't1',
+        title: 'run_command',
+        status: 'pending',
+        rawInput: { command: 'bun test' }
+      }
+    ]
+    const first: EstimatorMessage[] = [
+      userMessage('开始'),
+      { role: 'agent', blocks: [{ type: 'text', text: 'hello' }] }
+    ]
+    expectExactMatch(estimator, first, tools)
+
+    // Streaming append into the tail message (object + blocks replaced each tick).
+    const streamed = [...first]
+    for (const chunk of [' world', ' 你好', ' 世界', ' \n```ts\nconst x = 1\n```']) {
+      const last = streamed[streamed.length - 1]
+      const lastBlock = last.blocks![last.blocks!.length - 1]
+      streamed[streamed.length - 1] = {
+        ...last,
+        blocks: [
+          ...last.blocks!.slice(0, -1),
+          { ...lastBlock, text: (lastBlock.text ?? '') + chunk }
+        ]
+      }
+      expectExactMatch(estimator, streamed, tools)
+    }
+
+    // Append a new thought + agent tail.
+    streamed.push(thoughtMessage('继续思考'))
+    expectExactMatch(estimator, streamed, tools)
+    streamed.push({ role: 'agent', blocks: [{ type: 'text', text: '' }] })
+    expectExactMatch(estimator, streamed, tools)
+
+    // Tool result pending → completed (new tool call object, big output).
+    const completedTools: ToolCall[] = [
+      {
+        ...tools[0],
+        status: 'completed',
+        rawOutput: 'ok\n'.repeat(4096)
+      }
+    ]
+    expectExactMatch(estimator, streamed, completedTools)
+
+    // Tool output updated in place at the tail.
+    const updatedTools: ToolCall[] = [
+      { ...completedTools[0], rawOutput: completedTools[0].rawOutput + 'tail' }
+    ]
+    expectExactMatch(estimator, streamed, updatedTools)
+
+    // Edit a middle message.
+    const edited = streamed.map((message, index) =>
+      index === 1
+        ? { ...message, blocks: [{ type: 'text', text: 'rewritten history 历史' }] }
+        : message
+    )
+    expectExactMatch(estimator, edited, updatedTools)
+
+    // Truncate messages and tools.
+    expectExactMatch(estimator, edited.slice(0, 2), updatedTools.slice(0, 0))
+    expectExactMatch(estimator, edited.slice(1, 3), updatedTools)
+
+    // Prepend older history (lazy backfill).
+    const prepended: EstimatorMessage[] = [
+      userMessage('更早的问题 1'),
+      assistantMessage('更早的回答 1'),
+      ...edited
+    ]
+    expectExactMatch(estimator, prepended, updatedTools)
+
+    // History replay: completely fresh objects with the same content.
+    const replayed = prepended.map((message) => ({
+      ...message,
+      blocks: message.blocks?.map((block) => ({ ...block }))
+    }))
+    expectExactMatch(
+      estimator,
+      replayed,
+      updatedTools.map((call) => ({ ...call }))
+    )
+    // Replay once more with no content change must not double count.
+    expectExactMatch(
+      estimator,
+      replayed.map((message) => ({ ...message, blocks: [...(message.blocks ?? [])] })),
+      updatedTools
+    )
+
+    // Explicit reset + reload.
+    estimator.reset()
+    expect(
+      estimator.resolveEffectiveSessionUsage({ reportedUsage: null, modelId: null })
+    ).toBeNull()
+    expectExactMatch(estimator, replayed, updatedTools)
+  })
+
+  it('reuses unchanged tool-call serialization on message-only updates', () => {
+    let serializations = 0
+    const rawOutput = {
+      toJSON: () => {
+        serializations += 1
+        return { output: 'large-ish' }
+      }
+    }
+    const tools: ToolCall[] = [
+      { toolCallId: 't1', title: 'read_file', rawInput: { path: 'a.ts' }, rawOutput }
+    ]
+    const estimator = new IncrementalContextUsageEstimator()
+    const messages: EstimatorMessage[] = [userMessage('first')]
+    estimator.update(messages, tools)
+    expect(estimator.resolveEffectiveSessionUsage({ reportedUsage: null })).not.toBeNull()
+    expect(serializations).toBe(1)
+
+    const nextMessages: EstimatorMessage[] = [
+      ...messages,
+      { role: 'agent', blocks: [{ type: 'text', text: 'reply' }] }
+    ]
+    estimator.update(nextMessages, tools)
+    const effective = estimator.resolveEffectiveSessionUsage({ reportedUsage: null })
+    expect(effective).not.toBeNull()
+    const breakdown = estimator.computeContextTokenBreakdown({ usage: effective })
+    expect(breakdown.totalTokens).toBeGreaterThan(0)
+    expect(serializations).toBe(1)
+
+    // A genuinely changed tool output re-serializes only that call.
+    const nextTools: ToolCall[] = [
+      tools[0],
+      {
+        toolCallId: 't2',
+        title: 'other',
+        rawInput: 'x',
+        rawOutput: {
+          toJSON: () => {
+            serializations += 1
+            return 'b'
+          }
+        }
+      }
+    ]
+    estimator.update(nextMessages, nextTools)
+    expect(serializations).toBe(2)
+    expectExactMatch(estimator, nextMessages, nextTools)
   })
 })

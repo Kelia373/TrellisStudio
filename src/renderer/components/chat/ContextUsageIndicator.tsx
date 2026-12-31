@@ -38,6 +38,11 @@ interface ContextUsageIndicatorProps {
   effectiveUsage?: SessionUsage | null
   /** Token segment breakdown for the context details. */
   tokenBreakdown?: ContextTokenBreakdown | null
+  /**
+   * Lazy breakdown provider, called only while the details popover/sheet is
+   * open. Preferred over eagerly computing the breakdown on every stream tick.
+   */
+  resolveTokenBreakdown?: () => ContextTokenBreakdown | null
   /** Latest turn performance snapshot for the context details. */
   turnTelemetry?: TurnTelemetrySnapshot | null
   className?: string
@@ -341,6 +346,7 @@ export function ContextUsageIndicator({
   messages,
   effectiveUsage,
   tokenBreakdown,
+  resolveTokenBreakdown,
   turnTelemetry,
   className,
   onCompact,
@@ -382,12 +388,23 @@ export function ContextUsageIndicator({
 
   const percent = displayedUsagePercent(visible)
   const offset = CIRCUMFERENCE * (1 - percent / 100)
-  const richContent = hasActiveTokenBreakdown(tokenBreakdown) || Boolean(turnTelemetry)
+  const detailsOpen = cardOpen || sheetOpen
+  const hasLazyBreakdown = tokenBreakdown === undefined && resolveTokenBreakdown !== undefined
+  const breakdown =
+    tokenBreakdown !== undefined
+      ? tokenBreakdown
+      : detailsOpen && resolveTokenBreakdown
+        ? resolveTokenBreakdown()
+        : null
+  const richContent =
+    hasActiveTokenBreakdown(breakdown) ||
+    Boolean(turnTelemetry) ||
+    (hasLazyBreakdown && !detailsOpen)
 
   const details = (showHeading: boolean) => (
     <ContextUsageDetails
       usage={visible}
-      tokenBreakdown={tokenBreakdown}
+      tokenBreakdown={breakdown}
       turnTelemetry={turnTelemetry}
       showHeading={showHeading}
       warning={warning}
