@@ -509,7 +509,7 @@ These are the `acp_*`, `claude_accounts_*`, `ws_channel_*` and `codex_cli_auth_s
 | `acp_set_session_new_timeout` | Sets or clears the `session/new` timeout override. `0` is rejected. `TROUPE_ACP_SESSION_NEW_TIMEOUT_SECS` takes precedence. |
 | `acp_set_session_reopen_timeout` | Sets or clears the `session/load` and `session/resume` timeout override. `0` is rejected. `TROUPE_ACP_SESSION_REOPEN_TIMEOUT_SECS` takes precedence. |
 | `acp_set_agent_idle_window` | Sets or clears the App Preferences override of how long an idle agent stays alive. `0` is rejected. `TROUPE_AGENT_IDLE_REAP_SECS` and a locked server window take precedence. Browser equivalent: `POST /host/agent-idle-window`. |
-| `acp_get_agent_idle_window` | Returns the idle window in use as `{secs, source}`, with `source` one of `env`, `operator`, `setting` or `default`. Browser equivalent: `GET /host/agent-idle-window`. |
+| `acp_get_agent_idle_window` | Returns the idle window in use as `{secs, source}` plus the unified tier/budget fields (`activeSecs`, `backgroundSecs`, `appBackgroundSecs`, `warmSecs`, `oneShotFallbackSecs`, `maxPrewarmAgents`, `maxIdleAgents`), with `source` one of `env`, `operator`, `setting` or `default`. Browser equivalent: `GET /host/agent-idle-window`. |
 | `acp_fetch_registry_snapshot` | The registry check behind "Check for updates". Takes `forceRefresh?`, shares the catalog's snapshot cache, and fails when the host has no catalog store. `/ws` equivalent: `fetch_acp_registry_snapshot`. |
 | `acp_install_registry_binary` | Legacy desktop-only install of a registry release archive (`agentId`, `archiveUrl`, `cmd`, `args?`) into `<app data dir>/acp-registry-binaries/<agentId>`. The archive URL must be `https`. The verified install is `install_acp_agent`. |
 | `claude_accounts_list` | Returns the Claude Accounts snapshot. `/ws` equivalent: `list_claude_accounts`. |
@@ -525,7 +525,8 @@ These are the `acp_*`, `claude_accounts_*`, `ws_channel_*` and `codex_cli_auth_s
 | `acp_list_interrupted_sessions` | Lists interrupted turns available for recovery. |
 | `acp_consume_interrupted_session` | Clears the interruption marker for a turn the user continues. |
 | `acp_dismiss_interrupted_session` | Dismisses one interrupted turn without resuming it. |
-| `acp_set_focused_session` | Reports the session currently in focus. |
+| `acp_set_focused_session` | Reports the session currently in focus (compatibility wrapper: visible app + user active). |
+| `acp_report_agent_presence` | Reports `{focusedSessionId, appVisible, userActive}` to the idle policy. Pure in-memory hint; stale/missing user activity falls back to the 3-minute background window. Browser equivalent: `POST /host/agent-presence`. |
 | `acp_set_session_full_access` | Sets the full-access approval policy for a session. |
 | `acp_history_delete` | Deletes a persisted session and notifies `chat_history` watchers. Returns `true` when it deleted and `false` when the session was already absent. |
 | `acp_history_save` | Legacy write path for the renderer's one-shot wipe migration. Writes the legacy store, then imports it into the host store. |
@@ -769,6 +770,7 @@ Each route is behind the web token gate when the host has one (`GATED_PREFIXES` 
 | `/acp/recovery/consume` | `POST` | `acp_consume_interrupted_session` |
 | `/acp/recovery/dismiss` | `POST` | `acp_dismiss_interrupted_session` |
 | `/host/agent-idle-window` | `GET`, `POST` | `acp_get_agent_idle_window`, `acp_set_agent_idle_window` |
+| `/host/agent-presence` | `POST` | `acp_report_agent_presence` |
 
 ## ACP Agent Chat Events
 

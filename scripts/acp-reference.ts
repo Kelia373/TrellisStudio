@@ -82,7 +82,9 @@ function httpRoutes(root: string): string[] {
   const router = ['mod.rs', 'host_routes.rs']
     .map((file) => withoutCommentLines(read(root, `src-tauri/src/web/router/${file}`)))
     .join('\n')
-  return sortedUnique(capture(router, /\.route\(\s*"(\/acp\/[^"]*|\/host\/agent-idle-window)"/g))
+  return sortedUnique(
+    capture(router, /\.route\(\s*"(\/acp\/[^"]*|\/host\/(?:agent-idle-window|agent-presence))"/g)
+  )
 }
 
 export function collectAcpReference(root: string = REPO_ROOT): AcpReference {
