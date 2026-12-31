@@ -8,14 +8,13 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::TaskSession;
 use crate::acp::session_persistence::UNASSIGNED_PROJECT_ID;
 use crate::bots::SessionPackage;
 use crate::path_validation::{strip_verbatim_path, strip_verbatim_prefix};
 use crate::web::project_registry::ProjectRegistry;
-use crate::worktree::WorktreeManager;
+use crate::worktree::inspect_linked_worktree;
 
 /// The execution directory resolved once before a job is scheduled. Project
 /// turns carry the registered project id and canonical directory; explicit
@@ -133,197 +132,6 @@ fn resolve_mounted_project(
     })
 }
 
-fn git_path_output_lines(cwd: &Path, args: &[&str]) -> Result<Vec<String>, String> {
-    let cwd = plain_path(cwd);
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(&cwd)
-        .args(args)
-        .output()
-        .map_err(|error| format!("git is unavailable: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!("git {} failed", args.join(" "))
-        } else {
-            stderr
-        });
-    }
-    let lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect();
-    if lines.is_empty() {
-        return Err(format!("git {} returned an empty path", args.join(" ")));
-    }
-    Ok(lines)
-}
-
-fn resolve_reported_git_path(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
-    let raw = raw.trim();
-    let path = Path::new(raw);
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    };
-    let resolved = std::fs::canonicalize(&joined)
-        .map_err(|error| format!("cannot resolve git path '{}': {error}", joined.display()))?;
-    Ok(strip_verbatim_path(resolved))
-}
-
-struct LinkedWorktreeProbe {
-    git_dir: PathBuf,
-    common_dir: PathBuf,
-}
-
-/// Resolve the target itself as a real, live linked Git worktree. The target
-/// must be its own Git top-level (rejects an ordinary directory inside the
-/// main checkout), have a per-worktree git-dir under the common dir's
-/// `worktrees/` directory (rejects a main checkout or another repository), and
-/// that common dir is then matched against the registered project's repo.
-/// One `git rev-parse` call returns all three paths so a queued turn does not
-/// pay three separate Git process starts (important under Windows contention).
-fn probe_linked_worktree(
-    canonical_target: &Path,
-    raw: &str,
-) -> Result<LinkedWorktreeProbe, String> {
-    let probe_error = |error: String| {
-        format!(
-            "explicit worktree '{raw}' is not a live linked worktree ({error}); refusing to fall back to the bot directory"
-        )
-    };
-    let lines = git_path_output_lines(
-        canonical_target,
-        &[
-            "rev-parse",
-            "--show-toplevel",
-            "--git-dir",
-            "--git-common-dir",
-        ],
-    )
-    .map_err(probe_error)?;
-    if lines.len() < 3 {
-        return Err(probe_error(format!(
-            "git rev-parse returned {} path(s), expected top-level, git-dir and common-dir",
-            lines.len()
-        )));
-    }
-    let top_level = resolve_reported_git_path(canonical_target, &lines[0]).map_err(probe_error)?;
-    if top_level != canonical_target {
-        return Err(format!(
-            "explicit worktree '{raw}' is not a live linked worktree (git top-level is {}, not the requested path); refusing to fall back to the bot directory",
-            top_level.display()
-        ));
-    }
-    let git_dir = resolve_reported_git_path(canonical_target, &lines[1]).map_err(probe_error)?;
-    let common_dir = resolve_reported_git_path(canonical_target, &lines[2]).map_err(probe_error)?;
-    if git_dir == common_dir || !git_dir.starts_with(common_dir.join("worktrees")) {
-        return Err(format!(
-            "explicit worktree '{raw}' is the registered project root or main checkout, not a live linked worktree; refusing to fall back to the bot directory"
-        ));
-    }
-    if !git_dir.is_dir() {
-        return Err(format!(
-            "explicit worktree '{raw}' is not a live linked worktree (worktree metadata is missing); refusing to fall back to the bot directory"
-        ));
-    }
-    Ok(LinkedWorktreeProbe {
-        git_dir,
-        common_dir,
-    })
-}
-
-fn target_git_pointer(canonical_target: &Path) -> Result<PathBuf, String> {
-    let git_file = canonical_target.join(".git");
-    let text = std::fs::read_to_string(&git_file)
-        .map_err(|error| format!("target .git metadata cannot be read ({error})"))?;
-    let pointer = text
-        .trim()
-        .strip_prefix("gitdir:")
-        .map(str::trim)
-        .filter(|pointer| !pointer.is_empty())
-        .ok_or_else(|| "target .git file does not contain a gitdir pointer".to_string())?;
-    resolve_reported_git_path(canonical_target, pointer)
-}
-
-fn metadata_back_pointer(probe: &LinkedWorktreeProbe) -> Result<PathBuf, String> {
-    let gitdir_file = probe.git_dir.join("gitdir");
-    let text = std::fs::read_to_string(&gitdir_file)
-        .map_err(|error| format!("worktree metadata gitdir file cannot be read ({error})"))?;
-    let pointer = text.trim();
-    if pointer.is_empty() {
-        return Err("worktree metadata gitdir file is empty".to_string());
-    }
-    resolve_reported_git_path(&probe.git_dir, pointer)
-}
-
-/// Confirm ownership after the target's Git probe already passed and its common
-/// dir matched the single registered project: only this project's filtered
-/// worktree inventory is consulted, the canonical target must be a live
-/// non-prunable branch entry, and both sides of the worktree registration must
-/// point at each other (target `.git` -> per-worktree git-dir and metadata
-/// `gitdir` -> target `.git`).
-fn validate_registered_worktree(
-    project_id: &str,
-    project_root: &Path,
-    canonical_target: &Path,
-    probe: &LinkedWorktreeProbe,
-    raw: &str,
-) -> Result<(), String> {
-    let forward = target_git_pointer(canonical_target).map_err(|error| {
-        format!(
-            "explicit worktree '{raw}' is not a registered worktree of project '{project_id}' ({error}); refusing to fall back to the bot directory"
-        )
-    })?;
-    if forward != probe.git_dir {
-        return Err(format!(
-            "explicit worktree '{raw}' is not a registered worktree of project '{project_id}' (target .git points to {}, expected {}); refusing to fall back to the bot directory",
-            forward.display(),
-            probe.git_dir.display()
-        ));
-    }
-    let reverse = metadata_back_pointer(probe).map_err(|error| {
-        format!(
-            "explicit worktree '{raw}' is not a registered worktree of project '{project_id}' ({error}); refusing to fall back to the bot directory"
-        )
-    })?;
-    let expected_target_git = std::fs::canonicalize(canonical_target.join(".git"))
-        .map(strip_verbatim_path)
-        .map_err(|error| {
-            format!(
-                "explicit worktree '{raw}' is not a registered worktree of project '{project_id}' (target .git metadata cannot be resolved: {error}); refusing to fall back to the bot directory"
-            )
-        })?;
-    if reverse != expected_target_git {
-        return Err(format!(
-            "explicit worktree '{raw}' is not a registered worktree of project '{project_id}' (worktree metadata gitdir points to {}, expected {}); refusing to fall back to the bot directory",
-            reverse.display(),
-            expected_target_git.display()
-        ));
-    }
-    let root_plain = plain_path(project_root);
-    let entries = WorktreeManager::list(&root_plain).map_err(|error| {
-        format!(
-            "explicit worktree '{raw}' could not be verified against the live worktree list of project '{project_id}' ({error}); refusing to fall back to the bot directory"
-        )
-    })?;
-    let listed = entries.iter().any(|entry| {
-        std::fs::canonicalize(&entry.path)
-            .ok()
-            .map(strip_verbatim_path)
-            .is_some_and(|path| path == canonical_target)
-    });
-    if !listed {
-        return Err(format!(
-            "explicit worktree '{raw}' is not a registered worktree of project '{project_id}' (no live non-prunable branch entry matches the target path); refusing to fall back to the bot directory"
-        ));
-    }
-    Ok(())
-}
-
 fn resolve_explicit_worktree(
     registry: &ProjectRegistry,
     raw: &str,
@@ -339,7 +147,11 @@ fn resolve_explicit_worktree(
             "explicit worktree '{raw}' is not a directory; refusing to fall back to the bot directory"
         ));
     }
-    let probe = probe_linked_worktree(&canonical, raw)?;
+    let worktree = inspect_linked_worktree(&canonical).map_err(|error| {
+        format!(
+            "explicit worktree '{raw}' is not a live linked worktree ({error}); refusing to fall back to the bot directory"
+        )
+    })?;
 
     let snapshot = registry.snapshot();
     let mut active_matches: Vec<(String, PathBuf)> = Vec::new();
@@ -360,7 +172,7 @@ fn resolve_explicit_worktree(
         if !root_canonical.is_dir() {
             continue;
         }
-        if !common_dir_matches_registered_root(&root_canonical, &probe.common_dir) {
+        if !worktree.belongs_to_project_root(&root_canonical) {
             continue;
         }
         if project.is_archived {
@@ -385,8 +197,14 @@ fn resolve_explicit_worktree(
         ));
     }
     if let Some((project_id, project_root)) = active_matches.into_iter().next() {
-        validate_registered_worktree(&project_id, &project_root, &canonical, &probe, raw)?;
-        let cwd = plain_path(&canonical);
+        worktree
+            .verify_registered_to(&project_root)
+            .map_err(|error| {
+                format!(
+                    "explicit worktree '{raw}' is not a registered worktree of project '{project_id}' ({error}); refusing to fall back to the bot directory"
+                )
+            })?;
+        let cwd = plain_path(worktree.canonical_root());
         return Ok(ResolvedWorkspace {
             project_id: Some(project_id),
             worktree_path: Some(cwd.clone()),
@@ -394,7 +212,13 @@ fn resolve_explicit_worktree(
         });
     }
     if let Some((project_id, project_root)) = archived_match {
-        validate_registered_worktree(&project_id, &project_root, &canonical, &probe, raw)?;
+        worktree
+            .verify_registered_to(&project_root)
+            .map_err(|error| {
+                format!(
+                    "explicit worktree '{raw}' is not a registered worktree of project '{project_id}' ({error}); refusing to fall back to the bot directory"
+                )
+            })?;
         return Err(format!(
             "explicit worktree '{raw}' belongs to archived project '{project_id}'; refusing to fall back to the bot directory"
         ));
@@ -403,22 +227,6 @@ fn resolve_explicit_worktree(
         "explicit worktree '{raw}' is not a registered worktree of any active project; refusing to fall back to the bot directory"
     ))
 }
-
-/// Match the target worktree's Git common dir to one registered project
-/// without shelling out to git for every registered project. The target
-/// common dir came from `git rev-parse --git-common-dir`; comparing it with
-/// the canonical `.git` directory of each project is a filesystem check only
-/// (no extra Git process). The eventual `WorktreeManager::list` call is made
-/// once, only for the project that matches here.
-fn common_dir_matches_registered_root(root_canonical: &Path, target_common_dir: &Path) -> bool {
-    let root_plain = strip_verbatim_path(root_canonical.to_path_buf());
-    let root_git = root_plain.join(".git");
-    std::fs::canonicalize(&root_git)
-        .ok()
-        .map(strip_verbatim_path)
-        .is_some_and(|git| git == target_common_dir)
-}
-
 /// Resolve the single execution directory for a turn from the shared project
 /// registry and, for explicit worktrees, real Git worktree ownership. Invalid,
 /// archived, unregistered, missing, stale/prunable, or ambiguous
