@@ -451,11 +451,10 @@ export function pickRejectOption(options: PermissionOption[]): PermissionOption 
 }
 
 /**
- * Prefer the narrowest allow (`allow_once`) as the single primary action;
- * fall back to the first allow option when only broader allows exist.
+ * Only the narrowest allow (`allow_once`) may be the single primary action.
+ * Broader allows (for example `allow_always`) stay secondary, never promoted
+ * by fallback.
  */
 export function pickPrimaryAllowOption(options: PermissionOption[]): PermissionOption | null {
-  const allows = options.filter(isAllowOption)
-  if (allows.length === 0) return null
-  return allows.find((o) => o.kind === 'allow_once') ?? allows[0]
+  return options.find((o) => o.kind === 'allow_once') ?? null
 }
