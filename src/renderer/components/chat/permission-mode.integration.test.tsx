@@ -72,8 +72,8 @@ vi.mock('framer-motion', async () => {
 })
 
 import { invoke } from '@tauri-apps/api/core'
-import { HOST_FULL_ACCESS_MODE_ID } from '@/lib/agents/permission-tiers'
 import { _resetAcpTransportForTests } from '@/lib/acp-transport'
+import { HOST_FULL_ACCESS_MODE_ID } from '@/lib/agents/permission-tiers'
 import type { AcpSession } from '@/stores/acp-store'
 import { agentReuseKey, useAcpStore } from '@/stores/acp-store'
 import { FRESH, seedSession } from '@/stores/acp-store/testkit'

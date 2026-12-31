@@ -2588,7 +2588,7 @@ describe('switchAgent (story 3)', () => {
       if (command === 'acp_promote_session') return undefined
       if (command === 'acp_new_session')
         return {
-          sessionId: 's-new',
+          sessionId: 's-new-perm-rollback',
           modes: {
             currentModeId: 'build',
             availableModes: [
@@ -2610,7 +2610,9 @@ describe('switchAgent (story 3)', () => {
     ).resolves.toBeNull()
     expect(calls).not.toContain('acp_send_prompt')
     const stillOld = useAcpStore.getState().sessions['s-old']
-    expect(stillOld.lastError).toMatch(/Could not confirm permission "full-access" on the new agent/)
+    expect(stillOld.lastError).toMatch(
+      /Could not confirm permission "full-access" on the new agent/
+    )
     expect(stillOld.switching).toBeNull()
   })
 

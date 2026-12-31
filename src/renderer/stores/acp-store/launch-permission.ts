@@ -46,7 +46,9 @@ export function assertLaunchPermissionConfirmed(input: {
 }): void {
   const { session, pending, botPick } = input
   if (!session || session.status === 'closed') {
-    throw new Error('Could not confirm permission before sending the first message: the session is not live')
+    throw new Error(
+      'Could not confirm permission before sending the first message: the session is not live'
+    )
   }
   const permission = session.permission
   if (permission && (!permission.confirmed || permission.blockedReason)) {
