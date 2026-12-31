@@ -66,7 +66,7 @@ describe('PermissionPrompt', () => {
   })
 
   describe('desktop baseline', () => {
-    it('keeps size="sm" sizing, aria-live and the shipped footnote', () => {
+    it('keeps size="sm" sizing, aria-live and the concise baseline footnote', () => {
       render(<PermissionPrompt permission={permission()} />)
 
       const allow = screen.getByRole('button', { name: 'Allow once' })
@@ -79,9 +79,10 @@ describe('PermissionPrompt', () => {
       expect(section.querySelector('fieldset')).toHaveClass('gap-2')
       expect(section.querySelector('fieldset')).not.toHaveClass('gap-3')
 
-      const footnote = screen.getByText(/Choose an option to resume the agent/)
-      expect(footnote).toHaveClass('text-2xs')
-      expect(footnote.className).toContain('text-muted-foreground/70')
+      const footnote = screen.getByText('Choose an option to continue.')
+      expect(footnote).toHaveClass('text-xs')
+      expect(footnote).not.toHaveClass('text-2xs')
+      expect(footnote.className).not.toContain('/70')
     })
 
     it('answers on the first tap, with no activation guard', () => {
@@ -143,8 +144,10 @@ describe('PermissionPrompt', () => {
       expect(section).not.toHaveAttribute('aria-live')
       expect(section.querySelector('fieldset')).toHaveClass('gap-3')
 
-      const footnote = screen.getByText(/Choose an option to resume the agent/)
-      expect(footnote).toHaveClass('text-2xs', 'text-muted-foreground')
+      const footnote = screen.getByText('Choose an option to continue.')
+      expect(footnote).toHaveClass('text-xs')
+      expect(footnote).not.toHaveClass('text-2xs')
+      expect(footnote).toHaveClass('text-muted-foreground')
       expect(footnote.className).not.toContain('/70')
     })
 
@@ -370,22 +373,28 @@ describe('PermissionPrompt', () => {
     const childPermission = (): PendingPermission =>
       permission('req-1', {
         agentId: 'agent-codex',
-        toolCall: { title: 'bun test src/retry' }
+        toolCall: {
+          title: 'bun test src/retry',
+          kind: 'execute',
+          rawInput: { command: 'bun test src/retry' }
+        }
       })
 
     it('labels the approval with the asking child and its worktree', () => {
       toolCallsRef.current = { s1: [childRun()] }
       render(<PermissionPrompt permission={childPermission()} />)
 
-      const heading = screen.getByRole('heading', { name: /Approval needed/ })
-      expect(heading).toHaveTextContent('Approval needed')
+      const heading = screen.getByRole('heading', { name: /Request to run a terminal command/ })
+      expect(heading).toHaveTextContent('Request to run a terminal command')
       expect(heading).toHaveTextContent('Implement the retry fix')
-      expect(screen.getByTestId('permission-prompt')).toHaveTextContent(
-        'Codex sub-agent wants to run bun test src/retry in its worktree.'
+      expect(screen.getByTestId('permission-worktree-note')).toHaveTextContent('Separate worktree')
+      expect(screen.getByTestId('permission-prompt')).not.toHaveTextContent(
+        'sub-agent wants to run'
       )
+      expect(screen.getByTestId('permission-command-text')).toHaveTextContent('bun test src/retry')
     })
 
-    it('drops the worktree tail for a shared workspace', () => {
+    it('drops the worktree note for a shared workspace', () => {
       toolCallsRef.current = {
         s1: [
           childRun({
@@ -395,22 +404,21 @@ describe('PermissionPrompt', () => {
       }
       render(<PermissionPrompt permission={childPermission()} />)
 
-      expect(screen.getByTestId('permission-prompt')).toHaveTextContent(
-        'Codex sub-agent wants to run bun test src/retry.'
+      expect(screen.queryByTestId('permission-worktree-note')).toBeNull()
+      expect(screen.getByTestId('permission-prompt')).not.toHaveTextContent(
+        'sub-agent wants to run'
       )
     })
 
-    it('keeps the plain agent wording when no running child matches', () => {
+    it('keeps the plain agent heading when no running child matches', () => {
       toolCallsRef.current = {
         s1: [childRun({ state: { activity: 'idle', end: { reason: 'completed' } } })]
       }
       render(<PermissionPrompt permission={childPermission()} />)
 
-      const heading = screen.getByRole('heading', { name: /Approval needed/ })
+      const heading = screen.getByRole('heading', { name: /Request to run a terminal command/ })
       expect(heading).not.toHaveTextContent('·')
-      expect(screen.getByTestId('permission-prompt')).toHaveTextContent(
-        'The agent is waiting for permission to run'
-      )
+      expect(heading).not.toHaveTextContent('Implement the retry fix')
     })
   })
 })
