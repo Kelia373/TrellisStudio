@@ -89,10 +89,7 @@ import { COMPOSER_FOLD_MAX_HEIGHT, useComposerFold } from './composer/use-compos
 import { useMorphLanded } from './composer/use-morph-landed'
 import { useTermulTools } from './composer/use-termul-tools'
 import { buildComposerSend } from './composer-send-blocks'
-import {
-  computeContextTokenBreakdown,
-  resolveEffectiveSessionUsage
-} from './context-usage-estimator'
+import { IncrementalContextUsageEstimator } from './context-usage-estimator'
 import { FileMentionMenu } from './FileMentionMenu'
 import { PermissionPrompt } from './PermissionPrompt'
 import { PromptQueuePanel } from './PromptQueuePanel'
@@ -304,20 +301,32 @@ export function ChatInputBar({
   const turnTelemetry = useAcpStoreVisible((s) => s.turnTelemetry?.[session.id] ?? null, isVisible)
   const modelId = sessionModelSnapshot(session)?.modelId ?? null
   // Effective context usage: real agent report when usable, else a local
-  // transcript estimate once the session has a real user turn.
-  const effectiveUsage = useMemo(
-    () =>
-      resolveEffectiveSessionUsage({
-        reportedUsage: sessionUsage,
-        messages,
-        toolCalls,
-        modelId
-      }),
-    [sessionUsage, messages, toolCalls, modelId]
-  )
-  const tokenBreakdown = useMemo(
-    () => computeContextTokenBreakdown({ usage: effectiveUsage, messages, toolCalls, modelId }),
-    [effectiveUsage, messages, toolCalls, modelId]
+  // transcript estimate once the session has a real user turn. The estimator
+  // caches per-message / per-tool-call contributions so streaming flushes only
+  // recompute the changed tail (and a session switch starts from a clean cache).
+  const contextEstimatorRef = useRef<{
+    sessionId: string
+    estimator: IncrementalContextUsageEstimator
+  } | null>(null)
+  if (contextEstimatorRef.current?.sessionId !== session.id) {
+    contextEstimatorRef.current = {
+      sessionId: session.id,
+      estimator: new IncrementalContextUsageEstimator()
+    }
+  }
+  const contextEstimator = contextEstimatorRef.current.estimator
+  const effectiveUsage = useMemo(() => {
+    contextEstimator.update(messages, toolCalls)
+    return contextEstimator.resolveEffectiveSessionUsage({
+      reportedUsage: sessionUsage,
+      modelId
+    })
+  }, [contextEstimator, sessionUsage, messages, toolCalls, modelId])
+  // The segment breakdown is only shown inside the opened context popover /
+  // sheet, so derive it on demand instead of rescanning on every stream tick.
+  const resolveTokenBreakdown = useCallback(
+    () => contextEstimator.computeContextTokenBreakdown({ usage: effectiveUsage, modelId }),
+    [contextEstimator, effectiveUsage, modelId]
   )
   const { currentAgentConfigId, agentTemplateId, agentIcon } = useComposerAgent(session)
   const { connectors, host: connectorsHost } = useChatConnectors(session)
@@ -928,7 +937,7 @@ export function ChatInputBar({
                       <ContextUsageIndicator
                         usage={sessionUsage}
                         effectiveUsage={effectiveUsage}
-                        tokenBreakdown={tokenBreakdown}
+                        resolveTokenBreakdown={resolveTokenBreakdown}
                         turnTelemetry={turnTelemetry}
                         messages={messages}
                         className="-mr-2 -my-[3px]"
@@ -969,7 +978,7 @@ export function ChatInputBar({
                         <ContextUsageIndicator
                           usage={sessionUsage}
                           effectiveUsage={effectiveUsage}
-                          tokenBreakdown={tokenBreakdown}
+                          resolveTokenBreakdown={resolveTokenBreakdown}
                           turnTelemetry={turnTelemetry}
                           messages={messages}
                           onCompact={onCompact}
@@ -1031,7 +1040,7 @@ export function ChatInputBar({
                             <ContextUsageIndicator
                               usage={sessionUsage}
                               effectiveUsage={effectiveUsage}
-                              tokenBreakdown={tokenBreakdown}
+                              resolveTokenBreakdown={resolveTokenBreakdown}
                               turnTelemetry={turnTelemetry}
                               messages={messages}
                               onCompact={onCompact}

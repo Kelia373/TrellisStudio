@@ -171,15 +171,51 @@ function isCjkChar(char: string): boolean {
   return CJK_CHAR.test(char)
 }
 
-function rawTextTokens(text: string): number {
-  if (!text) return 0
+interface TextCharCounts {
+  cjk: number
+  other: number
+}
+
+function countTextChars(text: string): TextCharCounts {
   let cjk = 0
   let other = 0
   for (const char of text) {
     if (isCjkChar(char)) cjk += 1
     else other += 1
   }
-  return cjk * CJK_TOKENS_PER_CHAR + other * OTHER_TOKENS_PER_CHAR
+  return { cjk, other }
+}
+
+function textTokensFromCounts(counts: TextCharCounts): number {
+  return counts.cjk * CJK_TOKENS_PER_CHAR + counts.other * OTHER_TOKENS_PER_CHAR
+}
+
+/**
+ * Character counts for `nextText`, reusing `prev` when `nextText` is an
+ * in-place append to `prevText` (the streaming tail case). The resulting
+ * counts are identical to a full scan so token estimates stay bit-identical.
+ */
+function nextTextCounts(
+  prev: TextCharCounts | undefined,
+  prevText: string | undefined,
+  nextText: string
+): TextCharCounts {
+  if (!nextText) return { cjk: 0, other: 0 }
+  if (
+    prev &&
+    prevText !== undefined &&
+    nextText.length > prevText.length &&
+    nextText.startsWith(prevText)
+  ) {
+    const delta = countTextChars(nextText.slice(prevText.length))
+    return { cjk: prev.cjk + delta.cjk, other: prev.other + delta.other }
+  }
+  return countTextChars(nextText)
+}
+
+function rawTextTokens(text: string): number {
+  if (!text) return 0
+  return textTokensFromCounts(countTextChars(text))
 }
 
 /**
@@ -364,13 +400,7 @@ interface VisibleTokenSegments {
   assistantReply: number
 }
 
-function visibleSegments(
-  messages: readonly EstimatorMessage[],
-  toolCalls: readonly ToolCall[] | undefined,
-  injectedContextTokens: number | undefined,
-  skillTokens: number | undefined
-): VisibleTokenSegments {
-  const raw = rawVisibleSegments(messages, toolCalls, injectedContextTokens, skillTokens)
+function ceilRawVisibleSegments(raw: RawVisibleTokenSegments): VisibleTokenSegments {
   return {
     injectedContext: ceilTokens(raw.injectedContext),
     skills: ceilTokens(raw.skills),
@@ -379,6 +409,17 @@ function visibleSegments(
     thinking: ceilTokens(raw.thinking),
     assistantReply: ceilTokens(raw.assistantReply)
   }
+}
+
+function visibleSegments(
+  messages: readonly EstimatorMessage[],
+  toolCalls: readonly ToolCall[] | undefined,
+  injectedContextTokens: number | undefined,
+  skillTokens: number | undefined
+): VisibleTokenSegments {
+  return ceilRawVisibleSegments(
+    rawVisibleSegments(messages, toolCalls, injectedContextTokens, skillTokens)
+  )
 }
 
 const VISIBLE_SEGMENT_KEYS = [
@@ -488,7 +529,10 @@ function buildBreakdown(
  * static bootstrap prefix (4,000) plus visible content, clamped to the
  * inferred context window.
  */
-export function estimateSessionUsage(input: SessionEstimateInput): SessionUsage {
+function estimateSessionUsageFromVisible(
+  input: Pick<SessionEstimateInput, 'modelId' | 'now' | 'baselineUsed'>,
+  visible: VisibleTokenSegments
+): SessionUsage {
   const size = inferModelContextWindow(input.modelId)
   const baselineCandidate =
     typeof input.baselineUsed === 'number' &&
@@ -496,12 +540,6 @@ export function estimateSessionUsage(input: SessionEstimateInput): SessionUsage 
     input.baselineUsed >= 0
       ? Math.round(input.baselineUsed)
       : ESTIMATED_BASELINE_TOKENS
-  const visible = visibleSegments(
-    input.messages,
-    input.toolCalls,
-    input.injectedContextTokens,
-    input.skillTokens
-  )
   const used = Math.min(size, baselineCandidate + sumVisible(visible))
   return {
     used,
@@ -512,6 +550,37 @@ export function estimateSessionUsage(input: SessionEstimateInput): SessionUsage 
     estimated: true,
     ...EMPTY_CACHE_USAGE
   }
+}
+
+export function estimateSessionUsage(input: SessionEstimateInput): SessionUsage {
+  const visible = visibleSegments(
+    input.messages,
+    input.toolCalls,
+    input.injectedContextTokens,
+    input.skillTokens
+  )
+  return estimateSessionUsageFromVisible(input, visible)
+}
+
+function resolveEffectiveSessionUsageFromVisible(
+  input: Pick<ResolveEffectiveSessionUsageInput, 'modelId' | 'now'>,
+  getVisible: () => VisibleTokenSegments,
+  hasUser: boolean,
+  reportedUsage: SessionUsage | null | undefined,
+  hasDisplayableReport: boolean
+): SessionUsage | null {
+  if (hasDisplayableReport && reportedUsage) {
+    return { ...reportedUsage, estimated: false, ...resolveReportedCacheUsage(reportedUsage) }
+  }
+  if (!hasUser) return null
+  return estimateSessionUsageFromVisible(
+    {
+      modelId: input.modelId,
+      now: input.now,
+      baselineUsed: ESTIMATED_BASELINE_TOKENS
+    },
+    getVisible()
+  )
 }
 
 /**
@@ -525,34 +594,25 @@ export function resolveEffectiveSessionUsage(
   input: ResolveEffectiveSessionUsageInput
 ): SessionUsage | null {
   const reported = shouldShowSessionUsage(input.reportedUsage, input.messages)
-  if (reported) {
-    return { ...reported, estimated: false, ...resolveReportedCacheUsage(reported) }
-  }
-  if (!hasRealUserMessage(input.messages)) return null
-  return estimateSessionUsage({
-    messages: input.messages,
-    toolCalls: input.toolCalls,
-    modelId: input.modelId,
-    now: input.now,
-    baselineUsed: ESTIMATED_BASELINE_TOKENS
-  })
+  const hasUser = Boolean(reported) || hasRealUserMessage(input.messages)
+  return resolveEffectiveSessionUsageFromVisible(
+    input,
+    () => visibleSegments(input.messages, input.toolCalls, undefined, undefined),
+    hasUser,
+    reported,
+    Boolean(reported)
+  )
 }
 
-/**
- * Break the context window into token segments. With a real reported `used`,
- * `systemAndTools` is calibrated as `max(0, reportedUsed - visibleSum)` (and
- * visible segments are scaled down if the estimate overshoots the report), so
- * the returned segment tokens always sum exactly to `totalTokens`.
- */
-export function computeContextTokenBreakdown(
-  input: ComputeContextTokenBreakdownInput
+type BreakdownInputScalars = Pick<
+  ComputeContextTokenBreakdownInput,
+  'usage' | 'modelId' | 'injectedContextTokens' | 'skillTokens' | 'baselineUsed'
+>
+
+function computeContextTokenBreakdownFromVisible(
+  input: BreakdownInputScalars,
+  visible: VisibleTokenSegments
 ): ContextTokenBreakdown {
-  const visible = visibleSegments(
-    input.messages,
-    input.toolCalls,
-    input.injectedContextTokens,
-    input.skillTokens
-  )
   const visibleSum = sumVisible(visible)
   const usage = input.usage
   const isRealReport =
@@ -597,4 +657,327 @@ export function computeContextTokenBreakdown(
 
   const totalTokens = baselineCandidate + visibleSum
   return buildBreakdown(baselineCandidate, visible, totalTokens, true, EMPTY_CACHE_USAGE)
+}
+
+/**
+ * Break the context window into token segments. With a real reported `used`,
+ * `systemAndTools` is calibrated as `max(0, reportedUsed - visibleSum)` (and
+ * visible segments are scaled down if the estimate overshoots the report), so
+ * the returned segment tokens always sum exactly to `totalTokens`.
+ */
+export function computeContextTokenBreakdown(
+  input: ComputeContextTokenBreakdownInput
+): ContextTokenBreakdown {
+  const visible = visibleSegments(
+    input.messages,
+    input.toolCalls,
+    input.injectedContextTokens,
+    input.skillTokens
+  )
+  return computeContextTokenBreakdownFromVisible(input, visible)
+}
+
+// --- Incremental transcript cache -------------------------------------------
+//
+// The full-scan helpers above remain the rule source of truth. This cache only
+// remembers each message block / tool-call field's already-computed token
+// contribution so a streaming flush, a tail edit, a tool update, or a truncation
+// recomputes just the changed items, then replays the same additions in the
+// same order (so the result is bit-identical to the full scan).
+
+type CountedSegment = 'skills' | 'injectedContext' | 'userMessages' | 'thinking' | 'assistantReply'
+
+interface CachedBlockContribution {
+  block: ContentBlock
+  segment: CountedSegment | null
+  tokens: number
+  text?: string
+  counts?: TextCharCounts
+}
+
+interface CachedMessageEntry {
+  message: EstimatorMessage
+  blocksRef: readonly ContentBlock[] | undefined
+  role: string
+  subagentUpdate: unknown
+  realUser: boolean
+  contributions: CachedBlockContribution[]
+}
+
+interface ToolFieldCache {
+  source: unknown
+  text: string
+  counts: TextCharCounts
+}
+
+interface CachedToolCallEntry {
+  call: ToolCall
+  tokens: number
+  title?: ToolFieldCache
+  rawInput?: ToolFieldCache
+  rawOutput?: ToolFieldCache
+  content?: ToolFieldCache
+}
+
+function blockTokenText(block: ContentBlock): string | null {
+  if (block.type === 'text') return block.text ?? ''
+  const typed = skillOrContextKind(block)
+  if (typed && typeof block.text === 'string') return block.text
+  if (MEDIA_BLOCK_TYPES.has(block.type) || typeof block.text !== 'string') return null
+  return block.text
+}
+
+function blockContributionSegment(block: ContentBlock, role: string): CountedSegment | null {
+  const kind = skillOrContextKind(block)
+  if (kind === 'skill') return 'skills'
+  if (kind === 'injected') return 'injectedContext'
+  if (role === 'user') return 'userMessages'
+  if (role === 'thought') return 'thinking'
+  if (role === 'agent') return 'assistantReply'
+  return null
+}
+
+function buildBlockContribution(
+  block: ContentBlock,
+  segment: CountedSegment | null,
+  prev: CachedBlockContribution | undefined
+): CachedBlockContribution {
+  if (prev && prev.block === block && prev.segment === segment) return prev
+  if (segment === null) return { block, segment, tokens: 0 }
+  const text = blockTokenText(block)
+  if (text === null) return { block, segment, tokens: MEDIA_BLOCK_TOKENS }
+  const counts = nextTextCounts(prev?.counts, prev?.text, text)
+  return { block, segment, tokens: textTokensFromCounts(counts), text, counts }
+}
+
+function buildMessageEntry(
+  message: EstimatorMessage,
+  prev: CachedMessageEntry | undefined
+): CachedMessageEntry {
+  const role = message.role
+  const blocks = message.blocks ?? []
+  const realUser = role === 'user' && !message.subagentUpdate
+  const contributions: CachedBlockContribution[] = []
+  if (!(role === 'user' && message.subagentUpdate)) {
+    for (let i = 0; i < blocks.length; i += 1) {
+      const block = blocks[i]
+      const segment = blockContributionSegment(block, role)
+      contributions.push(buildBlockContribution(block, segment, prev?.contributions[i]))
+    }
+  }
+  return {
+    message,
+    blocksRef: message.blocks,
+    role,
+    subagentUpdate: message.subagentUpdate,
+    realUser,
+    contributions
+  }
+}
+
+function cachedToolField(
+  prev: ToolFieldCache | undefined,
+  source: unknown,
+  stringify: boolean
+): ToolFieldCache {
+  if (prev && Object.is(prev.source, source)) return prev
+  const text = stringify ? stringifyEstimateValue(source) : typeof source === 'string' ? source : ''
+  const counts = nextTextCounts(prev?.counts, prev?.text, text)
+  return { source, text, counts }
+}
+
+function buildToolCallEntry(
+  call: ToolCall,
+  prev: CachedToolCallEntry | undefined
+): CachedToolCallEntry {
+  const title = cachedToolField(prev?.title, call.title ?? '', false)
+  const rawInput = cachedToolField(prev?.rawInput, call.rawInput, true)
+  const rawOutput = cachedToolField(prev?.rawOutput, call.rawOutput, true)
+  const content = cachedToolField(prev?.content, call.content, true)
+  const fields = [title, rawInput, rawOutput, content].filter((field) => field.text.length > 0)
+  let cjk = 0
+  let other = 0
+  for (const field of fields) {
+    cjk += field.counts.cjk
+    other += field.counts.other
+  }
+  if (fields.length > 1) other += fields.length - 1
+  return {
+    call,
+    tokens: textTokensFromCounts({ cjk, other }),
+    title,
+    rawInput,
+    rawOutput,
+    content
+  }
+}
+
+function messageEntryMatches(entry: CachedMessageEntry, message: EstimatorMessage): boolean {
+  return (
+    entry.message === message &&
+    entry.blocksRef === message.blocks &&
+    entry.role === message.role &&
+    entry.subagentUpdate === message.subagentUpdate
+  )
+}
+
+const ESTIMATED_VISIBLE_CACHE_USER_ROW: readonly EstimatorMessage[] = [{ role: 'user' }]
+const NO_USER_ROWS: readonly EstimatorMessage[] = []
+
+/**
+ * Stateful, incremental counterpart to `resolveEffectiveSessionUsage` +
+ * `computeContextTokenBreakdown`. Call `update` whenever the transcript arrays
+ * change, then resolve usage and derive the breakdown on demand.
+ */
+export class IncrementalContextUsageEstimator {
+  private messages: CachedMessageEntry[] = []
+  private toolCalls: CachedToolCallEntry[] = []
+
+  /** Drop every cached entry (session switch / history replay reset). */
+  reset(): void {
+    this.messages = []
+    this.toolCalls = []
+  }
+
+  update(messages: readonly EstimatorMessage[], toolCalls: readonly ToolCall[] | undefined): void {
+    this.messages = this.reconcileMessages(messages)
+    this.toolCalls = this.reconcileToolCalls(toolCalls ?? [])
+  }
+
+  private reconcileMessages(messages: readonly EstimatorMessage[]): CachedMessageEntry[] {
+    const old = this.messages
+    const oldLen = old.length
+    const newLen = messages.length
+    let prefix = 0
+    while (
+      prefix < oldLen &&
+      prefix < newLen &&
+      messageEntryMatches(old[prefix], messages[prefix])
+    ) {
+      prefix += 1
+    }
+    if (prefix === oldLen && prefix === newLen) return old
+    let suffix = 0
+    while (
+      suffix < oldLen - prefix &&
+      suffix < newLen - prefix &&
+      messageEntryMatches(old[oldLen - 1 - suffix], messages[newLen - 1 - suffix])
+    ) {
+      suffix += 1
+    }
+    const next = new Array<CachedMessageEntry>(newLen)
+    for (let i = 0; i < prefix; i += 1) next[i] = old[i]
+    for (let i = 0; i < suffix; i += 1) {
+      next[newLen - 1 - i] = old[oldLen - 1 - i]
+    }
+    for (let i = prefix; i < newLen - suffix; i += 1) {
+      next[i] = buildMessageEntry(messages[i], old[i])
+    }
+    return next
+  }
+
+  private reconcileToolCalls(toolCalls: readonly ToolCall[]): CachedToolCallEntry[] {
+    const old = this.toolCalls
+    const oldLen = old.length
+    const newLen = toolCalls.length
+    let prefix = 0
+    while (prefix < oldLen && prefix < newLen && old[prefix].call === toolCalls[prefix]) {
+      prefix += 1
+    }
+    if (prefix === oldLen && prefix === newLen) return old
+    let suffix = 0
+    while (
+      suffix < oldLen - prefix &&
+      suffix < newLen - prefix &&
+      old[oldLen - 1 - suffix].call === toolCalls[newLen - 1 - suffix]
+    ) {
+      suffix += 1
+    }
+    const next = new Array<CachedToolCallEntry>(newLen)
+    for (let i = 0; i < prefix; i += 1) next[i] = old[i]
+    for (let i = 0; i < suffix; i += 1) {
+      next[newLen - 1 - i] = old[oldLen - 1 - i]
+    }
+    for (let i = prefix; i < newLen - suffix; i += 1) {
+      next[i] = buildToolCallEntry(toolCalls[i], old[i])
+    }
+    return next
+  }
+
+  private hasRealUser(): boolean {
+    for (const entry of this.messages) {
+      if (entry.realUser) return true
+    }
+    return false
+  }
+
+  private sumRawVisibleSegments(
+    injectedContextTokens: number | undefined,
+    skillTokens: number | undefined
+  ): RawVisibleTokenSegments {
+    const raw: RawVisibleTokenSegments = {
+      injectedContext: Math.max(0, Number(injectedContextTokens ?? 0) || 0),
+      skills: Math.max(0, Number(skillTokens ?? 0) || 0),
+      userMessages: 0,
+      toolCalls: 0,
+      thinking: 0,
+      assistantReply: 0
+    }
+    for (const entry of this.messages) {
+      for (const contribution of entry.contributions) {
+        switch (contribution.segment) {
+          case 'skills':
+            raw.skills += contribution.tokens
+            break
+          case 'injectedContext':
+            raw.injectedContext += contribution.tokens
+            break
+          case 'userMessages':
+            raw.userMessages += contribution.tokens
+            break
+          case 'thinking':
+            raw.thinking += contribution.tokens
+            break
+          case 'assistantReply':
+            raw.assistantReply += contribution.tokens
+            break
+          default:
+            break
+        }
+      }
+    }
+    for (const toolCall of this.toolCalls) {
+      raw.toolCalls += toolCall.tokens
+    }
+    return raw
+  }
+
+  private visibleSegments(
+    injectedContextTokens: number | undefined,
+    skillTokens: number | undefined
+  ): VisibleTokenSegments {
+    return ceilRawVisibleSegments(this.sumRawVisibleSegments(injectedContextTokens, skillTokens))
+  }
+
+  resolveEffectiveSessionUsage(
+    input: Pick<ResolveEffectiveSessionUsageInput, 'reportedUsage' | 'modelId' | 'now'>
+  ): SessionUsage | null {
+    const hasUser = this.hasRealUser()
+    const reported = shouldShowSessionUsage(
+      input.reportedUsage,
+      hasUser ? ESTIMATED_VISIBLE_CACHE_USER_ROW : NO_USER_ROWS
+    )
+    return resolveEffectiveSessionUsageFromVisible(
+      input,
+      () => this.visibleSegments(undefined, undefined),
+      hasUser,
+      reported,
+      Boolean(reported)
+    )
+  }
+
+  computeContextTokenBreakdown(input: BreakdownInputScalars): ContextTokenBreakdown {
+    const visible = this.visibleSegments(input.injectedContextTokens, input.skillTokens)
+    return computeContextTokenBreakdownFromVisible(input, visible)
+  }
 }
