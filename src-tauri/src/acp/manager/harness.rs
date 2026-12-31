@@ -722,6 +722,7 @@ fn spawn_fake_process(
                     stable_agent_namespace,
                     runtime_agent_id,
                     project_id,
+                    quick_chat_id,
                     ephemeral,
                     ephemeral_binding,
                     account_key,
@@ -802,7 +803,15 @@ fn spawn_fake_process(
                         if let (Some(persistence), Some(registration)) =
                             (persistence.as_ref(), durable_registration)
                         {
-                            if let Err(error) = persistence.register_session(registration).await {
+                            let registered = match quick_chat_id.clone() {
+                                Some(chat_id) => {
+                                    persistence
+                                        .register_quick_session(registration, chat_id)
+                                        .await
+                                }
+                                None => persistence.register_session(registration).await,
+                            };
+                            if let Err(error) = registered {
                                 let mut inner = task_state.lock();
                                 inner.sessions.remove(&session_id);
                                 inner.ephemeral.remove(&session_id);
@@ -863,7 +872,7 @@ fn spawn_fake_process(
                         modes: None,
                         models,
                         config_options,
-                        cwd: None,
+                        cwd: quick_chat_id.map(|_| cwd),
                         antigravity_tier: None,
                         agent_id: None,
                         session_binding: None,

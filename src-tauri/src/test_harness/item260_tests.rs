@@ -80,9 +80,11 @@ async fn item260_quick_chat_never_shares_bot_mcp_tools_or_server_identity() {
 
     // Quick chat on the SAME fake agent process: a shared language server
     // situation where an engine caches MCP children by server name.
-    let quick_cwd = harness.data_dir().join("quick-chat-item260");
-    std::fs::create_dir_all(&quick_cwd).expect("quick cwd");
-    let quick_chat_id = "item260-quick-chat".to_string();
+    let quick_root = tempfile::tempdir().expect("quick chat root");
+    let _quick_root_guard =
+        crate::acp::quick_chat::set_quick_chat_root_for_test(quick_root.path());
+    let (quick_chat_id, quick_cwd) =
+        crate::acp::quick_chat::prepare_new_chat_dir().expect("quick chat folder");
     let quick_outcome = harness
         .acp()
         .new_session_with_context(
