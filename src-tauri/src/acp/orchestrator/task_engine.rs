@@ -148,26 +148,18 @@ impl OrchestratorEngine {
                 Ok(reserved) => reserved,
                 Err(StartError::Capacity { .. }) => return,
                 Err(_) => {
-                    let marked = {
+                    // Every refusal before a reservation (including a
+                    // pre-minted id collision) leaves no child that could
+                    // report this run later. Settle the target task directly
+                    // by its id so a colliding run id already owned by an older
+                    // task of this same graph never redirects the failure, and
+                    // consume the ready tasks the settle claimed.
+                    let effects = {
                         let mut graphs = self.task_graphs.lock();
                         graphs
                             .get_mut(root)
-                            .is_some_and(|graph| graph.mark_running(&effect.task_id, run.clone()))
-                    };
-                    // Every refusal before a reservation (including a
-                    // pre-minted id collision) leaves no child that could
-                    // report this run later, so settle the task as Failed here
-                    // and consume the ready tasks the settle claimed.
-                    let effects = if marked {
-                        self.note_task_graph_settle(
-                            root,
-                            &run,
-                            TaskRunOutcome::Failed {
-                                at_ms: now_millis(),
-                            },
-                        )
-                    } else {
-                        TaskSettleEffects::default()
+                            .map(|graph| graph.fail_unstarted_task(&effect.task_id, now_millis()))
+                            .unwrap_or_default()
                     };
                     self.after_run_settled(root, effects).await;
                     return;

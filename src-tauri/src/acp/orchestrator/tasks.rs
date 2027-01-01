@@ -430,6 +430,34 @@ impl TaskGraph {
         true
     }
 
+    /// Settle a claimed task as Failed by its own id before any run was
+    /// attached to it. Used for refusals before reservation (including a
+    /// pre-minted run id collision), where looking the task up by run id could
+    /// hit an older task in this same graph that already owns the colliding id.
+    pub(crate) fn fail_unstarted_task(
+        &mut self,
+        task_id: &TaskId,
+        at_ms: u64,
+    ) -> TaskSettleEffects {
+        {
+            let Some(task) = self.tasks.get_mut(task_id) else {
+                return self.effects(Vec::new(), Vec::new(), false);
+            };
+            if task.state != TaskState::Queued {
+                return self.effects(Vec::new(), Vec::new(), false);
+            }
+            task.state = TaskState::Failed;
+            task.run = None;
+            task.start_claimed = false;
+            task.ended_at = Some(at_ms);
+        }
+        let mut blocked = Vec::new();
+        self.block_dependents(task_id, at_ms, &mut blocked);
+        self.release_parked();
+        let ready = self.ready();
+        self.effects(ready, blocked, true)
+    }
+
     /// Put a task back after a capacity refusal. No child consumed a slot in
     /// that case, so the pre-minted run id is discarded. The task stays
     /// claimed (parked) until a settle frees capacity: see
