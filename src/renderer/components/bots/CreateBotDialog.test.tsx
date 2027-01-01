@@ -206,8 +206,7 @@ describe('CreateBotDialog', () => {
       expect(acpState.prewarmAgent).toHaveBeenCalledWith(
         'agent-1',
         CREATED_BOT.folderPath,
-        undefined,
-        { slug: CREATED_BOT.slug, extraArgs: CREATED_BOT.extraArgs }
+        undefined
       )
     )
   })

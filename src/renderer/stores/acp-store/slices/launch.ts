@@ -22,7 +22,7 @@ import {
   rawModeIdForTier
 } from '@/lib/agents/permission-tiers'
 import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
-import { listBots, type PermissionBias } from '@/lib/bots-api'
+import type { PermissionBias } from '@/lib/bots-api'
 import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-context'
 import { replaceToolTokensWithLabels } from '@/lib/composer/tool-tokens'
 import { logFrontendError } from '@/lib/log-api'
@@ -32,7 +32,6 @@ import { sessionBindingNow } from '@/stores/session-bindings-store'
 import { QUICK_CHAT_AGENT_CWD } from '../../acp-reuse-keys'
 import { pendingRestartVersionsAfterSpawn } from '../../agent-update-orchestration'
 import { dropPromptQueueForSession } from '../../prompt-queue-orchestration'
-import { botAgentConfigId, derivedBotConfig } from '../bot-agent-config'
 import { isScopedOption, userPickedDuringRestore } from '../composer-options'
 import {
   advertisedModelIds,
@@ -274,45 +273,6 @@ function releaseSupersededScopedWarm(
       void reapOrphanPreparedSession(get, set, existing).catch(() => undefined)
     }
   }
-}
-
-/**
- * The config a prepared key's agent was actually spawned with: a bot with
- * flags runs its derived config (`<base>::bot:<slug>`), a bot without flags
- * (and every ordinary chat) runs the base config.
- */
-function preparedLaunchConfigId(state: AcpState, key: string, configId: string): string {
-  const botSlug = botSlugFromPreparedKey(key)
-  if (!botSlug) return configId
-  const derivedId = botAgentConfigId(configId, botSlug)
-  return state.agentConfigs.some((config) => config.id === derivedId) ? derivedId : configId
-}
-
-/**
- * The derived config a bot chat's process spawns with (the base config plus
- * the bot's extra flags), or the base config when the bot has no flags.
- */
-async function resolveBotConfigId(
-  get: () => AcpState,
-  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void,
-  configId: string,
-  botSlug: string
-): Promise<string> {
-  const bots = await listBots()
-  const bot = bots.ok ? bots.data?.find((entry) => entry.slug === botSlug) : undefined
-  const flags = bot?.extraArgs ?? []
-  const base = findStoredAgentConfig(get().agentConfigs, configId)
-  const derived = base ? derivedBotConfig(base, botSlug, flags) : null
-  if (base && derived) {
-    set((s) => ({
-      agentConfigs: [
-        ...s.agentConfigs.filter((entry) => entry.id !== derived.id),
-        { ...base, ...derived }
-      ]
-    }))
-    return derived.id
-  }
-  return configId
 }
 
 function cancelPreparedChatEntry(
@@ -605,7 +565,6 @@ function preparedLaunchIsCurrent(
   if (!session) return false
   // `key` is a prepareChatKey (`configId\0cwd\0mcpKey[::bot:slug]`).
   const [configId = '', cwd = ''] = key.split('\0')
-  const launchConfigId = preparedLaunchConfigId(state, key, configId)
   const meta = preparedLaunchMeta.get(key)
   const accountKey =
     normalizedAccountKey(expectation?.accountKey, expectation?.initialRoute) ??
@@ -614,7 +573,7 @@ function preparedLaunchIsCurrent(
     runsCurrentLaunch(
       state,
       session.agentId,
-      launchConfigId,
+      configId,
       cwd,
       session.kind === 'quick' ? '' : session.projectId,
       accountKey
@@ -827,15 +786,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     let keepAgentForSignIn = false
 
     void (async (): Promise<void> => {
-      let effectiveConfigId = configId
+      const effectiveConfigId = configId
       try {
-        if (opts?.botSlug) {
-          effectiveConfigId = await resolveBotConfigId(get, set, configId, opts.botSlug)
-          if (inFlightPrepared.get(key) !== task) {
-            settle(null)
-            return
-          }
-        }
         const routeAccountKey = normalizedAccountKey(opts?.accountKey, opts?.initialRoute)
         const agentId = await ensureLiveAgent(get, set, effectiveConfigId, trimmedCwd, {
           projectId: effectiveProjectId,
@@ -1142,14 +1094,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       }
       await inFlight
     }
-    // A bot's flags reach the process here: the base config plus the bot's
-    // flags becomes a derived config for this bot alone. With no flags the
-    // configured agent is used exactly as before.
-    let effectiveConfigId = configId
-    if (botSlug) {
-      effectiveConfigId = await resolveBotConfigId(get, set, configId, botSlug)
-    }
-    const agentId = await ensureLiveAgent(get, set, effectiveConfigId, trimmedCwd, {
+    const agentId = await ensureLiveAgent(get, set, configId, trimmedCwd, {
       projectId,
       holder: 'chat',
       ...(opts?.accountKey ? { accountKey: opts.accountKey } : {})

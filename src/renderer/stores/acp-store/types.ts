@@ -882,12 +882,7 @@ export interface AcpState {
    * for the same reuse key) and silent on failure — chat still lazy-spawns if
    * warm-up fails. No-op when `cwd` is empty.
    */
-  prewarmAgent: (
-    configId: string,
-    cwd: string,
-    projectId?: string,
-    bot?: { slug: string; extraArgs: string[] }
-  ) => Promise<void>
+  prewarmAgent: (configId: string, cwd: string, projectId?: string) => Promise<void>
   /** Use a fresh process on the next prepare without closing existing sessions. */
   detachAgentForNewCredentials: (configId: string, cwd: string) => void
   /**

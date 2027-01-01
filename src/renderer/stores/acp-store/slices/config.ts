@@ -36,7 +36,6 @@ import {
   applyAgentUpdateFlow,
   detachAgentForNewCredentials as detachAgentForNewCredentialsFlow
 } from '../../agent-update-orchestration'
-import { derivedBotConfig } from '../bot-agent-config'
 import {
   isConfigWriteQueueIdle,
   markConfigWritesBusy,
@@ -607,24 +606,8 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
     }
   },
 
-  prewarmAgent: async (configId, cwd, projectId, bot) => {
-    let effectiveConfigId = configId
-    if (bot && bot.extraArgs.length > 0) {
-      // A flagged bot runs a derived config id; warm that exact process key
-      // so its launcher/chat start reuses it instead of spawning a second.
-      const base = findStoredAgentConfig(get().agentConfigs, configId)
-      const derived = base ? derivedBotConfig(base, bot.slug, bot.extraArgs) : null
-      if (base && derived) {
-        set((s) => ({
-          agentConfigs: [
-            ...s.agentConfigs.filter((entry) => entry.id !== derived.id),
-            { ...base, ...derived }
-          ]
-        }))
-        effectiveConfigId = derived.id
-      }
-    }
-    await ensureLiveAgent(get, set, effectiveConfigId, cwd, {
+  prewarmAgent: async (configId, cwd, projectId) => {
+    await ensureLiveAgent(get, set, configId, cwd, {
       registerWarmUi: true,
       silentSpawnFailure: true,
       projectId

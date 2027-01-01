@@ -1322,6 +1322,11 @@ export function AgentLauncher({
   const warm = place.warm
   useEffect(() => {
     if (!activeConfigId || !warm || selectedEntry?.status !== 'ready' || !selectedConfig) return
+    // A launch is already taking over (its placeholder can briefly change the
+    // bot's home flag while this launcher is still mounted): never retarget the
+    // warm pool with the post-placeholder identity and cancel the in-flight
+    // prepare the launch is about to claim.
+    if (launchInFlightRef.current) return
     // Until the saved selection is read, `selectedEntry` shows the default as
     // a placeholder. Warming it would spawn an agent the user may never use.
     if (!warmSavedSelection) return

@@ -422,7 +422,7 @@
     },
     "selector": {
       "sources": {
-        "src/renderer/components/chat/agent-model-selector/selector-model.ts": "3ba3962854bf08d7033745923ae258bea92bdf48",
+        "src/renderer/components/chat/agent-model-selector/selector-model.ts": "c136911a7f6bfe7f0ebc38384c59d24bb0323e7b",
         "src/renderer/components/chat/agent-model-selector/favorite-models.ts": "9f815c56c05a8cd93c0ad659e34b496542954306",
         "src/renderer/components/chat/agent-model-selector/provider-setup.ts": "b15fa687b14b1cab42215a401b4b5aa0b09a2295",
         "src/renderer/components/chat/chat-input-bar-config.ts": "59774f5aa55f2b02b967f069902679af61beda1d"

@@ -220,10 +220,7 @@ describe('bot-workspace-store', () => {
 
     const stop = startStartupBotPrewarm()
     await vi.waitFor(() => expect(prewarmMock).toHaveBeenCalledTimes(1))
-    expect(prewarmMock).toHaveBeenCalledWith('agent-1', BOT_B.folderPath, undefined, {
-      slug: BOT_B.slug,
-      extraArgs: BOT_B.extraArgs
-    })
+    expect(prewarmMock).toHaveBeenCalledWith('agent-1', BOT_B.folderPath, undefined)
     expect(toast.error).not.toHaveBeenCalled()
     stop()
   })
@@ -276,7 +273,14 @@ describe('bot-workspace-store', () => {
     expect('bot:ui' in useWorkspaceStore.getState().parkedTrees).toBe(false)
   })
 
-  it('removeBotWorkspace drops the parked tree, unbinds orphan bot chats and prunes derived configs', () => {
+  it('removeBotWorkspace drops the parked tree, unbinds orphan bot chats and releases an idle warm process', async () => {
+    const killAgent = vi.fn(async (agentId: string) => {
+      useAcpStore.setState((state) => ({
+        configToLiveAgent: Object.fromEntries(
+          Object.entries(state.configToLiveAgent ?? {}).filter(([, id]) => id !== agentId)
+        )
+      }))
+    })
     useWorkspaceStore.setState({
       parkedTrees: {
         'bot:arch': {
@@ -305,6 +309,7 @@ describe('bot-workspace-store', () => {
       sessions: {
         's-bot': {
           id: 's-bot',
+          agentId: 'live-chat',
           botSlug: 'arch',
           botHome: true,
           botSessionKind: 'automation',
@@ -313,14 +318,6 @@ describe('bot-workspace-store', () => {
         } as never
       },
       agentConfigs: [
-        {
-          id: 'agent-1::bot:arch',
-          name: 'Dev',
-          templateId: 'claude-acp',
-          command: 'npx',
-          args: [],
-          env: {}
-        },
         {
           id: 'agent-1',
           name: 'Claude Code',
@@ -331,19 +328,28 @@ describe('bot-workspace-store', () => {
         }
       ],
       agentOptionsCache: {
-        'agent-1::bot:arch': { models: null, modes: null, configOptions: [], updatedAt: 1 }
+        'agent-1': { models: null, modes: null, configOptions: [], updatedAt: 1 }
       },
       configToLiveAgent: {
-        'agent-1::bot:arch\u0000C:/data/bots/arch': 'live-1',
+        'agent-1\u0000C:/data/bots/arch': 'live-warm',
         'agent-1\u0000/repo': 'live-2'
-      }
+      },
+      killAgent
     } as never)
 
     useBotWorkspaceStore.getState().removeBotWorkspace('arch')
+    await vi.waitFor(() => expect(killAgent).toHaveBeenCalledWith('live-warm'))
 
     const acp = useAcpStore.getState()
+    expect(killAgent).not.toHaveBeenCalledWith('live-chat')
+    expect(killAgent).not.toHaveBeenCalledWith('live-2')
     expect(acp.agentConfigs.map((config) => config.id)).toEqual(['agent-1'])
-    expect(acp.agentOptionsCache['agent-1::bot:arch']).toBeUndefined()
+    expect(acp.agentOptionsCache['agent-1']).toEqual({
+      models: null,
+      modes: null,
+      configOptions: [],
+      updatedAt: 1
+    })
     expect(Object.keys(acp.configToLiveAgent)).toEqual(['agent-1\u0000/repo'])
     expect('bot:arch' in useWorkspaceStore.getState().parkedTrees).toBe(false)
     const unbound = acp.sessionIndex.find((entry) => entry.id === 's-bot')

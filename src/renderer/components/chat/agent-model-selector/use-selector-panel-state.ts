@@ -27,7 +27,6 @@ import {
   agentGroup,
   agentTabSelected,
   agentTabViewId,
-  baseAgentConfigId,
   buildAgentTabs,
   type CatalogModel,
   capabilitySummary,
@@ -71,9 +70,8 @@ function catalogConfig(
   tabs: readonly AgentTab[]
 ): StoredAgentConfig | null {
   if (!configId) return null
-  const base = baseAgentConfigId(configId) ?? configId
   return (
-    agentConfigs.find((config) => config.id === base) ??
+    agentConfigs.find((config) => config.id === configId) ??
     tabs.find((tab) => agentTabSelected(tab, configId))?.config ??
     null
   )

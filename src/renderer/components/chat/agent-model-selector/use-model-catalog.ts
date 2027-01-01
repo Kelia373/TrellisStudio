@@ -11,7 +11,6 @@ import { prepareChatKey } from '@/stores/acp-store/helpers'
 import { readModelCatalog } from '@/stores/acp-store/model-catalog'
 import { useQuotaStore } from '@/stores/quota-store'
 import {
-  baseAgentConfigId,
   catalogFromPersisted,
   catalogFromSessionState,
   type ModelCatalog,
@@ -114,8 +113,7 @@ export function useKnownCatalogs(
         const cached =
           catalogFromSessionState(memory[i].models, memory[i].configOptions) ??
           catalogFromPersisted(saved[i])
-        const config =
-          agentConfigs?.find((candidate) => candidate.id === baseAgentConfigId(configId)) ?? null
+        const config = agentConfigs?.find((candidate) => candidate.id === configId) ?? null
         return resolveAgentCatalog(cached, config, apiProviders)
       }),
     [configIds, memory, saved, agentConfigs, apiProviders]

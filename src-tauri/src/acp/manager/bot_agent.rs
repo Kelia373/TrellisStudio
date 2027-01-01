@@ -70,15 +70,13 @@ fn account_key_suffix(account: Option<&str>) -> String {
 }
 
 /// Append `extra` only when the launch args do not already end with it. A
-/// derived bot launch config spawned by the renderer already carries the bot's
-/// flags; the host overlay paths must preserve them, never duplicate them.
+/// host-derived bot launch config (from the route/overlay launcher) already
+/// carries the bot's flags; later overlay steps must preserve them, never
+/// duplicate them.
 pub(crate) fn ensure_extra_args(args: &mut Vec<String>, extra: &[String]) {
     if extra.is_empty() || args.ends_with(extra) {
         return;
     }
-    // A derived config may carry a stale flag set after a bot edit; strip a
-    // trailing copy of the new set only when it is already the tail. The base
-    // config args stay untouched in every other case.
     args.extend(extra.iter().cloned());
 }
 

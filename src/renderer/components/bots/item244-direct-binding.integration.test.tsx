@@ -11,7 +11,9 @@ const host = vi.hoisted(() => ({
   bindings: {} as Record<string, Record<string, unknown>>,
   calls: [] as Array<{ command: string; args: Record<string, unknown> | undefined }>,
   newSessionMode: 'opencode' as 'opencode' | 'reject-binding' | 'reject-model',
-  sessionId: 'sess-provider'
+  sessionId: 'sess-provider',
+  sessionSeq: 0,
+  lastSessionId: null as string | null
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -166,6 +168,8 @@ const PROVIDER_ACCOUNT = {
 function installHost(): void {
   host.bindings = {}
   host.calls = []
+  host.sessionSeq = 0
+  host.lastSessionId = null
   host.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
     host.calls.push({ command, args })
     switch (command) {
@@ -228,8 +232,15 @@ function installHost(): void {
           throw new Error('ROUTING_BINDING_FAILED: could not persist the initial session binding')
         }
         if (host.newSessionMode === 'reject-model') {
+          // The launcher may have a warm prepare in flight beside the launch;
+          // every session/new needs its own id (as on the real host) so reaping
+          // the warm session cannot delete the launched one.
+          const sessionId =
+            host.sessionSeq === 0 ? host.sessionId : `${host.sessionId}-${host.sessionSeq + 1}`
+          host.sessionSeq += 1
+          host.lastSessionId = sessionId
           return {
-            sessionId: host.sessionId,
+            sessionId,
             agentId: 'live-agent',
             modes: null,
             models: null,
@@ -461,10 +472,15 @@ describe('Item #244 direct OpenCode provider binding and routed first launch', (
     renderWelcome()
     await screen.findByLabelText('Agent prompt')
     setComposerValue('rejected target model')
+    // A custom-pool bot resolves its route asynchronously; the launch button
+    // stays disabled until the route preview is ready.
+    await waitFor(() => expect(screen.getByLabelText('Start agent chat')).toBeEnabled())
     fireEvent.click(screen.getByLabelText('Start agent chat'))
 
     await waitFor(() => {
-      const session = useAcpStore.getState().sessions['sess-slot2']
+      const sessionId = host.lastSessionId
+      expect(sessionId).toBeTruthy()
+      const session = sessionId ? useAcpStore.getState().sessions[sessionId] : undefined
       expect(session?.status).toBe('error')
     })
     expect(host.calls.some((c) => c.command === 'acp_send_prompt')).toBe(false)

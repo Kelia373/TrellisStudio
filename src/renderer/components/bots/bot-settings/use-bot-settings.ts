@@ -3,7 +3,6 @@ import { toast } from 'sonner'
 import { useAgentSkills } from '@/hooks/use-agent-skills'
 import { engineBindingAvailability } from '@/lib/account-availability'
 import { clipboardApi } from '@/lib/api'
-import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import {
   BOT_FILE_CONFLICT_CODE,
   BOT_FILE_TARGETS,
@@ -302,7 +301,6 @@ export function useBotSettings(options?: UseBotSettingsOptions) {
         toast.error('无法保存 Bot 设置', { description: outcome.message })
         return false
       }
-      pruneBotDerivedConfigs(outcome.data?.slug ?? targetBot.slug)
       if (!quiet) toast.success(`已保存 ${nextDraft.name.trim()}`)
       await refreshBots()
       return true
@@ -714,7 +712,6 @@ export function useBotSettings(options?: UseBotSettingsOptions) {
       return
     }
     toast.success(`已删除 ${targetBot.name}`)
-    pruneBotDerivedConfigs(targetBot.slug)
     removeBotWorkspace(targetBot.slug)
     useBotSettingsDraftStore.getState().dropScope(scopeKey)
     close()

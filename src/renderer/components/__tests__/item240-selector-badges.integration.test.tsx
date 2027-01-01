@@ -2,8 +2,8 @@
  * Item #240 front-end multi-component integration:
  * - Bot settings / Bot main session / project session share one selector
  *   skeleton and the same catalog, thinking, search, empty and Esc behavior;
- * - a Bot session on a derived OpenCode config highlights OpenCode and lists
- *   only the API-provider models the user enabled;
+ * - a Bot session on OpenCode highlights OpenCode and lists only the
+ *   API-provider models the user enabled;
  * - project sidebar, Bot sidebar and Bot Chats panel project identical live
  *   status badges from one shared signal pipeline.
  *
@@ -258,9 +258,9 @@ function seedSelectorStores(): void {
         lastActivityAt: 9
       }),
       mockSessionIndexEntry({
-        id: 'bot-derived',
-        title: 'Derived OpenCode chat',
-        agentConfigId: `${h.opencodeConfig.id}::bot:dev`,
+        id: 'bot-open',
+        title: 'OpenCode bot chat',
+        agentConfigId: h.opencodeConfig.id,
         botSlug: 'dev',
         projectId: '',
         cwd: '/bot',
@@ -286,10 +286,10 @@ function seedSelectorStores(): void {
         cwd: '/work',
         configOptions: [OPENCODE_MODEL, THOUGHT_OPTION] as never
       }),
-      'bot-derived': mockAcpSession({
-        id: 'bot-derived',
-        agentId: 'live-derived',
-        launchConfigId: `${h.opencodeConfig.id}::bot:dev`,
+      'bot-open': mockAcpSession({
+        id: 'bot-open',
+        agentId: 'live-open',
+        launchConfigId: h.opencodeConfig.id,
         botSlug: 'dev',
         projectId: '',
         cwd: '/bot',
@@ -299,7 +299,7 @@ function seedSelectorStores(): void {
     messages: {
       'bot-main': [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hi' }] }],
       'proj-chat': [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hi' }] }],
-      'bot-derived': [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hi' }] }]
+      'bot-open': [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hi' }] }]
     } as never,
     promptQueues: {},
     pendingPermissions: {},
@@ -462,16 +462,10 @@ describe('Item #240 unified selector across Bot settings, Bot main session and p
     })
   })
 
-  it('highlights OpenCode and lists only enabled provider models for a derived OpenCode Bot session', async () => {
-    useAcpStore.setState((state) => ({
-      configToLiveAgent: {
-        ...state.configToLiveAgent,
-        [`${h.opencodeConfig.id}::bot:dev\u0000/bot\u0000`]: 'live-derived'
-      }
-    }))
+  it('highlights OpenCode and lists only enabled provider models for an OpenCode Bot session', async () => {
     renderWithProviders(
       <AgentModelSelector
-        sessionId="bot-derived"
+        sessionId="bot-open"
         disabled={false}
         busy={false}
         modelOption={OPENCODE_MODEL as never}
