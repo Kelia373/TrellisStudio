@@ -350,26 +350,34 @@ export function useTabOpeners({
       }
       if (context.state === 'unresolved' && workspaceTarget.kind !== 'project') {
         // A Bot/group History tab is only allowed while its associated
-        // project/worktree context still resolves; an unresolved worktree must
-        // not silently open against the project path. Ordinary project targets
-        // keep the whole-repo History behavior below.
+        // project/worktree context still resolves. Ordinary project targets
+        // keep the legacy project-root History behavior below.
         reportUnresolvedWorkingCopy(context.projectId ?? '', context.workingCopy)
         toast.error('This worktree is no longer available', {
           description: 'Opening History is blocked while Trellis refreshes the worktree list.'
         })
         return
       }
-      // Resolve the real project root (never a virtual workspace id) so the
-      // history view reflects the full repo, not a transient worktree binding.
-      const root = context.project?.path?.trim()
+      if (context.project?.isGitRepo === false) return
+      // History follows the current job working copy (the active worktree for
+      // a worktree session), never a hardcoded project root. Only an
+      // unresolved ordinary project target keeps the legacy project folder.
+      const root =
+        context.state === 'resolved'
+          ? (context.directory ?? '').trim()
+          : workspaceTarget.kind === 'project'
+            ? (context.project?.path?.trim() ?? '')
+            : ''
       if (!root) return
       leaveQuickChatView(SOURCE)
       // Reuse-by-(type, cwd): repeated opens activate the existing
-      // git-history tab for this repo instead of stacking duplicates.
+      // git-history tab for this working copy instead of stacking duplicates.
       useWorkspaceStore.getState().addGitHistoryTab(root, resolvedPaneId)
     },
     [
       activeProjectId,
+      context.directory,
+      context.project?.isGitRepo,
       context.project?.path,
       context.projectId,
       context.state,

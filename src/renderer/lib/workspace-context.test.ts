@@ -7,6 +7,7 @@ import { botWorkspaceId, groupWorkspaceId, type WorkspaceTarget } from '@/lib/wo
 import type { WorkspaceTab } from '@/stores/workspace-store'
 import type { Project, Worktree } from '@/types/project'
 import {
+  resolveExplorerRoot,
   resolveWorkspaceContext,
   type WorkspaceSessionContext,
   workspaceContextKey
@@ -147,6 +148,24 @@ describe('resolveWorkspaceContext', () => {
         baseInput({ projects: [], virtualProject: proj('p1', ROOT_A) })
       )
       expect(ctx).toMatchObject({ state: 'resolved', source: 'project', directory: ROOT_A })
+    })
+
+    it('hides Git Changes for a non-Git project but keeps the Explorer root plan', () => {
+      const ctx = resolveWorkspaceContext(
+        baseInput({ projects: [proj('p1', ROOT_A, [], { isGitRepo: false })] })
+      )
+      expect(ctx).toMatchObject({
+        state: 'resolved',
+        directory: ROOT_A,
+        canViewChanges: false
+      })
+      expect(resolveExplorerRoot(ctx, 'workspace')).toEqual({
+        root: ROOT_A,
+        scopeRoot: ROOT_A,
+        worktreeRoot: null,
+        isBotRoot: false,
+        canSwitchToBotRoot: false
+      })
     })
   })
 
@@ -391,25 +410,83 @@ describe('resolveWorkspaceContext', () => {
       expect(ctx.canViewChanges).toBe(false)
     })
 
-    it('keeps an unlisted managed worktree unresolved instead of falling back to the project folder', () => {
+    it('falls back an unlisted managed worktree to the owning main project without guessing its branch', () => {
       const ctx = resolveWorkspaceContext(
         botInput({
           activeTab: CHAT_TAB,
           activeSession: {
             id: 's1',
             botSlug: 'dev',
-            worktreePath: `${ROOT_A}/.termul/worktrees/gone`
+            worktreePath: `${ROOT_A}/.termul/worktrees/gone`,
+            worktreeBranch: 'feat/gone'
           },
           worktreePicks: { p1: WT_A }
         })
       )
-      expect(ctx.state).toBe('unresolved')
-      expect(ctx.projectId).toBe('p1')
-      expect(ctx.directory).toBeNull()
-      expect(ctx.canViewChanges).toBe(false)
-      expect(ctx.workingCopy).toMatchObject({
-        state: 'unresolved',
-        path: `${ROOT_A}/.termul/worktrees/gone`
+      expect(ctx).toMatchObject({
+        state: 'resolved',
+        source: 'bot-session',
+        projectId: 'p1',
+        directory: ROOT_A,
+        branch: 'main',
+        canViewChanges: true,
+        worktreeFallback: true,
+        fallbackWorktreePath: `${ROOT_A}/.termul/worktrees/gone`,
+        botDirectory: BOT.folderPath,
+        workingCopy: { state: 'resolved', kind: 'project', key: normalizePath(ROOT_A) }
+      })
+      expect(ctx.worktreeId).toBeNull()
+      expect(ctx.branch).not.toBe('feat/gone')
+    })
+
+    it('hides Git Changes for a non-Git associated project', () => {
+      const ctx = resolveWorkspaceContext(
+        botInput({
+          projects: [proj('p1', ROOT_A, [wt('wa', WT_A, 'feat/a')], { isGitRepo: false })],
+          activeTab: CHAT_TAB,
+          activeSession: {
+            id: 's1',
+            botSlug: 'dev',
+            cwd: WT_A,
+            worktreePath: WT_A,
+            worktreeBranch: 'feat/a'
+          }
+        })
+      )
+      expect(ctx).toMatchObject({
+        state: 'resolved',
+        projectId: 'p1',
+        directory: WT_A,
+        canViewChanges: false
+      })
+    })
+
+    it('resolves the Explorer root plan for the job directory and the Bot asset folder', () => {
+      const ctx = resolveWorkspaceContext(
+        botInput({
+          activeTab: CHAT_TAB,
+          activeSession: {
+            id: 's1',
+            botSlug: 'dev',
+            cwd: WT_A,
+            worktreePath: WT_A,
+            worktreeBranch: 'feat/a'
+          }
+        })
+      )
+      expect(resolveExplorerRoot(ctx, 'workspace')).toEqual({
+        root: WT_A,
+        scopeRoot: ROOT_A,
+        worktreeRoot: WT_A,
+        isBotRoot: false,
+        canSwitchToBotRoot: true
+      })
+      expect(resolveExplorerRoot(ctx, 'bot')).toEqual({
+        root: BOT.folderPath,
+        scopeRoot: BOT.folderPath,
+        worktreeRoot: null,
+        isBotRoot: true,
+        canSwitchToBotRoot: true
       })
     })
 

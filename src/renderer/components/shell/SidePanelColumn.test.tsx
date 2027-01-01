@@ -114,6 +114,72 @@ describe('SidePanelColumn', () => {
     )
   })
 
+  it('falls back to Explorer for a non-Git project when Changes was remembered', async () => {
+    useShellLayoutStore.setState({ status: 'ready', lastColumnTabByProject: { p1: 'changes' } })
+    render(<SidePanelColumn activeProject={makeProject({ isGitRepo: false })} />)
+    expect(await screen.findByTestId('file-explorer')).toBeInTheDocument()
+    expect(screen.queryByTestId('changes-panel')).toBeNull()
+  })
+
+  it('shows the removed-worktree notice and falls back Changes to the owning main project', () => {
+    useProjectStore.setState({ projects: [makeProject()], activeProjectId: 'p1' })
+    useBotWorkspaceStore.setState({
+      bots: [{ slug: 'dev', name: 'Dev', folderPath: 'C:/data/bots/dev' } as never]
+    })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: '/repo/.termul/worktrees/gone/src',
+          worktreePath: '/repo/.termul/worktrees/gone',
+          worktreeBranch: 'feat/gone'
+        })
+      },
+      sessionIndex: []
+    })
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:dev',
+      root: {
+        type: 'leaf',
+        id: 'pane-bot',
+        tabs: [{ type: 'agent-chat', id: 'chat-s1', sessionId: 's1' }],
+        activeTabId: 'chat-s1'
+      },
+      activePaneId: 'pane-bot'
+    })
+    useShellLayoutStore.setState({
+      status: 'ready',
+      lastColumnTabByProject: { 'bot:dev': 'changes' },
+      sidePanelVisible: true
+    })
+    render(
+      <SidePanelColumn
+        activeProject={makeProject({
+          id: 'bot:dev',
+          name: 'Dev',
+          path: 'C:/data/bots/dev',
+          isGitRepo: false
+        })}
+      />
+    )
+    expect(screen.getByTestId('worktree-fallback-notice')).toHaveTextContent(
+      'Worktree removed · showing main project'
+    )
+    expect(screen.getByTestId('changes-panel')).toHaveAttribute('data-cwd', '/repo')
+    expect(screen.queryByTestId('workspace-context-empty')).toBeNull()
+    cleanup()
+    useAcpStore.setState({ sessions: {}, sessionIndex: [] })
+    useBotWorkspaceStore.setState({ bots: [] })
+    useWorkspaceStore.setState({
+      activeProjectId: '',
+      root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null },
+      activePaneId: 'pane-1'
+    })
+    useProjectStore.setState({ projects: [], activeProjectId: '' })
+  })
+
   it('renders the bot views (Home, Chats, Settings) for a bot workspace', async () => {
     const botProject = makeProject({
       id: 'bot:arch',

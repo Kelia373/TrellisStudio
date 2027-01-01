@@ -45,6 +45,9 @@ vi.mock('@/lib/git-api', () => ({ gitApi: { getStatus: mockGitGetStatus } }))
 vi.mock('@/lib/terminal-spawn', () => ({ openTerminalAtCwd: mockOpenTerminalAtCwd }))
 vi.mock('@/hooks/use-mobile-web-shell', () => ({ useMobileWebShell: () => false }))
 
+import { useProjectRootWatch } from '@/layouts/workspace-layout/use-project-root-watch'
+import { getWorkspaceContext } from '@/lib/workspace-context-store'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
@@ -102,6 +105,7 @@ function resetStores(rootPath = '/repo', entries: DirectoryEntry[] = [ROOT_ENTRY
     rootPath,
     scopeRoot: rootPath,
     worktreeRoot: null,
+    explorerScopeByWorkspace: {},
     expandedDirs: new Set(),
     directoryContents: new Map([[rootPath, entries]]),
     selectedPaths: new Set(),
@@ -413,5 +417,78 @@ describe('FileExplorer root context menu (#147)', () => {
     await waitFor(() =>
       expect(opener.revealInFileManager).toHaveBeenCalledWith('/repo-two/.termul/worktrees/feature')
     )
+  })
+
+  it('switches only the Explorer root/watch between the job worktree and Bot files, keeping the job context', async () => {
+    const WT = '/repo/.termul/worktrees/feature'
+    const BOT_FOLDER = 'C:/data/bots/dev'
+    fs.readDirectory.mockResolvedValue({ success: true, data: [] })
+    fs.watchDirectory.mockResolvedValue({ success: true })
+    fs.unwatchDirectory.mockResolvedValue({ success: true })
+    useProjectStore.setState({ projects: [PROJECT], activeProjectId: 'p1' })
+    useBotWorkspaceStore.setState({
+      bots: [{ slug: 'dev', name: 'Dev', folderPath: BOT_FOLDER } as never]
+    })
+    useAcpStore.setState({
+      sessions: {
+        s1: {
+          id: 's1',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: WT,
+          worktreePath: WT,
+          worktreeBranch: 'feat/x'
+        } as never
+      },
+      sessionIndex: []
+    })
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:dev',
+      root: {
+        type: 'leaf',
+        id: 'pane-bot',
+        tabs: [{ type: 'agent-chat', id: 'chat-s1', sessionId: 's1' }],
+        activeTabId: 'chat-s1'
+      },
+      activePaneId: 'pane-bot'
+    })
+
+    function BotExplorerHarness(): React.JSX.Element {
+      useProjectRootWatch({
+        activeProject: {
+          id: 'bot:dev',
+          name: 'Dev',
+          color: 'blue',
+          path: BOT_FOLDER,
+          isGitRepo: false
+        },
+        activeProjectId: 'bot:dev'
+      })
+      return <FileExplorer />
+    }
+
+    render(<BotExplorerHarness />)
+    await waitFor(() => expect(fs.watchDirectory).toHaveBeenCalledWith(WT))
+    expect(useFileExplorerStore.getState().rootPath).toBe(WT)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bot files' }))
+    await waitFor(() => expect(useFileExplorerStore.getState().rootPath).toBe(BOT_FOLDER))
+    expect(fs.watchDirectory).toHaveBeenCalledWith(BOT_FOLDER)
+    expect(fs.unwatchDirectory).toHaveBeenCalledWith(WT)
+    expect(getWorkspaceContext(parseWorkspaceTarget('bot:dev'))).toMatchObject({
+      state: 'resolved',
+      directory: WT,
+      branch: 'feat/x'
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace' }))
+    await waitFor(() => expect(useFileExplorerStore.getState().rootPath).toBe(WT))
+    expect(fs.watchDirectory).toHaveBeenCalledWith(WT)
+    expect(fs.unwatchDirectory).toHaveBeenCalledWith(BOT_FOLDER)
+    expect(getWorkspaceContext(parseWorkspaceTarget('bot:dev'))).toMatchObject({
+      state: 'resolved',
+      directory: WT,
+      branch: 'feat/x'
+    })
   })
 })

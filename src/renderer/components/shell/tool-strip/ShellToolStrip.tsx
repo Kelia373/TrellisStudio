@@ -96,19 +96,26 @@ export function ShellToolStrip({
   const groupId = target.kind === 'group' ? target.groupId : null
   const capabilities = resolveWorkspaceCapabilities(target, { project: activeProject })
   const context = useWorkspaceContext(target, activeProject ?? null)
+  const changesAvailable =
+    context.state === 'resolved' && context.canViewChanges && Boolean(context.directory)
+  const nonGitProject =
+    context.project?.isGitRepo === false ||
+    (target.kind === 'project' && activeProject?.isGitRepo === false)
   const views = capabilities.sideViews
     .map((id) => STRIP_VIEWS[id])
     .filter((view): view is StripView => {
       if (!view) return false
-      // Bot/group Changes only exists when an associated project/worktree resolves.
-      if (view.id === 'changes' && target.kind !== 'project' && !context.canViewChanges)
+      // A non-Git working copy has no Changes entry; Bot/group Changes only
+      // exists while an associated Git project/worktree resolves.
+      if (
+        view.id === 'changes' &&
+        (nonGitProject || (target.kind !== 'project' && !changesAvailable))
+      )
         return false
       return true
     })
   const panelVisible = useFileExplorerVisible(projectId)
   const rawSelected = useColumnTab(projectId)
-  const changesAvailable =
-    context.state === 'resolved' && context.canViewChanges && Boolean(context.directory)
   const selected = rawSelected === 'changes' && !changesAvailable ? 'explorer' : rawSelected
   const changesCwd = changesAvailable ? (context.directory ?? '') : ''
   const changedCount = useGitStatusStore(selectChangedFileCount(changesCwd))
@@ -139,17 +146,9 @@ export function ShellToolStrip({
         draftScope.skillDirty)
   )
 
-  // The Changes count needs the working copy tracked even while the panel is hidden.
-  const trackedPath =
-    sshOpen || !changesCwd
-      ? ''
-      : target.kind === 'project'
-        ? activeProject?.isGitRepo === false
-          ? ''
-          : changesCwd
-        : context.project?.isGitRepo === false
-          ? ''
-          : changesCwd
+  // The Changes count needs a resolved Git working copy tracked even while
+  // the panel is hidden. Non-Git workspaces never trigger a status refresh.
+  const trackedPath = sshOpen || !changesAvailable ? '' : changesCwd
   useEffect(() => {
     if (trackedPath) void useGitStatusStore.getState().refreshWorkingCopy(trackedPath)
   }, [trackedPath])
