@@ -412,7 +412,7 @@ export function releaseWarmAgent(agentId: AgentId): void {
 export function agentHasLiveWork(
   state: AcpState,
   agentId: AgentId,
-  options: { dropPreparedWarm?: boolean } = {}
+  options: { dropPreparedWarm?: boolean; onlyDropPreparedSessionId?: SessionId } = {}
 ): boolean {
   if (pendingChatAgents.has(agentId) || (pendingWarmAgents.get(agentId) ?? 0) > 0) return true
   const preparedIds = new Set(Object.values(state.preparedSessions ?? {}))
@@ -423,7 +423,9 @@ export function agentHasLiveWork(
       if (
         options.dropPreparedWarm &&
         ephemeralSessionIds.has(session.id) &&
-        preparedIds.has(session.id)
+        preparedIds.has(session.id) &&
+        (options.onlyDropPreparedSessionId === undefined ||
+          session.id === options.onlyDropPreparedSessionId)
       ) {
         return false
       }
@@ -452,14 +454,29 @@ export async function reclaimAgentIfUnused(
   options: {
     reason: string
     dropPreparedWarm?: boolean
+    /** Only this prepared session is being abandoned; sibling warm sessions protect the process. */
+    onlyDropPreparedSessionId?: SessionId
   }
 ): Promise<boolean> {
-  if (agentHasLiveWork(get(), agentId, { dropPreparedWarm: options.dropPreparedWarm })) {
+  if (
+    agentHasLiveWork(get(), agentId, {
+      dropPreparedWarm: options.dropPreparedWarm,
+      ...(options.onlyDropPreparedSessionId !== undefined
+        ? { onlyDropPreparedSessionId: options.onlyDropPreparedSessionId }
+        : {})
+    })
+  ) {
     return false
   }
   const state = get()
   const droppedWarmIds = new Set<SessionId>()
   for (const sessionId of Object.values(state.preparedSessions ?? {})) {
+    if (
+      options.onlyDropPreparedSessionId !== undefined &&
+      sessionId !== options.onlyDropPreparedSessionId
+    ) {
+      continue
+    }
     const session = state.sessions?.[sessionId]
     if (session?.agentId === agentId && ephemeralSessionIds.has(sessionId)) {
       droppedWarmIds.add(sessionId)
@@ -475,7 +492,9 @@ export async function reclaimAgentIfUnused(
       }
     }
     let preparedSessions = s.preparedSessions
+    const onlyDrop = options.onlyDropPreparedSessionId
     const preparedChanges = Object.entries(s.preparedSessions ?? {}).filter(([, sessionId]) => {
+      if (onlyDrop !== undefined) return sessionId === onlyDrop
       const session = s.sessions?.[sessionId]
       return session?.agentId === agentId || droppedWarmIds.has(sessionId)
     })
@@ -611,9 +630,40 @@ export function _resetDefiniteSpawnRejectionsForTesting(): void {
 /** In-flight `session/new` for a prepare key. */
 export const inFlightPrepared = new Map<string, Promise<SessionId | null>>()
 
-/** Test-only: clear module-level prepare dedupe maps between tests. */
+/**
+ * The launch identity a prepared slot was created for. A prepared session is
+ * only reusable when every field here still matches the request that tries to
+ * claim it (and the host-confirmed session/binding agrees). Held outside
+ * reactive state, like `inFlightPrepared`: it is bookkeeping, never UI state.
+ */
+export interface PreparedHostBindingSnapshot {
+  accountId?: string | null
+  agentId: string
+  modelId?: string | null
+  thinkingLevel?: string | null
+  poolId?: string | null
+}
+
+export interface PreparedLaunchMeta {
+  projectId: string
+  quick: boolean
+  botSlug?: string
+  botHome?: boolean
+  accountKey?: string
+  initialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
+  botPermissionBias?: import('@/lib/bots-api').PermissionBias
+  oneShotQuery?: boolean
+  /** The host-confirmed binding this warm session was created with. */
+  hostBinding?: PreparedHostBindingSnapshot
+}
+
+/** Launch identity of the live/in-flight prepared slot per prepare key. */
+export const preparedLaunchMeta = new Map<string, PreparedLaunchMeta>()
+
+/** Test-only: clear module-level prepare dedupe/meta maps between tests. */
 export function _resetInFlightPreparedForTesting(): void {
   inFlightPrepared.clear()
+  preparedLaunchMeta.clear()
   pendingChatAgents.clear()
   pendingWarmAgents.clear()
 }

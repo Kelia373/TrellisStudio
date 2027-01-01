@@ -255,8 +255,11 @@ export function CreateBotDialog({
       return
     }
     const created = outcome.data
-    // Warm the new bot's agent in the background immediately; the optional
-    // SOUL.md write and dialog close never wait for it.
+    // Warm the new bot's agent process in the background immediately; the
+    // optional SOUL.md write and dialog close never wait for it. This is
+    // process-only warm (released with the bot by removeBotWorkspace), never
+    // an empty prepared session; prepared sessions stay owned by the launcher
+    // / prepareChat warm pool.
     prewarmBotSilently(created, 'CreateBotDialog.prewarm')
     const trimmedSoul = soulContent.trim()
     // The host already wrote a template's SOUL.md on create; only overwrite

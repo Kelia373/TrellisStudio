@@ -967,5 +967,8 @@ mod item249_tests;
 #[path = "item260_tests.rs"]
 mod item260_tests;
 
+#[path = "item263_tests.rs"]
+mod item263_tests;
+
 #[path = "item264_tests.rs"]
 mod item264_tests;

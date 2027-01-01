@@ -1730,6 +1730,7 @@ export class WsAcpTransport implements AcpTransport {
     options?: {
       ephemeral?: boolean
       promotable?: boolean
+      oneShotQuery?: boolean
       projectId?: string
       worktreePath?: string
       worktreeBranch?: string
@@ -1763,6 +1764,7 @@ export class WsAcpTransport implements AcpTransport {
         // Additive (story 8): sent only when set, so the wire shape is unchanged
         // for every non-promotable create.
         ...(options?.promotable ? { promotable: true } : {}),
+        ...(options?.oneShotQuery ? { oneShotQuery: true } : {}),
         ...(options?.projectId ? { projectId: options.projectId } : {}),
         ...(options?.additionalDirectories?.length
           ? { additionalDirectories: options.additionalDirectories }

@@ -645,6 +645,8 @@ export interface AcpTransport {
        * creates; older servers ignore the unknown field (additive).
        */
       promotable?: boolean
+      /** One-shot model-query temporary session released right after use. */
+      oneShotQuery?: boolean
       projectId?: string
       /** Worktree path + branch (CAP-3) — desktop-only; ignored on the WS path. */
       worktreePath?: string

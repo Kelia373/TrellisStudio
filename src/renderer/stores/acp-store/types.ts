@@ -805,6 +805,8 @@ export interface AcpState {
        * injection ephemeral one-shots would otherwise skip.
        */
       promotable?: boolean
+      /** A one-shot model-query probe: never promoted, released right after use. */
+      oneShotQuery?: boolean
       /** Worktree path + branch (CAP-3) — persisted onto the durable record. */
       worktreePath?: string
       worktreeBranch?: string
@@ -882,6 +884,10 @@ export interface AcpState {
       accountKey?: string
       /** Host-resolved initial-route decision for a route-managed warm prepare. */
       initialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
+      /** Bot permission policy the warm session is prepared for. */
+      botPermissionBias?: PermissionBias
+      /** A temporary one-shot model-query probe, never claimable as a chat. */
+      oneShotQuery?: boolean
     }
   ) => void
   /**
@@ -917,6 +923,8 @@ export interface AcpState {
       accountKey?: string
       /** Host-resolved initial-route decision for a new bot session. */
       initialRoute?: import('@/lib/model-pools-api').InitialRouteDecision
+      /** Bot permission policy this launch asks for. */
+      botPermissionBias?: PermissionBias
       deferIndexPublish?: boolean
     }
   ) => Promise<SessionId>

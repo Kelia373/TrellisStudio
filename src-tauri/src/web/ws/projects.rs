@@ -26,6 +26,10 @@ pub(super) struct CreateSessionPayload {
     /// servers (additive).
     #[serde(default)]
     promotable: bool,
+    /// One-shot model-query temporary session: the caller releases it right
+    /// after reading the result (never promoted; reaper fallback applies).
+    #[serde(default)]
+    one_shot_query: bool,
     #[serde(default)]
     additional_directories: Vec<String>,
     /// Owning project. Optional: omitted → the host matches `cwd` against the
@@ -487,6 +491,7 @@ pub(crate) async fn handle_create_session(
                 project_id: Some(project_id.clone()),
                 ephemeral: parsed.ephemeral,
                 promotable: parsed.promotable,
+                one_shot_query: parsed.one_shot_query,
                 ephemeral_binding: temporary_binding,
                 additional_directories: parsed.additional_directories,
                 command_id,

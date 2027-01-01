@@ -428,6 +428,8 @@ impl State {
     }
 
     /// `claimPreparedChat`: the slot's session becomes the project's chat.
+    /// A slot belonging to another project is released (mapping + host
+    /// session) instead of being left behind; only a match is promoted.
     pub(crate) fn claim_prepared_chat(
         &mut self,
         key: &str,
@@ -435,18 +437,41 @@ impl State {
         request: RequestId,
         fx: &mut Vec<Effect>,
     ) {
-        let claimed = self.reconcile_prepared_slot(key, fx).filter(|session_id| {
-            self.sessions
-                .get(session_id)
-                .and_then(|session| session.rest.get("projectId"))
-                == Some(&json!(project_id))
-        });
-        if let Some(session_id) = &claimed {
-            self.promote_prepared_session(key, session_id, project_id, fx);
+        let Some(session_id) = self.reconcile_prepared_slot(key, fx) else {
+            fx.push(Effect::ActionResolved {
+                request,
+                value: Value::Null,
+            });
+            return;
+        };
+        let fits = self
+            .sessions
+            .get(&session_id)
+            .and_then(|session| session.rest.get("projectId"))
+            == Some(&json!(project_id));
+        if !fits {
+            fx.push(Effect::info(
+                "acp.preparedSlot.stale",
+                format!(
+                    "Dropped warm session {session_id}: it does not match the requested launch identity (project, bot home, account, permission or route)"
+                ),
+            ));
+            self.prepared_sessions.retain(|_, held| *held != session_id);
+            if self.sessions.contains_key(&session_id)
+                && self.active_session_id.as_deref() != Some(&session_id)
+            {
+                self.reap_orphan_prepared_session(&session_id, None, None, fx);
+            }
+            fx.push(Effect::ActionResolved {
+                request,
+                value: Value::Null,
+            });
+            return;
         }
+        self.promote_prepared_session(key, &session_id, project_id, fx);
         fx.push(Effect::ActionResolved {
             request,
-            value: claimed.map_or(Value::Null, Value::String),
+            value: Value::String(session_id),
         });
     }
 

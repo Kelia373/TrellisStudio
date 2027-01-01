@@ -438,6 +438,7 @@ export function createInvokeAcpTransport(): AcpTransport {
           mcpServers,
           ...(options?.ephemeral ? { ephemeral: true } : {}),
           ...(options?.promotable ? { promotable: true } : {}),
+          ...(options?.oneShotQuery ? { oneShotQuery: true } : {}),
           ...(options?.projectId ? { projectId: options.projectId } : {}),
           ...(options?.worktreePath ? { worktreePath: options.worktreePath } : {}),
           ...(options?.worktreeBranch ? { worktreeBranch: options.worktreeBranch } : {}),

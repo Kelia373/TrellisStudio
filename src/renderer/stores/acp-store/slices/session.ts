@@ -1829,6 +1829,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         acpApi.newSession(agentId, cwd, sessionMcpServers, {
           ephemeral: opts?.backendEphemeral ?? false,
           promotable: opts?.promotable ?? false,
+          ...(opts?.oneShotQuery ? { oneShotQuery: true } : {}),
           ...(projectId ? { projectId } : {}),
           ...(opts?.worktreePath ? { worktreePath: opts.worktreePath } : {}),
           ...(opts?.worktreeBranch ? { worktreeBranch: opts.worktreeBranch } : {}),

@@ -22,10 +22,11 @@ import {
   rawModeIdForTier
 } from '@/lib/agents/permission-tiers'
 import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
-import { listBots } from '@/lib/bots-api'
+import { listBots, type PermissionBias } from '@/lib/bots-api'
 import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-context'
 import { replaceToolTokensWithLabels } from '@/lib/composer/tool-tokens'
 import { logFrontendError } from '@/lib/log-api'
+import type { InitialRouteDecision } from '@/lib/model-pools-api'
 import { sanitizeDisplayText } from '@/lib/skill-tokens'
 import { sessionBindingNow } from '@/stores/session-bindings-store'
 import { QUICK_CHAT_AGENT_CWD } from '../../acp-reuse-keys'
@@ -35,6 +36,7 @@ import { botAgentConfigId, derivedBotConfig } from '../bot-agent-config'
 import { isScopedOption, userPickedDuringRestore } from '../composer-options'
 import {
   advertisedModelIds,
+  botSlugFromPreparedKey,
   cacheOptionsFromSession,
   configIdForAgentId,
   currentSessionModel,
@@ -44,6 +46,7 @@ import {
   isLivePreparedSession,
   matchModelId,
   newId,
+  normalizeCwd,
   plainLastError,
   prepareChatKey,
   reapOrphanPreparedSession,
@@ -64,7 +67,9 @@ import {
   inFlightPrepared,
   inFlightPromotions,
   nextSeq,
+  type PreparedLaunchMeta,
   persistSession,
+  preparedLaunchMeta,
   promotionFailures,
   reclaimAgentIfUnused,
   releaseWarmAgent,
@@ -78,15 +83,197 @@ import {
 } from '../types'
 import { flushNextQueuedPrompt, runPromptTurn } from './prompt'
 
-const BOT_KEY_MARKER = '::bot:'
+type PreparedExpectation = PreparedLaunchMeta
 
-/** The bot slug encoded in a prepared-chat key's MCP segment, or null. */
-function botSlugFromPreparedKey(key: string): string | null {
-  const mcpKey = key.split('\0')[2] ?? ''
-  const at = mcpKey.lastIndexOf(BOT_KEY_MARKER)
-  if (at < 0) return null
-  const slug = mcpKey.slice(at + BOT_KEY_MARKER.length)
-  return slug.length > 0 ? slug : null
+function normalizedText(value: string | null | undefined): string | null {
+  const trimmed = (value ?? '').trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function normalizedAccountKey(
+  accountKey?: string | null,
+  initialRoute?: InitialRouteDecision
+): string | null {
+  return normalizedText(accountKey) ?? normalizedText(initialRoute?.accountKey)
+}
+
+function normalizedPermissionBias(bias?: PermissionBias): string | null {
+  if (!bias || bias === 'same-as-chat') return null
+  return bias
+}
+
+function sameRouteDecision(left?: InitialRouteDecision, right?: InitialRouteDecision): boolean {
+  if (!left || !right) return !left && !right
+  return (
+    normalizedText(left.poolId) === normalizedText(right.poolId) &&
+    normalizedText(left.slotId) === normalizedText(right.slotId) &&
+    normalizedText(left.accountKey) === normalizedText(right.accountKey) &&
+    normalizedText(left.agentId) === normalizedText(right.agentId) &&
+    normalizedText(left.providerId) === normalizedText(right.providerId) &&
+    normalizedText(left.modelId) === normalizedText(right.modelId) &&
+    normalizedText(left.thinkingLevel) === normalizedText(right.thinkingLevel)
+  )
+}
+
+/**
+ * Whether the recorded launch identity of a prepared slot matches the launch
+ * asking for it. A slot without recorded metadata can only be reused by a
+ * plain launch whose identity is proven by the live session fields alone;
+ * route/account/permission/one-shot requests never assume a match.
+ */
+function metaMatchesExpectation(
+  meta: PreparedLaunchMeta | undefined,
+  expectation: PreparedExpectation,
+  includeBotHome: boolean
+): boolean {
+  if (!meta) {
+    return (
+      !normalizedAccountKey(expectation.accountKey, expectation.initialRoute) &&
+      !expectation.initialRoute &&
+      !normalizedPermissionBias(expectation.botPermissionBias) &&
+      !expectation.oneShotQuery
+    )
+  }
+  if (
+    meta.projectId !== expectation.projectId ||
+    meta.quick !== expectation.quick ||
+    normalizedText(meta.botSlug) !== normalizedText(expectation.botSlug) ||
+    (includeBotHome && Boolean(meta.botHome) !== Boolean(expectation.botHome)) ||
+    normalizedAccountKey(meta.accountKey, meta.initialRoute) !==
+      normalizedAccountKey(expectation.accountKey, expectation.initialRoute) ||
+    !sameRouteDecision(meta.initialRoute, expectation.initialRoute) ||
+    normalizedPermissionBias(meta.botPermissionBias) !==
+      normalizedPermissionBias(expectation.botPermissionBias) ||
+    Boolean(meta.oneShotQuery) !== Boolean(expectation.oneShotQuery)
+  ) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Whether the host-confirmed binding of a prepared session matches the route
+ * the launch asks for. A routed request without a host binding is never reused.
+ */
+function sessionBindingMatchesExpectation(
+  binding: ReturnType<typeof sessionBindingNow>,
+  expectation: PreparedExpectation,
+  recorded?: PreparedLaunchMeta['hostBinding']
+): boolean {
+  if (recorded) {
+    if (!binding) return false
+    if (
+      normalizedText(recorded.accountId) !== normalizedText(binding.accountId) ||
+      normalizedText(recorded.agentId) !== normalizedText(binding.agentId) ||
+      normalizedText(recorded.modelId) !== normalizedText(binding.modelId) ||
+      normalizedText(recorded.thinkingLevel) !== normalizedText(binding.thinkingLevel) ||
+      normalizedText(recorded.poolId) !== normalizedText(binding.poolId)
+    ) {
+      return false
+    }
+  }
+  if (
+    normalizedAccountKey(expectation.accountKey, expectation.initialRoute) === null &&
+    !expectation.initialRoute
+  ) {
+    return true
+  }
+  if (!binding) return false
+  const accountKey = normalizedAccountKey(expectation.accountKey, expectation.initialRoute)
+  if (accountKey && normalizedText(binding.accountId) !== accountKey) return false
+  const route = expectation.initialRoute
+  if (!route) return true
+  const expectedPool = route.poolId && route.poolId !== 'auto' ? normalizedText(route.poolId) : null
+  if (normalizedText(binding.poolId) !== expectedPool) return false
+  if (normalizedText(binding.agentId) !== normalizedText(route.agentId)) return false
+  if (normalizedText(binding.modelId) !== normalizedText(route.modelId)) return false
+  if (normalizedText(binding.thinkingLevel) !== normalizedText(route.thinkingLevel)) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Strict identity match for a prepared slot: only a live session whose host
+ * fields, recorded launch identity and host-confirmed route all agree with the
+ * requesting launch may be reused. Anything else is released immediately.
+ */
+function preparedSlotMatchesExpectation(
+  state: AcpState,
+  key: string,
+  sessionId: SessionId,
+  expectation: PreparedExpectation
+): boolean {
+  const session = state.sessions[sessionId]
+  if (!session) return false
+  if (expectation.quick) {
+    if (session.kind !== 'quick') return false
+  } else {
+    if (session.kind === 'quick') return false
+    if (session.projectId !== expectation.projectId) return false
+    const [, keyCwd = ''] = key.split('\0')
+    if (normalizeCwd(session.cwd) !== normalizeCwd(keyCwd)) return false
+  }
+  // The prepared key already carries the bot slug; a legacy/live record that
+  // omits the redundant field is still proven by the key + recorded metadata.
+  if (
+    session.botSlug !== undefined &&
+    normalizedText(session.botSlug) !== normalizedText(expectation.botSlug)
+  ) {
+    return false
+  }
+  const permission = session.permission
+  if (permission && (!permission.confirmed || Boolean(permission.blockedReason))) return false
+  const meta = preparedLaunchMeta.get(key)
+  if (!metaMatchesExpectation(meta, expectation, false)) return false
+  return sessionBindingMatchesExpectation(
+    sessionBindingNow(sessionId),
+    expectation,
+    meta?.hostBinding
+  )
+}
+
+/**
+ * Release every other warm slot in the same bot/quick scope that belongs to a
+ * different config (rapid agent/bot switches), keeping the targeted key.
+ */
+function releaseSupersededScopedWarm(
+  key: string,
+  cwd: string,
+  botSlug: string | undefined,
+  quick: boolean,
+  get: () => AcpState,
+  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void
+): void {
+  if (!botSlug && !quick) return
+  const state = get()
+  const keys = new Set<string>([
+    ...Object.keys(state.preparedSessions ?? {}),
+    ...Object.keys(state.preparingChatKeys ?? {}),
+    ...Object.keys(state.prepareChatErrors ?? {}),
+    ...inFlightPrepared.keys()
+  ])
+  for (const oldKey of keys) {
+    if (oldKey === key) continue
+    const [oldConfigId = '', oldCwd = ''] = oldKey.split('\0')
+    // Bot warm slots share the app-wide pure-prewarm budget: preparing any bot
+    // target releases the previous bot's warm slot (rapid bot/agent switches
+    // never accumulate empty sessions).
+    const sameScope = botSlug
+      ? botSlugFromPreparedKey(oldKey) !== null
+      : quick && normalizeCwd(oldCwd) === normalizeCwd(cwd)
+    if (!sameScope) continue
+    const existing = state.preparedSessions?.[oldKey]
+    cancelPreparedChatEntry(oldKey, set)
+    if (existing && get().activeSessionId !== existing) {
+      void logFrontendError({
+        level: 'info',
+        source: 'acp-store.prepareChat',
+        message: `Released superseded warm session ${existing} for ${oldConfigId} in ${oldCwd}`
+      })
+      void reapOrphanPreparedSession(get, set, existing).catch(() => undefined)
+    }
+  }
 }
 
 /**
@@ -135,6 +322,7 @@ function cancelPreparedChatEntry(
   // Drop the in-flight promise identity so a stale task cannot write results
   // or clear a newer prepare's preparingChatKeys in `finally`.
   inFlightPrepared.delete(key)
+  preparedLaunchMeta.delete(key)
   set((s) => {
     if (
       !(key in s.preparedSessions) &&
@@ -407,19 +595,29 @@ function preparedSessionFitsProject(
  * on the old account and must not become the next chat. The same holds once
  * the user's MCP list changes after the warm session took it.
  */
-function preparedLaunchIsCurrent(state: AcpState, key: string, sessionId: SessionId): boolean {
+function preparedLaunchIsCurrent(
+  state: AcpState,
+  key: string,
+  sessionId: SessionId,
+  expectation?: PreparedExpectation
+): boolean {
   const session = state.sessions[sessionId]
   if (!session) return false
   // `key` is a prepareChatKey (`configId\0cwd\0mcpKey[::bot:slug]`).
   const [configId = '', cwd = ''] = key.split('\0')
   const launchConfigId = preparedLaunchConfigId(state, key, configId)
+  const meta = preparedLaunchMeta.get(key)
+  const accountKey =
+    normalizedAccountKey(expectation?.accountKey, expectation?.initialRoute) ??
+    normalizedAccountKey(meta?.accountKey, meta?.initialRoute)
   return (
     runsCurrentLaunch(
       state,
       session.agentId,
       launchConfigId,
       cwd,
-      session.kind === 'quick' ? '' : session.projectId
+      session.kind === 'quick' ? '' : session.projectId,
+      accountKey
     ) && registryMcpServersAreCurrent(state, sessionId, session.agentId)
   )
 }
@@ -427,25 +625,35 @@ function preparedLaunchIsCurrent(state: AcpState, key: string, sessionId: Sessio
 function reconcilePreparedSlot(
   key: string,
   get: () => AcpState,
-  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void
+  set: (fn: (s: AcpState) => Partial<AcpState> | AcpState) => void,
+  expectation?: PreparedExpectation
 ): SessionId | null {
   const sessionId = get().preparedSessions[key]
   if (!sessionId) return null
-  const live = isLivePreparedSession(get(), sessionId)
-  if (live && preparedLaunchIsCurrent(get(), key, sessionId)) return sessionId
-  const staleAgentId = get().sessions[sessionId]?.agentId
+  const state = get()
+  const live = isLivePreparedSession(state, sessionId)
+  const identityMatches =
+    !expectation || preparedSlotMatchesExpectation(state, key, sessionId, expectation)
+  if (live && identityMatches && preparedLaunchIsCurrent(state, key, sessionId, expectation)) {
+    return sessionId
+  }
+  const staleAgentId = state.sessions[sessionId]?.agentId
   void logFrontendError({
     level: 'info',
     source: 'acp.preparedSlot.stale',
-    message: live
-      ? `Dropped warm session ${sessionId}: its agent ${staleAgentId} started with an outdated launch (env, Claude account or MCP servers)`
-      : `Dropped stale prepared slot ${sessionId} (session ${get().sessions[sessionId]?.status ?? 'missing'})`
+    message:
+      live && !identityMatches
+        ? `Dropped warm session ${sessionId}: it does not match the requested launch identity (project, bot home, account, permission or route)`
+        : live
+          ? `Dropped warm session ${sessionId}: its agent ${staleAgentId} started with an outdated launch (env, Claude account or MCP servers)`
+          : `Dropped stale prepared slot ${sessionId} (session ${state.sessions[sessionId]?.status ?? 'missing'})`
   })
+  preparedLaunchMeta.delete(key)
   set((s) => ({
     preparedSessions: dropPreparedSlots(s.preparedSessions, (sid) => sid === sessionId)
   }))
   if (get().sessions[sessionId] && get().activeSessionId !== sessionId) {
-    reapOrphanPreparedSession(get, set, sessionId)
+    void reapOrphanPreparedSession(get, set, sessionId).catch(() => undefined)
   }
   return null
 }
@@ -538,17 +746,56 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     const quick = opts?.quick === true
     const effectiveProjectId = quick ? '' : projectId
     const key = prepareChatKey(configId, trimmedCwd, mcpServers, opts?.botSlug)
+    const meta: PreparedLaunchMeta = {
+      projectId: effectiveProjectId,
+      quick,
+      ...(opts?.botSlug ? { botSlug: opts.botSlug } : {}),
+      ...(opts?.botHome ? { botHome: true } : {}),
+      ...(normalizedAccountKey(opts?.accountKey, opts?.initialRoute)
+        ? {
+            accountKey: normalizedAccountKey(opts?.accountKey, opts?.initialRoute) ?? undefined
+          }
+        : {}),
+      ...(opts?.initialRoute ? { initialRoute: opts.initialRoute } : {}),
+      ...(normalizedPermissionBias(opts?.botPermissionBias)
+        ? { botPermissionBias: opts?.botPermissionBias }
+        : {}),
+      ...(opts?.oneShotQuery ? { oneShotQuery: true } : {})
+    }
+    const expectation: PreparedExpectation = meta
     if (opts?.botSlug) {
       // A bot's warm slot is per bot slug; a home draft and a normal chat must
       // not claim each other's prepared session (the host stamps `botHome` at
-      // creation, so a mismatch has to be prepared again).
+      // creation, so a mismatch has to be prepared again). Regression reference:
+      // cancel the entry and reap the host session (never double-release).
       const existing = get().preparedSessions[key]
       if (existing && Boolean(get().sessions[existing]?.botHome) !== (opts?.botHome === true)) {
         cancelPreparedChatEntry(key, set)
         void reapOrphanPreparedSession(get, set, existing).catch(() => undefined)
       }
     }
-    if (reconcilePreparedSlot(key, get, set) || inFlightPrepared.has(key)) return
+    releaseSupersededScopedWarm(key, trimmedCwd, opts?.botSlug, quick, get, set)
+    if (reconcilePreparedSlot(key, get, set, expectation)) return
+    if (inFlightPrepared.has(key)) {
+      const inFlightMeta = preparedLaunchMeta.get(key)
+      if (
+        !inFlightMeta ||
+        !metaMatchesExpectation(inFlightMeta, expectation, true) ||
+        inFlightMeta.projectId !== expectation.projectId ||
+        inFlightMeta.quick !== expectation.quick
+      ) {
+        // A prepare still in flight for another identity must not be joined:
+        // drop its in-flight identity so its landing session is reaped.
+        void logFrontendError({
+          level: 'info',
+          source: 'acp-store.prepareChat',
+          message: `Cancelled an in-flight prepare for ${configId} at ${trimmedCwd}: its launch identity no longer matches`
+        })
+        cancelPreparedChatEntry(key, set)
+      } else {
+        return
+      }
+    }
     // AD-5: a definite host rejection (missing binary / invalid config) is not
     // retried by background (`silent`) seeds — pool reseed, retarget, model
     // catalog. A user-initiated (non-silent) prepare, e.g. a Retry click, is a
@@ -569,6 +816,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     const task = new Promise<SessionId | null>((resolve) => {
       settle = resolve
     })
+    preparedLaunchMeta.set(key, meta)
     inFlightPrepared.set(key, task)
     let outdated = false
     let heldAgentId: AgentId | null = null
@@ -588,10 +836,11 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             return
           }
         }
+        const routeAccountKey = normalizedAccountKey(opts?.accountKey, opts?.initialRoute)
         const agentId = await ensureLiveAgent(get, set, effectiveConfigId, trimmedCwd, {
           projectId: effectiveProjectId,
           holder: 'warm',
-          ...(opts?.accountKey ? { accountKey: opts.accountKey } : {})
+          ...(routeAccountKey ? { accountKey: routeAccountKey } : {})
         })
         heldAgentId = agentId
         if (inFlightPrepared.get(key) !== task) {
@@ -639,11 +888,16 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             : {
                 ephemeral: true,
                 backendEphemeral: true,
-                promotable: true,
+                promotable: !opts?.oneShotQuery,
+                ...(opts?.oneShotQuery ? { oneShotQuery: true } : {}),
                 ...(opts?.botSlug ? { botSlug: opts.botSlug } : {}),
                 ...(opts?.botHome ? { botHome: true } : {}),
                 ...(opts?.botHomeTxn ? { botHomeTxn: opts.botHomeTxn } : {}),
-                ...(opts?.initialRoute ? { initialRoute: opts.initialRoute } : {})
+                ...(opts?.initialRoute
+                  ? { initialRoute: opts.initialRoute }
+                  : opts?.accountKey
+                    ? { accountKey: opts.accountKey }
+                    : {})
               }
         )
         createdSessionId = sessionId
@@ -693,7 +947,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             effectiveConfigId,
             trimmedCwd,
             effectiveProjectId,
-            opts?.accountKey
+            routeAccountKey
           )
         ) {
           // The Project's Claude account changed while this warm session was
@@ -720,6 +974,24 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             await reapOrphanPreparedSession(get, set, sessionId).catch(() => undefined)
             settle(null)
             return
+          }
+        }
+        // Re-check ownership after the draft-marker await: a cancel or a newer
+        // prepare may have replaced this task while it was suspended. A stale
+        // task must never publish its session (or leave it unreaped).
+        if (inFlightPrepared.get(key) !== task || preparedLaunchMeta.get(key) !== meta) {
+          await reapOrphanPreparedSession(get, set, sessionId).catch(() => undefined)
+          settle(null)
+          return
+        }
+        const hostBinding = sessionBindingNow(sessionId)
+        if (hostBinding) {
+          meta.hostBinding = {
+            accountId: hostBinding.accountId ?? null,
+            agentId: hostBinding.agentId,
+            modelId: hostBinding.modelId ?? null,
+            thinkingLevel: hostBinding.thinkingLevel ?? null,
+            poolId: hostBinding.poolId ?? null
           }
         }
         set((s) => ({
@@ -768,6 +1040,12 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         // Only this task may clear preparing / in-flight state.
         if (inFlightPrepared.get(key) === task) {
           inFlightPrepared.delete(key)
+          if (
+            preparedLaunchMeta.get(key) === meta &&
+            get().preparedSessions[key] !== createdSessionId
+          ) {
+            preparedLaunchMeta.delete(key)
+          }
           set((s) => {
             const preparingChatKeys = { ...s.preparingChatKeys }
             delete preparingChatKeys[key]
@@ -775,6 +1053,10 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           })
           if (outdated)
             get().prepareChat(configId, trimmedCwd, mcpServers, effectiveProjectId, opts)
+        } else if (preparedLaunchMeta.get(key) === meta) {
+          // Cancelled/superseded task: drop only this task's own metadata (a
+          // newer prepare owns the key's metadata now).
+          preparedLaunchMeta.delete(key)
         }
       }
     })()
@@ -789,46 +1071,76 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     const botHomeTxn = opts?.botHomeTxn
     const deferIndexPublish = opts?.deferIndexPublish === true
     const key = prepareChatKey(configId, trimmedCwd, mcpServers, botSlug)
+    const accountKey = normalizedAccountKey(opts?.accountKey, opts?.initialRoute)
+    const expectation: PreparedExpectation = {
+      projectId,
+      quick: false,
+      ...(botSlug ? { botSlug } : {}),
+      ...(botHome ? { botHome: true } : {}),
+      ...(accountKey ? { accountKey } : {}),
+      ...(opts?.initialRoute ? { initialRoute: opts.initialRoute } : {}),
+      ...(normalizedPermissionBias(opts?.botPermissionBias)
+        ? { botPermissionBias: opts?.botPermissionBias }
+        : {})
+    }
     // A routing-scoped launch (explicit account key / initial route decision)
-    // must not claim a warm session whose process was spawned for another
-    // account; cancel the prepared slot and start a fresh one.
-    if (opts?.accountKey || opts?.initialRoute) {
-      if (get().preparedSessions[key]) cancelPreparedChatEntry(key, set)
-    } else {
-      // Loop so a cancelled in-flight prepare that returns null can pick up a
-      // newer prepare that started during the await (cancel+reopen race).
-      while (true) {
-        const prepared = reconcilePreparedSlot(key, get, set)
-        if (prepared) {
-          if (!preparedSessionFitsProject(get, prepared, projectId)) {
-            void logFrontendError({
-              level: 'info',
-              source: 'acp-store.startChat',
-              message: `Prepared session ${prepared} for ${configId} at ${trimmedCwd} belongs to another project; starting a separate agent`
-            })
-            break
-          }
-          if (Boolean(get().sessions[prepared]?.botHome) !== botHome) {
-            void logFrontendError({
-              level: 'info',
-              source: 'acp-store.startChat',
-              message: `Prepared session ${prepared} for ${configId} at ${trimmedCwd} was prepared for a different bot home state; starting a separate session`
-            })
-            cancelPreparedChatEntry(key, set)
-            void reapOrphanPreparedSession(get, set, prepared).catch(() => undefined)
-            break
-          }
-          void promotePreparedSession(key, prepared, projectId, get, set, {
-            onFailure: 'silent',
-            botHomeTxn,
-            deferIndexPublish
+    // may reuse a warm session only when the host-confirmed binding matches
+    // the requested route AND the recorded launch identity agrees. Any other
+    // prepared/in-flight slot is released (mapping + host session) instead of
+    // being silently abandoned.
+    while (true) {
+      const prepared = reconcilePreparedSlot(key, get, set, expectation)
+      if (prepared) {
+        if (!preparedSessionFitsProject(get, prepared, projectId)) {
+          void logFrontendError({
+            level: 'info',
+            source: 'acp-store.startChat',
+            message: `Prepared session ${prepared} for ${configId} at ${trimmedCwd} belongs to another project; releasing it and starting a separate agent`
           })
-          return prepared
+          cancelPreparedChatEntry(key, set)
+          void reapOrphanPreparedSession(get, set, prepared).catch(() => undefined)
+          break
         }
-        const inFlight = inFlightPrepared.get(key)
-        if (!inFlight) break
-        await inFlight
+        // Regression reference (botHome mismatch): cancel the entry and reap
+        // the host session once — never double-release.
+        if (Boolean(get().sessions[prepared]?.botHome) !== botHome) {
+          void logFrontendError({
+            level: 'info',
+            source: 'acp-store.startChat',
+            message: `Prepared session ${prepared} for ${configId} at ${trimmedCwd} was prepared for a different bot home state; starting a separate session`
+          })
+          cancelPreparedChatEntry(key, set)
+          void reapOrphanPreparedSession(get, set, prepared).catch(() => undefined)
+          break
+        }
+        void promotePreparedSession(key, prepared, projectId, get, set, {
+          onFailure: 'silent',
+          botHomeTxn,
+          deferIndexPublish
+        })
+        return prepared
       }
+      const inFlight = inFlightPrepared.get(key)
+      if (!inFlight) break
+      const inFlightMeta = preparedLaunchMeta.get(key)
+      if (
+        !inFlightMeta ||
+        !metaMatchesExpectation(inFlightMeta, expectation, true) ||
+        inFlightMeta.projectId !== expectation.projectId ||
+        inFlightMeta.quick !== expectation.quick
+      ) {
+        // Only an in-flight prepare for another launch identity exists: cancel
+        // its in-flight state so the session it creates is reaped when it
+        // lands, then start fresh.
+        void logFrontendError({
+          level: 'info',
+          source: 'acp-store.startChat',
+          message: `Cancelled the in-flight prepare for ${configId} at ${trimmedCwd}: it belongs to another launch identity`
+        })
+        cancelPreparedChatEntry(key, set)
+        break
+      }
+      await inFlight
     }
     // A bot's flags reach the process here: the base config plus the bot's
     // flags becomes a derived config for this bot alone. With no flags the
@@ -859,11 +1171,12 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     const config = findStoredAgentConfig(get().agentConfigs, configId)
     if (!config) throw new Error(`unknown agent config ${configId}`)
     const key = prepareChatKey(configId, QUICK_CHAT_AGENT_CWD, undefined)
+    const expectation: PreparedExpectation = { projectId: '', quick: true }
     let preparedId: SessionId | null = null
     // Claim the launcher's prepared quick draft (a real host quick session
     // whose model list was fetched before Send) instead of creating another.
     for (;;) {
-      const prepared = reconcilePreparedSlot(key, get, set)
+      const prepared = reconcilePreparedSlot(key, get, set, expectation)
       if (prepared) {
         preparedId = prepared
         break
@@ -942,7 +1255,15 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
   },
 
   claimPreparedChat: (key, projectId) => {
-    const sessionId = reconcilePreparedSlot(key, get, set)
+    const botSlug = botSlugFromPreparedKey(key)
+    const expectation: PreparedExpectation = {
+      projectId,
+      quick: false,
+      ...(botSlug ? { botSlug } : {})
+    }
+    // Wrong project / bot / route identity releases the old slot rather than
+    // leaving an unclaimed host session behind.
+    const sessionId = reconcilePreparedSlot(key, get, set, expectation)
     if (!sessionId || !preparedSessionFitsProject(get, sessionId, projectId)) return null
     promotePreparedSession(key, sessionId, projectId, get, set)
     return sessionId
@@ -1421,6 +1742,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             ...(botHomeTxn ? { botHomeTxn } : {}),
             ...(accountKey ? { accountKey } : {}),
             ...(initialRoute ? { initialRoute } : {}),
+            ...(botPermissionBias ? { botPermissionBias } : {}),
             // The placeholder row stays the sole index row until the atomic
             // merge below replaces it with the real session's row.
             deferIndexPublish: true
