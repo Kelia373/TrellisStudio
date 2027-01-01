@@ -11,14 +11,16 @@ import {
  * Host double for the clock: a buffer of session ids where `watched` is the
  * on-screen session. `flush` drains the tier like the real transcript buffer.
  */
-function makeHost(initialWatched: string) {
+function makeHost(initialWatched: string, initialWindowVisible = true) {
   let watched = initialWatched
+  let windowVisible = initialWindowVisible
   let buffer: string[] = []
   const flushed: Array<{ tier: FlushTier; at: number; sessions: string[] }> = []
   const matches = (tier: FlushTier, sid: string): boolean =>
     tier === 'all' || (tier === 'watched' ? sid === watched : sid !== watched)
   const host = {
     isWatched: (sid: string) => sid === watched,
+    isWindowVisible: () => windowVisible,
     hasPending: (tier: FlushTier) => buffer.some((sid) => matches(tier, sid)),
     flush: (tier: FlushTier) => {
       const drained = buffer.filter((sid) => matches(tier, sid))
@@ -36,6 +38,10 @@ function makeHost(initialWatched: string) {
     },
     setWatched(sid: string) {
       watched = sid
+    },
+    setWindowVisible(next: boolean) {
+      windowVisible = next
+      clock.refresh()
     },
     pending: () => buffer.length
   }
@@ -69,7 +75,9 @@ describe('transcript flush clock (render clocks)', () => {
     }
   })
 
-  it('does not flush a background session before ~100 ms, then drains it on the timer', () => {
+  it('does not flush a background session before 500–1000 ms, then drains it on the timer', () => {
+    expect(BACKGROUND_FLUSH_MS).toBeGreaterThanOrEqual(500)
+    expect(BACKGROUND_FLUSH_MS).toBeLessThanOrEqual(1000)
     const h = makeHost('watched')
     h.push('background')
     vi.advanceTimersByTime(BACKGROUND_FLUSH_MS - 1)
@@ -122,13 +130,72 @@ describe('transcript flush clock (render clocks)', () => {
     // and re-tiers the leftover onto the watched frame clock…
     vi.advanceTimersByTime(1)
     expect(h.flushed).toHaveLength(0)
-    // …which flushes it on the following frame — well before the 250 ms backstop.
+    // …which flushes it on the following frame — now after the new background
+    // window, not before the 250 ms backstop as it did at 100 ms.
     vi.advanceTimersByTime(WATCHED_FLUSH_MS)
     expect(h.flushed).toEqual([expect.objectContaining({ tier: 'watched', sessions: ['b'] })])
-    expect(h.flushed[0].at - start).toBeLessThan(FLUSH_BACKSTOP_MS)
+    expect(h.flushed[0].at - start).toBeGreaterThanOrEqual(BACKGROUND_FLUSH_MS)
+    expect(h.flushed[0].at - start).toBeLessThan(BACKGROUND_FLUSH_MS + FLUSH_BACKSTOP_MS)
     // Exactly once: nothing is left for the backstop.
     vi.advanceTimersByTime(FLUSH_BACKSTOP_MS * 2)
     expect(h.flushed).toHaveLength(1)
+    expect(h.clock.isArmed()).toBe(false)
+  })
+
+  it('pauses frames/background cadence while the window is hidden and keeps the 250 ms bounded backstop', () => {
+    const h = makeHost('watched', false)
+    h.push('watched')
+    h.push('background')
+    vi.advanceTimersByTime(FLUSH_BACKSTOP_MS - 1)
+    expect(h.flushed).toHaveLength(0)
+    expect(h.pending()).toBe(2)
+    vi.advanceTimersByTime(1)
+    expect(h.flushed).toEqual([
+      expect.objectContaining({ tier: 'all', sessions: ['watched', 'background'] })
+    ])
+    expect(h.pending()).toBe(0)
+    expect(h.clock.isArmed()).toBe(false)
+  })
+
+  it('re-tiers to the hidden backstop when the window becomes hidden while work is buffered', () => {
+    const h = makeHost('watched', true)
+    h.push('watched')
+    h.setWindowVisible(false)
+    vi.advanceTimersByTime(FLUSH_BACKSTOP_MS - 1)
+    expect(h.flushed).toHaveLength(0)
+    vi.advanceTimersByTime(1)
+    expect(h.flushed).toEqual([expect.objectContaining({ tier: 'all', sessions: ['watched'] })])
+  })
+
+  it('keeps hidden ingestion bounded across a continuous stream', () => {
+    const h = makeHost('watched', false)
+    let maxPending = 0
+    let flushes = 0
+    for (let t = 0; t < 1400; t += 100) {
+      h.push('watched')
+      maxPending = Math.max(maxPending, h.pending())
+      flushes = h.flushed.length
+      vi.advanceTimersByTime(100)
+    }
+    // At 250 ms cadence a 100 ms producer can never hold more than 3 chunks.
+    expect(maxPending).toBeLessThanOrEqual(3)
+    expect(flushes).toBeGreaterThanOrEqual(4)
+    expect(h.flushed.every((f) => f.tier === 'all')).toBe(true)
+    for (let i = 1; i < h.flushed.length; i++) {
+      expect(h.flushed[i].at - h.flushed[i - 1].at).toBeGreaterThanOrEqual(FLUSH_BACKSTOP_MS)
+    }
+  })
+
+  it('restoring visibility re-tiers buffered work to the watched frame clock exactly once', () => {
+    const h = makeHost('watched', false)
+    h.push('watched')
+    vi.advanceTimersByTime(100)
+    h.setWindowVisible(true)
+    vi.advanceTimersByTime(WATCHED_FLUSH_MS + 20)
+    expect(h.flushed).toEqual([expect.objectContaining({ tier: 'watched', sessions: ['watched'] })])
+    vi.advanceTimersByTime(FLUSH_BACKSTOP_MS * 2)
+    expect(h.flushed).toHaveLength(1)
+    expect(h.pending()).toBe(0)
     expect(h.clock.isArmed()).toBe(false)
   })
 

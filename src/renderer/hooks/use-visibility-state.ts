@@ -54,11 +54,21 @@ function computeState(
   return focused ? 'focused' : 'blurred'
 }
 
+/**
+ * Whether the window can paint live UI. Only `minimized` / `hidden` pause
+ * heavy renderer updates (streaming panels, canvases, terminal paint); a
+ * blurred but visible window keeps rendering. Shared by PaneContent and the
+ * transcript flush clock so both read the same four-state lifecycle.
+ */
+export function windowStateAllowsRender(state: WindowLifecycleState): boolean {
+  return state === 'focused' || state === 'blurred'
+}
+
 function buildSnapshot(state: WindowLifecycleState, ready: boolean): WindowLifecycleSnapshot {
   return {
     state,
     appVisible: state === 'focused',
-    terminalVisible: state === 'focused' || state === 'blurred',
+    terminalVisible: windowStateAllowsRender(state),
     inactive: state !== 'focused',
     ready
   }

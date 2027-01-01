@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import type { LeafNode } from '@/types/workspace.types'
@@ -526,6 +526,46 @@ describe('PaneContent — agent-chat remap mount continuity', () => {
     expect(chatPanelState.renders.a).toBe(1)
     expect(chatPanelState.renders.b).toBe(1)
     expect(chatPanelState.renders.c).toBeUndefined()
+  })
+
+  it('pauses every chat panel while the shared window lifecycle is hidden and restores the active tab on show', async () => {
+    const twoChats: LeafNode = {
+      type: 'leaf',
+      id: 'pane-1',
+      activeTabId: 'chat-a',
+      tabs: [
+        { type: 'agent-chat', id: 'chat-a', sessionId: 'a', mountKey: 'chat-a' },
+        { type: 'agent-chat', id: 'chat-b', sessionId: 'b', mountKey: 'chat-b' }
+      ]
+    }
+    const stateOf = (container: HTMLElement, session: string): string | null =>
+      container
+        .querySelector(`[data-testid="chat-panel-stub"][data-session="${session}"]`)
+        ?.closest('[data-chat-tab-state]')
+        ?.getAttribute('data-chat-tab-state') ?? null
+    const setHidden = (hidden: boolean): void => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: hidden ? 'hidden' : 'visible'
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+
+    const { container } = render(<PaneContent pane={twoChats} />)
+    await screen.findAllByTestId('chat-panel-stub')
+    expect(stateOf(container, 'a')).toBe('visible')
+    expect(stateOf(container, 'b')).toBe('hidden')
+
+    try {
+      act(() => setHidden(true))
+      expect(stateOf(container, 'a')).toBe('hidden')
+      expect(stateOf(container, 'b')).toBe('hidden')
+      act(() => setHidden(false))
+      expect(stateOf(container, 'a')).toBe('visible')
+      expect(stateOf(container, 'b')).toBe('hidden')
+    } finally {
+      act(() => setHidden(false))
+    }
   })
 })
 
