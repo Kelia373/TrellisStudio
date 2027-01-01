@@ -236,11 +236,11 @@ afterEach(() => {
 })
 
 describe('BotSettingsModal (full-window)', () => {
-  it('renders inside SettingsWindow with read-only managed folder (no Default working directory field) and copies path', async () => {
+  it('renders inside SettingsWindow with read-only managed folder, a default project control, and copies path', async () => {
     render(<BotSettingsModal />)
 
     expect(await screen.findByText('C:/data/bots/dev')).toBeTruthy()
-    expect(screen.queryByText('Default working directory')).toBeNull()
+    expect(screen.getByRole('combobox', { name: '默认项目' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /复制路径/ }))
     expect(clipboard.writeText).toHaveBeenCalledWith('C:/data/bots/dev')
