@@ -59,8 +59,10 @@ impl OrchestratorEngine {
     pub(super) async fn abort_start(
         self: &Arc<Self>,
         run: &RunId,
+        root: &str,
         progress: &Mutex<StartProgress>,
         end: RunEnd,
+        reservation: Reservation,
     ) {
         let graph_end = end.clone();
         let (child, worktree, announced) = {
@@ -72,13 +74,8 @@ impl OrchestratorEngine {
                 progress.announced,
             )
         };
-        let root = {
+        {
             let mut ledger = self.ledger.lock();
-            let root = ledger
-                .runs
-                .get(run)
-                .map(|entry| entry.root.clone())
-                .or_else(|| ledger.starting.get(run).map(|start| start.root.clone()));
             if !announced {
                 ledger.remove(run);
             } else if let Some(entry) = ledger.runs.get_mut(run) {
@@ -87,17 +84,19 @@ impl OrchestratorEngine {
                     entry.workspace.branch = None;
                 }
             }
-            root
-        };
+        }
         if let Some(child) = child {
             self.manager.kill_detached(&child);
         }
-        if let Some((root, path, branch)) = worktree {
-            crate::acp::orchestrator::worktree::discard(root, path, branch).await;
+        if let Some((worktree_root, path, branch)) = worktree {
+            crate::acp::orchestrator::worktree::discard(worktree_root, path, branch).await;
         }
+        // Free the capacity slot before settling the graph and waking queued
+        // tasks: the wake may immediately try to reserve the freed slot.
+        drop(reservation);
         if announced {
             self.finish(run, end).await;
-        } else if let Some(root) = root {
+        } else {
             let outcome = match graph_end {
                 RunEnd::Completed => TaskRunOutcome::Completed {
                     result: None,
@@ -110,8 +109,8 @@ impl OrchestratorEngine {
                     at_ms: now_millis(),
                 },
             };
-            let effects = self.note_task_graph_settle(&root, run, outcome);
-            self.after_run_settled(&root, effects).await;
+            let effects = self.note_task_graph_settle(root, run, outcome);
+            self.after_run_settled(root, effects).await;
         }
     }
 

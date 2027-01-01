@@ -386,6 +386,13 @@ fn hanging_spec(key: &str) -> TaskSpec {
     }
 }
 
+fn worktree_spec(key: &str) -> TaskSpec {
+    TaskSpec {
+        workspace: SubagentWorkspaceMode::Worktree,
+        ..hanging_spec(key)
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn engine_capacity_queues_graph_tasks_and_starts_one_when_a_run_settles() {
     let Some(harness) = capacity_harness() else {
@@ -589,6 +596,119 @@ async fn engine_graph_task_start_refusal_settles_failed_instead_of_running() {
         states,
         vec![TaskState::Failed],
         "a disabled start refusal settles the task as Failed, not Running or parked"
+    );
+    engine.chat_closed("chat-1").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn engine_abort_before_announce_releases_capacity_and_starts_queued_task() {
+    let Some(harness) = capacity_harness() else {
+        return;
+    };
+    let _serial = crate::acp::manager::real_loop_tests::TIMEOUT_TEST_LOCK
+        .lock()
+        .await;
+    let engine = harness.engine.clone();
+    engine
+        .update_settings(|settings| {
+            settings.max_running = 1;
+        })
+        .expect("settings");
+
+    // Task a fails asynchronously while preparing its worktree (the harness
+    // cwd is not a git repository), before it is ever announced. Task b was
+    // parked behind the single capacity slot; it must start on the settle
+    // without any later run settling to wake it.
+    let created = engine
+        .create_tasks(
+            harness.caller.clone(),
+            vec![worktree_spec("a"), hanging_spec("b")],
+        )
+        .await
+        .expect("graph batch");
+    assert_eq!(created.len(), 2);
+
+    let mut states = Vec::new();
+    for _ in 0..400 {
+        states = engine
+            .list_tasks(&harness.caller)
+            .into_iter()
+            .map(|task| task.state)
+            .collect::<Vec<_>>();
+        if states == vec![TaskState::Failed, TaskState::Running] {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        states,
+        vec![TaskState::Failed, TaskState::Running],
+        "the failed unannounced start frees its slot and wakes the queued task immediately"
+    );
+    engine.chat_closed("chat-1").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn engine_preminted_run_collision_settles_failed_and_starts_ready_task() {
+    let Some(harness) = capacity_harness() else {
+        return;
+    };
+    let _serial = crate::acp::manager::real_loop_tests::TIMEOUT_TEST_LOCK
+        .lock()
+        .await;
+    let engine = harness.engine.clone();
+    engine
+        .update_settings(|settings| {
+            settings.max_running = 1;
+        })
+        .expect("settings");
+
+    let root = engine.caller_root(&harness.caller);
+    let ready = {
+        let mut graphs = engine.task_graphs.lock();
+        let graph = graphs.entry(root.clone()).or_default();
+        graph
+            .add_tasks(
+                harness.caller.clone(),
+                vec![hanging_spec("a"), hanging_spec("b")],
+            )
+            .expect("graph");
+        graph.ready()
+    };
+    assert_eq!(ready.len(), 2);
+
+    // Occupy the pre-minted id under another chat so the capacity check
+    // passes and reservation fails with the collision SpawnFailed.
+    let collided = RunId::mint();
+    engine.ledger.lock().starting.insert(
+        collided.clone(),
+        crate::acp::orchestrator::run::Starting {
+            root: "other-chat".to_string(),
+            parent_agent: AgentId("agent-other".to_string()),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        },
+    );
+    engine
+        .launch_graph_task_with_preminted_run(&root, ready[0].clone(), collided.clone())
+        .await;
+    engine.ledger.lock().starting.remove(&collided);
+
+    let mut states = Vec::new();
+    for _ in 0..400 {
+        states = engine
+            .list_tasks(&harness.caller)
+            .into_iter()
+            .map(|task| task.state)
+            .collect::<Vec<_>>();
+        if states == vec![TaskState::Failed, TaskState::Running] {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        states,
+        vec![TaskState::Failed, TaskState::Running],
+        "a pre-minted id collision settles Failed and consumes the ready task claim"
     );
     engine.chat_closed("chat-1").await;
 }
