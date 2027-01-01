@@ -207,8 +207,14 @@ vi.mock('@/components/chat/AgentChatPanel', async () => {
   return { AgentChatPanel: AgentChatPanelProbe }
 })
 
-import type { SessionIndexEntry, SessionPayload } from '@/lib/acp-history-persistence'
+import {
+  _clearPayloadCacheForTesting,
+  noteHostConfirmedPayload,
+  type SessionIndexEntry,
+  type SessionPayload
+} from '@/lib/acp-history-persistence'
 import { _resetProtectedAcpSessionSignatureForTesting } from '@/lib/acp-session-protection'
+import { getAcpTransport } from '@/lib/acp-transport'
 import { _resetChatScrollMemoryForTesting } from '@/lib/chat-scroll-memory'
 import { docToDisplayText } from '@/lib/composer/doc-to-prompt'
 import { draftFromTokens } from '@/lib/composer/draft-from-tokens'
@@ -352,6 +358,17 @@ function seedAcp(
     sessionIndex: sessions.map(indexOf),
     ...overrides
   } as never)
+  // Simulate the host having confirmed the seeded transcript so cold-session
+  // release still exercises tiered mounting under the P0-1 durability gate.
+  for (const session of sessions) {
+    const sessionMessages = messages[session.id] ?? []
+    if (sessionMessages.length === 0) continue
+    noteHostConfirmedPayload(session.id, {
+      metadata: indexOf(session),
+      messages: sessionMessages,
+      toolCalls: []
+    })
+  }
 }
 
 function activateProject(projectId: string, tree?: ProjectWorkspace): void {
@@ -415,6 +432,10 @@ beforeEach(() => {
   _resetProtectedAcpSessionSignatureForTesting()
   _resetCoalesceForTesting()
   _resetInFlightHistoryOpensForTesting()
+  _clearPayloadCacheForTesting()
+  const transport = getAcpTransport() as unknown as Record<string, unknown>
+  transport.historyMode = () => 'tauri_store'
+  transport.hostHistoryMode = () => 'server'
   useAcpStore.setState({ ...FRESH } as never)
   useWorkspaceStore.setState({
     ...createProjectWorkspace(),

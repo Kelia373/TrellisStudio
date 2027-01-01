@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 
 use super::types::Object;
+use super::window::{CHAT_PAYLOAD_CACHE_BYTE_BUDGET, CHAT_TRANSCRIPT_BYTE_BUDGET};
 use super::{Effect, Env, Event, State, step};
 use crate::Ids;
 
@@ -77,6 +78,28 @@ fn a_transcript_past_the_old_message_bound_neither_trims_nor_probes() {
     let fx = apply(&mut state, json!({ "clearSessionBackfill": "s1" }));
     assert_eq!(probes(&fx), 0, "nor when the reader returns to the edge");
     assert_eq!(state.messages["s1"].len(), 302);
+}
+
+#[test]
+fn retention_budgets_are_64_and_32_mib() {
+    assert_eq!(CHAT_TRANSCRIPT_BYTE_BUDGET, 64 * 1024 * 1024);
+    assert_eq!(CHAT_PAYLOAD_CACHE_BYTE_BUDGET, 32 * 1024 * 1024);
+}
+
+#[test]
+fn live_only_host_never_evicts_or_probes_under_budget_pressure() {
+    let mut state = chat(2);
+    state.book.host_persistence = Some(false);
+    state.book.transcript_budget = Some(10);
+    state.messages.get_mut("s1").expect("messages")[0].blocks =
+        vec![json!({ "type": "text", "text": "x".repeat(200) })];
+    let fx = apply(&mut state, json!({ "clearSessionBackfill": "s1" }));
+    assert_eq!(state.messages["s1"].len(), 2);
+    assert_eq!(probes(&fx), 0, "no durability probe without host persistence");
+    assert!(state.sessions["s1"]
+        .rest
+        .get("transcriptReleased")
+        .is_none());
 }
 
 #[test]

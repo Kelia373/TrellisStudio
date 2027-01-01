@@ -22,7 +22,7 @@ import {
   type SessionId,
   type StopReason
 } from '@/lib/acp-api'
-import { getCachedSessionPayload, setCachedSessionPayload } from '@/lib/acp-history-persistence'
+import { getCachedSessionPayload, patchCachedSessionPayload } from '@/lib/acp-history-persistence'
 import { AcpTransportError, isOutcomeUncertainError } from '@/lib/acp-transport'
 import { bumpTurnEndNotice } from '@/lib/agent-chat-notify'
 import {
@@ -2100,7 +2100,7 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
           if (cachedIdx >= 0 && cachedPayload.messages[cachedIdx].blocks !== liveAgent.blocks) {
             const updatedCachedMessages = [...cachedPayload.messages]
             updatedCachedMessages[cachedIdx] = liveAgent
-            setCachedSessionPayload(e.sessionId, {
+            patchCachedSessionPayload(e.sessionId, {
               ...cachedPayload,
               messages: updatedCachedMessages
             })

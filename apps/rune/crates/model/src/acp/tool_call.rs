@@ -120,6 +120,7 @@ impl State {
         }
         self.dismiss_settled_child_approvals(&session_id, &event.tool_call, fx);
         let replay_seq = self.book.live_turn_replay_seq(&session_id, event_seq);
+        let host_seq = replay_seq.or(event_seq.filter(|seq| seq.is_finite()));
         if !self
             .sessions
             .get(&session_id)
@@ -153,6 +154,9 @@ impl State {
         let mut stamped = spread(ingested, stream);
         stamped.insert("timestamp".into(), timestamp);
         stamped.insert("seq".into(), seq);
+        if let Some(host_seq) = host_seq {
+            stamped.insert("hostSeq".into(), json!(host_seq));
+        }
         let Some(mut marked) = clamp::tool_call(&mut self.book, fx, &session_id, stamped) else {
             return;
         };
@@ -161,7 +165,8 @@ impl State {
             if has_list {
                 self.fold_plan_tool(&session_id, &marked, fx);
             }
-            self.tool_calls.entry(session_id).or_default().push(marked);
+            self.tool_calls.entry(session_id.clone()).or_default().push(marked);
+            self.touch_transcript_session(&session_id);
             return;
         };
         let stored = &self.tool_calls[&session_id][idx];
@@ -171,6 +176,9 @@ impl State {
         merged.shift_remove("restoredSummary");
         set_or_remove(&mut merged, "timestamp", timestamp);
         set_or_remove(&mut merged, "seq", seq);
+        if let Some(host_seq) = host_seq {
+            merged.insert("hostSeq".into(), json!(host_seq));
+        }
         let Some(mut stored) = clamp::tool_call(&mut self.book, fx, &session_id, merged) else {
             return;
         };
@@ -183,6 +191,7 @@ impl State {
         if let Some(list) = self.tool_calls.get_mut(&session_id) {
             list[idx] = stored;
         }
+        self.touch_transcript_session(&session_id);
     }
 
     pub(crate) fn on_tool_call_update(
@@ -196,6 +205,8 @@ impl State {
         if self.book.history_covered_tool(&session_id, event_seq) {
             return;
         }
+        let replay_seq = self.book.live_turn_replay_seq(&session_id, event_seq);
+        let host_seq = replay_seq.or(event_seq.filter(|seq| seq.is_finite()));
         self.dismiss_settled_child_approvals(&session_id, &event.update, fx);
         if !self
             .sessions
@@ -236,6 +247,9 @@ impl State {
         merged.shift_remove("restoredSummary");
         merged.insert("timestamp".into(), timestamp);
         merged.insert("seq".into(), seq);
+        if let Some(host_seq) = host_seq {
+            merged.insert("hostSeq".into(), json!(host_seq));
+        }
         let Some(mut merged) = clamp::tool_call(&mut self.book, fx, &session_id, merged) else {
             return;
         };
@@ -251,6 +265,7 @@ impl State {
         if let Some(list) = self.tool_calls.get_mut(&session_id) {
             list[idx] = merged;
         }
+        self.touch_transcript_session(&session_id);
     }
 }
 

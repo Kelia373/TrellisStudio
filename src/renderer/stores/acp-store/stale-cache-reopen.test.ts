@@ -362,11 +362,16 @@ describe('acp-store: scroll-up in a long live chat never skips past a stale cach
     }
     // Simulate the byte-budget window (the fixture keeps exactly the newest
     // 300 messages by setting the budget to their measured size) — the old
-    // fixed 300-message count cap is gone.
+    // fixed 300-message count cap is gone. Host-confirmed coverage must cover
+    // the trimmed prefix first (P0-1); the session's stale cache copy is put
+    // back afterwards so the scroll-up cases below still exercise staleness.
+    const previousCache = getCachedSessionPayload(SESSION)
+    setCachedSessionPayload(SESSION, fullHostLog)
     useAcpStore.setState({ activeSessionId: SESSION })
     const live = useAcpStore.getState().messages[SESSION] ?? []
     _setTranscriptByteBudgetForTesting(estimateMessagesBytes(live.slice(-300)))
     enforceTranscriptByteBudgetNow()
+    if (previousCache) setCachedSessionPayload(SESSION, previousCache)
   }
 
   const liveWindow = () => useAcpStore.getState().messages[SESSION] ?? []

@@ -416,6 +416,37 @@ pub struct Book {
     pub mcp_shared_sync: bool,
     #[serde(skip)]
     pub(crate) mcp: McpBook,
+    /// Whether the host negotiated durable history (`None` = durable, the
+    /// model default; `Some(false)` = `live_only` / unavailable).
+    #[serde(skip)]
+    pub host_persistence: Option<bool>,
+    /// Test/vector overrides for the retention budgets.
+    #[serde(skip)]
+    pub transcript_budget: Option<usize>,
+    #[serde(skip)]
+    pub payload_cache_budget: Option<usize>,
+    /// Host-confirmed persistence coverage per session.
+    #[serde(skip)]
+    pub(crate) confirmed: BTreeMap<String, window::Coverage>,
+    /// Cached host payloads (bounded by the 32 MiB payload budget).
+    #[serde(skip)]
+    pub(crate) payload_cache: BTreeMap<String, Value>,
+    #[serde(skip)]
+    pub(crate) payload_cache_bytes: BTreeMap<String, usize>,
+    #[serde(skip)]
+    pub(crate) payload_cache_order: Vec<String>,
+    #[serde(skip)]
+    pub(crate) pinned_payloads: BTreeSet<String>,
+    /// Sessions whose budget probe found no durable history / is in flight.
+    #[serde(skip)]
+    pub(crate) untrimmable: BTreeSet<String>,
+    #[serde(skip)]
+    pub(crate) budget_probes: BTreeSet<String>,
+    /// Per-session LRU clock for budget eviction.
+    #[serde(skip)]
+    pub(crate) transcript_recency: BTreeMap<String, u64>,
+    #[serde(skip)]
+    pub(crate) recency_seq: u64,
 }
 
 impl State {
@@ -667,7 +698,12 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
             state.pick_model(session_id, model_id, values, &mut fx);
         }
         Event::ClearPendingSignIn(agent_id) => state.clear_pending_sign_in(&agent_id),
-        Event::SetActiveSession(session_id) => state.active_session_id = session_id,
+        Event::SetActiveSession(session_id) => {
+            if let Some(active) = session_id.clone() {
+                state.touch_transcript_session(&active);
+            }
+            state.active_session_id = session_id;
+        }
         Event::MarkResumeFailed(session_id, reason) => {
             state.mark_resume_failed(&session_id, &reason);
         }
@@ -831,6 +867,9 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
     // TypeScript promise chain does.
     state.advance_settled_oneshots(&mut fx);
     state.after_history_step(env, &mut fx);
+    // The renderer's store subscription enforces the global chat-history byte
+    // budget after every committed transcript/session change.
+    state.enforce_transcript_budget(&mut fx);
     // A run waiting for re-advertised options moves on once an event changed
     // them, as the TypeScript poll would see.
     state.poll_readvertise(None, &mut fx);

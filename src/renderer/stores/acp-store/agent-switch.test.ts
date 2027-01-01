@@ -155,7 +155,8 @@ import {
   _resetAcpTransportForTests,
   _setAcpTransportForTests,
   type AcpTransport,
-  AcpTransportError
+  AcpTransportError,
+  getAcpTransport
 } from '@/lib/acp-transport'
 import {
   _resetChatHistoryBudgetForTesting,
@@ -2693,7 +2694,8 @@ describe('switchAgent (story 3)', () => {
         commands: commands ? { [id]: commands } : {},
         commandsSeq: {},
         sessionUsage: {},
-        turnTelemetry: {}
+        turnTelemetry: {},
+        preparedSessions: {}
       })
       _setTranscriptByteBudgetForTesting(
         estimateTranscriptBytes({
@@ -2775,6 +2777,9 @@ describe('switchAgent (story 3)', () => {
       _clearPayloadCacheForTesting()
       _resetBackfillForTesting()
       _resetChatHistoryBudgetForTesting()
+      const transport = getAcpTransport() as unknown as Record<string, unknown>
+      transport.historyMode = () => 'tauri_store'
+      transport.hostHistoryMode = () => 'server'
     })
 
     it('MULTI_HOP_RESPLICE: reinstalling C of a live A→B→C chain restores both earlier bands in order', async () => {

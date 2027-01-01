@@ -1,7 +1,11 @@
 /** Desktop ACP history persistence boundary. */
 
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
-import type { BotSessionKind, PersistedSessionSummary } from '@shared/types/web-protocol.types'
+import type {
+  BotSessionKind,
+  HistoryMode,
+  PersistedSessionSummary
+} from '@shared/types/web-protocol.types'
 import type {
   AvailableCommand,
   PlanEntry,
@@ -624,6 +628,83 @@ function historyMode(): 'server' | 'live_only' | 'tauri_store' | undefined {
 }
 
 /**
+ * The host persistence mode actually negotiated with the host. Desktop's
+ * `historyMode()` reports `tauri_store` for its API surface, but the auth
+ * handshake still negotiates `server` vs `live_only` from whether the relay
+ * attached durable storage (see `web/router/mod.rs::desktop_local`). Test
+ * doubles without `hostHistoryMode` fall back to `historyMode()`.
+ */
+export function hostHistoryPersistenceMode(): HistoryMode | 'tauri_store' | undefined {
+  const transport = getAcpTransport()
+  return transport.hostHistoryMode?.() ?? transport.historyMode?.()
+}
+
+/** True only when the host negotiated durable history that can be reloaded. */
+export function isHostPersistenceAvailable(): boolean {
+  const mode = hostHistoryPersistenceMode()
+  return mode === 'server' || mode === 'tauri_store'
+}
+
+export interface HostConfirmedCoverage {
+  /** Highest host log watermark confirmed by a host-authored payload read. */
+  lastSeq: number
+  logEpoch?: string
+  messageIds: ReadonlySet<string>
+  toolCallIds: ReadonlySet<string>
+}
+
+interface MutableHostCoverage {
+  lastSeq: number
+  logEpoch?: string
+  messageIds: Set<string>
+  toolCallIds: Set<string>
+}
+
+const hostConfirmedCoverage = new Map<string, MutableHostCoverage>()
+
+/**
+ * Record what a host-authored payload proved is already durable. Only host
+ * reads (history open/tail/reload, durability probe responses) feed this; the
+ * renderer's local index projection never counts as host confirmation.
+ */
+export function noteHostConfirmedPayload(id: string, payload: SessionPayload): void {
+  const epoch = payload.metadata.logEpoch
+  const existing = hostConfirmedCoverage.get(id)
+  const epochChanged =
+    existing !== undefined &&
+    existing.logEpoch !== undefined &&
+    epoch !== undefined &&
+    existing.logEpoch !== epoch
+  const coverage: MutableHostCoverage = epochChanged
+    ? { lastSeq: 0, logEpoch: epoch, messageIds: new Set(), toolCallIds: new Set() }
+    : (existing ?? { lastSeq: 0, logEpoch: epoch, messageIds: new Set(), toolCallIds: new Set() })
+  if (epoch !== undefined) coverage.logEpoch = epoch
+  coverage.lastSeq = Math.max(
+    coverage.lastSeq,
+    payload.metadata.lastSeq ?? 0,
+    maxPayloadSeq(payload)
+  )
+  for (const message of payload.messages ?? []) {
+    if (typeof message?.id === 'string' && message.id.length > 0) {
+      coverage.messageIds.add(message.id)
+    }
+  }
+  for (const call of normalizedToolCalls(payload.toolCalls)) {
+    const callId = call?.toolCallId
+    if (typeof callId === 'string' && callId.length > 0) coverage.toolCallIds.add(callId)
+  }
+  hostConfirmedCoverage.set(id, coverage)
+}
+
+export function getHostConfirmedCoverage(id: string): HostConfirmedCoverage | undefined {
+  return hostConfirmedCoverage.get(id)
+}
+
+export function forgetHostConfirmedCoverage(id: string): void {
+  hostConfirmedCoverage.delete(id)
+}
+
+/**
  * The title both host readers (desktop `acp_history` list, web summary
  * conversion) give a session the host has not titled yet.
  */
@@ -806,6 +887,7 @@ export function queueSessionPayloadSave(id: string, payload: SessionPayload): Pr
 export function queueSessionPayloadDelete(id: string): Promise<void> {
   deletedSessionIds.add(id)
   removeCachedPayload(id)
+  forgetHostConfirmedCoverage(id)
   planFences.delete(id)
   return new Promise<void>((resolve, reject) => {
     const existing = pendingHistoryOperations.get(id)
@@ -948,6 +1030,7 @@ export function unpinSessionPayload(id: string): void {
 export function releaseSessionPayloadCache(id: string): void {
   removeCachedPayload(id)
   planFences.delete(id)
+  forgetHostConfirmedCoverage(id)
   evictPayloadCacheToBudget()
 }
 
@@ -970,6 +1053,16 @@ export function getCachedSessionPayload(id: string): SessionPayload | undefined 
 }
 
 export function setCachedSessionPayload(id: string, payload: SessionPayload): void {
+  noteHostConfirmedPayload(id, payload)
+  touchPayload(id, payload)
+}
+
+/**
+ * Update an already cached payload's renderer-local projection (for example a
+ * synthetic snapshot fence patched at prompt complete) without advancing the
+ * host-confirmed coverage used by transcript eviction (P0-1).
+ */
+export function patchCachedSessionPayload(id: string, payload: SessionPayload): void {
   touchPayload(id, payload)
 }
 
@@ -978,7 +1071,10 @@ export async function loadSessionPayload(id: string): Promise<SessionPayload | n
   const mode = transport.historyMode?.()
   if (mode === 'server' && transport.getSessionPayload) {
     const payload = withPlanFences(id, await transport.getSessionPayload(id))
-    if (payload) touchPayload(id, payload)
+    if (payload) {
+      noteHostConfirmedPayload(id, payload)
+      touchPayload(id, payload)
+    }
     return payload
   }
   const cached = payloadCache.get(id)
@@ -988,7 +1084,10 @@ export async function loadSessionPayload(id: string): Promise<SessionPayload | n
   }
   if (mode === 'live_only') return null
   const payload = withPlanFences(id, await acpHistoryApi.get(id))
-  if (payload) touchPayload(id, payload)
+  if (payload) {
+    noteHostConfirmedPayload(id, payload)
+    touchPayload(id, payload)
+  }
   return payload
 }
 
@@ -1003,7 +1102,10 @@ export async function reloadSessionPayloadFromHost(id: string): Promise<SessionP
   const stale = payloadCache.get(id)
   if (stale) rememberPlanFences(id, stale)
   const payload = withPlanFences(id, await acpHistoryApi.get(id))
-  if (payload) touchPayload(id, payload)
+  if (payload) {
+    noteHostConfirmedPayload(id, payload)
+    touchPayload(id, payload)
+  }
   void logFrontendError({
     level: 'info',
     source: 'acp.historyPersistence',
@@ -1073,6 +1175,7 @@ export async function loadSessionPayloadTail(
     tail = deeper
     currentLimit = nextLimit
   }
+  if (tail) noteHostConfirmedPayload(id, tail)
   const cachedMeta = cached?.metadata
   if (
     cachedMeta &&
@@ -1238,6 +1341,7 @@ export function _clearPayloadCacheForTesting(): void {
   payloadCacheBytes.clear()
   pinnedPayloads.clear()
   planFences.clear()
+  hostConfirmedCoverage.clear()
   oversizedPayloadBudgetLogged = false
 }
 

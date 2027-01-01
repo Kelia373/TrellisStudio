@@ -126,6 +126,20 @@ fn replay(vector: &Value) -> Result<usize, String> {
         .map(parse)
         .transpose()?
         .unwrap_or_default();
+    state.book.host_persistence = Some(
+        context
+            .get("hostHistory")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    );
+    state.book.transcript_budget = context
+        .get("transcriptByteBudget")
+        .and_then(Value::as_u64)
+        .map(|value| value as usize);
+    state.book.payload_cache_budget = context
+        .get("payloadCacheByteBudget")
+        .and_then(Value::as_u64)
+        .map(|value| value as usize);
     let steps = vector["steps"].as_array().ok_or("no steps")?;
     for (index, recorded) in steps.iter().enumerate() {
         let at = |what: &str| format!("step {index} ({}) {what}", recorded["event"]["action"]);

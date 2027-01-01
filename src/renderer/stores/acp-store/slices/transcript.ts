@@ -24,6 +24,9 @@ import type {
 } from '@/lib/acp-api'
 import {
   getCachedSessionPayload,
+  getHostConfirmedCoverage,
+  type HostConfirmedCoverage,
+  isHostPersistenceAvailable,
   loadSessionPayload,
   markSessionPayloadPinned,
   releaseSessionPayloadCache,
@@ -96,6 +99,7 @@ import {
   MAX_COMMIT_MESSAGE_RESPONSE_CHARS,
   MAX_TERMINAL_ASSIST_RESPONSE_CHARS,
   nextSeq,
+  noteHistoryWatermark,
   noteWakeTurnAgent,
   persistSession,
   rejectBugReportCollector,
@@ -712,21 +716,99 @@ function hasProtectedUnpersistedContent(state: AcpState, sessionId: SessionId): 
   })
 }
 
-/** True when host history can losslessly restore this session on return. */
-function hasDurableHistoryForBudget(state: AcpState, sessionId: SessionId): boolean {
-  const session = state.sessions[sessionId]
+/**
+ * Host-confirmed coverage for a session: only a durable host persistence mode
+ * and a host-authored payload read count. A renderer-local `sessionIndex` row
+ * or a stale cached payload is never proof that the host can restore a
+ * transcript (P0-1).
+ */
+function hostCoverageFor(sessionId: SessionId): HostConfirmedCoverage | undefined {
+  if (!isHostPersistenceAvailable()) return undefined
+  return getHostConfirmedCoverage(sessionId)
+}
+
+function isMessageConfirmedByHost(coverage: HostConfirmedCoverage, message: ChatMessage): boolean {
+  // The active streaming run is protected by `protectedTailStartIndex`; a
+  // historical bubble that retained a stale streaming flag is still safely
+  // trimmable when its host seq is inside confirmed coverage.
+  if (typeof message.hostSeq === 'number' && Number.isFinite(message.hostSeq)) {
+    return message.hostSeq <= coverage.lastSeq
+  }
+  if (coverage.messageIds.has(message.id)) return true
+  return (
+    typeof message.seq === 'number' &&
+    Number.isFinite(message.seq) &&
+    message.seq <= coverage.lastSeq
+  )
+}
+
+function isToolCallConfirmedByHost(coverage: HostConfirmedCoverage, call: ToolCall): boolean {
+  if (call.restoredSummary === true) return coverage.toolCallIds.has(call.toolCallId)
+  if (typeof call.hostSeq === 'number' && Number.isFinite(call.hostSeq)) {
+    return call.hostSeq <= coverage.lastSeq
+  }
+  if (coverage.toolCallIds.has(call.toolCallId)) return true
+  return typeof call.seq === 'number' && Number.isFinite(call.seq) && call.seq <= coverage.lastSeq
+}
+
+/**
+ * True only when the host has confirmed every retained record of this
+ * session: all messages and tool calls lie in the confirmed payload coverage,
+ * and there is no unconfirmed plan/command projection only the renderer holds.
+ */
+export function isTranscriptCoveredByHost(state: AcpState, sessionId: SessionId): boolean {
+  const coverage = hostCoverageFor(sessionId)
+  if (!coverage) return false
+  const messages = state.messages[sessionId] ?? []
+  if (!messages.every((message) => isMessageConfirmedByHost(coverage, message))) return false
+  const calls = state.toolCalls[sessionId] ?? []
+  if (!calls.every((call) => isToolCallConfirmedByHost(coverage, call))) return false
+  const switches = state.agentSwitches[sessionId] ?? []
   if (
-    session &&
-    (session.status === 'closed' ||
-      session.deferredWake === true ||
-      session.transcriptReleased === true)
+    switches.some(
+      (record) =>
+        typeof record?.seq !== 'number' ||
+        !Number.isFinite(record.seq) ||
+        record.seq > coverage.lastSeq
+    )
   ) {
-    return true
+    return false
   }
-  if (state.sessionIndex.some((entry) => entry.id === sessionId && entry.discovered !== true)) {
-    return true
+  if ((state.plans[sessionId]?.length ?? 0) > 0) return false
+  if ((state.commands[sessionId]?.length ?? 0) > 0) return false
+  return true
+}
+
+function hasPendingInteraction(state: AcpState, sessionId: SessionId): boolean {
+  const has = (record: unknown): boolean => {
+    if (!record || typeof record !== 'object') return false
+    return Object.values(record as Record<string, { sessionId?: string }>).some(
+      (item) => item?.sessionId === sessionId
+    )
   }
-  return getCachedSessionPayload(sessionId) !== undefined
+  return (
+    has(state.pendingPermissions) ||
+    has(state.pendingQuestions) ||
+    has(state.pendingElicitations) ||
+    has(state.pendingMcpInstalls) ||
+    has(state.pendingBrowserConsents)
+  )
+}
+
+function hasProtectedLifecycle(state: AcpState, sessionId: SessionId): boolean {
+  const safe = state as Partial<AcpState>
+  return Boolean(
+    safe.launchingSessionIds?.[sessionId] ||
+      safe.openingHistoryIds?.[sessionId] ||
+      safe.restoringChatIds?.[sessionId] ||
+      safe.reloadingChatIds?.[sessionId] ||
+      safe.resyncingSessions?.[sessionId] ||
+      safe.degradedRecoverySessions?.[sessionId] ||
+      safe.promptCommandStates?.[sessionId] ||
+      Object.values(safe.preparedSessions ?? {}).includes(sessionId) ||
+      safe.sessions?.[sessionId]?.status === 'initializing' ||
+      safe.sessions?.[sessionId]?.replaying
+  )
 }
 
 interface SessionSizeCacheEntry {
@@ -783,8 +865,17 @@ function measuredSessionBytes(state: AcpState, sessionId: SessionId): number {
  * resolves `null`) are marked untrimmable and keep every message.
  */
 function ensurePayloadForTrim(sessionId: SessionId): boolean {
-  if (getCachedSessionPayload(sessionId)) return true
+  // No durable host persistence means there is nothing to probe or reload:
+  // never trim or evict the only copy (P0-1).
+  if (!isHostPersistenceAvailable()) return false
   if (untrimmableSessions.has(sessionId)) return false
+  const cached = getCachedSessionPayload(sessionId)
+  if (cached) {
+    // A cached payload only proves coverage for what the host actually
+    // returned (and at the watermark it was read at); a local-only cache is
+    // not confirmation.
+    return getHostConfirmedCoverage(sessionId) !== undefined
+  }
   if (inFlightDurabilityProbes.has(sessionId)) return false
   inFlightDurabilityProbes.add(sessionId)
   void loadSessionPayload(sessionId)
@@ -797,6 +888,7 @@ function ensurePayloadForTrim(sessionId: SessionId): boolean {
         // Pin BEFORE inserting: an insert on a cache at its budget would
         // otherwise evict the new entry immediately (unpinned), forcing a
         // re-probe/host refetch churn on later flushes.
+        noteHistoryWatermark(sessionId, payload)
         markSessionPayloadPinned(sessionId)
         setCachedSessionPayload(sessionId, payload)
         enforceTranscriptByteBudgetNow()
@@ -942,7 +1034,7 @@ export function enforceTranscriptMemoryBudget(
     if (!sizes.has(sessionId)) continue
     if (isSessionViewedForBudget(working, sessionId)) continue
     if (hasProtectedUnpersistedContent(working, sessionId)) continue
-    if (!hasDurableHistoryForBudget(working, sessionId)) continue
+    if (!isTranscriptCoveredByHost(working, sessionId)) continue
     const dropped = dropSessionTranscriptState(working, sessionId, { keepLiveSwitchLinks: true })
     for (const key of Object.keys(dropped) as (keyof SessionTranscriptState)[]) {
       assign(key, dropped[key] as never)
@@ -990,7 +1082,13 @@ export function enforceTranscriptMemoryBudget(
     if (!sizes.has(sessionId)) continue
     if (untrimmableSessions.has(sessionId)) continue
     if ((backfillProtectedBytes.get(sessionId) ?? 0) > 0) continue
+    // Protected interactions/lifecycle markers may span turns: never trim
+    // any part of their session while the user or host is waiting on it.
+    if (hasProtectedLifecycle(working, sessionId)) continue
+    if (hasPendingInteraction(working, sessionId)) continue
     if (!ensurePayloadForTrim(sessionId)) continue
+    const coverage = hostCoverageFor(sessionId)
+    if (!coverage) continue
     markSessionPayloadPinned(sessionId)
 
     const messages = working.messages[sessionId] ?? []
@@ -998,7 +1096,17 @@ export function enforceTranscriptMemoryBudget(
     if (messages.length === 0 && calls.length === 0) continue
 
     const reductionNeeded = countedTotal() - budget
-    const minKeep = protectedTailStartIndex(working, sessionId)
+    // Prefix trimming may only drop a contiguous prefix the host has already
+    // confirmed persisted. Unconfirmed newer turns (and their terminal tool
+    // results) stay in memory even when a stale payload is cached.
+    let confirmedPrefix = 0
+    while (
+      confirmedPrefix < messages.length &&
+      isMessageConfirmedByHost(coverage, messages[confirmedPrefix])
+    ) {
+      confirmedPrefix += 1
+    }
+    const minKeep = Math.min(protectedTailStartIndex(working, sessionId), confirmedPrefix)
     let keptStart = 0
     let saved = 0
     const droppedCalls = new Map<string, ToolCall | null>()
@@ -1012,6 +1120,7 @@ export function enforceTranscriptMemoryBudget(
       for (const call of calls) {
         if (droppedCalls.has(call.toolCallId)) continue
         if (!droppableToolCall(call)) continue
+        if (!isToolCallConfirmedByHost(coverage, call)) continue
         if (typeof call.seq === 'number' && call.seq < cutoffSeq) {
           saved += dropCall(call)
         }
@@ -1030,6 +1139,7 @@ export function enforceTranscriptMemoryBudget(
         if (saved >= reductionNeeded) break
         if (droppedCalls.has(call.toolCallId)) continue
         if (!droppableToolCall(call)) continue
+        if (!isToolCallConfirmedByHost(coverage, call)) continue
         saved += dropCall(call)
       }
     }
@@ -2243,6 +2353,12 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     if (isHistoryCoveredToolEvent(e.sessionId, eventSeq)) return
     dismissSettledChildApprovals(get, set, e.sessionId, e.toolCall)
     const replaySeq = liveTurnReplaySeq(e.sessionId, eventSeq)
+    const hostSeq =
+      typeof replaySeq === 'number'
+        ? replaySeq
+        : typeof eventSeq === 'number' && Number.isFinite(eventSeq)
+          ? eventSeq
+          : undefined
     const session = get().sessions[e.sessionId]
     const useCoalesce = !session?.replaying
     // Turn telemetry: a new tool call closes the model run and opens a tool span.
@@ -2270,7 +2386,8 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
         ...withSubagentIngest(e.toolCall),
         ...stream,
         timestamp: typeof e.toolCall.timestamp === 'number' ? e.toolCall.timestamp : Date.now(),
-        seq: typeof e.toolCall.seq === 'number' ? e.toolCall.seq : (replaySeq ?? nextSeq())
+        seq: typeof e.toolCall.seq === 'number' ? e.toolCall.seq : (replaySeq ?? nextSeq()),
+        ...(hostSeq !== undefined ? { hostSeq } : {})
       })
       // Dropped entirely: even the structural subset exceeds the live bound
       // (the agent-sent toolCallId/kind/status alone is oversized).
@@ -2306,7 +2423,8 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
         restoredSummary: undefined,
         // A legacy record without ordering stamps adopts the live ones.
         timestamp: list[idx].timestamp ?? marked.timestamp,
-        seq: list[idx].seq ?? marked.seq
+        seq: list[idx].seq ?? marked.seq,
+        ...(hostSeq !== undefined ? { hostSeq } : {})
       })
       if (!merged) return {}
       const stored = markPlanTool(merged)
@@ -2335,6 +2453,13 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // open turn's attach replay re-delivers them in full.
     if (isHistoryCoveredToolEvent(e.sessionId, eventSeq)) return
     dismissSettledChildApprovals(get, set, e.sessionId, e.update)
+    const replaySeq = liveTurnReplaySeq(e.sessionId, eventSeq)
+    const hostSeq =
+      typeof replaySeq === 'number'
+        ? replaySeq
+        : typeof eventSeq === 'number' && Number.isFinite(eventSeq)
+          ? eventSeq
+          : undefined
     const session = get().sessions[e.sessionId]
     const useCoalesce = !session?.replaying
     // Turn telemetry: a terminal update closes the tool's active span; an
@@ -2370,7 +2495,8 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
         // A legacy record without ordering stamps adopts live ones, so it
         // still sorts and splits turns like every live-ingested call.
         timestamp: list[idx].timestamp ?? Date.now(),
-        seq: list[idx].seq ?? nextSeq()
+        seq: list[idx].seq ?? nextSeq(),
+        ...(hostSeq !== undefined ? { hostSeq } : {})
       })
       if (!merged) return {}
       // An update without `locations` keeps the stored ones: they were

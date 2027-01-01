@@ -159,7 +159,7 @@ impl HistoryPayload {
     }
 
     /// `maxPayloadSeq`, without the switch markers (ported with the switch).
-    fn max_seq(&self) -> f64 {
+    pub(crate) fn max_seq(&self) -> f64 {
         let messages = self
             .messages
             .iter()
@@ -425,6 +425,7 @@ impl State {
             .entry(session_id.clone())
             .or_default()
             .push(message);
+        self.touch_transcript_session(&session_id);
         if mark_turn_active && let Some(session) = self.sessions.get_mut(&session_id) {
             session.active_turn = true;
             if turn_message_id.is_some() {
@@ -493,6 +494,7 @@ impl State {
             if let Some(session) = self.sessions.get_mut(&session_id) {
                 session.replaying = Some(Some(Replaying::Streaming));
             }
+            self.touch_transcript_session(&session_id);
             return;
         }
         let list = self
@@ -527,6 +529,7 @@ impl State {
             if last.message_id.is_none() {
                 last.message_id = event.message_id;
             }
+            self.touch_transcript_session(&session_id);
             return;
         }
         if !may_start_chunk_message(session, role) {
@@ -547,7 +550,8 @@ impl State {
             read_only_guard: None,
             rest: Object::new(),
         };
-        self.messages.entry(session_id).or_default().push(message);
+        self.messages.entry(session_id.clone()).or_default().push(message);
+        self.touch_transcript_session(&session_id);
     }
 
     /// `appendSubagentChunk`: a subagent's text joins its dispatch call,
@@ -593,6 +597,7 @@ impl State {
         if let Some(calls) = self.tool_calls.get_mut(&session_id) {
             calls[idx] = call;
         }
+        self.touch_transcript_session(&session_id);
     }
 
     fn accepts(&self, session_id: &str) -> bool {
@@ -758,6 +763,28 @@ impl State {
             self.book
                 .history_watermarks
                 .insert(session_id.to_owned(), watermark);
+        }
+        // The installed payload is host-authored durable history: record the
+        // confirmed coverage/watermark budget eviction may rely on.
+        let coverage = self
+            .book
+            .confirmed
+            .entry(session_id.to_owned())
+            .or_default();
+        coverage.last_seq = coverage.last_seq.max(watermark);
+        for message in &payload.messages {
+            if let Some(id) = message.get("id").and_then(Value::as_str)
+                && !id.is_empty()
+            {
+                coverage.message_ids.insert(id.to_owned());
+            }
+        }
+        for call in payload.tool_calls() {
+            if let Some(id) = call.get("toolCallId").and_then(Value::as_str)
+                && !id.is_empty()
+            {
+                coverage.tool_call_ids.insert(id.to_owned());
+            }
         }
         self.book.live_turn_replay_floors.remove(session_id);
         self.book.rebase_seq(watermark.max(payload.seq_floor()));

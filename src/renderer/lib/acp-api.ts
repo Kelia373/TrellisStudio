@@ -243,6 +243,8 @@ export interface ToolCall {
   timestamp?: number
   /** Monotonic arrival sequence (stamped in the store) for timeline ordering. */
   seq?: number
+  /** Host log seq of the newest event that contributed to this call. */
+  hostSeq?: number
   /** Host-computed `+N −N` line counts from the durable file-change summary.
    * Present on restored/recovered calls whose diff `content` is not persisted;
    * live calls derive counts from `content` instead. */

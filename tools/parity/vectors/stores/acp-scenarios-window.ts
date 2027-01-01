@@ -1,11 +1,54 @@
 // The ACP store's live window scenarios for `acp.ts`. Each restates a case
-// of `transcript-window.test.ts`. They keep the transcripts just over the
-// bounds (300 messages, 500 tool calls), with small records, because every
-// step snapshots the whole state.
+// of `transcript-window.test.ts` and the global byte-budget retention policy.
 import type { Scenario } from '../record'
-import { chunk, ev, S, seeded, toolCall, toolUpdate } from './acp-fixtures'
+import { AGENT, chunk, ev, idle, S, seeded, toolCall, toolUpdate, watermark } from './acp-fixtures'
 
 const DURABLE = { metadata: { id: S }, messages: [] }
+
+function sized(id: string, role: string, seq: number, size = 500): Record<string, unknown> {
+  return {
+    id,
+    role,
+    blocks: [{ type: 'text', text: `${id} ${'x'.repeat(size)}` }],
+    streaming: false,
+    timestamp: seq,
+    seq
+  }
+}
+
+function durablePayload(
+  messages: Array<Record<string, unknown>>,
+  toolCalls?: Array<Record<string, unknown>>
+) {
+  const last = messages.reduce(
+    (max, message) => Math.max(max, typeof message.seq === 'number' ? message.seq : 0),
+    0
+  )
+  return {
+    metadata: { id: S, lastSeq: last },
+    messages,
+    ...(toolCalls ? { toolCalls } : {})
+  }
+}
+
+function sizedHistory(count: number, size = 500): Array<Record<string, unknown>> {
+  return Array.from({ length: count }, (_, index) =>
+    sized(`m${index}`, index % 2 === 0 ? 'user' : 'agent', index + 1, size)
+  )
+}
+
+/** Messages whose JSON escapes (`\"`, `\\`, `\n`, `\t`, `\u0001`) and UTF-8 emoji bytes dominate their footprint. */
+function escapedHistory(count: number): Array<Record<string, unknown>> {
+  const text = '"\\\n\t\u0001😀'.repeat(40)
+  return Array.from({ length: count }, (_, index) => ({
+    id: `m${index}`,
+    role: index % 2 === 0 ? 'user' : 'agent',
+    blocks: [{ type: 'text', text }],
+    streaming: false,
+    timestamp: index + 1,
+    seq: index + 1
+  }))
+}
 
 /** `count` finished messages, oldest first, then `streaming` streaming ones. */
 function history(count: number, streaming = 0): Record<string, unknown>[] {
@@ -185,5 +228,150 @@ export const windowScenarios: Scenario[] = [
     name: 'live_tool_calls_over_the_bound_in_flight_keep_the_newest',
     initial: seeded({}, { toolCalls: { [S]: calls(500, () => 'pending') } }),
     steps: [toolCall({ toolCallId: 'n1', title: 'Run', status: 'pending' })]
+  },
+  {
+    name: 'byte_budget_trims_confirmed_prefix_and_keeps_streaming_tail',
+    context: {
+      transcriptByteBudget: 4000,
+      payloads: { [S]: durablePayload(sizedHistory(6)) }
+    },
+    initial: seeded(
+      { ...idle },
+      {
+        activeSessionId: S,
+        messages: { [S]: sizedHistory(6) }
+      }
+    ),
+    steps: [watermark(6, sizedHistory(6)), fresh('x'.repeat(500))]
+  },
+  {
+    name: 'byte_budget_evicts_cold_host_confirmed_session',
+    context: {
+      transcriptByteBudget: 1900,
+      payloads: { [S]: durablePayload(sizedHistory(4, 300)) }
+    },
+    initial: (() => {
+      const base = seeded({ ...idle, title: 'Cold', createdAt: 1 })
+      const sessions = base.sessions as Record<string, Record<string, unknown>>
+      return {
+        ...base,
+        activeSessionId: 's9',
+        sessions: {
+          [S]: { ...sessions[S], createdAt: 1 },
+          s9: { ...sessions[S], id: 's9', title: 'View', createdAt: 2 }
+        },
+        messages: {
+          [S]: sizedHistory(4, 300),
+          s9: [sized('v0', 'user', 1, 100)]
+        }
+      }
+    })(),
+    steps: [
+      watermark(4, sizedHistory(4, 300)),
+      ev('_onMessageChunk', {
+        agentId: AGENT,
+        sessionId: 's9',
+        role: 'agent',
+        content: { type: 'text', text: 'y'.repeat(300) }
+      })
+    ]
+  },
+  {
+    name: 'byte_budget_never_evicts_without_host_persistence',
+    context: {
+      transcriptByteBudget: 1500,
+      hostHistory: false,
+      payloads: { [S]: durablePayload(sizedHistory(4)) }
+    },
+    initial: seeded(
+      { ...idle },
+      {
+        messages: { [S]: sizedHistory(4) },
+        sessionIndex: [
+          {
+            id: S,
+            agentId: AGENT,
+            title: 'Local row',
+            cwd: '/work',
+            projectId: 'p1',
+            createdAt: 1,
+            lastActivityAt: 1,
+            messageCount: 4,
+            status: 'active'
+          }
+        ]
+      }
+    ),
+    steps: [ev('clearSessionBackfill', S), fresh('x')]
+  },
+  {
+    name: 'byte_budget_stale_cache_keeps_new_turn_and_terminal_tool',
+    context: {
+      transcriptByteBudget: 2800,
+      payloads: { [S]: durablePayload(sizedHistory(4)) }
+    },
+    initial: seeded(
+      { ...idle },
+      {
+        activeSessionId: S,
+        messages: { [S]: sizedHistory(4) }
+      }
+    ),
+    steps: [
+      fresh('a'.repeat(500)),
+      toolCall({
+        toolCallId: 'new-tool',
+        title: 'Edit',
+        status: 'completed',
+        rawInput: { blob: 't'.repeat(1000) }
+      })
+    ]
+  },
+  {
+    name: 'byte_budget_counts_escaped_json_string_bytes',
+    context: {
+      transcriptByteBudget: 5200,
+      payloads: { [S]: durablePayload(escapedHistory(6)) }
+    },
+    initial: seeded(
+      { ...idle },
+      {
+        activeSessionId: S,
+        messages: { [S]: escapedHistory(6) }
+      }
+    ),
+    steps: [watermark(6, escapedHistory(6)), fresh('e'.repeat(400))]
+  },
+  {
+    name: 'byte_budget_keeps_pending_approval_and_question_transcript',
+    context: {
+      transcriptByteBudget: 100,
+      payloads: { [S]: durablePayload(sizedHistory(2)) }
+    },
+    initial: seeded(
+      { ...idle },
+      {
+        messages: { [S]: sizedHistory(2) },
+        pendingPermissions: {
+          'perm-1': {
+            requestId: 'perm-1',
+            agentId: AGENT,
+            sessionId: S,
+            options: [],
+            toolCall: null
+          }
+        },
+        pendingQuestions: {
+          'q-1': {
+            questionId: 'q-1',
+            agentId: AGENT,
+            sessionId: S,
+            question: 'q',
+            options: []
+          }
+        }
+      }
+    ),
+    steps: [ev('clearSessionBackfill', S)]
   }
 ]

@@ -168,7 +168,8 @@ import { loadFreshSourcePayload } from './switch-seam'
 import {
   dropSessionBookkeeping,
   dropSessionTranscriptState,
-  flushCoalescedSync
+  flushCoalescedSync,
+  isTranscriptCoveredByHost
 } from './transcript'
 
 /**
@@ -2072,12 +2073,6 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     const initialState = get()
     const initial = initialState.sessions[sessionId]
     if (!initial) return false
-    if (isAcpSessionProtected(initialState, sessionId)) return false
-    const hasDurableHistory =
-      initialState.sessionIndex.some((entry) => entry.id === sessionId) ||
-      initial.status === 'closed' ||
-      initial.deferredWake === true
-    if (!hasDurableHistory) return false
     if (initial.transcriptReleased === true && !(sessionId in initialState.messages)) {
       if (memory) {
         set((s) => {
@@ -2097,6 +2092,10 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       }
       return true
     }
+    if (isAcpSessionProtected(initialState, sessionId)) return false
+    // A local index row / closed status is not proof the host persisted the
+    // transcript: only host-confirmed full coverage may release it (P0-1).
+    if (!isTranscriptCoveredByHost(initialState, sessionId)) return false
     // Flush any coalesced streaming state first so the durable projection is
     // complete before the heavy in-memory maps are dropped.
     flushCoalescedSync()
@@ -2171,12 +2170,13 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
             source: 'acp.hydrateColdSession',
             message: `No persisted history to restore cold session ${sessionId}`
           })
+          // Keep `transcriptReleased` as the recovery marker: clearing it
+          // here would permanently strand the chat blank if the host was
+          // temporarily unavailable or negotiated live_only.
           set((s) => {
             const current = s.sessions[sessionId]
             if (!current?.transcriptReleased) return {}
-            const { transcriptReleased: _released, ...rest } = current
             return {
-              sessions: { ...s.sessions, [sessionId]: rest },
               restoringChatIds: dropRecordKey(s.restoringChatIds, sessionId)
             }
           })

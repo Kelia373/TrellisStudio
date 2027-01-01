@@ -4,6 +4,11 @@ import {
   _setAcpTransportForTests,
   type AcpTransport
 } from '../../../../src/renderer/lib/acp-transport'
+import {
+  _resetChatHistoryBudgetForTesting,
+  _setPayloadCacheByteBudgetForTesting,
+  _setTranscriptByteBudgetForTesting
+} from '../../../../src/renderer/lib/chat-history-budget'
 import { __resetCommandEngineForTesting } from '../../../../src/renderer/lib/command-engine'
 import {
   _flushCoalescedForTesting,
@@ -25,6 +30,7 @@ import {
 } from '../../../../src/renderer/stores/acp-store/slices/agent'
 import {
   _resetLoadingOlderForTesting,
+  _resetTranscriptBudgetForTesting,
   dropSessionTranscriptState
 } from '../../../../src/renderer/stores/acp-store/slices/transcript'
 import { _resetSubagentRecordLogsForTesting } from '../../../../src/renderer/stores/acp-store/subagent-lifecycle'
@@ -268,6 +274,14 @@ export const acpRecorder: StoreRecorder = {
       dropSessionTranscriptState(state, sessionId)
     }
     _clearPayloadCacheForTesting()
+    _resetChatHistoryBudgetForTesting()
+    _resetTranscriptBudgetForTesting()
+    if (typeof context.transcriptByteBudget === 'number') {
+      _setTranscriptByteBudgetForTesting(context.transcriptByteBudget)
+    }
+    if (typeof context.payloadCacheByteBudget === 'number') {
+      _setPayloadCacheByteBudgetForTesting(context.payloadCacheByteBudget)
+    }
     sessionPayloads.clear()
     for (const [id, payload] of Object.entries(
       (context.payloads as Record<string, unknown>) ?? {}
@@ -319,6 +333,8 @@ export const acpRecorder: StoreRecorder = {
     // a lifecycle event; the web client's host owns it (`serverHistory`).
     _setAcpTransportForTests({
       historyMode: () => (context.serverHistory ? 'server' : 'tauri_store'),
+      hostHistoryMode: () =>
+        context.hostHistory === false ? 'live_only' : context.serverHistory ? 'server' : 'server',
       dispose: () => {}
     } as unknown as AcpTransport)
     clock = typeof context.now === 'number' ? context.now : NOW

@@ -88,6 +88,7 @@ import {
   type SessionPayload,
   setCachedSessionPayload
 } from '@/lib/acp-history-persistence'
+import { getAcpTransport } from '@/lib/acp-transport'
 import {
   _resetChatHistoryBudgetForTesting,
   _setTranscriptByteBudgetForTesting,
@@ -201,6 +202,9 @@ beforeEach(() => {
   _resetChatHistoryBudgetForTesting()
   _clearPayloadCacheForTesting()
   hostPayloads.clear()
+  const transport = getAcpTransport() as unknown as Record<string, unknown>
+  transport.historyMode = () => 'tauri_store'
+  transport.hostHistoryMode = () => 'server'
   useChatActivityStore.setState({ viewing: [] })
   useAcpStore.setState(FRESH)
 })

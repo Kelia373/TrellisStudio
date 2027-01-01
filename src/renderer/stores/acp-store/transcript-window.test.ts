@@ -151,6 +151,7 @@ import {
   loadSessionPayload,
   setCachedSessionPayload
 } from '@/lib/acp-history-persistence'
+import { getAcpTransport } from '@/lib/acp-transport'
 import {
   _resetChatHistoryBudgetForTesting,
   _setTranscriptByteBudgetForTesting
@@ -356,6 +357,9 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     _resetTranscriptBudgetForTesting()
     _resetChatHistoryBudgetForTesting()
     _clearPayloadCacheForTesting()
+    const transport = getAcpTransport() as unknown as Record<string, unknown>
+    transport.historyMode = () => 'tauri_store'
+    transport.hostHistoryMode = () => 'server'
     vi.mocked(loadSessionPayload).mockReset()
     vi.mocked(loadSessionPayload).mockImplementation(
       async (id: string) => getCachedSessionPayload(id) ?? null

@@ -457,6 +457,7 @@ impl State {
     /// `dropSessionBookkeeping`: what the model keeps per session beside its
     /// transcript.
     pub(crate) fn drop_session_bookkeeping(&mut self, session_id: &str, keep_switch_links: bool) {
+        self.forget_session_budget_state(session_id, false);
         self.book.history_watermarks.remove(session_id);
         self.forget_prompt_turn(session_id);
         self.book.loading_older.remove(session_id);
@@ -487,6 +488,7 @@ impl State {
         self.commands_seq.remove(session_id);
         self.session_usage.remove(session_id);
         self.plans.remove(session_id);
+        self.forget_session_budget_state(session_id, true);
     }
 
     /// `cancelRunningSubagents`: the agent process is gone, so a subagent it
