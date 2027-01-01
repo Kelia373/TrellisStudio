@@ -120,6 +120,48 @@ impl OrchestratorEngine {
             return;
         };
         let run = RunId::mint();
+        let abandoned = tokio_util::sync::CancellationToken::new();
+        // Reserve capacity before publishing the task as Running: a loser
+        // stays Queued and parked instead of briefly showing a run it never
+        // had a slot for.
+        let (checks, reservation) = match self.reserve_start(
+            &plan.caller,
+            &plan.request,
+            &abandoned,
+            Some(run.clone()),
+        ) {
+            Ok(reserved) => reserved,
+            Err(StartError::Capacity { .. }) => return,
+            Err(error) => {
+                let marked = {
+                    let mut graphs = self.task_graphs.lock();
+                    graphs
+                        .get_mut(root)
+                        .is_some_and(|graph| graph.mark_running(&effect.task_id, run.clone()))
+                };
+                if marked
+                    && matches!(
+                        error,
+                        StartError::Disabled
+                            | StartError::UnknownAgent { .. }
+                            | StartError::AgentNotAllowed(_)
+                            | StartError::Depth { .. }
+                            | StartError::InvalidInput(_)
+                    )
+                {
+                    // These refusals happen before a capacity slot or child
+                    // exists, so no abort path will report this pre-minted run.
+                    self.note_task_graph_settle(
+                        root,
+                        &run,
+                        TaskRunOutcome::Failed {
+                            at_ms: now_millis(),
+                        },
+                    );
+                }
+                return;
+            }
+        };
         let marked = {
             let mut graphs = self.task_graphs.lock();
             graphs
@@ -130,12 +172,7 @@ impl OrchestratorEngine {
             return;
         }
         let started = self
-            .start_with_id_until(
-                plan.caller,
-                plan.request,
-                tokio_util::sync::CancellationToken::new(),
-                Some(run.clone()),
-            )
+            .start_reserved_until(plan.caller, plan.request, checks, reservation, abandoned)
             .await;
         match started {
             Ok(_) => {
