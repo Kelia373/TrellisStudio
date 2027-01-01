@@ -26,6 +26,7 @@ vi.mock('./project-store', () => ({
 
 import { STORE_VALUE_MAX_BYTES, storedValueBytes } from '@/lib/persistence-trim'
 import { mockPersistedTerminal } from '@/lib/test-utils/terminal'
+import type { Snapshot } from '@/types/project'
 import {
   useSnapshotActions,
   useSnapshotLoading,
@@ -47,10 +48,10 @@ beforeEach(() => {
 
 describe('snapshot-store', () => {
   describe('useSnapshotStore', () => {
-    it('should initialize with empty snapshots and loading false', () => {
+    it('should initialize with empty snapshot buckets and no loading flags', () => {
       const { result } = renderHook(() => useSnapshotStore())
-      expect(result.current.snapshots).toEqual([])
-      expect(result.current.isLoading).toBe(false)
+      expect(result.current.snapshotsByProject).toEqual({})
+      expect(result.current.loadingByProject).toEqual({})
     })
 
     it('should clear snapshots', () => {
@@ -60,8 +61,8 @@ describe('snapshot-store', () => {
         result.current.clearSnapshots()
       })
 
-      expect(result.current.snapshots).toEqual([])
-      expect(result.current.isLoading).toBe(false)
+      expect(result.current.snapshotsByProject).toEqual({})
+      expect(result.current.loadingByProject).toEqual({})
     })
   })
 
@@ -117,8 +118,9 @@ describe('snapshot-store', () => {
         )
       })
 
-      expect(storeResult.current.snapshots).toHaveLength(1)
-      expect(storeResult.current.snapshots[0].name).toBe('Optimistic Snapshot')
+      const bucket = storeResult.current.snapshotsByProject['project-123'] ?? []
+      expect(bucket).toHaveLength(1)
+      expect(bucket[0].name).toBe('Optimistic Snapshot')
     })
 
     it('should rollback on persistence failure', async () => {
@@ -151,7 +153,7 @@ describe('snapshot-store', () => {
       ).rejects.toThrow('Failed to persist snapshot: Disk full')
 
       // Snapshot should be rolled back
-      expect(storeResult.current.snapshots).toHaveLength(0)
+      expect(storeResult.current.snapshotsByProject['project-123'] ?? []).toHaveLength(0)
     })
 
     it('CodeRabbit: operational read failure (not KEY_NOT_FOUND) rolls back instead of overwriting the list', async () => {
@@ -182,7 +184,7 @@ describe('snapshot-store', () => {
       ).rejects.toThrow('Failed to read persisted snapshots')
 
       // Rolled back AND no write attempted against the unknown list.
-      expect(storeResult.current.snapshots).toHaveLength(0)
+      expect(storeResult.current.snapshotsByProject['project-123'] ?? []).toHaveLength(0)
       expect(mockPersistence.write).not.toHaveBeenCalled()
     })
 
@@ -208,7 +210,7 @@ describe('snapshot-store', () => {
           )
         })
       ).rejects.toThrow('success reply carried no data')
-      expect(storeResult.current.snapshots).toHaveLength(0)
+      expect(storeResult.current.snapshotsByProject['project-123'] ?? []).toHaveLength(0)
       expect(mockPersistence.write).not.toHaveBeenCalled()
     })
 
@@ -348,7 +350,7 @@ describe('snapshot-store', () => {
         expect(mockToastWarning.mock.calls[0][0]).toContain(
           '1 snapshot(s) lost older terminal output'
         )
-        expect(storeResult.current.snapshots).toHaveLength(1)
+        expect(storeResult.current.snapshotsByProject['project-cap'] ?? []).toHaveLength(1)
       })
 
       it('writes a list that fits as it is, without a warning', async () => {
@@ -374,11 +376,13 @@ describe('snapshot-store', () => {
       it('removes the oldest snapshots from memory when only removing them makes room', async () => {
         const named = (id: string): string => `${id}-${'n'.repeat(100_000)}`
         useSnapshotStore.setState({
-          snapshots: [
-            asSnapshot('e1', named('e1')),
-            asSnapshot('e2', named('e2')),
-            asSnapshot('e3', named('e3'))
-          ]
+          snapshotsByProject: {
+            'project-cap': [
+              asSnapshot('e1', named('e1')),
+              asSnapshot('e2', named('e2')),
+              asSnapshot('e3', named('e3'))
+            ]
+          }
         })
         mockPersistence.read.mockResolvedValue({
           success: true,
@@ -402,14 +406,18 @@ describe('snapshot-store', () => {
         const list = mockPersistence.write.mock.calls[0][1] as PersistedSnapshotList
         expect(storedValueBytes(list)).toBeLessThanOrEqual(STORE_VALUE_MAX_BYTES)
         expect(list.snapshots.map((snap) => snap.id).slice(1)).toEqual(['e1', 'e2'])
-        expect(storeResult.current.snapshots.map((snap) => snap.id).slice(1)).toEqual(['e1', 'e2'])
+        expect(
+          (storeResult.current.snapshotsByProject['project-cap'] ?? [])
+            .map((snap) => snap.id)
+            .slice(1)
+        ).toEqual(['e1', 'e2'])
         expect(mockToastWarning.mock.calls[0][0]).toContain('1 oldest snapshot(s) were removed')
       })
     })
   })
 
   describe('loadSnapshots', () => {
-    it('should set isLoading to true during load', async () => {
+    it('should set the project loading flag to true during load', async () => {
       let resolvePromise: (value: unknown) => void
       const slowRead = new Promise((resolve) => {
         resolvePromise = resolve
@@ -417,7 +425,7 @@ describe('snapshot-store', () => {
       mockPersistence.read.mockReturnValue(slowRead)
 
       const { result: actionsResult } = renderHook(() => useSnapshotActions())
-      const { result: loadingResult } = renderHook(() => useSnapshotLoading())
+      const { result: loadingResult } = renderHook(() => useSnapshotLoading('project-1'))
 
       // Start loading
       let loadPromise: Promise<void>
@@ -464,11 +472,12 @@ describe('snapshot-store', () => {
         await actionsResult.current.loadSnapshots('project-1')
       })
 
-      expect(storeResult.current.snapshots).toHaveLength(1)
-      expect(storeResult.current.snapshots[0].name).toBe('Loaded Snapshot')
-      expect(storeResult.current.snapshots[0].paneCount).toBe(1)
-      expect(storeResult.current.snapshots[0].tag).toBe('stable')
-      expect(storeResult.current.snapshots[0].createdAt).toBeInstanceOf(Date)
+      const bucket = storeResult.current.snapshotsByProject['project-1'] ?? []
+      expect(bucket).toHaveLength(1)
+      expect(bucket[0].name).toBe('Loaded Snapshot')
+      expect(bucket[0].paneCount).toBe(1)
+      expect(bucket[0].tag).toBe('stable')
+      expect(bucket[0].createdAt).toBeInstanceOf(Date)
     })
 
     it('should clear snapshots when no data exists', async () => {
@@ -485,7 +494,7 @@ describe('snapshot-store', () => {
         await actionsResult.current.loadSnapshots('empty-project')
       })
 
-      expect(storeResult.current.snapshots).toEqual([])
+      expect(storeResult.current.snapshotsByProject['empty-project'] ?? []).toEqual([])
     })
   })
 
@@ -514,7 +523,7 @@ describe('snapshot-store', () => {
         snapshotId = snapshot.id
       })
 
-      expect(storeResult.current.snapshots).toHaveLength(1)
+      expect(storeResult.current.snapshotsByProject['project-del'] ?? []).toHaveLength(1)
 
       // Mock read for delete operation
       mockPersistence.read.mockResolvedValue({
@@ -539,7 +548,7 @@ describe('snapshot-store', () => {
         await actionsResult.current.deleteSnapshot(snapshotId!)
       })
 
-      expect(storeResult.current.snapshots).toHaveLength(0)
+      expect(storeResult.current.snapshotsByProject['project-del'] ?? []).toHaveLength(0)
     })
 
     it('trims a list that is already over the cap when it deletes', async () => {
@@ -560,7 +569,7 @@ describe('snapshot-store', () => {
         activeTerminalId: null
       })
       const list = { snapshots: [snap('a'), snap('b'), snap('c')], updatedAt: 'x' }
-      useSnapshotStore.setState({ snapshots: list.snapshots as never })
+      useSnapshotStore.setState({ snapshotsByProject: { 'project-big': list.snapshots as never } })
       mockPersistence.read.mockResolvedValue({ success: true, data: list })
       mockPersistence.write.mockResolvedValue({ success: true })
 
@@ -617,7 +626,7 @@ describe('snapshot-store', () => {
       })
 
       const { result: storeResult } = renderHook(() => useSnapshotStore())
-      expect(storeResult.current.snapshots[0].name).toBe('New Name')
+      expect(storeResult.current.snapshotsByProject['project-rename'][0].name).toBe('New Name')
 
       // Read-modify-write: same key, list rewritten with the renamed entry,
       // every other field byte-identical.
@@ -676,7 +685,7 @@ describe('snapshot-store', () => {
       ).rejects.toThrow('Failed to persist snapshot rename: Disk full')
 
       const { result: storeResult } = renderHook(() => useSnapshotStore())
-      expect(storeResult.current.snapshots[0].name).toBe('Original')
+      expect(storeResult.current.snapshotsByProject['project-rename'][0].name).toBe('Original')
     })
 
     it('does nothing when the snapshot does not exist', async () => {
@@ -831,6 +840,386 @@ describe('snapshot-store', () => {
       })
 
       expect(fullSnapshot).toBeNull()
+    })
+  })
+
+  describe('project buckets and race protection', () => {
+    interface Deferred<T> {
+      promise: Promise<T>
+      resolve: (value: T) => void
+    }
+
+    function deferred<T>(): Deferred<T> {
+      let resolve!: (value: T) => void
+      const promise = new Promise<T>((res) => {
+        resolve = res
+      })
+      return { promise, resolve }
+    }
+
+    const saved = (id: string, projectId: string, name = id) => ({
+      id,
+      projectId,
+      name,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      terminals: [],
+      activeTerminalId: null
+    })
+
+    const savedList = (
+      projectId: string,
+      entries: Array<ReturnType<typeof saved>>
+    ): PersistedSnapshotList => ({
+      snapshots: entries,
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    })
+
+    const snapshot = (id: string, projectId: string, name = id): Snapshot => ({
+      id,
+      projectId,
+      name,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      paneCount: 0,
+      processCount: 0
+    })
+
+    const flush = async (): Promise<void> => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    it('keeps project buckets isolated when two projects load concurrently', async () => {
+      const p1Read = deferred<unknown>()
+      const p2Read = deferred<unknown>()
+      mockPersistence.read.mockImplementation((key: string) =>
+        key === 'snapshots/p1' ? p1Read.promise : p2Read.promise
+      )
+      const store = useSnapshotStore.getState()
+
+      let p1Load!: Promise<void>
+      let p2Load!: Promise<void>
+      act(() => {
+        p1Load = store.loadSnapshots('p1')
+        p2Load = store.loadSnapshots('p2')
+      })
+
+      expect(useSnapshotStore.getState().loadingByProject).toMatchObject({ p1: true, p2: true })
+
+      await act(async () => {
+        p2Read.resolve({ success: true, data: savedList('p2', [saved('b1', 'p2', 'B1')]) })
+        await p2Load
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject.p2?.map((entry) => entry.name)).toEqual(
+        ['B1']
+      )
+      expect(useSnapshotStore.getState().loadingByProject).toMatchObject({
+        p1: true,
+        p2: false
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject.p1).toBeUndefined()
+
+      await act(async () => {
+        p1Read.resolve({ success: true, data: savedList('p1', [saved('a1', 'p1', 'A1')]) })
+        await p1Load
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject.p1?.map((entry) => entry.name)).toEqual(
+        ['A1']
+      )
+      expect(useSnapshotStore.getState().snapshotsByProject.p2?.map((entry) => entry.name)).toEqual(
+        ['B1']
+      )
+      expect(useSnapshotStore.getState().loadingByProject).toMatchObject({
+        p1: false,
+        p2: false
+      })
+    })
+
+    it('drops an older same-project load that resolves after a newer one', async () => {
+      const firstRead = deferred<unknown>()
+      const secondRead = deferred<unknown>()
+      mockPersistence.read
+        .mockReturnValueOnce(firstRead.promise)
+        .mockReturnValueOnce(secondRead.promise)
+      const store = useSnapshotStore.getState()
+
+      let firstLoad!: Promise<void>
+      let secondLoad!: Promise<void>
+      act(() => {
+        firstLoad = store.loadSnapshots('p1')
+        secondLoad = store.loadSnapshots('p1')
+      })
+
+      await act(async () => {
+        secondRead.resolve({ success: true, data: savedList('p1', [saved('new', 'p1', 'New')]) })
+        await secondLoad
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject.p1?.map((entry) => entry.id)).toEqual([
+        'new'
+      ])
+      expect(useSnapshotStore.getState().loadingByProject.p1).toBe(false)
+
+      await act(async () => {
+        firstRead.resolve({ success: true, data: savedList('p1', [saved('old', 'p1', 'Old')]) })
+        await firstLoad
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject.p1?.map((entry) => entry.id)).toEqual([
+        'new'
+      ])
+      expect(useSnapshotStore.getState().loadingByProject.p1).toBe(false)
+    })
+
+    it('does not let a slow load started before createSnapshot overwrite the new snapshot', async () => {
+      const slowLoad = deferred<unknown>()
+      mockPersistence.read
+        .mockReturnValueOnce(slowLoad.promise)
+        .mockResolvedValueOnce({ success: true, data: savedList('p1', []) })
+      mockPersistence.write.mockResolvedValue({ success: true })
+      const store = useSnapshotStore.getState()
+
+      let loadPromise!: Promise<void>
+      act(() => {
+        loadPromise = store.loadSnapshots('p1')
+      })
+
+      let created!: Snapshot
+      await act(async () => {
+        created = await store.createSnapshot('Fresh', undefined, 'p1', [], null)
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject.p1?.map((entry) => entry.id)).toEqual([
+        created.id
+      ])
+
+      await act(async () => {
+        slowLoad.resolve({ success: true, data: savedList('p1', [saved('stale', 'p1', 'Stale')]) })
+        await loadPromise
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject.p1?.map((entry) => entry.id)).toEqual([
+        created.id
+      ])
+      expect(useSnapshotStore.getState().loadingByProject.p1).toBe(false)
+    })
+
+    it('does not let a slow load started before deleteSnapshot resurrect the snapshot', async () => {
+      const slowLoad = deferred<unknown>()
+      mockPersistence.read
+        .mockResolvedValueOnce({
+          success: true,
+          data: savedList('p1', [saved('s1', 'p1', 'One')])
+        })
+        .mockReturnValueOnce(slowLoad.promise)
+        .mockResolvedValueOnce({
+          success: true,
+          data: savedList('p1', [saved('s1', 'p1', 'One')])
+        })
+      mockPersistence.write.mockResolvedValue({ success: true })
+      const store = useSnapshotStore.getState()
+
+      await act(async () => {
+        await store.loadSnapshots('p1')
+      })
+
+      let loadPromise!: Promise<void>
+      act(() => {
+        loadPromise = store.loadSnapshots('p1')
+      })
+      await act(async () => {
+        await store.deleteSnapshot('s1')
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject.p1).toEqual([])
+
+      await act(async () => {
+        slowLoad.resolve({
+          success: true,
+          data: savedList('p1', [saved('s1', 'p1', 'One')])
+        })
+        await loadPromise
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject.p1).toEqual([])
+      expect(useSnapshotStore.getState().loadingByProject.p1).toBe(false)
+    })
+
+    it('serializes concurrent rename and delete so delete cannot be undone by a stale rename write', async () => {
+      useSnapshotStore.setState({
+        snapshotsByProject: {
+          p1: [snapshot('a', 'p1', 'A'), snapshot('b', 'p1', 'B')]
+        }
+      })
+      const renameRead = deferred<unknown>()
+      const deleteRead = deferred<unknown>()
+      mockPersistence.read
+        .mockReturnValueOnce(renameRead.promise)
+        .mockReturnValueOnce(deleteRead.promise)
+      mockPersistence.write.mockResolvedValue({ success: true })
+      const store = useSnapshotStore.getState()
+
+      let renamePromise!: Promise<void>
+      let deletePromise!: Promise<void>
+      act(() => {
+        renamePromise = store.renameSnapshot('b', 'B2')
+        deletePromise = store.deleteSnapshot('a')
+      })
+      await act(flush)
+
+      // The delete's read waits for the rename's read-modify-write to finish.
+      expect(mockPersistence.read).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        renameRead.resolve({
+          success: true,
+          data: savedList('p1', [saved('a', 'p1', 'A'), saved('b', 'p1', 'B')])
+        })
+        await flush()
+      })
+      expect(mockPersistence.read).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        deleteRead.resolve({
+          success: true,
+          data: savedList('p1', [saved('a', 'p1', 'A'), saved('b', 'p1', 'B2')])
+        })
+        await Promise.all([renamePromise, deletePromise])
+      })
+
+      const finalBucket = useSnapshotStore.getState().snapshotsByProject.p1 ?? []
+      expect(finalBucket.map((entry) => [entry.id, entry.name])).toEqual([['b', 'B2']])
+      const lastWrite = mockPersistence.write.mock.calls.at(-1)?.[1] as PersistedSnapshotList
+      expect(lastWrite.snapshots.map((entry) => [entry.id, entry.name])).toEqual([['b', 'B2']])
+    })
+
+    it('rolls back deleteSnapshot to the original index on non-KEY_NOT_FOUND read failure', async () => {
+      useSnapshotStore.setState({
+        snapshotsByProject: {
+          p1: [snapshot('a', 'p1', 'A'), snapshot('b', 'p1', 'B'), snapshot('c', 'p1', 'C')]
+        }
+      })
+      mockPersistence.read.mockResolvedValue({
+        success: false,
+        code: 'READ_ERROR',
+        error: 'Storage offline'
+      })
+      const store = useSnapshotStore.getState()
+
+      await expect(store.deleteSnapshot('b')).rejects.toThrow(
+        'Failed to read persisted snapshots for delete'
+      )
+      expect(useSnapshotStore.getState().snapshotsByProject.p1?.map((entry) => entry.id)).toEqual([
+        'a',
+        'b',
+        'c'
+      ])
+      expect(mockPersistence.write).not.toHaveBeenCalled()
+    })
+
+    it('rolls back deleteSnapshot on a malformed success without data', async () => {
+      useSnapshotStore.setState({
+        snapshotsByProject: {
+          p1: [snapshot('a', 'p1', 'A'), snapshot('b', 'p1', 'B')]
+        }
+      })
+      mockPersistence.read.mockResolvedValue({ success: true })
+      const store = useSnapshotStore.getState()
+
+      await expect(store.deleteSnapshot('a')).rejects.toThrow('success reply carried no data')
+      expect(useSnapshotStore.getState().snapshotsByProject.p1?.map((entry) => entry.id)).toEqual([
+        'a',
+        'b'
+      ])
+      expect(mockPersistence.write).not.toHaveBeenCalled()
+    })
+
+    it('rolls back deleteSnapshot to the original index when the write fails', async () => {
+      useSnapshotStore.setState({
+        snapshotsByProject: {
+          p1: [snapshot('a', 'p1', 'A'), snapshot('b', 'p1', 'B'), snapshot('c', 'p1', 'C')]
+        }
+      })
+      mockPersistence.read.mockResolvedValue({
+        success: true,
+        data: savedList('p1', [saved('a', 'p1', 'A'), saved('b', 'p1', 'B'), saved('c', 'p1', 'C')])
+      })
+      mockPersistence.write.mockResolvedValue({ success: false, error: 'Disk full' })
+      const store = useSnapshotStore.getState()
+
+      await expect(store.deleteSnapshot('b')).rejects.toThrow(
+        'Failed to persist snapshot delete: Disk full'
+      )
+      expect(useSnapshotStore.getState().snapshotsByProject.p1?.map((entry) => entry.id)).toEqual([
+        'a',
+        'b',
+        'c'
+      ])
+    })
+
+    it('keeps deleteSnapshot removed without error when the persisted key is missing', async () => {
+      useSnapshotStore.setState({
+        snapshotsByProject: {
+          p1: [snapshot('a', 'p1', 'A'), snapshot('b', 'p1', 'B')]
+        }
+      })
+      mockPersistence.read.mockResolvedValue({
+        success: false,
+        code: 'KEY_NOT_FOUND',
+        error: 'Key not found'
+      })
+      const store = useSnapshotStore.getState()
+
+      await expect(store.deleteSnapshot('b')).resolves.toBeUndefined()
+      expect(useSnapshotStore.getState().snapshotsByProject.p1?.map((entry) => entry.id)).toEqual([
+        'a'
+      ])
+      expect(mockPersistence.write).not.toHaveBeenCalled()
+    })
+
+    it('useSnapshots returns a stable empty array and reads an explicit project bucket', () => {
+      useSnapshotStore.setState({
+        snapshotsByProject: {
+          p1: [snapshot('a', 'p1', 'A')]
+        }
+      })
+      const { result, rerender } = renderHook(
+        ({ projectId }: { projectId: string }) => useSnapshots(projectId),
+        {
+          initialProps: { projectId: 'missing' }
+        }
+      )
+      const empty = result.current
+      expect(empty).toEqual([])
+      rerender({ projectId: 'missing' })
+      expect(result.current).toBe(empty)
+
+      rerender({ projectId: 'p1' })
+      expect(result.current.map((entry) => entry.id)).toEqual(['a'])
+    })
+
+    it('clearSnapshots(projectId) clears only that bucket and invalidates its in-flight load', async () => {
+      const slowLoad = deferred<unknown>()
+      mockPersistence.read.mockReturnValueOnce(slowLoad.promise)
+      useSnapshotStore.setState({
+        snapshotsByProject: { p1: [snapshot('a', 'p1', 'A')], p2: [snapshot('b', 'p2', 'B')] },
+        loadingByProject: { p1: false }
+      })
+      const store = useSnapshotStore.getState()
+
+      let loadPromise!: Promise<void>
+      act(() => {
+        loadPromise = store.loadSnapshots('p1')
+      })
+      act(() => {
+        store.clearSnapshots('p1')
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject).toEqual({
+        p2: [expect.objectContaining({ id: 'b' })]
+      })
+      expect(useSnapshotStore.getState().loadingByProject).toEqual({})
+
+      await act(async () => {
+        slowLoad.resolve({ success: true, data: savedList('p1', [saved('stale', 'p1', 'Stale')]) })
+        await loadPromise
+      })
+      expect(useSnapshotStore.getState().snapshotsByProject.p1).toBeUndefined()
+      expect(useSnapshotStore.getState().loadingByProject.p1).toBeUndefined()
+      expect(useSnapshotStore.getState().snapshotsByProject.p2?.map((entry) => entry.id)).toEqual([
+        'b'
+      ])
     })
   })
 })

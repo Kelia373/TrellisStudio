@@ -71,6 +71,27 @@ fn the_delete_confirm_removes_the_picked_snapshot_only() {
 }
 
 #[test]
+fn a_failed_delete_write_restores_the_snapshot_and_shows_an_error_toast() {
+    let mut s = page();
+    s.ask_delete(pick(&s, "b"));
+    s.confirm_delete();
+    let (read, _) = last_store_call(&s, WsRequestType::StoreRead);
+    s.apply(read_reply(read, list()));
+    let (write, _) = last_store_call(&s, WsRequestType::StoreWrite);
+    s.apply(Output::Reply {
+        call: write,
+        result: Err(troupe_protocol::ws::WsError {
+            code: "STORE_FULL".into(),
+            message: "disk full".into(),
+            details: None,
+        }),
+    });
+    assert!(s.overlays.is_open(DELETE), "stays open so the user can retry");
+    assert_eq!(s.snapshot_list().iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+    assert!(s.toasts.visible().iter().any(|t| t.title == "Could not delete the snapshot. Try again."));
+}
+
+#[test]
 fn restore_reads_the_picked_snapshot_spawns_its_terminals_and_returns_to_the_workspace() {
     let mut s = page();
     s.ask_restore(pick(&s, "b"));

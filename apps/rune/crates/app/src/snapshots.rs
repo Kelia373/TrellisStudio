@@ -150,6 +150,7 @@ impl State {
             (Op::Delete, Some(e)) => {
                 ui.deleting = false;
                 log::error!("[snapshots] failed to delete the snapshot: {e}");
+                self.toast_error("Could not delete the snapshot. Try again.", "");
             }
         }
     }

@@ -1,12 +1,14 @@
 //! Workspace snapshots (`stores/snapshot-store.ts`): each project's named copies of its
 //! terminals, kept newest first in this device's `snapshots/<projectId>` key.
 //!
+//! Snapshots are bucketed per project (`snapshots_by_project` / `loading_by_project`), as the
+//! React store keeps them, so switching projects never clears another project's cache.
 //! Create, rename and delete change the list here at once, then read the saved list, change
 //! it the same way and write it back. A project runs one of these at a time (the store's
 //! per-project mutation queue), so a rename can never write a list read before a delete. A
-//! failed create or rename is undone here; a failed delete stays removed, as React keeps it.
-//! Every step returns [`Effect`]s: the read or write to send, boundary logs, and the outcome
-//! the dialog that asked waits for.
+//! failed create, rename or delete is undone here (a failed delete is restored at its original
+//! index), matching React. Every step returns [`Effect`]s: the read or write to send, boundary
+//! logs, and the outcome the dialog that asked waits for.
 
 pub mod trim;
 
@@ -130,13 +132,38 @@ struct Mutation {
     dropped: Vec<String>,
     /// Snapshots the trim of this write cut the output of.
     shrunk: usize,
+    /// A delete's removed snapshot and its original index, restored if it fails.
+    removed: Option<(usize, Snapshot)>,
+}
+
+impl Mutation {
+    fn pending(
+        op: Op,
+        project_id: String,
+        id: String,
+        payload: Value,
+        previous: String,
+        removed: Option<(usize, Snapshot)>,
+    ) -> Self {
+        Mutation {
+            op,
+            project_id,
+            id,
+            payload,
+            previous,
+            writing: false,
+            dropped: Vec::new(),
+            shrunk: 0,
+            removed,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
-    pub snapshots: Vec<Snapshot>,
-    pub is_loading: bool,
+    pub snapshots_by_project: BTreeMap<String, Vec<Snapshot>>,
+    pub loading_by_project: BTreeMap<String, bool>,
     /// Each project's mutations, the running one first.
     #[serde(skip)]
     queues: BTreeMap<String, VecDeque<Mutation>>,
@@ -188,11 +215,17 @@ fn boundary(op: Op, project_id: &str, error: Option<&str>) -> Effect {
 impl State {
     /// The snapshots of `project_id`, newest first (`useSnapshots`).
     pub fn of(&self, project_id: &str) -> impl Iterator<Item = &Snapshot> {
-        self.snapshots.iter().filter(move |s| s.project_id == project_id)
+        self.snapshots_by_project
+            .get(project_id)
+            .into_iter()
+            .flat_map(|snapshots| snapshots.iter())
     }
 
     pub fn find(&self, id: &str) -> Option<&Snapshot> {
-        self.snapshots.iter().find(|s| s.id == id)
+        self.snapshots_by_project
+            .values()
+            .flatten()
+            .find(|s| s.id == id)
     }
 
     /// Whether `project_id` has a mutation running or waiting.
@@ -204,11 +237,11 @@ impl State {
         let mut fx = Vec::new();
         match event {
             Event::Load(project_id) => {
-                self.is_loading = true;
+                self.loading_by_project.insert(project_id.clone(), true);
                 fx.push(Effect::Read { key: key(&project_id), project_id, load: true });
             }
-            Event::Loaded { read, .. } => {
-                self.snapshots = match read {
+            Event::Loaded { project_id, read } => {
+                let snapshots = match read {
                     Read::Found(list) => list
                         .get("snapshots")
                         .and_then(Value::as_array)
@@ -216,7 +249,8 @@ impl State {
                         .unwrap_or_default(),
                     _ => Vec::new(),
                 };
-                self.is_loading = false;
+                self.snapshots_by_project.insert(project_id.clone(), snapshots);
+                self.loading_by_project.insert(project_id, false);
             }
             Event::Create {
                 id,
@@ -249,25 +283,50 @@ impl State {
                 saved["createdAt"] = json!(snapshot.created_at);
                 saved["terminals"] = Value::Array(terminals);
                 saved["activeTerminalId"] = json!(active_terminal_id);
-                self.snapshots.insert(0, snapshot);
-                self.enqueue(Op::Create, project_id, id, saved, String::new(), &mut fx);
+                self.snapshots_by_project
+                    .entry(project_id.clone())
+                    .or_default()
+                    .insert(0, snapshot);
+                self.enqueue(
+                    Mutation::pending(Op::Create, project_id, id, saved, String::new(), None),
+                    &mut fx,
+                );
             }
             Event::Rename { id, name } => {
-                let Some(found) = self.snapshots.iter_mut().find(|s| s.id == id) else {
+                let Some(found) = self
+                    .snapshots_by_project
+                    .values_mut()
+                    .flatten()
+                    .find(|s| s.id == id)
+                else {
                     fx.push(Effect::Settled { op: Op::Rename, id, error: None });
                     return fx;
                 };
                 let previous = std::mem::replace(&mut found.name, name.clone());
                 let project_id = found.project_id.clone();
-                self.enqueue(Op::Rename, project_id, id, json!(name), previous, &mut fx);
+                self.enqueue(
+                    Mutation::pending(Op::Rename, project_id, id, json!(name), previous, None),
+                    &mut fx,
+                );
             }
             Event::Delete(id) => {
-                let Some(at) = self.snapshots.iter().position(|s| s.id == id) else {
+                let Some((project_id, at)) = self.snapshots_by_project.iter().find_map(|(project, snapshots)| {
+                    snapshots
+                        .iter()
+                        .position(|s| s.id == id)
+                        .map(|index| (project.clone(), index))
+                }) else {
                     fx.push(Effect::Settled { op: Op::Delete, id, error: None });
                     return fx;
                 };
-                let project_id = self.snapshots.remove(at).project_id;
-                self.enqueue(Op::Delete, project_id, id, Value::Null, String::new(), &mut fx);
+                let removed = self
+                    .snapshots_by_project
+                    .get_mut(&project_id)
+                    .map(|snapshots| (at, snapshots.remove(at)));
+                self.enqueue(
+                    Mutation::pending(Op::Delete, project_id, id, Value::Null, String::new(), removed),
+                    &mut fx,
+                );
             }
             Event::Read { project_id, read } => self.read(&project_id, read, &mut fx),
             Event::Written { project_id, result } => self.written(&project_id, result, &mut fx),
@@ -275,18 +334,10 @@ impl State {
         fx
     }
 
-    fn enqueue(&mut self, op: Op, project_id: String, id: String, payload: Value, previous: String, fx: &mut Vec<Effect>) {
+    fn enqueue(&mut self, mutation: Mutation, fx: &mut Vec<Effect>) {
+        let project_id = mutation.project_id.clone();
         let queue = self.queues.entry(project_id.clone()).or_default();
-        queue.push_back(Mutation {
-            op,
-            project_id: project_id.clone(),
-            id,
-            payload,
-            previous,
-            writing: false,
-            dropped: Vec::new(),
-            shrunk: 0,
-        });
+        queue.push_back(mutation);
         if queue.len() == 1 {
             fx.push(Effect::Read { key: key(&project_id), project_id, load: false });
         }
@@ -385,23 +436,46 @@ impl State {
             fx.push(Effect::Toast { level: "warning".into(), message });
         }
         fx.push(boundary(m.op, project_id, None));
-        if m.op != Op::Delete && !m.dropped.is_empty() {
-            self.snapshots.retain(|s| !m.dropped.contains(&s.id));
+        if m.op != Op::Delete
+            && !m.dropped.is_empty()
+            && let Some(snapshots) = self.snapshots_by_project.get_mut(project_id)
+        {
+            snapshots.retain(|s| !m.dropped.contains(&s.id));
         }
         self.finish(project_id, m.op, m.id, None, fx);
     }
 
-    /// The running mutation failed: undo a create or rename, log, settle, start the next.
+    /// The running mutation failed: undo a create, rename or delete, log, settle, start the next.
     fn fail(&mut self, project_id: &str, error: String, fx: &mut Vec<Effect>) {
         let Some(m) = self.running(project_id).cloned() else { return };
         match m.op {
-            Op::Create => self.snapshots.retain(|s| s.id != m.id),
+            Op::Create => {
+                if let Some(snapshots) = self.snapshots_by_project.get_mut(&m.project_id) {
+                    snapshots.retain(|s| s.id != m.id);
+                }
+            }
             Op::Rename => {
-                if let Some(s) = self.snapshots.iter_mut().find(|s| s.id == m.id) {
+                if let Some(s) = self
+                    .snapshots_by_project
+                    .values_mut()
+                    .flatten()
+                    .find(|s| s.id == m.id)
+                {
                     s.name = m.previous.clone();
                 }
             }
-            Op::Delete => {}
+            Op::Delete => {
+                if let Some((at, removed)) = &m.removed {
+                    let snapshots = self
+                        .snapshots_by_project
+                        .entry(removed.project_id.clone())
+                        .or_default();
+                    if !snapshots.iter().any(|s| s.id == removed.id) {
+                        let index = (*at).min(snapshots.len());
+                        snapshots.insert(index, removed.clone());
+                    }
+                }
+            }
         }
         fx.push(boundary(m.op, project_id, Some(&error)));
         self.finish(project_id, m.op, m.id, Some(error), fx);

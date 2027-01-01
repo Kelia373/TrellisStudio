@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/shallow'
 import { persistenceApi } from '@/lib/api'
 import { logFrontendError } from '@/lib/log-api'
 import { type TrimmedSnapshotList, trimSnapshotList } from '@/lib/persistence-trim'
+import { projectTargetId } from '@/lib/workspace-target'
 import type { Snapshot } from '@/types/project'
 import type {
   PersistedSnapshot,
@@ -14,9 +15,10 @@ import { PersistenceKeys } from '../../shared/types/persistence.types'
 import { useProjectStore } from './project-store'
 
 export interface SnapshotState {
-  // State
-  snapshots: Snapshot[]
-  isLoading: boolean
+  // State — bucketed per project so switching projects never clears another
+  // project's cache bucket.
+  snapshotsByProject: Record<string, Snapshot[]>
+  loadingByProject: Record<string, boolean>
 
   // Actions
   createSnapshot: (
@@ -30,7 +32,7 @@ export interface SnapshotState {
   deleteSnapshot: (id: string) => Promise<void>
   renameSnapshot: (id: string, name: string) => Promise<void>
   getSnapshot: (id: string) => Promise<PersistedSnapshot | null>
-  clearSnapshots: () => void
+  clearSnapshots: (projectId?: string) => void
 }
 
 function generateId(): string {
@@ -91,6 +93,45 @@ function enqueueSnapshotMutation<T>(projectId: string, run: () => Promise<T>): P
   return next
 }
 
+/**
+ * Per-project load request sequence and mutation generation. A load only
+ * writes its bucket when it is still the latest request for that project and
+ * no local mutation happened since it started; otherwise the stale response
+ * is dropped (while still closing that project's loading flag when it owns
+ * the latest request).
+ */
+const loadSeqByProject = new Map<string, number>()
+const mutationEpochByProject = new Map<string, number>()
+
+function nextLoadSeq(projectId: string): number {
+  const next = (loadSeqByProject.get(projectId) ?? 0) + 1
+  loadSeqByProject.set(projectId, next)
+  return next
+}
+
+function bumpMutationEpoch(projectId: string): void {
+  mutationEpochByProject.set(projectId, (mutationEpochByProject.get(projectId) ?? 0) + 1)
+}
+
+interface LocatedSnapshot {
+  snapshot: Snapshot
+  projectId: string
+  index: number
+}
+
+function findSnapshotInBuckets(
+  snapshotsByProject: Record<string, Snapshot[]>,
+  id: string
+): LocatedSnapshot | null {
+  for (const [projectId, snapshots] of Object.entries(snapshotsByProject)) {
+    const index = snapshots.findIndex((s) => s.id === id)
+    if (index !== -1) return { snapshot: snapshots[index], projectId, index }
+  }
+  return null
+}
+
+const EMPTY_SNAPSHOTS: Snapshot[] = []
+
 /** Durable boundary log for snapshot list mutations (metadata only). */
 function logSnapshotBoundary(
   operation: 'create' | 'rename' | 'delete',
@@ -143,8 +184,8 @@ async function writeSnapshotList(
 }
 
 export const useSnapshotStore = create<SnapshotState>((set, get) => ({
-  snapshots: [],
-  isLoading: false,
+  snapshotsByProject: {},
+  loadingByProject: {},
 
   createSnapshot: async (
     name: string,
@@ -163,9 +204,14 @@ export const useSnapshotStore = create<SnapshotState>((set, get) => ({
       processCount: 0
     }
 
-    // Add to local state first (optimistic update)
+    // Add to local state first (optimistic update); invalidate any load that
+    // started before this mutation so its stale result cannot overwrite it.
+    bumpMutationEpoch(projectId)
     set((state) => ({
-      snapshots: [newSnapshot, ...state.snapshots]
+      snapshotsByProject: {
+        ...state.snapshotsByProject,
+        [projectId]: [newSnapshot, ...(state.snapshotsByProject[projectId] ?? [])]
+      }
     }))
 
     // Persist to storage — serialized per project (CodeRabbit: overlapping
@@ -217,7 +263,12 @@ export const useSnapshotStore = create<SnapshotState>((set, get) => ({
     } catch (error) {
       // Rollback optimistic update on failure (incl. a rejected read).
       set((state) => ({
-        snapshots: state.snapshots.filter((s) => s.id !== newSnapshot.id)
+        snapshotsByProject: {
+          ...state.snapshotsByProject,
+          [projectId]: (state.snapshotsByProject[projectId] ?? []).filter(
+            (s) => s.id !== newSnapshot.id
+          )
+        }
       }))
       logSnapshotBoundary(
         'create',
@@ -228,23 +279,55 @@ export const useSnapshotStore = create<SnapshotState>((set, get) => ({
       throw error
     }
     if (droppedIds.length > 0) {
-      set((state) => ({ snapshots: state.snapshots.filter((s) => !droppedIds.includes(s.id)) }))
+      set((state) => ({
+        snapshotsByProject: {
+          ...state.snapshotsByProject,
+          [projectId]: (state.snapshotsByProject[projectId] ?? []).filter(
+            (s) => !droppedIds.includes(s.id)
+          )
+        }
+      }))
     }
 
     return newSnapshot
   },
 
   loadSnapshots: async (projectId: string): Promise<void> => {
-    set({ isLoading: true })
+    const seq = nextLoadSeq(projectId)
+    const epochAtStart = mutationEpochByProject.get(projectId) ?? 0
+    set((state) => ({
+      loadingByProject: { ...state.loadingByProject, [projectId]: true }
+    }))
 
     const key = PersistenceKeys.snapshots(projectId)
-    const result = await persistenceApi.read<PersistedSnapshotList>(key)
+    try {
+      const result = await persistenceApi.read<PersistedSnapshotList>(key)
 
-    if (result.success && result.data) {
-      const snapshots = result.data.snapshots.map(persistedToSnapshot)
-      set({ snapshots, isLoading: false })
-    } else {
-      set({ snapshots: [], isLoading: false })
+      // A newer load (or a clear) superseded this request: discard its result
+      // and leave the loading flag to the newer request.
+      if (loadSeqByProject.get(projectId) !== seq) return
+      // A local mutation happened while this read was in flight: keep the
+      // newer local bucket, but still close this project's loading flag.
+      if ((mutationEpochByProject.get(projectId) ?? 0) !== epochAtStart) {
+        set((state) => ({
+          loadingByProject: { ...state.loadingByProject, [projectId]: false }
+        }))
+        return
+      }
+
+      const snapshots =
+        result.success && result.data ? result.data.snapshots.map(persistedToSnapshot) : []
+      set((state) => ({
+        snapshotsByProject: { ...state.snapshotsByProject, [projectId]: snapshots },
+        loadingByProject: { ...state.loadingByProject, [projectId]: false }
+      }))
+    } catch (error) {
+      if (loadSeqByProject.get(projectId) === seq) {
+        set((state) => ({
+          loadingByProject: { ...state.loadingByProject, [projectId]: false }
+        }))
+      }
+      throw error
     }
   },
   // Story 9: rename mirrors deleteSnapshot's read-modify-write persistence —
@@ -254,14 +337,19 @@ export const useSnapshotStore = create<SnapshotState>((set, get) => ({
   // a list that cannot be READ rolls back (previously skipped the write and
   // silently kept the optimistic name); failures get durable logs.
   renameSnapshot: async (id: string, name: string): Promise<void> => {
-    const { snapshots } = get()
-    const snapshotToRename = snapshots.find((s) => s.id === id)
-    if (!snapshotToRename) return
-    const projectId = snapshotToRename.projectId
+    const located = findSnapshotInBuckets(get().snapshotsByProject, id)
+    if (!located) return
+    const { snapshot: snapshotToRename, projectId } = located
 
-    // Update local state first (optimistic)
+    // Update local state first (optimistic), invalidating earlier loads.
+    bumpMutationEpoch(projectId)
     set((state) => ({
-      snapshots: state.snapshots.map((s) => (s.id === id ? { ...s, name } : s))
+      snapshotsByProject: {
+        ...state.snapshotsByProject,
+        [projectId]: (state.snapshotsByProject[projectId] ?? []).map((s) =>
+          s.id === id ? { ...s, name } : s
+        )
+      }
     }))
 
     let droppedIds: string[] = []
@@ -297,9 +385,12 @@ export const useSnapshotStore = create<SnapshotState>((set, get) => ({
     } catch (error) {
       // Rollback optimistic update on any failure
       set((state) => ({
-        snapshots: state.snapshots.map((s) =>
-          s.id === id ? { ...s, name: snapshotToRename.name } : s
-        )
+        snapshotsByProject: {
+          ...state.snapshotsByProject,
+          [projectId]: (state.snapshotsByProject[projectId] ?? []).map((s) =>
+            s.id === id ? { ...s, name: snapshotToRename.name } : s
+          )
+        }
       }))
       logSnapshotBoundary(
         'rename',
@@ -310,18 +401,28 @@ export const useSnapshotStore = create<SnapshotState>((set, get) => ({
       throw error
     }
     if (droppedIds.length > 0) {
-      set((state) => ({ snapshots: state.snapshots.filter((s) => !droppedIds.includes(s.id)) }))
+      set((state) => ({
+        snapshotsByProject: {
+          ...state.snapshotsByProject,
+          [projectId]: (state.snapshotsByProject[projectId] ?? []).filter(
+            (s) => !droppedIds.includes(s.id)
+          )
+        }
+      }))
     }
   },
   deleteSnapshot: async (id: string): Promise<void> => {
-    const { snapshots } = get()
-    const snapshotToDelete = snapshots.find((s) => s.id === id)
-    if (!snapshotToDelete) return
-    const projectId = snapshotToDelete.projectId
+    const located = findSnapshotInBuckets(get().snapshotsByProject, id)
+    if (!located) return
+    const { snapshot: snapshotToDelete, projectId, index: originalIndex } = located
 
-    // Remove from local state
+    // Remove from local state optimistically and invalidate earlier loads.
+    bumpMutationEpoch(projectId)
     set((state) => ({
-      snapshots: state.snapshots.filter((s) => s.id !== id)
+      snapshotsByProject: {
+        ...state.snapshotsByProject,
+        [projectId]: (state.snapshotsByProject[projectId] ?? []).filter((s) => s.id !== id)
+      }
     }))
 
     // Serialized per project so a concurrent rename cannot resurrect this
@@ -360,25 +461,40 @@ export const useSnapshotStore = create<SnapshotState>((set, get) => ({
         logSnapshotBoundary('delete', projectId, 'ok')
       })
     } catch (error) {
+      // Rollback the optimistic removal: put the snapshot back at its
+      // original position (clamped to the current bucket and skipped if a
+      // concurrent operation already restored that id).
+      set((state) => {
+        const current = state.snapshotsByProject[projectId] ?? []
+        if (current.some((s) => s.id === snapshotToDelete.id)) return {}
+        const insertAt = Math.min(originalIndex, current.length)
+        return {
+          snapshotsByProject: {
+            ...state.snapshotsByProject,
+            [projectId]: [
+              ...current.slice(0, insertAt),
+              snapshotToDelete,
+              ...current.slice(insertAt)
+            ]
+          }
+        }
+      })
       logSnapshotBoundary(
         'delete',
         projectId,
         'failed',
         error instanceof Error ? error.message : String(error)
       )
-      // Keep the local removal (the list state is unknown; a reload
-      // reconciles) but surface the failure.
       throw error
     }
   },
 
   getSnapshot: async (id: string): Promise<PersistedSnapshot | null> => {
-    const { snapshots } = get()
-    const snapshot = snapshots.find((s) => s.id === id)
-    if (!snapshot) return null
+    const located = findSnapshotInBuckets(get().snapshotsByProject, id)
+    if (!located) return null
 
     // Read from persistence to get full terminal data
-    const key = PersistenceKeys.snapshots(snapshot.projectId)
+    const key = PersistenceKeys.snapshots(located.projectId)
     const result = await persistenceApi.read<PersistedSnapshotList>(key)
 
     if (result.success && result.data) {
@@ -387,16 +503,31 @@ export const useSnapshotStore = create<SnapshotState>((set, get) => ({
     return null
   },
 
-  clearSnapshots: (): void => {
-    set({ snapshots: [], isLoading: false })
+  clearSnapshots: (projectId?: string): void => {
+    if (projectId === undefined) {
+      loadSeqByProject.clear()
+      mutationEpochByProject.clear()
+      snapshotMutationQueues.clear()
+      set({ snapshotsByProject: {}, loadingByProject: {} })
+      return
+    }
+    nextLoadSeq(projectId)
+    set((state) => {
+      const snapshotsByProject = { ...state.snapshotsByProject }
+      delete snapshotsByProject[projectId]
+      const loadingByProject = { ...state.loadingByProject }
+      delete loadingByProject[projectId]
+      return { snapshotsByProject, loadingByProject }
+    })
   }
 }))
 
 // Selectors for performance
-export function useSnapshots(): Snapshot[] {
+export function useSnapshots(projectId?: string | null): Snapshot[] {
   const activeProjectId = useProjectStore((state) => state.activeProjectId)
-  return useSnapshotStore(
-    useShallow((state) => state.snapshots.filter((s) => s.projectId === activeProjectId))
+  const bucketId = projectTargetId(projectId === undefined ? activeProjectId : projectId)
+  return useSnapshotStore((state) =>
+    bucketId ? (state.snapshotsByProject[bucketId] ?? EMPTY_SNAPSHOTS) : EMPTY_SNAPSHOTS
   )
 }
 
@@ -421,6 +552,10 @@ export function useSnapshotActions(): Pick<
   )
 }
 
-export function useSnapshotLoading(): boolean {
-  return useSnapshotStore((state) => state.isLoading)
+export function useSnapshotLoading(projectId?: string | null): boolean {
+  const activeProjectId = useProjectStore((state) => state.activeProjectId)
+  const bucketId = projectTargetId(projectId === undefined ? activeProjectId : projectId)
+  return useSnapshotStore((state) =>
+    bucketId ? (state.loadingByProject[bucketId] ?? false) : false
+  )
 }

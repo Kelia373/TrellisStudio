@@ -58,7 +58,7 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
   useSnapshotLoader(projectId)
 
   // Get snapshots for the effective project only
-  const storedSnapshots = useSnapshots()
+  const storedSnapshots = useSnapshots(projectId)
   const snapshots = projectId
     ? storedSnapshots.filter((snapshot) => snapshot.projectId === projectId)
     : []
@@ -162,6 +162,8 @@ export default function WorkspaceSnapshots(): React.JSX.Element {
       setSnapshotToDelete(null)
     } catch (error) {
       console.error('Failed to delete snapshot:', error)
+      // Store already rolled the optimistic removal back; surface the failure.
+      toast.error('Could not delete the snapshot. Try again.')
     } finally {
       setIsDeleting(false)
     }

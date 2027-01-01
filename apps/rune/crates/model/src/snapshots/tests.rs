@@ -45,7 +45,7 @@ fn a_rename_waits_for_the_delete_before_it_and_cannot_bring_the_snapshot_back() 
     let fx = state.step(Event::Read { project_id: "p1".into(), read: Read::Found(list(&["b"])) });
     assert_eq!(written_ids(&fx), vec![vec!["b".to_owned()]]);
     state.step(Event::Written { project_id: "p1".into(), result: Ok(()) });
-    let names: Vec<&str> = state.snapshots.iter().map(|s| s.name.as_str()).collect();
+    let names: Vec<&str> = state.of("p1").map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["B"]);
     assert!(!state.busy("p1"));
 }
@@ -56,8 +56,31 @@ fn a_delete_acts_on_the_picked_snapshot_only() {
     state.step(Event::Delete("b".into()));
     let fx = state.step(Event::Read { project_id: "p1".into(), read: Read::Found(list(&["a", "b", "c"])) });
     assert_eq!(written_ids(&fx), vec![vec!["a".to_owned(), "c".to_owned()]]);
-    let ids: Vec<&str> = state.snapshots.iter().map(|s| s.id.as_str()).collect();
+    let ids: Vec<&str> = state.of("p1").map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["a", "c"]);
+}
+
+#[test]
+fn a_failed_delete_restores_the_snapshot_at_its_original_index() {
+    let mut state = loaded(&["a", "b", "c"]);
+    state.step(Event::Delete("b".into()));
+    let fx = state.step(Event::Read { project_id: "p1".into(), read: Read::Found(list(&["a", "b", "c"])) });
+    assert_eq!(written_ids(&fx), vec![vec!["a".to_owned(), "c".to_owned()]]);
+    let fx = state.step(Event::Written { project_id: "p1".into(), result: Err("disk full".into()) });
+    assert!(fx.iter().any(|e| matches!(e, Effect::Settled { op: Op::Delete, error: Some(_), .. })));
+    let ids: Vec<&str> = state.of("p1").map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b", "c"]);
+}
+
+#[test]
+fn loading_a_project_keeps_other_project_buckets() {
+    let mut state = loaded(&["a"]);
+    state.step(Event::Load("p2".into()));
+    state.step(Event::Loaded { project_id: "p2".into(), read: Read::Found(list(&["b"])) });
+    assert_eq!(state.of("p1").map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a"]);
+    assert_eq!(state.of("p2").map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b"]);
+    assert_eq!(state.loading_by_project.get("p1"), Some(&false));
+    assert_eq!(state.loading_by_project.get("p2"), Some(&false));
 }
 
 #[test]
