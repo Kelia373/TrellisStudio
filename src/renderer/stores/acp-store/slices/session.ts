@@ -83,6 +83,7 @@ import {
   isResumeFailureError,
   lastErrorFromPersistedTurn,
   lastOwnUserPromptBlocks,
+  MAX_COLD_SESSION_SNAPSHOTS,
   mergeSessionIndexEntries,
   modelsFromModelConfigOption,
   normalizeUserMessages,
@@ -97,7 +98,6 @@ import {
   scanPlanFenceFromMessages,
   spliceSwitchTranscript,
   stampSwitchContinuation,
-  trimLiveToolCalls,
   withCommands,
   withSessionActive,
   withSessionResumeError,
@@ -168,8 +168,7 @@ import { loadFreshSourcePayload } from './switch-seam'
 import {
   dropSessionBookkeeping,
   dropSessionTranscriptState,
-  flushCoalescedSync,
-  trimLiveWindow
+  flushCoalescedSync
 } from './transcript'
 
 /**
@@ -377,8 +376,6 @@ type InFlightDiscoveredOpen = {
 
 /** In-flight cold-chat history hydrations (Item #269), deduped by session. */
 const inFlightColdHydrations = new Map<SessionId, Promise<void>>()
-
-const MAX_COLD_SESSION_SNAPSHOTS = 64
 
 /** In-flight discovered-session reopens keyed by ACP session id. */
 const inFlightDiscoveredOpens = new Map<SessionId, InFlightDiscoveredOpen>()
@@ -601,8 +598,8 @@ async function respliceLiveSwitchTarget(
       switches = merged.switches
     }
     return {
-      messages: { ...s.messages, [targetId]: trimLiveWindow(messages, targetId) },
-      toolCalls: { ...s.toolCalls, [targetId]: trimLiveToolCalls(toolCalls) },
+      messages: { ...s.messages, [targetId]: messages },
+      toolCalls: { ...s.toolCalls, [targetId]: toolCalls },
       agentSwitches: { ...s.agentSwitches, [targetId]: switches }
     }
   })
@@ -745,9 +742,9 @@ async function redirectSwitchedReopen(
     return {
       messages: {
         ...s.messages,
-        [finalTarget]: trimLiveWindow(messages, finalTarget)
+        [finalTarget]: messages
       },
-      toolCalls: { ...s.toolCalls, [finalTarget]: trimLiveToolCalls(toolCalls) },
+      toolCalls: { ...s.toolCalls, [finalTarget]: toolCalls },
       agentSwitches: { ...s.agentSwitches, [finalTarget]: switches },
       promptQueues: moveQueuedPrompts(s.promptQueues, id, finalTarget)
     }
@@ -970,12 +967,11 @@ async function openHistorySessionInner(
         ...(restoredBotHome ? { botHome: true } : {})
       }
     },
-    messages: { ...s.messages, [id]: trimLiveWindow(installed.messages, id) },
+    messages: { ...s.messages, [id]: installed.messages },
     // Restore the mirrored tool calls so the timeline shows the tool cards
     // again — without this only thoughts + replies survive a reopen. The
-    // live cap applies on install too (a payload/restored list must not
-    // exceed the live bound).
-    toolCalls: { ...s.toolCalls, [id]: trimLiveToolCalls(installed.toolCalls) },
+    // global byte budget trims oversized history after install.
+    toolCalls: { ...s.toolCalls, [id]: installed.toolCalls },
     // CAP-2: restore the durable switch markers so the timeline shows the
     // borderless separators at their seq positions after a reopen.
     agentSwitches: { ...s.agentSwitches, [id]: installed.switches },
@@ -1447,8 +1443,8 @@ async function openHistorySessionInner(
       // filtered on the restore path too.
       const restored = installableTranscript(id, payload, { headAnchored })
       set((s) => ({
-        messages: { ...s.messages, [id]: trimLiveWindow(restored.messages, id) },
-        toolCalls: { ...s.toolCalls, [id]: trimLiveToolCalls(restored.toolCalls) },
+        messages: { ...s.messages, [id]: restored.messages },
+        toolCalls: { ...s.toolCalls, [id]: restored.toolCalls },
         agentSwitches: { ...s.agentSwitches, [id]: restored.switches },
         sessions: withSessionResumeError(s.sessions, id, err)
       }))
@@ -1537,8 +1533,8 @@ async function openHistorySessionInner(
       if (await attachAfterOwnedByOther(err)) return
       const restored = installableTranscript(id, payload, { headAnchored })
       set((s) => ({
-        messages: { ...s.messages, [id]: trimLiveWindow(restored.messages, id) },
-        toolCalls: { ...s.toolCalls, [id]: trimLiveToolCalls(restored.toolCalls) },
+        messages: { ...s.messages, [id]: restored.messages },
+        toolCalls: { ...s.toolCalls, [id]: restored.toolCalls },
         agentSwitches: { ...s.agentSwitches, [id]: restored.switches },
         sessions: withSessionResumeError(s.sessions, id, err)
       }))
@@ -2204,8 +2200,8 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           if (!current?.transcriptReleased) return {}
           const { transcriptReleased: _released, ...rest } = current
           return {
-            messages: { ...s.messages, [sessionId]: trimLiveWindow(installed.messages, sessionId) },
-            toolCalls: { ...s.toolCalls, [sessionId]: trimLiveToolCalls(installed.toolCalls) },
+            messages: { ...s.messages, [sessionId]: installed.messages },
+            toolCalls: { ...s.toolCalls, [sessionId]: installed.toolCalls },
             agentSwitches: { ...s.agentSwitches, [sessionId]: installed.switches },
             ...(restoredPlan && !s.plans[sessionId]
               ? { plans: { ...s.plans, [sessionId]: restoredPlan } }

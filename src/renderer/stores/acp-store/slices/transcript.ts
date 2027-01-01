@@ -28,11 +28,20 @@ import {
   markSessionPayloadPinned,
   releaseSessionPayloadCache,
   reloadSessionPayloadFromHost,
+  restoredToolCalls,
   type SessionPayload,
   setCachedSessionPayload
 } from '@/lib/acp-history-persistence'
+import { isAcpSessionProtected } from '@/lib/acp-session-protection'
 import { hostPermissionTierFromModeId } from '@/lib/agents/permission-tiers'
 import { isBotWakeTurnId, isOrcaItemWakeText } from '@/lib/bot-item-wake'
+import {
+  estimateMessageBytes,
+  estimateRecordBytes,
+  estimateToolCallBytes,
+  estimateTranscriptBytes,
+  transcriptByteBudget
+} from '@/lib/chat-history-budget'
 import { splitReadOnlyGuard } from '@/lib/github-handoff/read-only-guard'
 import { logFrontendError } from '@/lib/log-api'
 import { isPeerMailText } from '@/lib/peer-mail'
@@ -46,20 +55,22 @@ import { forgetComposerSession, persistComposerOptions } from '../composer-optio
 import {
   acceptsSessionTranscriptEvents,
   cacheOptionsFromSession,
+  dropHiddenToolCalls,
   dropPlanForSession,
   dropRecordKey,
+  fileChangeSummary,
   hasActiveAssistantTail,
   isPersistedTwin,
   isServerHistoryMode,
-  MAX_LIVE_TOOL_CALLS,
-  MAX_LIVE_WINDOW_MESSAGES,
+  lastUserIndex,
+  MAX_COLD_SESSION_SNAPSHOTS,
   mayStartChunkMessage,
   mergeAgentConfigOptions,
   newId,
+  partitionTranscriptTurns,
   SWITCH_SPLICE_ID_PREFIX,
   sessionTurnBusy,
   toolIntervened,
-  trimLiveToolCalls,
   withCommands,
   writeOptionsCacheFromSession
 } from '../helpers'
@@ -260,7 +271,7 @@ const clampedToolCallIds = new Set<string>()
  * cannot grow the set unboundedly between trims. An evicted id simply
  * re-logs on its next clamp — the cap bounds retention, not correctness.
  */
-const MAX_CLAMP_LOGGED_CALL_IDS = 2 * MAX_LIVE_TOOL_CALLS
+const MAX_CLAMP_LOGGED_CALL_IDS = 1024
 
 /**
  * Bounded dedup key for {@link clampedToolCallIds}: agent-sourced ids are
@@ -619,89 +630,6 @@ export function clampLiveToolCallFields<T extends LiveToolCallShape>(
   return serializedLength(reduced) <= MAX_LIVE_TOOL_CALL_TOTAL_CHARS ? (reduced as T) : null
 }
 
-/**
- * Trim a session's messages to the live window: keep the most recent
- * `MAX_LIVE_WINDOW_MESSAGES` messages, always retaining the in-flight
- * streaming tail (never trimmed). A session whose full payload is not yet in
- * the renderer cache is first probed in the background (one
- * `loadSessionPayload` roundtrip): once the cache holds the durable copy (host
- * owns history), trimming engages — lossless, older messages restore via
- * `loadOlderMessages` on scroll-up. Sessions with no durable history
- * (`live_only` mode / degraded host → probe resolves `null`) are marked
- * untrimmable and never lose a message.
- */
-export function trimLiveWindow(messages: ChatMessage[], sessionId: SessionId): ChatMessage[] {
-  if (messages.length <= MAX_LIVE_WINDOW_MESSAGES) return messages
-  // Probe gate: trim only when the full payload is cached — otherwise
-  // un-persisted messages would be lost (no disk copy to lazy-load from).
-  // The durable copy lives on the host (CAP-2), so a session that never
-  // reloaded has a cold cache even though its history IS durable: fire a
-  // one-shot background probe to seed the cache, then trim from the next
-  // flush on. Never blocks the flush — the probe is fire-and-forget.
-  if (!getCachedSessionPayload(sessionId)) {
-    if (untrimmableSessions.has(sessionId)) return messages
-    if (inFlightDurabilityProbes.has(sessionId)) return messages
-    inFlightDurabilityProbes.add(sessionId)
-    void loadSessionPayload(sessionId)
-      .then((payload) => {
-        // Close/delete wins the race: a probe resolving after the session was
-        // dropped must not resurrect a pin (dropSessionTranscriptState removed
-        // the in-flight entry). Guard on the store, not the bookkeeping.
-        if (!useAcpStore.getState().messages[sessionId]) return
-        if (payload) {
-          // Trim engages from the next over-limit flush (the payload is now
-          // cached, so a trim is lossless). Pin BEFORE inserting: an insert
-          // on a cache at its inactive budget would otherwise evict the new
-          // entry immediately (unpinned), forcing a re-probe/host refetch
-          // churn on later flushes.
-          markSessionPayloadPinned(sessionId)
-          setCachedSessionPayload(sessionId, payload)
-          return
-        }
-        // No durable history (`live_only` / degraded host): the session must
-        // stay lossless — mark untrimmable and log the boundary once.
-        untrimmableSessions.add(sessionId)
-        void logFrontendError({
-          level: 'warn',
-          source: 'acp.store',
-          message: `Live window trim skipped for session ${sessionId}: no durable history`
-        })
-      })
-      .catch((err: unknown) => {
-        // Probe failure (IPC error): warn and allow a retry on the next
-        // over-limit flush (the session is not marked untrimmable).
-        void logFrontendError({
-          level: 'warn',
-          source: 'acp.store',
-          message: `Durability probe failed for session ${sessionId}: ${String(err)}`
-        })
-      })
-      .finally(() => {
-        // Release the in-flight slot on EVERY settlement so a rejected probe
-        // (or a seeded payload later evicted from the cache) can re-probe on
-        // the next over-limit flush. Untrimmable sessions stay blocked by the
-        // separate `untrimmableSessions` set.
-        inFlightDurabilityProbes.delete(sessionId)
-      })
-    return messages
-  }
-  // Pin only a session that actually trims (its cached payload must survive
-  // the pin-cap eviction churn) — never a cold-cache/untrimmable one, whose
-  // pin slot would be phantom (no cache entry to protect).
-  markSessionPayloadPinned(sessionId)
-  // Count trailing streaming messages (the in-flight tail — always retained).
-  let streamingCount = 0
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].streaming) streamingCount++
-    else break
-  }
-  // Let the retained window grow by the reader's lazy-loaded backfill so a
-  // coalesced flush keeps history the reader just pulled in (no load→trim thrash).
-  const backfill = backfillCounts.get(sessionId) ?? 0
-  const keepCount = Math.max(streamingCount, MAX_LIVE_WINDOW_MESSAGES + backfill)
-  return messages.slice(messages.length - keepCount)
-}
-
 /** The seq a bubble's durable twin carries in the host log. */
 function hostSeqOf(message: ChatMessage): number | undefined {
   return message.hostSeq ?? message.seq
@@ -709,8 +637,8 @@ function hostSeqOf(message: ChatMessage): number | undefined {
 
 /**
  * True when `payload` already holds the window's oldest bubble, so paging from
- * it lands right before that bubble. A cached copy left by the trim probe stops
- * at the host seq it was read at, and live events never extend it. A head
+ * it lands right before that bubble. A cached copy left by a durability probe
+ * stops at the host seq it was read at, and live events never extend it. A head
  * without a host seq (this client's optimistic `turn:*` prompt, whose echo is
  * deduped) is never proven covered: its `seq` is a renderer counter.
  */
@@ -722,17 +650,450 @@ function payloadReachesHead(payload: SessionPayload, head: ChatMessage): boolean
 }
 
 /**
- * CAP-1 durability-probe bookkeeping. `trimLiveWindow` fires one async
- * `loadSessionPayload` per cold-cache over-limit session;
- * `inFlightDurabilityProbes` prevents duplicate probes and
- * `untrimmableSessions` remembers sessions with no durable history (probe
- * resolved `null`) so they never trim (lossless). Both are cleared in
- * `dropSessionTranscriptState` so a dropped/recreated session re-establishes
- * its own probe state.
+ * Durability-probe bookkeeping. A cold-cache over-budget session fires one
+ * async `loadSessionPayload` roundtrip; `inFlightDurabilityProbes` dedupes it
+ * and `untrimmableSessions` remembers sessions with no durable history (probe
+ * resolved `null`) so they never lose messages. Both are cleared per session
+ * on drop.
  */
 const inFlightDurabilityProbes = new Set<SessionId>()
 
 const untrimmableSessions = new Set<SessionId>()
+
+/**
+ * Bytes of active scroll-back pages the reader just pulled in, by session.
+ * Budget enforcement does not immediately evict the page that was just
+ * restored under the reader (which would make every scroll-up a load→trim
+ * loop); `clearSessionBackfill` releases the allowance when they return to the
+ * live edge, and enforcement then applies again.
+ */
+const backfillProtectedBytes = new Map<SessionId, number>()
+
+/** Per-session LRU clock for budget eviction. Higher = more recently active. */
+const transcriptRecency = new Map<SessionId, number>()
+let transcriptRecencyCounter = 0
+
+export function touchTranscriptSession(sessionId: SessionId): void {
+  transcriptRecencyCounter += 1
+  transcriptRecency.set(sessionId, transcriptRecencyCounter)
+}
+
+function sessionRecency(state: AcpState, sessionId: SessionId): number {
+  const touched = transcriptRecency.get(sessionId)
+  if (touched !== undefined) return touched
+  const session = state.sessions[sessionId]
+  return session?.createdAt ?? 0
+}
+
+/** Sessions the reader currently has on screen (hot panes / active tab). */
+function isSessionViewedForBudget(state: AcpState, sessionId: SessionId): boolean {
+  const viewing = useChatActivityStore.getState().viewing
+  if (viewing.length > 0) return viewing.includes(sessionId)
+  return state.activeSessionId === sessionId
+}
+
+/**
+ * True when the session carries in-memory content that must not be released:
+ * protected running work (turn/replay/queue/approval/question/subagent/
+ * background command/restore) plus any streaming bubble or non-terminal tool
+ * call that has not been proven persisted.
+ */
+function hasProtectedUnpersistedContent(state: AcpState, sessionId: SessionId): boolean {
+  if (isAcpSessionProtected(state, sessionId)) return true
+  const messages = state.messages[sessionId] ?? []
+  if (messages.some((message) => message.streaming === true)) return true
+  const calls = state.toolCalls[sessionId] ?? []
+  return calls.some((call) => {
+    if (call.subagent?.activity === 'running' || call.subagent?.activity === 'requires_action') {
+      return true
+    }
+    if (call.restoredSummary === true) return false
+    return call.status !== 'completed' && call.status !== 'failed'
+  })
+}
+
+/** True when host history can losslessly restore this session on return. */
+function hasDurableHistoryForBudget(state: AcpState, sessionId: SessionId): boolean {
+  const session = state.sessions[sessionId]
+  if (
+    session &&
+    (session.status === 'closed' ||
+      session.deferredWake === true ||
+      session.transcriptReleased === true)
+  ) {
+    return true
+  }
+  if (state.sessionIndex.some((entry) => entry.id === sessionId && entry.discovered !== true)) {
+    return true
+  }
+  return getCachedSessionPayload(sessionId) !== undefined
+}
+
+interface SessionSizeCacheEntry {
+  messages?: ChatMessage[]
+  toolCalls?: ToolCall[]
+  agentSwitches?: AcpState['agentSwitches'][SessionId]
+  plans?: AcpState['plans'][SessionId]
+  commands?: AcpState['commands'][SessionId]
+  bytes: number
+}
+
+const sessionSizeCache = new Map<SessionId, SessionSizeCacheEntry>()
+
+function measuredSessionBytes(state: AcpState, sessionId: SessionId): number {
+  const messages = state.messages[sessionId]
+  const toolCalls = state.toolCalls[sessionId]
+  const agentSwitches = state.agentSwitches[sessionId]
+  const plans = state.plans[sessionId]
+  const commands = state.commands[sessionId]
+  const cached = sessionSizeCache.get(sessionId)
+  if (
+    cached &&
+    cached.messages === messages &&
+    cached.toolCalls === toolCalls &&
+    cached.agentSwitches === agentSwitches &&
+    cached.plans === plans &&
+    cached.commands === commands
+  ) {
+    return cached.bytes
+  }
+  const bytes = estimateTranscriptBytes({
+    messages,
+    toolCalls,
+    agentSwitches,
+    plans,
+    commands
+  })
+  sessionSizeCache.set(sessionId, {
+    messages,
+    toolCalls,
+    agentSwitches,
+    plans,
+    commands,
+    bytes
+  })
+  return bytes
+}
+
+/**
+ * Probe/seed a session's full host payload so segment trimming is lossless.
+ * Returns true when the payload is cached (safe to trim oldest persisted
+ * segments); returns false and fires a one-shot background probe otherwise.
+ * Sessions with no durable history (`live_only` / degraded host → probe
+ * resolves `null`) are marked untrimmable and keep every message.
+ */
+function ensurePayloadForTrim(sessionId: SessionId): boolean {
+  if (getCachedSessionPayload(sessionId)) return true
+  if (untrimmableSessions.has(sessionId)) return false
+  if (inFlightDurabilityProbes.has(sessionId)) return false
+  inFlightDurabilityProbes.add(sessionId)
+  void loadSessionPayload(sessionId)
+    .then((payload) => {
+      // Close/delete wins the race: a probe resolving after the session was
+      // dropped must not resurrect a pin (dropSessionTranscriptState removed
+      // the in-flight entry). Guard on the store, not the bookkeeping.
+      if (!(sessionId in useAcpStore.getState().messages)) return
+      if (payload) {
+        // Pin BEFORE inserting: an insert on a cache at its budget would
+        // otherwise evict the new entry immediately (unpinned), forcing a
+        // re-probe/host refetch churn on later flushes.
+        markSessionPayloadPinned(sessionId)
+        setCachedSessionPayload(sessionId, payload)
+        enforceTranscriptByteBudgetNow()
+        return
+      }
+      untrimmableSessions.add(sessionId)
+      void logFrontendError({
+        level: 'warn',
+        source: 'acp.store',
+        message: `Transcript budget trim skipped for session ${sessionId}: no durable history`
+      })
+    })
+    .catch((err: unknown) => {
+      // Probe failure (IPC error): warn and allow a retry on the next
+      // over-budget enforcement (the session is not marked untrimmable).
+      void logFrontendError({
+        level: 'warn',
+        source: 'acp.store',
+        message: `Durability probe failed for session ${sessionId}: ${String(err)}`
+      })
+    })
+    .finally(() => {
+      // Release the in-flight slot on EVERY settlement so a rejected probe
+      // (or a seeded payload later evicted from the cache) can re-probe on
+      // the next over-budget enforcement.
+      inFlightDurabilityProbes.delete(sessionId)
+    })
+  return false
+}
+
+/** First message index that must stay in memory (never drop unpersisted tail). */
+function protectedTailStartIndex(state: AcpState, sessionId: SessionId): number {
+  const messages = state.messages[sessionId] ?? []
+  if (messages.length === 0) return 0
+  // Always retain the newest message so a viewed transcript never goes blank.
+  let start = messages.length - 1
+  // An in-flight streaming tail (the trailing run of streaming bubbles) is
+  // never trimmed. Historical completed bubbles that happen to retain a stale
+  // flag are not the active tail.
+  let tail = messages.length - 1
+  while (tail >= 0 && messages[tail].streaming === true) {
+    start = tail
+    tail -= 1
+  }
+  const session = state.sessions[sessionId]
+  const busy =
+    isAcpSessionProtected(state, sessionId) ||
+    Boolean(session && (session.openTurnId || session.activeTurn || session.agentWorking))
+  if (busy) {
+    // Keep the whole in-flight turn from its prompt onward.
+    const lastUser = lastUserIndex(messages)
+    if (lastUser >= 0) start = Math.min(start, lastUser)
+  }
+  // An unanswered trailing user prompt may still be waiting to persist.
+  if (messages[messages.length - 1]?.role === 'user') {
+    const lastUser = lastUserIndex(messages)
+    if (lastUser >= 0) start = Math.min(start, lastUser)
+  }
+  return Math.max(0, Math.min(start, messages.length - 1))
+}
+
+function droppableToolCall(call: ToolCall): boolean {
+  if (call.restoredSummary === true) return false
+  // Subagent dispatch rows are transcript structure; never drop them.
+  if (call.subagent !== undefined) return false
+  return call.status === 'completed' || call.status === 'failed'
+}
+
+function toolCallSavedBytes(call: ToolCall, summary: ToolCall | null): number {
+  return estimateToolCallBytes(call) - (summary ? estimateRecordBytes(summary) : 0)
+}
+
+/**
+ * Global chat-history byte budget enforcement (Item #270).
+ *
+ * Measures every session's retained transcript maps and, while the global
+ * total exceeds {@link transcriptByteBudget}:
+ * 1. Evicts whole persisted, non-viewed, non-protected background sessions
+ *    first in LRU/cold order, using #269's `transcriptReleased` + cold
+ *    snapshot contract so return/switch-back lazy-hydrates from the host.
+ * 2. If still over, trims the oldest persisted prefix (messages + finished
+ *    tool calls, preserving file-change summaries) from sessions whose full
+ *    host payload is cached. Streaming output, optimistic/pending prompts,
+ *    running tool calls/subagents, approvals/questions and protected turns
+ *    are never dropped.
+ *
+ * Returns a store patch containing only the maps that changed, or `null` when
+ * no eviction/trim was needed.
+ */
+export function enforceTranscriptMemoryBudget(
+  state: AcpState,
+  options: { budget?: number } = {}
+): Partial<AcpState> | null {
+  const budget = options.budget ?? transcriptByteBudget()
+  let working = state
+  const modified = new Set<keyof AcpState>()
+  const assign = <K extends keyof AcpState>(key: K, value: AcpState[K]): void => {
+    if (working[key] === value) return
+    working = { ...working, [key]: value }
+    modified.add(key)
+  }
+
+  const sizes = new Map<SessionId, number>()
+  const ids = new Set<SessionId>()
+  for (const record of [
+    state.messages,
+    state.toolCalls,
+    state.agentSwitches,
+    state.plans,
+    state.commands
+  ]) {
+    for (const id of Object.keys(record)) ids.add(id)
+  }
+  for (const id of ids) {
+    const bytes = measuredSessionBytes(state, id)
+    if (bytes > 0) sizes.set(id, bytes)
+  }
+
+  const protectedBackfill = (): number => {
+    let protectedBytes = 0
+    for (const [id, allowance] of backfillProtectedBytes) {
+      protectedBytes += Math.min(allowance, sizes.get(id) ?? 0)
+    }
+    return protectedBytes
+  }
+  const currentTotal = (): number => {
+    let total = 0
+    for (const bytes of sizes.values()) total += bytes
+    return total
+  }
+  const countedTotal = (): number => Math.max(0, currentTotal() - protectedBackfill())
+
+  if (countedTotal() <= budget) return null
+
+  const evicted: SessionId[] = []
+  const candidates = [...sizes.keys()].sort(
+    (a, b) => sessionRecency(state, a) - sessionRecency(state, b) || a.localeCompare(b)
+  )
+
+  // Pass 1: whole-session eviction of cold, persisted, non-protected chats.
+  for (const sessionId of candidates) {
+    if (countedTotal() <= budget) break
+    if (!sizes.has(sessionId)) continue
+    if (isSessionViewedForBudget(working, sessionId)) continue
+    if (hasProtectedUnpersistedContent(working, sessionId)) continue
+    if (!hasDurableHistoryForBudget(working, sessionId)) continue
+    const dropped = dropSessionTranscriptState(working, sessionId, { keepLiveSwitchLinks: true })
+    for (const key of Object.keys(dropped) as (keyof SessionTranscriptState)[]) {
+      assign(key, dropped[key] as never)
+    }
+    const session = working.sessions[sessionId]
+    if (session) {
+      const previous = working.coldSessionSnapshots?.[sessionId]
+      const snapshot = {
+        scrollTop: previous?.scrollTop ?? 0,
+        atBottom: previous?.atBottom ?? true,
+        capturedAt: Date.now()
+      }
+      const coldSessionSnapshots = {
+        ...(working.coldSessionSnapshots ?? {}),
+        [sessionId]: snapshot
+      }
+      const entries = Object.entries(coldSessionSnapshots)
+      if (entries.length > MAX_COLD_SESSION_SNAPSHOTS) {
+        entries.sort((a, b) => a[1].capturedAt - b[1].capturedAt)
+        for (const [key] of entries.slice(0, entries.length - MAX_COLD_SESSION_SNAPSHOTS)) {
+          delete coldSessionSnapshots[key]
+        }
+      }
+      assign('coldSessionSnapshots', coldSessionSnapshots)
+      assign('sessions', {
+        ...working.sessions,
+        [sessionId]: { ...session, transcriptReleased: true }
+      })
+    }
+    sizes.delete(sessionId)
+    sessionSizeCache.delete(sessionId)
+    evicted.push(sessionId)
+  }
+
+  // Pass 2: segment trimming on remaining sessions with cached host payloads.
+  const trimCandidates = [...sizes.keys()].sort((a, b) => {
+    const viewedA = isSessionViewedForBudget(working, a) ? 1 : 0
+    const viewedB = isSessionViewedForBudget(working, b) ? 1 : 0
+    if (viewedA !== viewedB) return viewedA - viewedB
+    return sessionRecency(state, a) - sessionRecency(state, b) || a.localeCompare(b)
+  })
+  const trimmed: SessionId[] = []
+  for (const sessionId of trimCandidates) {
+    if (countedTotal() <= budget) break
+    if (!sizes.has(sessionId)) continue
+    if (untrimmableSessions.has(sessionId)) continue
+    if ((backfillProtectedBytes.get(sessionId) ?? 0) > 0) continue
+    if (!ensurePayloadForTrim(sessionId)) continue
+    markSessionPayloadPinned(sessionId)
+
+    const messages = working.messages[sessionId] ?? []
+    const calls = working.toolCalls[sessionId] ?? []
+    if (messages.length === 0 && calls.length === 0) continue
+
+    const reductionNeeded = countedTotal() - budget
+    const minKeep = protectedTailStartIndex(working, sessionId)
+    let keptStart = 0
+    let saved = 0
+    const droppedCalls = new Map<string, ToolCall | null>()
+    const dropCall = (call: ToolCall): number => {
+      if (droppedCalls.has(call.toolCallId)) return 0
+      const summary = fileChangeSummary(call)
+      droppedCalls.set(call.toolCallId, summary)
+      return toolCallSavedBytes(call, summary)
+    }
+    const dropCallsBefore = (cutoffSeq: number): void => {
+      for (const call of calls) {
+        if (droppedCalls.has(call.toolCallId)) continue
+        if (!droppableToolCall(call)) continue
+        if (typeof call.seq === 'number' && call.seq < cutoffSeq) {
+          saved += dropCall(call)
+        }
+      }
+    }
+
+    while (saved < reductionNeeded && keptStart < minKeep) {
+      saved += estimateMessageBytes(messages[keptStart])
+      keptStart += 1
+      const next = messages[keptStart]
+      const cutoff = next ? (hostSeqOf(next) ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY
+      if (cutoff !== Number.POSITIVE_INFINITY) dropCallsBefore(cutoff)
+    }
+    if (saved < reductionNeeded) {
+      for (const call of [...calls].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))) {
+        if (saved >= reductionNeeded) break
+        if (droppedCalls.has(call.toolCallId)) continue
+        if (!droppableToolCall(call)) continue
+        saved += dropCall(call)
+      }
+    }
+    if (keptStart === 0 && droppedCalls.size === 0) continue
+
+    if (keptStart > 0) {
+      assign('messages', {
+        ...working.messages,
+        [sessionId]: messages.slice(keptStart)
+      })
+    }
+    if (droppedCalls.size > 0) {
+      const survivors: ToolCall[] = []
+      for (const call of calls) {
+        if (!droppedCalls.has(call.toolCallId)) {
+          survivors.push(call)
+          continue
+        }
+        const summary = droppedCalls.get(call.toolCallId)
+        if (summary) survivors.push(summary)
+      }
+      assign('toolCalls', { ...working.toolCalls, [sessionId]: survivors })
+    }
+    const nextBytes = measuredSessionBytes(working, sessionId)
+    sizes.set(sessionId, nextBytes)
+    trimmed.push(sessionId)
+  }
+
+  if (modified.size === 0) return null
+  void logFrontendError({
+    level: 'info',
+    source: 'acp.transcriptBudget',
+    message: `Transcript byte budget enforced: evicted ${evicted.length} cold session(s), trimmed ${trimmed.length} session(s), retained ${currentTotal()} of ${budget} bytes`
+  })
+  const patch: Partial<AcpState> = {}
+  for (const key of modified) {
+    ;(patch as Record<string, unknown>)[key] = working[key]
+  }
+  return patch
+}
+
+/** Apply budget enforcement immediately against the live store. */
+export function enforceTranscriptByteBudgetNow(): void {
+  const state = useAcpStore.getState()
+  const patch = enforceTranscriptMemoryBudget(state)
+  if (patch) useAcpStore.setState(patch)
+}
+
+/** Mark a session's transcript maps as recently touched for LRU eviction. */
+export function noteTranscriptStateChange(state: AcpState, prev: AcpState): void {
+  if (state.messages !== prev.messages) {
+    for (const [id, list] of Object.entries(state.messages)) {
+      if (prev.messages[id] !== list) touchTranscriptSession(id)
+    }
+  }
+  if (state.toolCalls !== prev.toolCalls) {
+    for (const [id, list] of Object.entries(state.toolCalls)) {
+      if (prev.toolCalls[id] !== list) touchTranscriptSession(id)
+    }
+  }
+  if (state.activeSessionId !== prev.activeSessionId && state.activeSessionId) {
+    touchTranscriptSession(state.activeSessionId)
+  }
+}
 
 /**
  * Drop per-session module-level bookkeeping so a closed/deleted session never
@@ -746,7 +1107,9 @@ export function dropSessionBookkeeping(
   sessionId: SessionId,
   opts: { keepLiveSwitchLinks?: boolean } = {}
 ): void {
-  backfillCounts.delete(sessionId)
+  backfillProtectedBytes.delete(sessionId)
+  transcriptRecency.delete(sessionId)
+  sessionSizeCache.delete(sessionId)
   // A pending (unconfirmed) prompt command — its reconcile timer, store flag and
   // wire-turn tracking — dies with the session: nothing may resend into it.
   clearPromptReconcile(sessionId)
@@ -769,6 +1132,16 @@ export function dropSessionBookkeeping(
   for (const [target, link] of liveSwitchSources) {
     if (link.sourceId === sessionId) liveSwitchSources.delete(target)
   }
+}
+
+/** Test-only: reset budget bookkeeping/overrides between tests. */
+export function _resetTranscriptBudgetForTesting(): void {
+  transcriptRecency.clear()
+  transcriptRecencyCounter = 0
+  backfillProtectedBytes.clear()
+  sessionSizeCache.clear()
+  untrimmableSessions.clear()
+  inFlightDurabilityProbes.clear()
 }
 
 export type SessionTranscriptState = Pick<
@@ -942,6 +1315,8 @@ function releaseWindowLifecycleWatchIfIdle(): void {
 // A chat switched away from re-tiers the other way (watched rAF -> background).
 useChatActivityStore.subscribe((state, prev) => {
   if (state.viewing === prev.viewing) return
+  for (const sessionId of state.viewing) touchTranscriptSession(sessionId)
+  enforceTranscriptByteBudgetNow()
   if (coalescedBuffer.length === 0 && pendingChunkBatches.length === 0) return
   const noted = new Set<SessionId>()
   for (const { sessionId } of coalescedBuffer) {
@@ -960,19 +1335,9 @@ useChatActivityStore.subscribe((state, prev) => {
 /** Each session's in-flight `loadOlderMessages` (one load at a time; a second call shares it). */
 const loadingOlderSessions = new Map<SessionId, Promise<LoadOlderResult>>()
 
-/**
- * Per-session count of older messages the reader lazy-loaded by scrolling up.
- * `trimLiveWindow` lets the retained window grow to MAX + backfill for that
- * session so a coalesced flush never discards history the reader just pulled
- * in (avoids a load→trim→load thrash while a turn streams and the reader is
- * scrolled up). Reset by `clearSessionBackfill` when the reader returns to the
- * live edge, and on session drop.
- */
-const backfillCounts = new Map<SessionId, number>()
-
-/** Test-only: clear the backfill counts between tests to avoid cross-test leakage. */
+/** Test-only: clear the scroll-back byte allowances between tests. */
 export function _resetBackfillForTesting(): void {
-  backfillCounts.clear()
+  backfillProtectedBytes.clear()
 }
 
 /**
@@ -1040,10 +1405,10 @@ function bufferTextChunk(
 
 /**
  * Drain the coalesced buffer and apply a single merged `set()`. Each buffered
- * update is applied sequentially against a working copy so the second event
- * sees the first event's result. Live windows (messages + tool calls) are
- * trimmed for affected sessions after all updates are merged; buffered text
- * deltas are sealed into their blocks BEFORE the `set()` returns its patch.
+ * update is applied against a working copy so the second event sees the first
+ * event's result; buffered text deltas are sealed into their blocks BEFORE
+ * the `set()` returns its patch. Global byte-budget eviction/trim runs once on
+ * the committed state (store-level guard), keeping one commit per flush.
  */
 function applyCoalescedUpdates(updates: CoalescedUpdate[]): void {
   if (updates.length === 0) return
@@ -1053,38 +1418,15 @@ function applyCoalescedUpdates(updates: CoalescedUpdate[]): void {
     // store key 100 times. Each `apply` still sees the previous one's result.
     const working: AcpState = updates.length === 1 ? s : { ...s }
     const merged: Partial<AcpState> = {}
-    const affectedSessions = new Set<SessionId>()
-    for (const { sessionId, apply } of updates) {
+    for (const { apply } of updates) {
       const patch = apply(working)
       if (updates.length > 1) Object.assign(working, patch)
       Object.assign(merged, patch)
-      affectedSessions.add(sessionId)
     }
     // Seal the buffered text deltas into their block copies BEFORE building
     // the returned patch so the committed state holds the full text.
     sealPendingTextDeltas()
-    // Trim live windows for affected sessions after merging all updates.
-    const mergedMessages = merged.messages ?? working.messages
-    const mergedToolCalls = merged.toolCalls ?? working.toolCalls
-    let messages = mergedMessages
-    let toolCalls = mergedToolCalls
-    for (const sessionId of affectedSessions) {
-      const list = messages[sessionId]
-      if (list && list.length > MAX_LIVE_WINDOW_MESSAGES) {
-        if (messages === mergedMessages) messages = { ...messages }
-        messages[sessionId] = trimLiveWindow(list, sessionId)
-      }
-      const calls = toolCalls[sessionId]
-      if (calls && calls.length > MAX_LIVE_TOOL_CALLS) {
-        if (toolCalls === mergedToolCalls) toolCalls = { ...toolCalls }
-        toolCalls[sessionId] = trimLiveToolCalls(calls)
-      }
-    }
-    if (messages === mergedMessages && toolCalls === mergedToolCalls) return merged
-    const patch: Partial<AcpState> = { ...merged }
-    if (messages !== mergedMessages) patch.messages = messages
-    if (toolCalls !== mergedToolCalls) patch.toolCalls = toolCalls
-    return patch
+    return merged
   })
 }
 
@@ -1562,12 +1904,63 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
           }
           deduped.reverse()
           if (deduped.length === 0) return {}
-          // Grow the retained window by the number of older messages actually
-          // prepended so the next coalesced flush keeps them (no load→trim thrash
-          // while a turn streams and the reader is scrolled up).
-          backfillCounts.set(sessionId, (backfillCounts.get(sessionId) ?? 0) + deduped.length)
+          const nextMessages = [...deduped, ...live]
+          const liveCalls = s.toolCalls[sessionId] ?? []
+          const liveCallIds = new Set(liveCalls.map((call) => call.toolCallId))
+          const addedCalls: ToolCall[] = []
+          const upgradedCalls = new Map<string, ToolCall>()
+          if (!origin && payload && deduped.length > 0) {
+            const newHeadSeq = hostSeqOf(deduped[0])
+            const oldHeadSeq = hostSeqOf(head) ?? Number.POSITIVE_INFINITY
+            if (newHeadSeq !== undefined) {
+              const { visible, hidden } = partitionTranscriptTurns(payload.messages)
+              const persistedCalls = dropHiddenToolCalls(
+                restoredToolCalls(payload).map(withSubagentIngest),
+                visible,
+                hidden
+              )
+              for (const call of persistedCalls) {
+                if (typeof call.seq !== 'number') continue
+                if (call.seq < newHeadSeq || call.seq >= oldHeadSeq) continue
+                if (liveCallIds.has(call.toolCallId)) {
+                  const existing = liveCalls.find((c) => c.toolCallId === call.toolCallId)
+                  if (existing?.restoredSummary === true && call.restoredSummary !== true) {
+                    upgradedCalls.set(call.toolCallId, call)
+                  }
+                  continue
+                }
+                liveCallIds.add(call.toolCallId)
+                addedCalls.push(call)
+              }
+            }
+          }
+          let nextCalls = liveCalls
+          if (addedCalls.length > 0 || upgradedCalls.size > 0) {
+            const merged = liveCalls.map((call) => upgradedCalls.get(call.toolCallId) ?? call)
+            const ordered = [...merged, ...addedCalls]
+              .map((call, index) => ({ call, index }))
+              .sort((a, b) => {
+                const seqA = typeof a.call.seq === 'number' ? a.call.seq : Number.POSITIVE_INFINITY
+                const seqB = typeof b.call.seq === 'number' ? b.call.seq : Number.POSITIVE_INFINITY
+                return seqA - seqB || a.index - b.index
+              })
+              .map((entry) => entry.call)
+            nextCalls = ordered
+          }
+          // Protect the just-restored page from immediate re-trimming while the
+          // reader is scrolled up; release on `clearSessionBackfill`.
+          const restoredBytes =
+            deduped.reduce((total, message) => total + estimateMessageBytes(message), 0) +
+            addedCalls.reduce((total, call) => total + estimateToolCallBytes(call), 0)
+          backfillProtectedBytes.set(
+            sessionId,
+            (backfillProtectedBytes.get(sessionId) ?? 0) + restoredBytes
+          )
           return {
-            messages: { ...s.messages, [sessionId]: [...deduped, ...live] }
+            messages: { ...s.messages, [sessionId]: nextMessages },
+            ...(nextCalls !== liveCalls
+              ? { toolCalls: { ...s.toolCalls, [sessionId]: nextCalls } }
+              : {})
           }
         })
         return 'loaded'
@@ -1580,19 +1973,11 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
   },
 
   clearSessionBackfill: (sessionId) => {
-    // Drop the per-session backfill allowance AND trim the window back to the
-    // live bound immediately — don't wait for the next coalesced flush, which
-    // may never arrive if the turn already ended. Called by the chat list when
-    // the reader returns to the live edge (pinned), bounding browsing growth.
-    backfillCounts.delete(sessionId)
-    set((s) => {
-      const list = s.messages[sessionId]
-      if (!list || list.length <= MAX_LIVE_WINDOW_MESSAGES) return {}
-      // backfill just cleared → trimLiveWindow keeps MAX (+ in-flight tail).
-      const trimmed = trimLiveWindow(list, sessionId)
-      if (trimmed.length === list.length) return {}
-      return { messages: { ...s.messages, [sessionId]: trimmed } }
-    })
+    // Reader returned to the live edge: release the scroll-back allowance and
+    // immediately re-apply the global byte budget (a coalesced flush may never
+    // arrive if the turn already ended).
+    backfillProtectedBytes.delete(sessionId)
+    enforceTranscriptByteBudgetNow()
   },
 
   _onUserPrompt: (e, eventSeq) => {

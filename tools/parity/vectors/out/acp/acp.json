@@ -81181,12 +81181,7 @@
     "ids": [
      "id-1"
     ],
-    "effects": [
-     {
-      "kind": "readSessionPayload",
-      "sessionId": "s1"
-     }
-    ],
+    "effects": [],
     "state": {
      "sessions": {
       "s1": {
@@ -83383,6 +83378,13 @@
      "messages": {
       "s1": [
        {
+        "id": "m0",
+        "role": "user",
+        "blocks": [],
+        "streaming": false,
+        "timestamp": 1
+       },
+       {
         "id": "m1",
         "role": "user",
         "blocks": [],
@@ -85561,6 +85563,20 @@
      },
      "messages": {
       "s1": [
+       {
+        "id": "m0",
+        "role": "user",
+        "blocks": [],
+        "streaming": false,
+        "timestamp": 1
+       },
+       {
+        "id": "m1",
+        "role": "user",
+        "blocks": [],
+        "streaming": false,
+        "timestamp": 1
+       },
        {
         "id": "m2",
         "role": "user",
@@ -89900,12 +89916,7 @@
     "ids": [
      "id-1"
     ],
-    "effects": [
-     {
-      "kind": "readSessionPayload",
-      "sessionId": "s1"
-     }
-    ],
+    "effects": [],
     "state": {
      "sessions": {
       "s1": {
@@ -96462,18 +96473,7 @@
     "ids": [
      "id-1"
     ],
-    "effects": [
-     {
-      "kind": "readSessionPayload",
-      "sessionId": "s1"
-     },
-     {
-      "kind": "log",
-      "level": "warn",
-      "source": "acp.store",
-      "message": "Live window trim skipped for session s1: no durable history"
-     }
-    ],
+    "effects": [],
     "state": {
      "sessions": {
       "s1": {
@@ -103030,18 +103030,7 @@
     "ids": [
      "id-1"
     ],
-    "effects": [
-     {
-      "kind": "readSessionPayload",
-      "sessionId": "s1"
-     },
-     {
-      "kind": "log",
-      "level": "warn",
-      "source": "acp.store",
-      "message": "Durability probe failed for session s1: Error: disk gone"
-     }
-    ],
+    "effects": [],
     "state": {
      "sessions": {
       "s1": {
@@ -105234,18 +105223,7 @@
     "ids": [
      "id-2"
     ],
-    "effects": [
-     {
-      "kind": "readSessionPayload",
-      "sessionId": "s1"
-     },
-     {
-      "kind": "log",
-      "level": "warn",
-      "source": "acp.store",
-      "message": "Durability probe failed for session s1: Error: disk gone"
-     }
-    ],
+    "effects": [],
     "state": {
      "sessions": {
       "s1": {
@@ -109620,12 +109598,7 @@
     "ids": [
      "id-1"
     ],
-    "effects": [
-     {
-      "kind": "readSessionPayload",
-      "sessionId": "s1"
-     }
-    ],
+    "effects": [],
     "state": {
      "sessions": {
       "s1": {
@@ -114113,12 +114086,7 @@
     "ids": [
      "id-1"
     ],
-    "effects": [
-     {
-      "kind": "readSessionPayload",
-      "sessionId": "s1"
-     }
-    ],
+    "effects": [],
     "state": {
      "sessions": {
       "s1": {
@@ -116365,14 +116333,7 @@
      "args": []
     },
     "ids": [],
-    "effects": [
-     {
-      "kind": "log",
-      "level": "warn",
-      "source": "acp.store",
-      "message": "Durability probe failed for session s1: Error: disk gone"
-     }
-    ],
+    "effects": [],
     "state": {
      "sessions": {
       "s1": {
@@ -122983,12 +122944,7 @@
      ]
     },
     "ids": [],
-    "effects": [
-     {
-      "kind": "readSessionPayload",
-      "sessionId": "s1"
-     }
-    ],
+    "effects": [],
     "state": {
      "sessions": {
       "s1": {
@@ -125194,6 +125150,13 @@
      },
      "messages": {
       "s1": [
+       {
+        "id": "m0",
+        "role": "user",
+        "blocks": [],
+        "streaming": false,
+        "timestamp": 1
+       },
        {
         "id": "m1",
         "role": "user",
@@ -129448,6 +129411,10 @@
         "status": "pending"
        },
        {
+        "toolCallId": "c3",
+        "status": "completed"
+       },
+       {
         "toolCallId": "c4",
         "status": "completed"
        },
@@ -131522,6 +131489,13 @@
         "status": "pending"
        },
        {
+        "toolCallId": "c3",
+        "status": "completed",
+        "title": "gone",
+        "timestamp": 1700000002000,
+        "seq": 30402
+       },
+       {
         "toolCallId": "c4",
         "status": "completed"
        },
@@ -133538,7 +133512,7 @@
      "launchingSessionIds": {},
      "discoveredSessions": {},
      "book": {
-      "seq": 30401,
+      "seq": 30402,
       "historyWatermarks": {}
      }
     }
@@ -135659,6 +135633,14 @@
          "id": "sub-1",
          "title": "Explore"
         }
+       },
+       {
+        "toolCallId": "c0",
+        "status": "completed"
+       },
+       {
+        "toolCallId": "c1",
+        "status": "completed"
        },
        {
         "toolCallId": "c2",
@@ -139898,26 +139880,42 @@
        {
         "toolCallId": "e1",
         "kind": "edit",
-        "locations": [
-         {
-          "path": "/w/a.ts"
-         },
-         {
-          "path": "/w/b.ts"
-         }
-        ],
-        "restoredSummary": true,
         "status": "completed",
         "seq": 0,
         "timestamp": 1,
-        "diffStat": {
-         "added": 5,
-         "removed": 1
-        }
+        "locations": [
+         {
+          "path": " /w/a.ts "
+         }
+        ],
+        "rawInput": {
+         "path": "/w/a.ts"
+        },
+        "content": [
+         {
+          "type": "diff",
+          "path": "/w/a.ts",
+          "oldText": "a\nb\nc\n",
+          "newText": "a\nB\nc\nd\n"
+         },
+         {
+          "type": "diff",
+          "path": "/w/b.ts",
+          "oldText": null,
+          "newText": "x\r\ny\n"
+         },
+         {
+          "type": "diff",
+          "path": "/w/a.ts",
+          "oldText": "p\r\nq\r\n",
+          "newText": "p\nq\nr\n"
+         }
+        ]
        },
        {
         "toolCallId": "m1",
         "kind": "move",
+        "status": "failed",
         "locations": [
          {
           "path": "/w/old.ts"
@@ -139925,20 +139923,15 @@
          {
           "path": "/w/new.ts"
          }
-        ],
-        "restoredSummary": true,
-        "status": "failed"
+        ]
        },
        {
         "toolCallId": "e2",
         "kind": "edit",
-        "locations": [
-         {
-          "path": "/w/c.ts"
-         }
-        ],
-        "restoredSummary": true,
         "status": "completed",
+        "rawInput": {
+         "file_path": "  /w/c.ts"
+        },
         "diffStat": {
          "added": 4,
          "removed": 2
@@ -139947,39 +139940,52 @@
        {
         "toolCallId": "e3",
         "kind": "edit",
+        "status": "completed",
+        "content": [
+         {
+          "type": "diff",
+          "path": "/w/d.ts",
+          "oldText": "gone\n",
+          "newText": ""
+         }
+        ]
+       },
+       {
+        "toolCallId": "r1",
+        "kind": "read",
+        "status": "completed",
         "locations": [
          {
-          "path": "/w/d.ts"
+          "path": "/w/r"
          }
-        ],
-        "restoredSummary": true,
-        "status": "completed",
-        "diffStat": {
-         "added": 0,
-         "removed": 1
-        }
+        ]
        },
        {
         "toolCallId": "x1",
         "kind": "delete",
-        "locations": [
+        "status": "completed",
+        "content": [
          {
-          "path": "/w/x.ts"
+          "type": "diff",
+          "path": "/w/x.ts",
+          "oldText": "x\n",
+          "newText": ""
          }
-        ],
-        "restoredSummary": true,
-        "status": "completed"
+        ]
        },
        {
         "toolCallId": "e4",
         "kind": "edit",
+        "status": "completed",
         "locations": [
          {
           "path": "/w/e.ts"
          }
         ],
-        "restoredSummary": true,
-        "status": "completed"
+        "diffStat": {
+         "added": 1.5,
+         "removed": 0
+        }
        },
        {
         "toolCallId": "c0",
@@ -144114,6 +144120,10 @@
      },
      "toolCalls": {
       "s1": [
+       {
+        "toolCallId": "c0",
+        "status": "pending"
+       },
        {
         "toolCallId": "c1",
         "status": "pending"

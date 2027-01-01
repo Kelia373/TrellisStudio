@@ -311,11 +311,6 @@ impl State {
             return;
         }
         kept.reverse();
-        *self
-            .book
-            .backfill_counts
-            .entry(session_id.to_owned())
-            .or_default() += kept.len();
         let list = self.messages.get_mut(session_id).expect("read above");
         kept.append(list);
         *list = kept;

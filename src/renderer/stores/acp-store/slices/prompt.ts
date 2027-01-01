@@ -2077,8 +2077,8 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
     // "Never: no Rust-side persistence" rule if needed).
     //
     // Only update the specific assistant message in the cache — the live window
-    // (`get().messages[sessionId]`) may be trimmed (MAX_LIVE_WINDOW_MESSAGES),
-    // so replacing the entire cached messages array with the live window would
+    // (`get().messages[sessionId]`) may have been byte-budget trimmed, so
+    // replacing the entire cached messages array with the live window would
     // drop older messages and break `loadOlderMessages`.
     const cachedPayload = getCachedSessionPayload(e.sessionId)
     if (cachedPayload) {

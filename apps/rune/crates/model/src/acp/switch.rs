@@ -29,9 +29,6 @@ pub(super) const SUBAGENTS_BLOCK: &str =
 pub(super) const COMMANDS_BLOCK: &str =
     "commands are still running in the background — switching would stop them";
 
-/// `MAX_LIVE_TOOL_CALLS`: the markers a chat keeps live.
-const MAX_LIVE_SWITCHES: usize = 500;
-
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSwitchEvent {
@@ -101,9 +98,6 @@ impl State {
             return;
         }
         list.push(record);
-        if list.len() > MAX_LIVE_SWITCHES {
-            list.drain(..list.len() - MAX_LIVE_SWITCHES);
-        }
     }
 
     fn accepts_switch(&self, session_id: &str) -> bool {

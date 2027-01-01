@@ -19,8 +19,8 @@ const SUBAGENT_RECORD_CHARS: usize = 16 * 1024;
 const TITLE_CHARS: usize = 1024;
 const LOCATIONS: usize = 32;
 const FIELD_MARKER: &str = "\n[termul: tool call content truncated]";
-/// `MAX_LIVE_TOOL_CALLS`; the clamp log remembers twice as many ids.
-const LIVE_TOOL_CALLS: usize = 500;
+/// `MAX_CLAMP_LOGGED_CALL_IDS`: the clamp log remembers this many ids.
+const CLAMP_LOGGED_CALL_IDS: usize = 1024;
 
 /// `clampLiveContentBlock`: a non-text block over the field bound becomes a
 /// marker text block.
@@ -68,7 +68,7 @@ fn log_once(
     if book.clamp_logged.contains(&key) {
         return;
     }
-    if book.clamp_logged.len() >= 2 * LIVE_TOOL_CALLS {
+    if book.clamp_logged.len() >= CLAMP_LOGGED_CALL_IDS {
         book.clamp_logged.pop_front();
     }
     book.clamp_logged.push_back(key.clone());

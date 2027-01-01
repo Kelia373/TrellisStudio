@@ -561,15 +561,12 @@ impl State {
         };
         let spliced = splice_switch_transcript(source, &band, target_band);
         self.messages.insert(target.to_owned(), spliced.messages);
-        let mut calls = spliced.tool_calls;
-        super::window::trim_live_tool_calls(&mut calls);
-        self.tool_calls.insert(target.to_owned(), calls);
+        self.tool_calls.insert(target.to_owned(), spliced.tool_calls);
         self.agent_switches
             .insert(target.to_owned(), spliced.switches);
         if let Some(plan) = self.plans.get(source).cloned() {
             self.plans.insert(target.to_owned(), plan);
         }
-        self.trim_live_window(target, fx);
         self.book
             .switch
             .live_sources

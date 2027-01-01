@@ -31,7 +31,6 @@ import {
   configIdForAgentId,
   detachOldAgentForSwitch,
   killSpawnedAgentIfUnused,
-  MAX_LIVE_TOOL_CALLS,
   plainLastError,
   prepareChatKey,
   reapOrphanPreparedSession,
@@ -40,7 +39,6 @@ import {
   spliceSwitchTranscript,
   stampSwitchContinuation,
   switchBlockedReason,
-  trimLiveToolCalls,
   withSwitchMarker
 } from '../helpers'
 import { reconfirmSwitchedAgentPermission } from '../launch-permission'
@@ -56,7 +54,7 @@ import {
 } from '../shared-state'
 import type { AcpState } from '../types'
 import { runPromptTurn } from './prompt'
-import { flushCoalescedSync, trimLiveWindow } from './transcript'
+import { flushCoalescedSync } from './transcript'
 
 /**
  * Story 3: sessions with an in-flight `switchAgent` execution. The staged
@@ -574,16 +572,16 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
           pre.toolCalls[targetId] ?? [],
           targetSwitches
         )
-        // Same trims the reopen path applies: a merged live list must
-        // still fit the live window (the durable store owns the rest).
+        // The global byte budget enforces retention after the merged view is
+        // committed; the merged live list is never count-trimmed here.
         set((s) => ({
           messages: {
             ...s.messages,
-            [targetId]: trimLiveWindow(spliced.messages, targetId)
+            [targetId]: spliced.messages
           },
           toolCalls: {
             ...s.toolCalls,
-            [targetId]: trimLiveToolCalls(spliced.toolCalls)
+            [targetId]: spliced.toolCalls
           },
           agentSwitches: { ...s.agentSwitches, [targetId]: spliced.switches },
           // The conversation's sticky plan belongs to the merged view too —
@@ -1027,7 +1025,7 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
       return {
         agentSwitches: {
           ...s.agentSwitches,
-          [e.sessionId]: [...list, record].slice(-MAX_LIVE_TOOL_CALLS)
+          [e.sessionId]: [...list, record]
         },
         sessionIndex: stampedIndex
       }

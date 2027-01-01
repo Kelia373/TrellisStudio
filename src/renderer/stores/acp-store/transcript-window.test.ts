@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { toastError, toastWarning } = vi.hoisted(() => ({
   toastError: vi.fn(),
@@ -148,8 +148,13 @@ import { invoke } from '@tauri-apps/api/core'
 import {
   _clearPayloadCacheForTesting,
   getCachedSessionPayload,
+  loadSessionPayload,
   setCachedSessionPayload
 } from '@/lib/acp-history-persistence'
+import {
+  _resetChatHistoryBudgetForTesting,
+  _setTranscriptByteBudgetForTesting
+} from '@/lib/chat-history-budget'
 import { logFrontendError } from '@/lib/log-api'
 import { commandToken, fileToken, SKILL_PAD_CHAR, skillToken } from '@/lib/skill-tokens'
 import { subagentToolCall } from '@/lib/test-utils/subagent'
@@ -157,12 +162,13 @@ import {
   _clampedToolCallIdsSizeForTesting,
   _flushCoalescedForTesting,
   _isCoalescePendingForTesting,
+  _resetBackfillForTesting,
   _resetCoalesceForTesting,
   _resetLoadingOlderForTesting,
+  _resetTranscriptBudgetForTesting,
   type ChatMessage,
+  enforceTranscriptByteBudgetNow,
   isHistoryHeadLoaded,
-  MAX_LIVE_TOOL_CALLS,
-  MAX_LIVE_WINDOW_MESSAGES,
   useAcpStore
 } from '@/stores/acp-store'
 import { deferred, FRESH, flushTurnEnd, seedSession } from './testkit'
@@ -346,8 +352,20 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     ;(invoke as ReturnType<typeof vi.fn>).mockReset()
     _resetCoalesceForTesting()
     _resetLoadingOlderForTesting()
+    _resetBackfillForTesting()
+    _resetTranscriptBudgetForTesting()
+    _resetChatHistoryBudgetForTesting()
     _clearPayloadCacheForTesting()
+    vi.mocked(loadSessionPayload).mockReset()
+    vi.mocked(loadSessionPayload).mockImplementation(
+      async (id: string) => getCachedSessionPayload(id) ?? null
+    )
     useAcpStore.setState(FRESH)
+  })
+
+  afterEach(() => {
+    _resetChatHistoryBudgetForTesting()
+    _resetTranscriptBudgetForTesting()
   })
 
   /** Build N complete messages [m0..m(N-1)] alternating user/agent. */
@@ -380,16 +398,26 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     }
   }
 
-  it('(a) trimLiveWindow trims oldest complete messages and keeps the streaming tail', () => {
+  function largeMessages(count: number, chars = 1024): ChatMessage[] {
+    return buildMessages(count).map((m) => ({
+      ...m,
+      blocks: [
+        {
+          type: 'text',
+          text: `${m.blocks[0].type === 'text' ? m.blocks[0].text : ''} ${'x'.repeat(chars)}`
+        }
+      ]
+    }))
+  }
+
+  it('(a) global byte budget trims oldest persisted messages and keeps the streaming tail', () => {
     const sid = 's-trim'
-    seedSession(sid, 'agent-1', true)
-    const fullMessages = buildMessages(351)
-    // Cache the full payload so trimming is safe (older msgs restorable on scroll-up).
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 351), messages: fullMessages })
-    // Live window holds all 351; mark the last as the in-flight streaming tail.
-    const liveWindow = fullMessages.map((m, i) => (i === 350 ? { ...m, streaming: true } : m))
-    useAcpStore.setState({ messages: { [sid]: liveWindow } })
-    // Push a chunk via the coalesced path; flush triggers trimLiveWindow.
+    seedSession(sid, 'agent-1', false)
+    const fullMessages = largeMessages(20)
+    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 20), messages: fullMessages })
+    const liveWindow = fullMessages.map((m, i) => (i === 19 ? { ...m, streaming: true } : m))
+    useAcpStore.setState({ activeSessionId: sid, messages: { [sid]: liveWindow } })
+    _setTranscriptByteBudgetForTesting(6000)
     useAcpStore.getState()._onMessageChunk({
       agentId: 'agent-1',
       sessionId: sid,
@@ -398,36 +426,27 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     })
     _flushCoalescedForTesting()
     const msgs = useAcpStore.getState().messages[sid]
-    expect(msgs.length).toBeLessThanOrEqual(MAX_LIVE_WINDOW_MESSAGES)
+    expect(msgs.length).toBeLessThan(20)
+    expect(msgs.length).toBeGreaterThan(0)
     // The in-flight streaming tail is always retained.
     expect(msgs[msgs.length - 1].streaming).toBe(true)
   })
 
-  it('(b) cold cache over-limit fires a probe; null result never trims', async () => {
-    const { loadSessionPayload } = await import('@/lib/acp-history-persistence')
+  it('(b) cold cache over-budget fires a probe; null result never trims', async () => {
     const sid = 's-no-cache'
-    seedSession(sid, 'agent-1', true)
-    // No setCachedSessionPayload — the session's durable copy lives on the
-    // host, so the first over-limit flush fires a background probe instead of
-    // trimming (nothing is lost while the probe is in flight).
-    const liveWindow = buildMessages(310).map((m, i) => (i === 309 ? { ...m, streaming: true } : m))
-    useAcpStore.setState({ messages: { [sid]: liveWindow } })
-    useAcpStore.getState()._onMessageChunk({
-      agentId: 'agent-1',
-      sessionId: sid,
-      role: 'agent',
-      content: { type: 'text', text: ' more' }
-    })
-    // Probe resolution is deferred: hold it until the first flush completes.
+    seedSession(sid, 'agent-1', false)
+    const liveWindow = largeMessages(20).map((m, i) => (i === 19 ? { ...m, streaming: true } : m))
+    useAcpStore.setState({ activeSessionId: sid, messages: { [sid]: liveWindow } })
     const probe = deferred<null>()
     vi.mocked(loadSessionPayload).mockReturnValueOnce(probe.promise as never)
-    _flushCoalescedForTesting()
+    _setTranscriptByteBudgetForTesting(6000)
+    enforceTranscriptByteBudgetNow()
     // While the probe is in flight: no trim — all messages retained.
-    expect(useAcpStore.getState().messages[sid].length).toBe(310)
+    expect(useAcpStore.getState().messages[sid].length).toBe(20)
     expect(loadSessionPayload).toHaveBeenCalledWith(sid)
 
     // Probe resolves null (no durable history / live_only): session marked
-    // untrimmable — a boundary warn fires once and every later flush keeps
+    // untrimmable — a boundary warn fires once and every later pass keeps
     // every message (lossless).
     probe.resolve(null)
     await vi.waitFor(() => {
@@ -435,75 +454,51 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         expect.objectContaining({ level: 'warn', source: 'acp.store' })
       )
     })
-    useAcpStore.getState()._onMessageChunk({
-      agentId: 'agent-1',
-      sessionId: sid,
-      role: 'agent',
-      content: { type: 'text', text: ' again' }
-    })
-    _flushCoalescedForTesting()
-    expect(useAcpStore.getState().messages[sid].length).toBe(310)
+    enforceTranscriptByteBudgetNow()
+    expect(useAcpStore.getState().messages[sid].length).toBe(20)
     // The probe does not refire for an untrimmable session.
     expect(loadSessionPayload).toHaveBeenCalledTimes(1)
   })
 
-  it('(b2) probe payload seeds the cache; trim engages on the next flush', async () => {
-    const { loadSessionPayload } = await import('@/lib/acp-history-persistence')
+  it('(b2) probe payload seeds the cache; trim engages losslessly', async () => {
     const sid = 's-probe-cache'
-    seedSession(sid, 'agent-1', true)
-    const fullMessages = buildMessages(310)
-    const liveWindow = fullMessages.map((m, i) => (i === 309 ? { ...m, streaming: true } : m))
-    useAcpStore.setState({ messages: { [sid]: liveWindow } })
-    useAcpStore.getState()._onMessageChunk({
-      agentId: 'agent-1',
-      sessionId: sid,
-      role: 'agent',
-      content: { type: 'text', text: ' x' }
-    })
-    const payload = { metadata: fakeMetadata(sid, 310), messages: fullMessages }
+    seedSession(sid, 'agent-1', false)
+    const fullMessages = largeMessages(20)
+    const liveWindow = fullMessages.map((m, i) => (i === 19 ? { ...m, streaming: true } : m))
+    useAcpStore.setState({ activeSessionId: sid, messages: { [sid]: liveWindow } })
+    const payload = { metadata: fakeMetadata(sid, 20), messages: fullMessages }
     const probe = deferred<typeof payload>()
     vi.mocked(loadSessionPayload).mockReturnValueOnce(probe.promise as never)
-    _flushCoalescedForTesting()
+    _setTranscriptByteBudgetForTesting(6000)
+    enforceTranscriptByteBudgetNow()
     // In flight: no trim, no cached payload yet.
-    expect(useAcpStore.getState().messages[sid].length).toBe(310)
+    expect(useAcpStore.getState().messages[sid].length).toBe(20)
     probe.resolve(payload)
     await vi.waitFor(() => {
       expect(getCachedSessionPayload(sid)).toBeDefined()
     })
-    // Next over-limit flush now trims (the cache holds the durable copy).
-    useAcpStore.getState()._onMessageChunk({
-      agentId: 'agent-1',
-      sessionId: sid,
-      role: 'agent',
-      content: { type: 'text', text: ' y' }
+    // The seeded cache immediately activates lossless trimming.
+    await vi.waitFor(() => {
+      expect(useAcpStore.getState().messages[sid].length).toBeLessThan(20)
     })
-    _flushCoalescedForTesting()
     const msgs = useAcpStore.getState().messages[sid]
-    expect(msgs.length).toBeLessThanOrEqual(MAX_LIVE_WINDOW_MESSAGES)
     expect(msgs[msgs.length - 1].streaming).toBe(true)
   })
 
-  it('(b3) a rejected probe warns, releases the slot, and re-probes next flush', async () => {
-    const { loadSessionPayload } = await import('@/lib/acp-history-persistence')
+  it('(b3) a rejected probe warns, releases the slot, and re-probes next pass', async () => {
     const sid = 's-probe-fail'
-    seedSession(sid, 'agent-1', true)
-    const fullMessages = buildMessages(310)
-    const liveWindow = fullMessages.map((m, i) => (i === 309 ? { ...m, streaming: true } : m))
-    useAcpStore.setState({ messages: { [sid]: liveWindow } })
-    useAcpStore.getState()._onMessageChunk({
-      agentId: 'agent-1',
-      sessionId: sid,
-      role: 'agent',
-      content: { type: 'text', text: ' x' }
-    })
+    seedSession(sid, 'agent-1', false)
+    const liveWindow = largeMessages(20).map((m, i) => (i === 19 ? { ...m, streaming: true } : m))
+    useAcpStore.setState({ activeSessionId: sid, messages: { [sid]: liveWindow } })
     const first = deferred<null>()
     const second = deferred<null>()
     vi.mocked(loadSessionPayload)
       .mockReturnValueOnce(first.promise as never)
       .mockReturnValueOnce(second.promise as never)
-    _flushCoalescedForTesting()
+    _setTranscriptByteBudgetForTesting(6000)
+    enforceTranscriptByteBudgetNow()
     // In flight: no trim.
-    expect(useAcpStore.getState().messages[sid].length).toBe(310)
+    expect(useAcpStore.getState().messages[sid].length).toBe(20)
 
     // The probe rejects (IPC error): warn fires, session is NOT untrimmable.
     first.reject(new Error('ipc down'))
@@ -515,17 +510,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         message: expect.stringContaining('Durability probe failed')
       })
     )
-    // Slot released (finally ran): the next over-limit flush re-probes.
-    useAcpStore.getState()._onMessageChunk({
-      agentId: 'agent-1',
-      sessionId: sid,
-      role: 'agent',
-      content: { type: 'text', text: ' y' }
-    })
-    _flushCoalescedForTesting()
+    // Slot released (finally ran): the next over-budget pass re-probes.
+    enforceTranscriptByteBudgetNow()
     expect(loadSessionPayload).toHaveBeenCalledTimes(2)
     // Still no trim while the retry is in flight (nothing lost).
-    expect(useAcpStore.getState().messages[sid].length).toBe(310)
+    expect(useAcpStore.getState().messages[sid].length).toBe(20)
     // The retry resolving null marks it untrimmable — lossless from here on.
     second.resolve(null)
     await flushTurnEnd()
@@ -536,20 +525,13 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         message: expect.stringContaining('no durable history')
       })
     )
-    useAcpStore.getState()._onMessageChunk({
-      agentId: 'agent-1',
-      sessionId: sid,
-      role: 'agent',
-      content: { type: 'text', text: ' z' }
-    })
-    _flushCoalescedForTesting()
-    expect(useAcpStore.getState().messages[sid].length).toBe(310)
+    enforceTranscriptByteBudgetNow()
+    expect(useAcpStore.getState().messages[sid].length).toBe(20)
     expect(loadSessionPayload).toHaveBeenCalledTimes(2)
   })
 
-  it('(f2) install paths cap toolCalls at the live bound (openHistory + resume)', async () => {
+  it('(f2) install paths retain low-volume toolCalls beyond the old 500-call cap', async () => {
     const sid = 's-install-cap'
-    // 600 finished calls in the payload — an install must plateau at the cap.
     const manyCalls = Array.from(
       { length: 600 },
       (_, i): ToolCall => ({
@@ -580,10 +562,9 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     vi.mocked(invoke).mockResolvedValue(undefined)
     await useAcpStore.getState().openHistorySession(sid)
     const installed = useAcpStore.getState().toolCalls[sid]
-    expect(installed).toHaveLength(MAX_LIVE_TOOL_CALLS)
-    // Oldest finished calls dropped (p-0..p-99 gone, p-100 kept).
-    expect(installed.some((c) => c.toolCallId === 'p-99')).toBe(false)
-    expect(installed.some((c) => c.toolCallId === 'p-100')).toBe(true)
+    expect(installed).toHaveLength(600)
+    expect(installed.some((c) => c.toolCallId === 'p-0')).toBe(true)
+    expect(installed.some((c) => c.toolCallId === 'p-599')).toBe(true)
   })
 
   it('(c) loadOlderMessages prepends older messages and is idempotent at history head', async () => {
@@ -1422,22 +1403,30 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     expect(useAcpStore.getState().sessions[sid].replaying).toBe('streaming')
   })
 
-  it('(f) toolCalls plateau at the live cap while retaining in-flight calls', () => {
-    const sid = 's-tools-cap'
-    seedSession(sid, 'agent-1', true)
-    // 600 finished calls + one in-flight call at the tail.
+  it('(f) global byte budget releases oldest finished calls and keeps in-flight calls', () => {
+    const sid = 's-tools-budget'
+    seedSession(sid, 'agent-1', false)
+    _setTranscriptByteBudgetForTesting(5000)
     const finished = Array.from(
-      { length: 600 },
+      { length: 30 },
       (_, i): ToolCall => ({
         toolCallId: `fin-${i}`,
         title: 'done',
         status: 'completed',
-        seq: i
+        seq: i,
+        rawInput: { blob: 'x'.repeat(500) }
       })
     )
     const inFlight: ToolCall = { toolCallId: 'live-1', status: 'in_progress', seq: 600 }
-    useAcpStore.setState({ toolCalls: { [sid]: [...finished, inFlight] } })
-    // Push a live update through the coalesced path; flush triggers the cap.
+    setCachedSessionPayload(sid, {
+      metadata: fakeMetadata(sid, 1),
+      messages: buildMessages(1),
+      toolCalls: [...finished, inFlight]
+    })
+    useAcpStore.setState({
+      activeSessionId: sid,
+      toolCalls: { [sid]: [...finished, inFlight] }
+    })
     useAcpStore.getState()._onToolCallUpdate({
       agentId: 'agent-1',
       sessionId: sid,
@@ -1445,37 +1434,36 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     })
     _flushCoalescedForTesting()
     const calls = useAcpStore.getState().toolCalls[sid]
-    // Live array plateaus at the cap; the in-flight call is always retained.
-    expect(calls).toHaveLength(MAX_LIVE_TOOL_CALLS)
+    expect(calls.length).toBeLessThan(31)
     expect(calls.some((c) => c.toolCallId === 'live-1')).toBe(true)
-    // Oldest finished calls dropped first: 601 calls drop 101 finished
-    // (fin-0..fin-100 gone, fin-101 kept).
-    expect(calls.some((c) => c.toolCallId === 'fin-100')).toBe(false)
-    expect(calls.some((c) => c.toolCallId === 'fin-101')).toBe(true)
+    expect(calls.some((c) => c.toolCallId === 'fin-0')).toBe(false)
+    expect(calls.some((c) => c.toolCallId === 'fin-29')).toBe(true)
   })
 
   it('(f2) a late tool update for a trimmed-out call is a no-op (no window re-growth)', () => {
     const sid = 's-late-update'
-    seedSession(sid, 'agent-1', true)
-    // 500 finished calls at the cap; fin-0 is the first to be trimmed.
+    seedSession(sid, 'agent-1', false)
+    _setTranscriptByteBudgetForTesting(5000)
     const finished = Array.from(
-      { length: 500 },
-      (_, i): ToolCall => ({ toolCallId: `fin-${i}`, status: 'completed', seq: i })
+      { length: 30 },
+      (_, i): ToolCall => ({
+        toolCallId: `fin-${i}`,
+        status: 'completed',
+        seq: i,
+        rawInput: { blob: 'x'.repeat(500) }
+      })
     )
-    useAcpStore.setState({ toolCalls: { [sid]: finished } })
-    // Push one more finished call; the flush trims fin-0 out.
-    useAcpStore.getState()._onToolCall({
-      agentId: 'agent-1',
-      sessionId: sid,
-      toolCall: { toolCallId: 'fin-500', status: 'completed', seq: 500 }
+    setCachedSessionPayload(sid, {
+      metadata: fakeMetadata(sid, 1),
+      messages: buildMessages(1),
+      toolCalls: finished
     })
-    _flushCoalescedForTesting()
+    useAcpStore.setState({ activeSessionId: sid, toolCalls: { [sid]: finished } })
     const afterTrim = useAcpStore.getState().toolCalls[sid]
-    expect(afterTrim).toHaveLength(MAX_LIVE_TOOL_CALLS)
+    expect(afterTrim.length).toBeLessThan(30)
     expect(afterTrim.some((c) => c.toolCallId === 'fin-0')).toBe(false)
 
-    // A late update targets the trimmed-out fin-0: idx === -1 → no-op. The
-    // call is not resurrected and the window never grows past the cap.
+    // A late update targets the trimmed-out fin-0: idx === -1 → no-op.
     useAcpStore.getState()._onToolCallUpdate({
       agentId: 'agent-1',
       sessionId: sid,
@@ -1483,27 +1471,34 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     })
     _flushCoalescedForTesting()
     const calls = useAcpStore.getState().toolCalls[sid]
-    expect(calls).toHaveLength(MAX_LIVE_TOOL_CALLS)
+    expect(calls.length).toBe(afterTrim.length)
     expect(calls.some((c) => c.toolCallId === 'fin-0')).toBe(false)
   })
 
-  it('(f3) a finished subagent dispatch outlives the tool-call cap; its calls trim first', () => {
-    const sid = 's-subagent-cap'
-    seedSession(sid, 'agent-1', true)
+  it('(f3) a finished subagent dispatch outlives byte-budget trim; its calls trim first', () => {
+    const sid = 's-subagent-budget'
+    seedSession(sid, 'agent-1', false)
+    _setTranscriptByteBudgetForTesting(5000)
     const dispatch = subagentToolCall(
       { state: { activity: 'idle', end: { reason: 'completed' } } },
       { toolCallId: 'dispatch-1', status: 'completed', seq: 0 }
     )
     const children = Array.from(
-      { length: 500 },
+      { length: 30 },
       (_, i): ToolCall => ({
         toolCallId: `child-${i}`,
         status: 'completed',
         parentToolCallId: 'dispatch-1',
-        seq: i + 1
+        seq: i + 1,
+        rawInput: { blob: 'x'.repeat(500) }
       })
     )
-    useAcpStore.setState({ toolCalls: { [sid]: [dispatch, ...children] } })
+    setCachedSessionPayload(sid, {
+      metadata: fakeMetadata(sid, 1),
+      messages: buildMessages(1),
+      toolCalls: [dispatch, ...children]
+    })
+    useAcpStore.setState({ activeSessionId: sid, toolCalls: { [sid]: [dispatch, ...children] } })
     useAcpStore.getState()._onToolCall({
       agentId: 'agent-1',
       sessionId: sid,
@@ -1511,15 +1506,16 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     })
     _flushCoalescedForTesting()
     const calls = useAcpStore.getState().toolCalls[sid]
-    expect(calls).toHaveLength(MAX_LIVE_TOOL_CALLS)
-    expect(calls[0]?.toolCallId).toBe('dispatch-1')
-    expect(calls.some((c) => c.toolCallId === 'child-1')).toBe(false)
-    expect(calls.some((c) => c.toolCallId === 'child-2')).toBe(true)
+    expect(calls.length).toBeLessThan(32)
+    expect(calls.some((c) => c.toolCallId === 'dispatch-1')).toBe(true)
+    expect(calls.some((c) => c.toolCallId === 'child-0')).toBe(false)
+    expect(calls.some((c) => c.toolCallId === 'next')).toBe(true)
   })
 
-  it('(f4) a trimmed file-changing call stays as a path-only summary outside the cap', () => {
+  it('(f4) a trimmed file-changing call stays as a path-only summary', () => {
     const sid = 's-edit-summary'
-    seedSession(sid, 'agent-1', true)
+    seedSession(sid, 'agent-1', false)
+    _setTranscriptByteBudgetForTesting(2500)
     const edit: ToolCall = {
       toolCallId: 'edit-0',
       title: 'Edit a.ts',
@@ -1531,23 +1527,24 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       content: [{ type: 'diff', path: 'src/a.ts', oldText: 'one\ntwo', newText: 'one\nTWO\nthree' }]
     }
     const reads = Array.from(
-      { length: 499 },
+      { length: 20 },
       (_, i): ToolCall => ({
         toolCallId: `read-${i}`,
         kind: 'read',
         status: 'completed',
-        seq: i + 1
+        seq: i + 1,
+        rawInput: { blob: 'x'.repeat(500) }
       })
     )
-    useAcpStore.setState({ toolCalls: { [sid]: [edit, ...reads] } })
-    useAcpStore.getState()._onToolCall({
-      agentId: 'agent-1',
-      sessionId: sid,
-      toolCall: { toolCallId: 'next', kind: 'read', status: 'completed', seq: 500 }
+    const all = [edit, ...reads]
+    setCachedSessionPayload(sid, {
+      metadata: fakeMetadata(sid, 1),
+      messages: buildMessages(1),
+      toolCalls: all
     })
-    _flushCoalescedForTesting()
+    useAcpStore.setState({ activeSessionId: sid, toolCalls: { [sid]: all } })
     const calls = useAcpStore.getState().toolCalls[sid]
-    expect(calls).toHaveLength(MAX_LIVE_TOOL_CALLS + 1)
+    expect(calls.length).toBeLessThan(all.length)
     expect(calls[0]).toEqual({
       toolCallId: 'edit-0',
       kind: 'edit',
@@ -1558,35 +1555,37 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       diffStat: { added: 2, removed: 1 },
       restoredSummary: true
     })
-    expect(calls.filter((c) => !c.restoredSummary)).toHaveLength(MAX_LIVE_TOOL_CALLS)
   })
 
   it('(f6) a trimmed move keeps both of its paths in the summary', () => {
     const sid = 's-move-summary'
-    seedSession(sid, 'agent-1', true)
+    seedSession(sid, 'agent-1', false)
+    _setTranscriptByteBudgetForTesting(2500)
     const move: ToolCall = {
       toolCallId: 'move-0',
       kind: 'move',
       status: 'completed',
       seq: 0,
-      locations: [{ path: 'src/old.ts' }, { path: 'src/new.ts' }]
+      locations: [{ path: 'src/old.ts' }, { path: 'src/new.ts' }],
+      content: [{ type: 'diff', path: 'src/old.ts', oldText: 'x'.repeat(1000), newText: null }]
     }
     const reads = Array.from(
-      { length: 500 },
+      { length: 20 },
       (_, i): ToolCall => ({
         toolCallId: `read-${i}`,
         kind: 'read',
         status: 'completed',
-        seq: i + 1
+        seq: i + 1,
+        rawInput: { blob: 'x'.repeat(500) }
       })
     )
-    useAcpStore.setState({ toolCalls: { [sid]: [move, ...reads] } })
-    useAcpStore.getState()._onToolCall({
-      agentId: 'agent-1',
-      sessionId: sid,
-      toolCall: { toolCallId: 'next', kind: 'read', status: 'completed', seq: 501 }
+    const all = [move, ...reads]
+    setCachedSessionPayload(sid, {
+      metadata: fakeMetadata(sid, 1),
+      messages: buildMessages(1),
+      toolCalls: all
     })
-    _flushCoalescedForTesting()
+    useAcpStore.setState({ activeSessionId: sid, toolCalls: { [sid]: all } })
     const summary = useAcpStore.getState().toolCalls[sid][0]
     expect(summary?.restoredSummary).toBe(true)
     expect(summary?.locations).toEqual([{ path: 'src/old.ts' }, { path: 'src/new.ts' }])
@@ -1594,40 +1593,42 @@ describe('acp-store live window + lazy-load + coalescing', () => {
 
   it('(f7) a trimmed multi-file edit without locations keeps every diff path in the summary', () => {
     const sid = 's-multi-edit-summary'
-    seedSession(sid, 'agent-1', true)
+    seedSession(sid, 'agent-1', false)
+    _setTranscriptByteBudgetForTesting(2500)
     const edit: ToolCall = {
       toolCallId: 'multi-0',
       kind: 'edit',
       status: 'completed',
       seq: 0,
       content: [
-        { type: 'diff', path: 'src/a.ts', oldText: 'a', newText: 'A' },
-        { type: 'diff', path: 'src/b.ts', oldText: null, newText: 'b' },
+        { type: 'diff', path: 'src/a.ts', oldText: 'a'.repeat(1000), newText: 'A' },
+        { type: 'diff', path: 'src/b.ts', oldText: null, newText: 'b'.repeat(1000) },
         { type: 'diff', path: 'src/a.ts', oldText: 'A', newText: 'AA' }
       ]
     }
     const reads = Array.from(
-      { length: 500 },
+      { length: 20 },
       (_, i): ToolCall => ({
         toolCallId: `read-${i}`,
         kind: 'read',
         status: 'completed',
-        seq: i + 1
+        seq: i + 1,
+        rawInput: { blob: 'x'.repeat(500) }
       })
     )
-    useAcpStore.setState({ toolCalls: { [sid]: [edit, ...reads] } })
-    useAcpStore.getState()._onToolCall({
-      agentId: 'agent-1',
-      sessionId: sid,
-      toolCall: { toolCallId: 'next', kind: 'read', status: 'completed', seq: 501 }
+    const all = [edit, ...reads]
+    setCachedSessionPayload(sid, {
+      metadata: fakeMetadata(sid, 1),
+      messages: buildMessages(1),
+      toolCalls: all
     })
-    _flushCoalescedForTesting()
+    useAcpStore.setState({ activeSessionId: sid, toolCalls: { [sid]: all } })
     const summary = useAcpStore.getState().toolCalls[sid][0]
     expect(summary?.restoredSummary).toBe(true)
     expect(summary?.locations).toEqual([{ path: 'src/a.ts' }, { path: 'src/b.ts' }])
   })
 
-  it('(f8) a late update without locations keeps every path of a summary past the live bound', () => {
+  it('(f8) a late update without locations keeps every path of a summary', () => {
     const sid = 's-summary-late-update'
     seedSession(sid, 'agent-1', true)
     const locations = Array.from({ length: 40 }, (_, i) => ({ path: `src/f${i}.ts` }))
@@ -2141,7 +2142,7 @@ describe('acp-store live window + lazy-load + coalescing', () => {
   it('(u) the clamp-log dedup set is bounded — oldest entries evict past the cap', () => {
     const sid = 's-dedup-cap'
     seedSession(sid, 'agent-1', true)
-    const cap = 2 * MAX_LIVE_TOOL_CALLS
+    const cap = 1024
     const count = cap + 1
     useAcpStore.setState({
       toolCalls: {

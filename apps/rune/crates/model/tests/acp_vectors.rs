@@ -138,13 +138,17 @@ fn replay(vector: &Value) -> Result<usize, String> {
             ids: &mut ids,
             server_history,
         };
-        let event = if recorded["event"]["action"] == "releaseHeld" {
-            let (command, reply) = held.pop_front().ok_or_else(|| at("nothing held"))?;
-            answer(command, reply)
+        // `releaseHeld` resolves the oldest held command; with nothing held it
+        // is a no-op (as in the recorder's mock), so the step still compares.
+        let mut effects = if recorded["event"]["action"] == "releaseHeld" {
+            match held.pop_front() {
+                Some((command, reply)) => acp::step(&mut state, answer(command, reply), &mut env),
+                None => Vec::new(),
+            }
         } else {
-            event(&recorded["event"]).map_err(|e| at(&e))?
+            let event = event(&recorded["event"]).map_err(|e| at(&e))?;
+            acp::step(&mut state, event, &mut env)
         };
-        let mut effects = acp::step(&mut state, event, &mut env);
         // The recorder awaits each dispatched command (a microtask) and then
         // the deferred turn end (a macrotask) after every step; the replay
         // feeds both back in that order, the way the app does.

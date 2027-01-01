@@ -10,7 +10,7 @@
  * the host in server history mode; `acpHistoryApi` plays it in desktop history
  * mode (same harness shape as dead-turn-reopen.test.ts).
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { historyApi } = vi.hoisted(() => ({
   historyApi: {
@@ -104,10 +104,16 @@ import {
 } from '@/lib/acp-history-persistence'
 import type { AcpTransport } from '@/lib/acp-transport'
 import { _resetAcpTransportForTests, _setAcpTransportForTests } from '@/lib/acp-transport'
+import {
+  _resetChatHistoryBudgetForTesting,
+  _setTranscriptByteBudgetForTesting,
+  estimateMessagesBytes
+} from '@/lib/chat-history-budget'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import {
   _flushCoalescedForTesting,
   _resetAcpAuthForTesting,
+  _resetBackfillForTesting,
   _resetCoalesceForTesting,
   _resetEphemeralSessionIdsForTesting,
   _resetHistorySeqWatermarksForTesting,
@@ -115,6 +121,8 @@ import {
   _resetInFlightPreparedForTesting,
   _resetLiveSwitchSourcesForTesting,
   _resetSessionIndexLoadGenerationForTesting,
+  _resetTranscriptBudgetForTesting,
+  enforceTranscriptByteBudgetNow,
   useAcpStore
 } from '@/stores/acp-store'
 import { restartClaudeSession } from '@/stores/claude-account-switch'
@@ -352,6 +360,13 @@ describe('acp-store: scroll-up in a long live chat never skips past a stale cach
         _flushCoalescedForTesting()
       }
     }
+    // Simulate the byte-budget window (the fixture keeps exactly the newest
+    // 300 messages by setting the budget to their measured size) — the old
+    // fixed 300-message count cap is gone.
+    useAcpStore.setState({ activeSessionId: SESSION })
+    const live = useAcpStore.getState().messages[SESSION] ?? []
+    _setTranscriptByteBudgetForTesting(estimateMessagesBytes(live.slice(-300)))
+    enforceTranscriptByteBudgetNow()
   }
 
   const liveWindow = () => useAcpStore.getState().messages[SESSION] ?? []
@@ -361,11 +376,19 @@ describe('acp-store: scroll-up in a long live chat never skips past a stale cach
     _resetAcpTransportForTests(null)
     _resetHistorySeqWatermarksForTesting()
     _resetCoalesceForTesting()
+    _resetBackfillForTesting()
+    _resetTranscriptBudgetForTesting()
+    _resetChatHistoryBudgetForTesting()
     _clearPayloadCacheForTesting()
     useAcpStore.setState(FRESH)
     useAcpStore.getState().clearSessionBackfill(SESSION)
     markSessionPayloadPinned(SESSION)
     setCachedSessionPayload(SESSION, cachedByTrimProbe)
+  })
+
+  afterEach(() => {
+    _resetChatHistoryBudgetForTesting()
+    _resetTranscriptBudgetForTesting()
   })
 
   it('desktop history: the next page is the messages right before the oldest loaded one', async () => {

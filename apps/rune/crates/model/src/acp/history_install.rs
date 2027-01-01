@@ -400,9 +400,8 @@ impl State {
             .find(|m| m.role == Role::Agent)
             .is_some_and(|m| text_blocks(m).any(|text| plan_fence_json(text).is_some()));
         self.messages.insert(session_id.to_owned(), messages);
-        let mut calls = projected.tool_calls;
-        super::window::trim_live_tool_calls(&mut calls);
-        self.tool_calls.insert(session_id.to_owned(), calls);
+        self.tool_calls
+            .insert(session_id.to_owned(), projected.tool_calls);
         // `healChainEdges`: this chat's own edge, and the edges its markers
         // name.
         if let Some(source) = meta.get("continuedFrom").and_then(Value::as_str) {
@@ -429,7 +428,6 @@ impl State {
             });
             self.install_commands(session_id, list.clone(), point);
         }
-        self.trim_live_window(session_id, fx);
         match plan {
             Some(Some(entries)) if !entries.is_empty() => {
                 let entries = if turn_live {
@@ -585,12 +583,10 @@ impl State {
         };
         self.messages
             .insert(session_id.to_owned(), projected.messages);
-        let mut calls = projected.tool_calls;
-        super::window::trim_live_tool_calls(&mut calls);
-        self.tool_calls.insert(session_id.to_owned(), calls);
+        self.tool_calls
+            .insert(session_id.to_owned(), projected.tool_calls);
         self.agent_switches
             .insert(session_id.to_owned(), projected.switches);
-        self.trim_live_window(session_id, fx);
     }
 }
 

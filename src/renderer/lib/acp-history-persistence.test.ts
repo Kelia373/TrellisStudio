@@ -47,6 +47,12 @@ vi.mock('@/lib/api', () => ({
 
 import type { ToolCall } from '@/lib/acp-api'
 import { persistenceApi } from '@/lib/api'
+import {
+  _resetChatHistoryBudgetForTesting,
+  _setPayloadCacheByteBudgetForTesting,
+  estimatePayloadBytes,
+  PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET
+} from '@/lib/chat-history-budget'
 import { logFrontendError } from '@/lib/log-api'
 import { commandToken, skillToken } from '@/lib/skill-tokens'
 import { mockSessionIndexEntry } from '@/lib/test-utils/acp'
@@ -59,20 +65,19 @@ import {
   flushSessionHistory,
   fromPersistedSessionSummary,
   getCachedSessionPayload,
+  getCachedSessionPayloadIdsForTesting,
+  getPayloadCacheBytesForTesting,
   getPinnedSessionPayloadIds,
   groupSessionsByRecency,
   HISTORY_TAIL_MESSAGE_LIMIT,
-  INACTIVE_PAYLOAD_CACHE_BUDGET,
   loadSessionIndex,
   loadSessionPayload,
   loadSessionPayloadTail,
-  MAX_PINNED_PAYLOADS,
   markSessionPayloadPinned,
   maxPayloadSeq,
   normalizeCwdForScope,
   olderChats,
   PERSISTED_TOOL_CALL_BYTE_BUDGET,
-  PERSISTED_TOOL_CALLS_LIMIT,
   payloadSeqFloor,
   queueSessionPayloadDelete,
   queueSessionPayloadSave,
@@ -118,6 +123,7 @@ function payload(id: string, messages: ChatMessage[] = []): SessionPayload {
 beforeEach(() => {
   vi.clearAllMocks()
   _clearPayloadCacheForTesting()
+  _resetChatHistoryBudgetForTesting()
   _resetPendingIndexWriteTrackerForTesting()
   mockTransport.historyMode.mockReturnValue('tauri_store')
   // Restore the optional WS-only delete mock (a test may unset it).
@@ -455,15 +461,33 @@ describe('durable tool-call sanitization', () => {
     expect(clean.rawOutput).toBeUndefined()
   })
 
-  it('keeps only the most recent calls per session (recency bound)', () => {
-    const calls = Array.from({ length: PERSISTED_TOOL_CALLS_LIMIT + 10 }, (_, index) => ({
+  it('keeps low-volume calls beyond the old 500-call count cap', () => {
+    const calls = Array.from({ length: 600 }, (_, index) => ({
       toolCallId: `tc-${index}`,
       seq: index + 1
     }))
     const clean = sanitizeToolCallsForPersistence(calls)!
-    expect(clean).toHaveLength(PERSISTED_TOOL_CALLS_LIMIT)
-    expect(clean[0].toolCallId).toBe('tc-10')
-    expect(clean[clean.length - 1].toolCallId).toBe(`tc-${PERSISTED_TOOL_CALLS_LIMIT + 9}`)
+    expect(clean).toHaveLength(600)
+    expect(clean[0].toolCallId).toBe('tc-0')
+    expect(clean[599].toolCallId).toBe('tc-599')
+  })
+
+  it('bounds total persisted tool-call bytes newest-first (no count cap)', () => {
+    const calls = Array.from({ length: 300 }, (_, index) => ({
+      toolCallId: `big-${index}`,
+      seq: index + 1,
+      rawInput: { blob: 'x'.repeat(PERSISTED_TOOL_CALL_BYTE_BUDGET - 1024) }
+    }))
+    const clean = sanitizeToolCallsForPersistence(calls)!
+    expect(clean.length).toBeGreaterThan(0)
+    expect(clean.length).toBeLessThan(300)
+    expect(clean[clean.length - 1].toolCallId).toBe('big-299')
+    expect(clean.some((call) => call.toolCallId === 'big-0')).toBe(false)
+    const totalBytes = clean.reduce(
+      (total, call) => total + new TextEncoder().encode(JSON.stringify(call)).byteLength,
+      0
+    )
+    expect(totalBytes).toBeLessThanOrEqual(PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET)
   })
 
   it('tolerates non-array input without throwing', () => {
@@ -1176,11 +1200,18 @@ describe('bounded full-payload cache', () => {
     expect(getCachedSessionPayload('s-noreload')).toBe(cached)
   })
 
-  it('evicts least-recent inactive entries and reloads them from Rust', async () => {
-    for (let index = 0; index <= INACTIVE_PAYLOAD_CACHE_BUDGET; index += 1) {
-      setCachedSessionPayload(`s-${index}`, payload(`s-${index}`, [msg('user', `${index}`)]))
+  const largePayload = (id: string, text = 'x'.repeat(1000)) => payload(id, [msg('user', text)])
+
+  it('evicts least-recent unpinned entries to stay within the global byte budget and reloads losslessly', async () => {
+    const probe = largePayload('s-probe')
+    const budget = estimatePayloadBytes(probe) * 2 + 10
+    _setPayloadCacheByteBudgetForTesting(budget)
+    for (let index = 0; index < 3; index += 1) {
+      setCachedSessionPayload(`s-${index}`, largePayload(`s-${index}`))
     }
     expect(getCachedSessionPayload('s-0')).toBeUndefined()
+    expect(getCachedSessionPayload('s-2')).toBeDefined()
+    expect(getPayloadCacheBytesForTesting()).toBeLessThanOrEqual(budget)
 
     mockHistoryApi.get.mockResolvedValueOnce(payload('s-0', [msg('user', 'reloaded')]))
     await expect(loadSessionPayload('s-0')).resolves.toEqual(
@@ -1189,84 +1220,61 @@ describe('bounded full-payload cache', () => {
     expect(mockHistoryApi.get).toHaveBeenCalledWith('s-0')
   })
 
-  it('pins trimmed live sessions in addition to the inactive budget', () => {
+  it('pins trimmed live sessions so ordinary byte pressure evicts them last', () => {
     markSessionPayloadPinned('pinned')
-    setCachedSessionPayload('pinned', payload('pinned'))
-    for (let index = 0; index <= INACTIVE_PAYLOAD_CACHE_BUDGET; index += 1) {
-      setCachedSessionPayload(`inactive-${index}`, payload(`inactive-${index}`))
+    setCachedSessionPayload('pinned', largePayload('pinned'))
+    const pinnedBytes = getPayloadCacheBytesForTesting()
+    const other = largePayload('other-0')
+    const otherBytes = estimatePayloadBytes(other)
+    _setPayloadCacheByteBudgetForTesting(pinnedBytes + otherBytes + 10)
+    for (let index = 0; index < 3; index += 1) {
+      setCachedSessionPayload(`inactive-${index}`, largePayload(`inactive-${index}`))
     }
     expect(getCachedSessionPayload('pinned')).toBeDefined()
     expect(getCachedSessionPayload('inactive-0')).toBeUndefined()
+    expect(getPayloadCacheBytesForTesting()).toBeLessThanOrEqual(pinnedBytes + otherBytes + 10)
     unpinSessionPayload('pinned')
   })
 
-  it('caps pinned entries: the 9th pin evicts the oldest pin, reloadable from the host', async () => {
-    // Seed MAX_PINNED_PAYLOADS pinned payloads, oldest first.
-    for (let index = 1; index <= MAX_PINNED_PAYLOADS; index += 1) {
+  it('evicts the oldest pins when pinned entries alone exceed the byte budget, reloadable from host', async () => {
+    const first = largePayload('pin-1')
+    const oneBytes = estimatePayloadBytes(first)
+    _setPayloadCacheByteBudgetForTesting(oneBytes * 2 + 10)
+    for (let index = 1; index <= 3; index += 1) {
       const id = `pin-${index}`
-      setCachedSessionPayload(id, payload(id, [msg('user', `m-${index}`)]))
+      setCachedSessionPayload(id, largePayload(id, `${index}`.repeat(1000)))
       markSessionPayloadPinned(id)
     }
-    expect(logFrontendError).not.toHaveBeenCalled()
-
-    // 9th pin: the OLDEST pin (pin-1) is evicted from the pin set via
-    // `unpinSessionPayload` semantics — its cache entry drops out of pin
-    // protection and becomes subject to normal inactive-budget eviction.
-    setCachedSessionPayload('pin-9', payload('pin-9', [msg('user', 'm-9')]))
-    markSessionPayloadPinned('pin-9')
-    expect(logFrontendError).toHaveBeenCalledTimes(1)
-
-    // Budget pressure: 4 unpinned inserts exceed INACTIVE_PAYLOAD_CACHE_BUDGET
-    // → the evicted pin-1 entry (no longer pinned) is dropped from the cache
-    // while every still-pinned entry survives.
-    for (let index = 0; index <= INACTIVE_PAYLOAD_CACHE_BUDGET; index += 1) {
-      setCachedSessionPayload(`other-${index}`, payload(`other-${index}`))
-    }
-    expect(getCachedSessionPayload('pin-1')).toBeUndefined()
-    for (let index = 2; index <= MAX_PINNED_PAYLOADS; index += 1) {
-      expect(getCachedSessionPayload(`pin-${index}`)).toBeDefined()
-    }
-    expect(getCachedSessionPayload('pin-9')).toBeDefined()
-
-    // Scroll-up losslessness: the evicted entry reloads from the host.
-    mockHistoryApi.get.mockResolvedValueOnce(payload('pin-1', [msg('user', 'm-1-reloaded')]))
-    await expect(loadSessionPayload('pin-1')).resolves.toEqual(
-      payload('pin-1', [msg('user', 'm-1-reloaded')])
-    )
-    expect(mockHistoryApi.get).toHaveBeenCalledWith('pin-1')
-
-    // Boundary log: warn level, no session id / payload content.
+    expect(getCachedSessionPayloadIdsForTesting().length).toBeLessThanOrEqual(2)
     expect(logFrontendError).toHaveBeenCalledWith(
       expect.objectContaining({ level: 'warn', source: 'acp.historyPersistence' })
     )
-    expect(vi.mocked(logFrontendError).mock.calls[0]?.[0]?.message).not.toMatch(/pin-1|m-1/)
+    expect(vi.mocked(logFrontendError).mock.calls[0]?.[0]?.message).not.toMatch(/pin-1|m-/)
+
+    mockHistoryApi.get.mockResolvedValueOnce(payload('pin-1', [msg('user', 'reloaded')]))
+    await expect(loadSessionPayload('pin-1')).resolves.toEqual(
+      payload('pin-1', [msg('user', 'reloaded')])
+    )
+    expect(mockHistoryApi.get).toHaveBeenCalledWith('pin-1')
   })
 
-  it('re-pinning an already-pinned session is a no-op (pin age preserved)', () => {
-    for (let index = 1; index <= MAX_PINNED_PAYLOADS; index += 1) {
-      const id = `rp-${index}`
-      setCachedSessionPayload(id, payload(id))
-      markSessionPayloadPinned(id)
-    }
-    // Re-pin the oldest: a no-op — no eviction, no log, all entries intact.
+  it('re-pinning an already-pinned session is a no-op', () => {
+    setCachedSessionPayload('rp-1', largePayload('rp-1'))
     markSessionPayloadPinned('rp-1')
     expect(logFrontendError).not.toHaveBeenCalled()
-    for (let index = 1; index <= MAX_PINNED_PAYLOADS; index += 1) {
-      expect(getCachedSessionPayload(`rp-${index}`)).toBeDefined()
-    }
+    markSessionPayloadPinned('rp-1')
+    expect(logFrontendError).not.toHaveBeenCalled()
+    expect(getPinnedSessionPayloadIds()).toEqual(['rp-1'])
+  })
 
-    // The next NEW pin still evicts rp-1 (oldest by insertion order — the
-    // no-op re-pin did not refresh its age), so a re-pinned session can never
-    // escape the oldest-first rotation.
-    setCachedSessionPayload('rp-9', payload('rp-9'))
-    markSessionPayloadPinned('rp-9')
-    expect(logFrontendError).toHaveBeenCalledTimes(1)
-    for (let index = 0; index <= INACTIVE_PAYLOAD_CACHE_BUDGET; index += 1) {
-      setCachedSessionPayload(`other-${index}`, payload(`other-${index}`))
-    }
-    expect(getCachedSessionPayload('rp-1')).toBeUndefined()
-    expect(getCachedSessionPayload('rp-2')).toBeDefined()
-    expect(getCachedSessionPayload('rp-9')).toBeDefined()
+  it('keeps a single active payload above budget as the scroll-back source', () => {
+    const huge = largePayload('huge', 'x'.repeat(2000))
+    _setPayloadCacheByteBudgetForTesting(100)
+    setCachedSessionPayload('huge', huge)
+    expect(getCachedSessionPayload('huge')).toBeDefined()
+    expect(logFrontendError).toHaveBeenCalledWith(
+      expect.objectContaining({ level: 'warn', source: 'acp.historyPersistence' })
+    )
   })
 
   it('saveSessionPayload never reads or writes the store (host-authored history)', async () => {

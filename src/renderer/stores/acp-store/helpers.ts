@@ -954,33 +954,23 @@ export function isLivePreparedSession(
 }
 
 /**
- * Maximum number of messages retained per session in the live React window.
- * Generous so normal single-session use never trims — only the multi-hour /
- * multi-session pathology that climbs toward GB engages. Older messages fall
- * out of the in-memory window but remain on disk, restorable via
- * `loadOlderMessages` on scroll-up.
+ * Maximum number of bounded cold-session view snapshots retained (Item #269).
+ * Shared by the explicit cold-suspend path and budget-driven transcript
+ * eviction so both keep the same bounded snapshot map.
  */
-export const MAX_LIVE_WINDOW_MESSAGES = 300
-
-/**
- * Maximum number of tool calls retained per session in the live React window
- * (CAP-2). Mirrors the host's persisted budget (`PERSISTED_TOOL_CALLS_LIMIT` =
- * 500 in acp-history-persistence) so the live calls plateau at the same size
- * the durable history keeps — older finished cards drop, in-flight calls are
- * always retained, and late updates for trimmed ids are already no-ops
- * (`_onToolCallUpdate`'s `idx === -1` path). File-change summaries do not
- * count toward the cap, so the list grows past it by one small summary per
- * dropped file-changing call.
- */
-export const MAX_LIVE_TOOL_CALLS = 500
+export const MAX_COLD_SESSION_SNAPSHOTS = 64
 
 /**
  * The restored-style summary of a file-changing call: its paths (both ends
  * of a move, every file of a multi-file edit), kind, status and line counts,
  * which the changed files list reads, without the diff text. Null for a call
  * that changes no file.
+ *
+ * Used when the global byte budget trims an old finished tool call: the heavy
+ * call is released from the live heap while the changed-files projection keeps
+ * its path-only summary outside the budget's dominant cost.
  */
-function fileChangeSummary(call: ToolCall): ToolCall | null {
+export function fileChangeSummary(call: ToolCall): ToolCall | null {
   if (call.kind !== 'edit' && call.kind !== 'delete' && call.kind !== 'move') return null
   const paths = toolCallChangedPaths(call)
   if (paths.length === 0) return null
@@ -996,51 +986,6 @@ function fileChangeSummary(call: ToolCall): ToolCall | null {
   const diffStat = describeToolCall(call).diffStat
   if (diffStat) summary.diffStat = diffStat
   return summary
-}
-
-/**
- * Cap a session's live tool calls at {@link MAX_LIVE_TOOL_CALLS}: drop the
- * OLDEST FINISHED calls (status `completed`/`failed`), always retaining
- * in-flight ones (`pending`/`in_progress`/absent status — never drop what we
- * can't prove finished). Subagent dispatches are never dropped either: each
- * is a row of the transcript, while the calls a subagent makes are its detail.
- * A dropped file-changing call leaves its {@link fileChangeSummary}, and
- * summaries never count toward the cap, so the changed files list keeps every
- * file the session touched. The result preserves relative order of survivors.
- */
-export function trimLiveToolCalls(calls: ToolCall[]): ToolCall[] {
-  if (calls.length <= MAX_LIVE_TOOL_CALLS) return calls
-  const liveCount = calls.reduce((count, call) => (call.restoredSummary ? count : count + 1), 0)
-  if (liveCount <= MAX_LIVE_TOOL_CALLS) return calls
-  let dropCount = liveCount - MAX_LIVE_TOOL_CALLS
-  const survivors: ToolCall[] = []
-  let liveSurvivors = 0
-  // Walk oldest→newest; finished calls (completed/failed — provably done) drop
-  // from the head until the cap holds. Absent status is treated as in-flight:
-  // never drop what we can't prove finished.
-  for (const call of calls) {
-    if (call.restoredSummary) {
-      survivors.push(call)
-      continue
-    }
-    if (
-      dropCount > 0 &&
-      call.subagent === undefined &&
-      (call.status === 'completed' || call.status === 'failed')
-    ) {
-      dropCount--
-      const summary = fileChangeSummary(call)
-      if (summary) survivors.push(summary)
-      continue
-    }
-    survivors.push(call)
-    liveSurvivors++
-  }
-  // Degenerate guard: more in-flight calls than the cap — keep the newest
-  // (never trim in-flight, and the array must not grow without bound).
-  let excess = liveSurvivors - MAX_LIVE_TOOL_CALLS
-  if (excess <= 0) return survivors
-  return survivors.filter((call) => call.restoredSummary || excess-- <= 0)
 }
 
 /** True when live (or mid-replay) session updates may mutate transcript maps. */
