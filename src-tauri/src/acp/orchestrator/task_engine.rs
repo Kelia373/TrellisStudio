@@ -110,6 +110,26 @@ impl OrchestratorEngine {
     }
 
     async fn launch_graph_task(self: &Arc<Self>, root: &str, effect: TaskEffect) {
+        self.launch_graph_task_with_run(root, effect, RunId::mint())
+            .await;
+    }
+
+    #[cfg(test)]
+    pub(super) async fn launch_graph_task_with_preminted_run(
+        self: &Arc<Self>,
+        root: &str,
+        effect: TaskEffect,
+        run: RunId,
+    ) {
+        self.launch_graph_task_with_run(root, effect, run).await;
+    }
+
+    async fn launch_graph_task_with_run(
+        self: &Arc<Self>,
+        root: &str,
+        effect: TaskEffect,
+        run: RunId,
+    ) {
         let plan = {
             let graphs = self.task_graphs.lock();
             graphs
@@ -119,7 +139,6 @@ impl OrchestratorEngine {
         let Some(plan) = plan else {
             return;
         };
-        let run = RunId::mint();
         let abandoned = tokio_util::sync::CancellationToken::new();
         // Reserve capacity before publishing the task as Running: a loser
         // stays Queued and parked instead of briefly showing a run it never
@@ -128,33 +147,29 @@ impl OrchestratorEngine {
             match self.reserve_start(&plan.caller, &plan.request, &abandoned, Some(run.clone())) {
                 Ok(reserved) => reserved,
                 Err(StartError::Capacity { .. }) => return,
-                Err(error) => {
+                Err(_) => {
                     let marked = {
                         let mut graphs = self.task_graphs.lock();
                         graphs
                             .get_mut(root)
                             .is_some_and(|graph| graph.mark_running(&effect.task_id, run.clone()))
                     };
-                    if marked
-                        && matches!(
-                            error,
-                            StartError::Disabled
-                                | StartError::UnknownAgent { .. }
-                                | StartError::AgentNotAllowed(_)
-                                | StartError::Depth { .. }
-                                | StartError::InvalidInput(_)
-                        )
-                    {
-                        // These refusals happen before a capacity slot or child
-                        // exists, so no abort path will report this pre-minted run.
+                    // Every refusal before a reservation (including a
+                    // pre-minted id collision) leaves no child that could
+                    // report this run later, so settle the task as Failed here
+                    // and consume the ready tasks the settle claimed.
+                    let effects = if marked {
                         self.note_task_graph_settle(
                             root,
                             &run,
                             TaskRunOutcome::Failed {
                                 at_ms: now_millis(),
                             },
-                        );
-                    }
+                        )
+                    } else {
+                        TaskSettleEffects::default()
+                    };
+                    self.after_run_settled(root, effects).await;
                     return;
                 }
             };
@@ -191,23 +206,8 @@ impl OrchestratorEngine {
                     graph.requeue(&effect.task_id);
                 }
             }
-            Err(
-                StartError::Disabled
-                | StartError::UnknownAgent { .. }
-                | StartError::AgentNotAllowed(_)
-                | StartError::Depth { .. }
-                | StartError::InvalidInput(_),
-            ) => {
-                // These refusals happen before a capacity slot or child exists,
-                // so no abort path will report this pre-minted run.
-                self.note_task_graph_settle(
-                    root,
-                    &run,
-                    TaskRunOutcome::Failed {
-                        at_ms: now_millis(),
-                    },
-                );
-            }
+            // Any other start error was cleaned up by `abort_start`, which
+            // already settled this run in the graph and woke ready tasks.
             Err(_) => {}
         }
     }

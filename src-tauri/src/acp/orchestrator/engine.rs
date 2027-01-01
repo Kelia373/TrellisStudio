@@ -287,6 +287,7 @@ impl OrchestratorEngine {
         reservation: Reservation,
         abandoned: tokio_util::sync::CancellationToken,
     ) -> Result<RunSummary, StartError> {
+        let root = checks.root.clone();
         let run = Arc::new(reservation.run.clone());
         let cancel = reservation.cancel.clone();
         let progress: Arc<Mutex<StartProgress>> = Arc::default();
@@ -313,20 +314,23 @@ impl OrchestratorEngine {
                 "the subagent was stopped while it was starting".to_string(),
             )),
         };
-        if let Err(error) = &outcome {
-            let end = if cancel.is_cancelled() {
-                if abandoned.is_cancelled() {
-                    if let Some(entry) = self.ledger.lock().runs.get_mut(&run) {
-                        entry.stop_origin.get_or_insert(StopOrigin::Parent);
+        match &outcome {
+            Ok(_) => drop(reservation),
+            Err(error) => {
+                let end = if cancel.is_cancelled() {
+                    if abandoned.is_cancelled() {
+                        if let Some(entry) = self.ledger.lock().runs.get_mut(&run) {
+                            entry.stop_origin.get_or_insert(StopOrigin::Parent);
+                        }
                     }
-                }
-                RunEnd::Cancelled
-            } else {
-                RunEnd::Failed(bounded(&error.to_string(), 512))
-            };
-            self.abort_start(&run, &progress, end).await;
+                    RunEnd::Cancelled
+                } else {
+                    RunEnd::Failed(bounded(&error.to_string(), 512))
+                };
+                self.abort_start(&run, &root, &progress, end, reservation)
+                    .await;
+            }
         }
-        drop(reservation);
         outcome
     }
 
