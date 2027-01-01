@@ -582,17 +582,19 @@ describe('Item #263 unified prewarm reuse and release lifecycle', () => {
       draftHomeByBot: {}
     })
 
-    // Background bot prewarm warms the process, never an empty shell session.
+    // Background bot prewarm warms the configured agent process, never an
+    // empty shell session. Bot flags and process identity are derived by the
+    // host from the bot identity on create_session, not by the renderer.
     prewarmBotSilently(bot, 'test.prewarm')
     await vi.waitFor(() => expect(useAcpStore.getState().agentStatus['agent-1']).toBe('connected'))
     expect(callsOf('acp_spawn_agent')).toHaveLength(1)
+    expect(callsOf('acp_spawn_agent')[0]?.args?.config).toMatchObject({
+      configId: CONFIG_ID,
+      args: []
+    })
     expect(callsOf('acp_new_session')).toEqual([])
     expect(useAcpStore.getState().preparedSessions).toEqual({})
-    const derivedConfigId = `${CONFIG_ID}::bot:${BOT_SLUG}`
-    expect(
-      useAcpStore.getState().agentConfigs.some((c) => c.id === derivedConfigId),
-      JSON.stringify(useAcpStore.getState().agentConfigs.map((c) => c.id))
-    ).toBe(true)
+    expect(useAcpStore.getState().agentConfigs.map((c) => c.id)).toEqual([CONFIG_ID])
 
     // A claimed ready bot warm slot is released when the bot is deleted.
     const botKey = prepareChatKey(CONFIG_ID, BOT_FOLDER, undefined, BOT_SLUG)
@@ -602,6 +604,11 @@ describe('Item #263 unified prewarm reuse and release lifecycle', () => {
       botHome: true
     })
     await vi.waitFor(() => expect(useAcpStore.getState().preparedSessions[botKey]).toBeDefined())
+    expect(
+      callsOf('acp_new_session').some(
+        (call) => (call.args as { botSlug?: string } | undefined)?.botSlug === BOT_SLUG
+      )
+    ).toBe(true)
     const warmSession = useAcpStore.getState().preparedSessions[botKey] as string
     useBotWorkspaceStore.getState().removeBotWorkspace(BOT_SLUG)
     await waitForDisposed(warmSession)

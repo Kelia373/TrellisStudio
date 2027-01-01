@@ -90,14 +90,11 @@ function entryMatchesAgentId(entry: SupportedAcpAgentEntry, agentId: string): bo
 }
 
 function entryMatchesConfig(entry: SupportedAcpAgentEntry, configId: string): boolean {
-  const base = configId.replace(/::bot:[^:]+$/, '')
   return (
     entry.configId === configId ||
     entry.config?.id === configId ||
-    entry.configId === base ||
-    entry.config?.id === base ||
-    sameAgentId(entry.configId, base) ||
-    (entry.config != null && sameAgentId(entry.config.id, base))
+    sameAgentId(entry.configId, configId) ||
+    (entry.config != null && sameAgentId(entry.config.id, configId))
   )
 }
 

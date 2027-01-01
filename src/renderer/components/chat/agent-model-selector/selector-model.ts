@@ -221,18 +221,6 @@ export function catalogFromSessionState(
 }
 
 /**
- * The configured base config id behind a bot's derived config key
- * (`<base>::bot:<slug>`), so a session running on a derived OpenCode config
- * still highlights the OpenCode tab and resolves its catalog.
- */
-export function baseAgentConfigId(configId: string | null | undefined): string | null {
-  if (!configId) return null
-  const trimmed = configId.trim()
-  if (!trimmed) return null
-  return trimmed.replace(/::bot:[^:]+$/, '')
-}
-
-/**
  * Resolve a requested model id against the ids an agent or its saved catalog
  * advertises. Exact ids win; otherwise a single provider-prefixed/unprefixed
  * suffix match is accepted (`apip-x/gpt-5` ↔ `gpt-5`). Two competing prefixed
@@ -519,28 +507,21 @@ export function agentTabViewId(tab: AgentTab, currentConfigId: string | null): s
   return tab.configId
 }
 
-/** True when this tab is the agent named by `configId`, including a legacy alias or bot-derived key. */
+/** True when this tab is the agent named by `configId`, including a legacy alias. */
 export function agentTabSelected(tab: AgentTab, configId: string | null): boolean {
   if (!configId) return false
-  const baseConfigId = baseAgentConfigId(configId) ?? configId
   if (tab.configId === configId || tab.config?.id === configId) return true
-  if (baseConfigId !== configId) {
-    if (tab.configId === baseConfigId || tab.config?.id === baseConfigId) return true
-    if (sameAgentId(tab.configId, baseConfigId)) return true
-    if (tab.config != null && sameAgentId(tab.config.id, baseConfigId)) return true
-  }
   if (sameAgentId(tab.configId, configId)) return true
   if (tab.config != null && sameAgentId(tab.config.id, configId)) return true
   // A registry tab's bare row id serves a legacy chat id. A custom tab that
   // reused that bare id stays a different agent.
   const registryId = registryAgentIdFromConfigs(tab.config?.id, tab.configId)
-  const wantedId = isLegacyAgentId(configId) ? configId : baseConfigId
   return (
     tab.entry != null &&
     registryId != null &&
-    isLegacyAgentId(wantedId) &&
-    registryId === canonicalAgentId(wantedId) &&
-    tab.entry.id === canonicalAgentId(wantedId)
+    isLegacyAgentId(configId) &&
+    registryId === canonicalAgentId(configId) &&
+    tab.entry.id === canonicalAgentId(configId)
   )
 }
 

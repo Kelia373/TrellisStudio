@@ -13,13 +13,13 @@ use crate::acp::config::{AgentConfig, AgentId, SessionId};
 #[derive(Debug, Clone)]
 pub struct AgentLaunch {
     /// The actual launch config the process was spawned with (including a
-    /// derived bot config id and its `extraArgs`).
+    /// host-derived bot config id and its `extraArgs`).
     pub config: AgentConfig,
-    /// The configured base config id: `config.config_id` with a `::bot:<slug>`
+    /// The configured base config id: `config.config_id` with any host bot
     /// derivation suffix stripped. `None` when the launch carried no id.
     pub base_config_id: Option<String>,
-    /// The derived config id (`<base>::bot:<slug>`) when the renderer spawned a
-    /// bot-derived config, else `None`.
+    /// The host-derived config id (`<base>::bot:<slug>`) when the process was
+    /// launched for a bot's derived flags/route, else `None`.
     pub derived_config_id: Option<String>,
     /// The real routing-slot account identity this process was spawned for
     /// (`codex:<id>`, `commandcode:<id>`, `provider:<id>`, ...), if explicit.

@@ -9,7 +9,6 @@ import {
   agentTabSelected,
   agentTabViewId,
   agentTrackCapacity,
-  baseAgentConfigId,
   buildAgentTabs,
   capabilitySummary,
   catalogFromPersisted,
@@ -894,7 +893,7 @@ describe('Item #240 model catalog and identity helpers', () => {
     expect(matchModelId(['a/x', 'b/x'], 'x')).toBeNull()
   })
 
-  it('a derived Bot config key maps to its base config and selects that agent tab', () => {
+  it('selects the matching agent tab by its configured id', () => {
     const base = config('acp-registry:opencode', 'OpenCode')
     const tab: AgentTab = {
       configId: base.id,
@@ -902,8 +901,8 @@ describe('Item #240 model catalog and identity helpers', () => {
       config: base,
       entry: null
     }
-    expect(baseAgentConfigId('acp-registry:opencode::bot:dev')).toBe('acp-registry:opencode')
-    expect(agentTabSelected(tab, 'acp-registry:opencode::bot:dev')).toBe(true)
+    expect(agentTabSelected(tab, 'acp-registry:opencode')).toBe(true)
+    expect(agentTabSelected(tab, 'acp-registry:claude-acp')).toBe(false)
   })
 
   it('OpenCode catalog keeps only models enabled on schedulable API providers', () => {

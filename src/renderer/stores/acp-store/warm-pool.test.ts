@@ -794,7 +794,7 @@ describe('warm session pool', () => {
   })
 
   describe('bot warm pool isolation', () => {
-    it('keys bot pools by botSlug so bots and plain chats never share a slot', () => {
+    it('keys bot warm slots by botSlug so bots and plain chats never share a slot', () => {
       const plain = prepareChatKey('cfg-1', '/work', undefined)
       const arch = prepareChatKey('cfg-1', '/work', undefined, 'arch')
       const ui = prepareChatKey('cfg-1', '/work', undefined, 'ui')

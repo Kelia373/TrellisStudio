@@ -31,7 +31,6 @@ import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
 import { filesystemApi } from '@/lib/api'
 import { agentForBot } from '@/lib/bot-agent'
 import { chatsOfBot } from '@/lib/bot-chats'
-import { isBotDerivedConfigId, pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import { effectiveBotChatEntries, useBotHomeTxnStore } from '@/lib/bot-home-txn'
 import { prewarmBotSilently } from '@/lib/bot-prewarm'
 import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
@@ -238,7 +237,7 @@ function releaseBotPreparedSessions(slug: string): void {
 }
 
 /**
- * Release process-only warm agents spawned for a deleted bot's derived config.
+ * Release process-only warm agents spawned for a deleted bot's folder.
  * An agent still serving a live chat/session is left alone (protected).
  */
 function releaseBotWarmProcesses(slug: string, folderPath?: string): void {
@@ -247,10 +246,7 @@ function releaseBotWarmProcesses(slug: string, folderPath?: string): void {
   const normalizedFolder = folderPath ? normalizeCwd(folderPath) : ''
   for (const [reuseKey, agentId] of Object.entries(state.configToLiveAgent ?? {})) {
     const parsed = parseReuseKey(reuseKey)
-    const configId = parsed.configId
-    const matchesBot =
-      isBotDerivedConfigId(configId, slug) ||
-      (normalizedFolder !== '' && normalizeCwd(parsed.cwd) === normalizedFolder)
+    const matchesBot = normalizedFolder !== '' && normalizeCwd(parsed.cwd) === normalizedFolder
     if (!matchesBot) continue
     if (agentId) agentIds.add(agentId)
   }
@@ -442,7 +438,6 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     useBotSettingsDraftStore.getState().dropScope(workspaceId)
     releaseBotPreparedSessions(slug)
     releaseBotWarmProcesses(slug, removedBot?.folderPath)
-    pruneBotDerivedConfigs(slug)
     // Unbind the deleted bot from local history so no ghost chat keeps a
     // `botSlug` pointing at a bot that no longer exists.
     const unbind = <

@@ -8,7 +8,9 @@ const host = vi.hoisted(() => ({
   bindings: {} as Record<string, Record<string, unknown>>,
   calls: [] as Array<{ command: string; args: Record<string, unknown> | undefined }>,
   initialDecision: null as Record<string, unknown> | null,
-  finalDecision: null as Record<string, unknown> | null
+  finalDecision: null as Record<string, unknown> | null,
+  sessionSeq: 0,
+  lastSessionId: null as string | null
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -145,6 +147,8 @@ function installHost(): void {
   host.calls = []
   host.initialDecision = null
   host.finalDecision = null
+  host.sessionSeq = 0
+  host.lastSessionId = null
   host.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
     host.calls.push({ command, args })
     switch (command) {
@@ -208,9 +212,12 @@ function installHost(): void {
               ...(route.poolId && route.poolId !== 'auto' ? { poolId: route.poolId } : {})
             }
           : null
-        if (binding) host.bindings['sess-slot2'] = binding
+        const sessionId = host.sessionSeq === 0 ? 'sess-slot2' : `sess-slot2-${host.sessionSeq + 1}`
+        host.sessionSeq += 1
+        host.lastSessionId = sessionId
+        if (binding) host.bindings[sessionId] = binding
         return {
-          sessionId: 'sess-slot2',
+          sessionId,
           agentId: 'live-slot2',
           modes: null,
           models: null,
@@ -429,7 +436,9 @@ describe('Item #238 unified routing launch and session binding', () => {
         (call) => call.command === 'acp_set_model' || call.command === 'acp_set_config_option'
       )
     ).toBe(false)
-    const session = useAcpStore.getState().sessions['sess-slot2']
+    const liveSessionId = host.lastSessionId
+    expect(liveSessionId).toBeTruthy()
+    const session = liveSessionId ? useAcpStore.getState().sessions[liveSessionId] : undefined
     expect(session).toBeDefined()
     const modelOption = session?.configOptions.find((option) => option.category === 'model')
     const thoughtOption = session?.configOptions.find(
@@ -437,7 +446,7 @@ describe('Item #238 unified routing launch and session binding', () => {
     )
     expect(modelOption?.currentValue).toBe('model-2')
     expect(thoughtOption?.currentValue).toBe('high')
-    expect(useSessionBindingsStore.getState().bindings['sess-slot2']).toMatchObject({
+    expect(useSessionBindingsStore.getState().bindings[liveSessionId ?? '']).toMatchObject({
       accountId: 'acct-2',
       agentId: 'agent-2',
       modelId: 'model-2',
