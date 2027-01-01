@@ -1,6 +1,6 @@
 {
  "sources": {
-  "src/renderer/components/terminal/command-editor/editor-keys.ts": "cc5a3f6df485ae48e35297e398e8124fb6660fca"
+  "src/renderer/components/terminal/command-editor/editor-keys.ts": "5bc9f01cdc05791faf73a7af4b823921e651aa28"
  },
  "cases": [
   {
@@ -354,6 +354,74 @@
      "head": 12,
      "submitted": [
       "git stash -u"
+     ],
+     "copied": [],
+     "eof": 0
+    }
+   ]
+  },
+  {
+   "name": "submit_resets_recall_cursor",
+   "doc": "",
+   "history": [
+    "ls",
+    "git status",
+    "git stash",
+    "echo hi"
+   ],
+   "steps": [
+    {
+     "key": "ArrowUp",
+     "handled": true,
+     "doc": "echo hi",
+     "anchor": 7,
+     "head": 7,
+     "submitted": [],
+     "copied": [],
+     "eof": 0
+    },
+    {
+     "key": "ArrowUp",
+     "handled": true,
+     "doc": "git stash",
+     "anchor": 9,
+     "head": 9,
+     "submitted": [],
+     "copied": [],
+     "eof": 0
+    },
+    {
+     "key": "Enter",
+     "handled": true,
+     "doc": "git stash",
+     "anchor": 9,
+     "head": 9,
+     "submitted": [
+      "git stash"
+     ],
+     "copied": [],
+     "eof": 0
+    },
+    {
+     "key": "ArrowDown",
+     "handled": false,
+     "doc": "git stash",
+     "anchor": 9,
+     "head": 9,
+     "submitted": [
+      "git stash"
+     ],
+     "copied": [],
+     "eof": 0
+    },
+    {
+     "key": "ArrowUp",
+     "handled": true,
+     "doc": "git stash",
+     "anchor": 9,
+     "head": 9,
+     "submitted": [
+      "git stash"
      ],
      "copied": [],
      "eof": 0

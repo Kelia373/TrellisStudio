@@ -12,6 +12,7 @@ import { commandDraftStore } from '@/lib/command-lifecycle/draft-store'
 import { readEditorRevision } from '@/lib/command-lifecycle/editor-revision'
 import { sessionStore } from '@/lib/command-lifecycle/session-store'
 import { logFrontendError } from '@/lib/log-api'
+import { useCommandHistoryStore } from '@/stores/command-history-store'
 
 import { type CompletionViewSource, completionView, showCompletion } from './completion-view'
 import { draftPersistence } from './draft-persistence'
@@ -142,6 +143,7 @@ function useEditorViewLifecycle(
     logEditorLifecycle('Command editor mounted')
     return () => {
       if (view.dom.contains(document.activeElement)) unmountRef.current?.()
+      useCommandHistoryStore.getState().resetRecall(terminalId)
       viewRef.current = null
       view.destroy()
       logEditorLifecycle('Command editor unmounted')

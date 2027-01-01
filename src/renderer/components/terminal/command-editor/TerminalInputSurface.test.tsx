@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createCommandDraftStore } from '@/lib/command-lifecycle/draft-store'
 import { sessionStore } from '@/lib/command-lifecycle/session-store'
+import { useCommandHistoryStore } from '@/stores/command-history-store'
 import { TerminalInputSurface } from './TerminalInputSurface'
 
 const geometryMethods = ['getClientRects', 'getBoundingClientRect'] as const
@@ -314,6 +315,61 @@ describe('mounted composer keymap', () => {
     press('ArrowUp')
     expect(view.state.doc.toString()).toBe('make test')
   })
+})
+
+it('keeps history and recall cursors isolated per project and terminal session', () => {
+  const draftStore = createCommandDraftStore()
+  draftStore.offer('iso-a', 'Editor', 'draft-a')
+  draftStore.offer('iso-b', 'Editor', 'draft-b')
+  const store = useCommandHistoryStore.getState()
+  const entry = { terminalName: 'Shell', terminalId: 't', timestamp: 1 }
+  store.addCommand({ ...entry, command: 'draft-a-old', projectId: 'p1' })
+  store.addCommand({ ...entry, command: 'draft-a-new', projectId: 'p1', timestamp: 2 })
+  store.addCommand({ ...entry, command: 'draft-b-cmd', projectId: 'p2', timestamp: 3 })
+  try {
+    render(
+      <>
+        <TerminalInputSurface
+          mode="Editor"
+          focused={false}
+          terminalId="iso-a"
+          projectId="p1"
+          draftStore={draftStore}
+        >
+          {null}
+        </TerminalInputSurface>
+        <TerminalInputSurface
+          mode="Editor"
+          focused={false}
+          terminalId="iso-b"
+          projectId="p2"
+          draftStore={draftStore}
+        >
+          {null}
+        </TerminalInputSurface>
+      </>
+    )
+    const views = screen
+      .getAllByRole('textbox', { name: 'Command editor' })
+      .map((element) => EditorView.findFromDOM(element)!)
+    const press = (view: EditorView, key: string) =>
+      act(() => {
+        runScopeHandlers(view, new KeyboardEvent('keydown', { key }), 'editor')
+      })
+
+    press(views[0], 'ArrowUp')
+    expect(views[0].state.doc.toString()).toBe('draft-a-new')
+    press(views[1], 'ArrowUp')
+    expect(views[1].state.doc.toString()).toBe('draft-b-cmd')
+    press(views[0], 'ArrowUp')
+    expect(views[0].state.doc.toString()).toBe('draft-a-old')
+    press(views[1], 'ArrowDown')
+    expect(views[1].state.doc.toString()).toBe('draft-b')
+    press(views[0], 'ArrowDown')
+    expect(views[0].state.doc.toString()).toBe('draft-a-new')
+  } finally {
+    useCommandHistoryStore.getState().setHistory([])
+  }
 })
 
 it('native clipboard paste sanitizes controls and bracket wrappers', () => {

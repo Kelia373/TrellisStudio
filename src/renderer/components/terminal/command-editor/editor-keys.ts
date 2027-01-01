@@ -16,6 +16,10 @@ import { EditorView, type KeyBinding, keymap } from '@codemirror/view'
 import { containsDisallowedControls } from '@/lib/command-lifecycle/completion-output'
 import { canTerminalWriteToPty } from '@/lib/command-lifecycle/input-guard'
 import type { InputMode } from '@/lib/command-lifecycle/transition'
+import {
+  type CommandHistoryRecallResult,
+  useCommandHistoryStore
+} from '@/stores/command-history-store'
 import type { KeyboardShortcutsConfig } from '@/types/settings'
 import { isAppOwnedTerminalShortcut } from '../keymap'
 
@@ -46,6 +50,15 @@ export function applyEditorPaste(
   return state.update(state.replaceSelection(sanitizeEditorPaste(payload.text))).state
 }
 
+export interface HistoryRecallController {
+  step: (
+    direction: -1 | 1,
+    draft: string,
+    history: readonly string[]
+  ) => CommandHistoryRecallResult | null
+  reset: () => void
+}
+
 export interface EditorKeymapDeps {
   isSubmitting?: () => boolean
   composition?: () => { open: boolean; text: string }
@@ -64,15 +77,11 @@ export interface EditorKeymapDeps {
     highlightedValue: string | undefined
     close: () => void
   }
+  /** Store-backed recall cursor; defaults to a per-editor session in the same store. */
+  recall?: HistoryRecallController
 }
 
 const recallChange = Annotation.define<boolean>()
-
-interface HistoryRecall {
-  draft: string
-  prefix: string
-  offset: number
-}
 
 function replaceBuffer(view: EditorView, text: string) {
   view.dispatch({
@@ -92,15 +101,11 @@ function replaceBuffer(view: EditorView, text: string) {
 interface KeymapContext {
   deps: EditorKeymapDeps
   appOwnedEvents: WeakSet<EditorView>
-  recalls: WeakMap<EditorView, HistoryRecall>
+  recall: HistoryRecallController
   composingEvents: WeakMap<EditorView, boolean>
 }
 
-function recallHandler(
-  { deps, recalls }: KeymapContext,
-  view: EditorView,
-  direction: -1 | 1
-): boolean {
+function recallHandler({ deps, recall }: KeymapContext, view: EditorView, direction: -1 | 1) {
   const popup = deps.historyPopup?.()
   if (popup?.open) {
     popup.move(direction)
@@ -115,24 +120,9 @@ function recallHandler(
   if (caret && boundary && Math.abs(caret.top - boundary.top) >= 1) {
     return direction === 1 ? cursorLineDown(view) : cursorLineUp(view)
   }
-  const previous = recalls.get(view)
-  if (!previous && direction === 1) return false
-  const session = previous ?? {
-    draft: view.state.doc.toString(),
-    prefix: view.state.doc.line(1).text,
-    offset: -1
-  }
-  const matches = deps.history().filter((entry) => entry.startsWith(session.prefix))
-  const offset = session.offset - direction
-  if (offset >= matches.length) return true
-  if (offset < 0) {
-    replaceBuffer(view, session.draft)
-    recalls.delete(view)
-    return true
-  }
-  session.offset = offset
-  recalls.set(view, session)
-  replaceBuffer(view, matches[matches.length - 1 - offset])
+  const result = recall.step(direction, view.state.doc.toString(), deps.history())
+  if (result === null) return false
+  if (result.text !== null) replaceBuffer(view, result.text)
   return true
 }
 
@@ -204,7 +194,7 @@ function undoRedoBindings({ appOwnedEvents }: KeymapContext): KeyBinding[] {
   ]
 }
 
-function enterBindings({ deps, recalls, composingEvents }: KeymapContext): KeyBinding[] {
+function enterBindings({ deps, recall, composingEvents }: KeymapContext): KeyBinding[] {
   const isComposing = (view: EditorView) =>
     deps.composition?.().open ?? (view.composing || composingEvents.get(view) === true)
   return [
@@ -223,10 +213,11 @@ function enterBindings({ deps, recalls, composingEvents }: KeymapContext): KeyBi
         const popup = deps.historyPopup?.()
         if (popup?.open) {
           if (popup.highlightedValue !== undefined) replaceBuffer(view, popup.highlightedValue)
-          recalls.delete(view)
+          recall.reset()
           popup.close()
           return true
         }
+        recall.reset()
         deps.submit(view.state.doc.toString())
         return true
       }
@@ -258,18 +249,26 @@ function submittingFilter(deps: EditorKeymapDeps): Extension {
   )
 }
 
+let fallbackRecallScope = 0
+
 export function editorKeymap(deps: EditorKeymapDeps): Extension {
+  const fallbackScope = `editor:${++fallbackRecallScope}`
+  const recall: HistoryRecallController = deps.recall ?? {
+    step: (direction, draft, history) =>
+      useCommandHistoryStore.getState().stepRecall(fallbackScope, '', history, direction, draft),
+    reset: () => useCommandHistoryStore.getState().resetRecall(fallbackScope)
+  }
   const context: KeymapContext = {
     deps,
     appOwnedEvents: new WeakSet(),
-    recalls: new WeakMap(),
+    recall,
     composingEvents: new WeakMap()
   }
   return [
     submittingFilter(deps),
     EditorView.updateListener.of((update) => {
       if (update.transactions.some((tr) => tr.docChanged && !tr.annotation(recallChange))) {
-        context.recalls.delete(update.view)
+        context.recall.reset()
       }
     }),
     Prec.highest(

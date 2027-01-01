@@ -8,7 +8,7 @@ import type {
 import { renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAddCommand } from '@/hooks/use-command-history'
-import { useCommandHistoryStore } from '@/stores/command-history-store'
+import { resetCommandHistoryStore, useCommandHistoryStore } from '@/stores/command-history-store'
 import {
   jsonBytes,
   STORE_VALUE_MAX_BYTES,
@@ -19,11 +19,16 @@ import {
   trimTerminalLayout
 } from '../persistence-trim'
 
-const { mockWrite } = vi.hoisted(() => ({
+const { mockRead, mockWrite } = vi.hoisted(() => ({
+  mockRead: vi.fn(async () => ({
+    success: false as const,
+    code: 'KEY_NOT_FOUND',
+    error: 'key not found'
+  })),
   mockWrite: vi.fn(async () => ({ success: true as const, data: undefined }))
 }))
 
-vi.mock('@/lib/api', () => ({ persistenceApi: { write: mockWrite } }))
+vi.mock('@/lib/api', () => ({ persistenceApi: { read: mockRead, write: mockWrite } }))
 
 function terminal(id: string, lines: number, transcriptLines: number): PersistedTerminal {
   return {
@@ -312,8 +317,11 @@ describe('trimSnapshotList', () => {
 })
 
 describe('command history writer', () => {
-  beforeEach(() => {
-    useCommandHistoryStore.setState({ entries: [] })
+  beforeEach(async () => {
+    resetCommandHistoryStore()
+    mockWrite.mockClear()
+    mockRead.mockClear()
+    await useCommandHistoryStore.getState().loadProjectHistory('p1')
   })
 
   const entry = (i: number, size: number) => ({

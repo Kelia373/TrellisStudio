@@ -12,6 +12,7 @@ import { useCommandHistoryStore } from '@/stores/command-history-store'
 import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { isAppOwnedTerminalShortcut } from '../keymap'
+import type { EditorKeymapDeps } from './editor-keys'
 import { TerminalInputSurface } from './TerminalInputSurface'
 import { useTerminalEditorKeymap } from './use-terminal-editor-keymap'
 
@@ -59,7 +60,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function mountKeys(draft = '', selection = '', allowWrite = true) {
+function mountKeys(
+  draft = '',
+  selection = '',
+  allowWrite = true,
+  extraDeps: Partial<EditorKeymapDeps> = {}
+) {
   commandDraftStore.offer('keys-live', 'Editor', draft)
   const viewRef: { current: EditorView | null } = { current: null }
   const opened: string[] = []
@@ -95,7 +101,10 @@ function mountKeys(draft = '', selection = '', allowWrite = true) {
         focused={false}
         viewRef={viewRef}
         allowWrite={allowWrite}
-        keymapDeps={selection ? { selection: () => selection } : undefined}
+        keymapDeps={{
+          ...(selection ? { selection: () => selection } : {}),
+          ...extraDeps
+        }}
       >
         <div />
       </TerminalInputSurface>
@@ -115,6 +124,59 @@ it('production Up recalls newest project history before older entries', () => {
   fireEvent.keyDown(view.contentDOM, { key: 'ArrowUp' })
   expect(view.state.doc.toString()).toBe('newest')
   fireEvent.keyDown(view.contentDOM, { key: 'ArrowUp' })
+  expect(view.state.doc.toString()).toBe('older')
+})
+
+it('production history follows the draft prefix, restores the draft and ends on edit', () => {
+  const store = useCommandHistoryStore.getState()
+  const entry = { terminalId: 'other-pane', terminalName: 'Shell', projectId: 'p1', timestamp: 1 }
+  store.addCommand({ ...entry, command: 'git status' })
+  store.addCommand({ ...entry, command: 'make test', timestamp: 2 })
+  store.addCommand({ ...entry, command: 'git stash', timestamp: 3 })
+  const { view } = mountKeys('git ')
+
+  fireEvent.keyDown(view.contentDOM, { key: 'ArrowUp' })
+  expect(view.state.doc.toString()).toBe('git stash')
+  fireEvent.keyDown(view.contentDOM, { key: 'ArrowUp' })
+  expect(view.state.doc.toString()).toBe('git status')
+  fireEvent.keyDown(view.contentDOM, { key: 'ArrowDown' })
+  expect(view.state.doc.toString()).toBe('git stash')
+  fireEvent.keyDown(view.contentDOM, { key: 'ArrowDown' })
+  expect(view.state.doc.toString()).toBe('git ')
+  expect(useCommandHistoryStore.getState().recalls['keys-live']).toBeUndefined()
+
+  fireEvent.keyDown(view.contentDOM, { key: 'ArrowUp' })
+  expect(view.state.doc.toString()).toBe('git stash')
+  act(() =>
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: 'make' },
+      userEvent: 'input.type'
+    })
+  )
+  expect(useCommandHistoryStore.getState().recalls['keys-live']).toBeUndefined()
+  fireEvent.keyDown(view.contentDOM, { key: 'ArrowDown' })
+  expect(view.state.doc.toString()).toBe('make')
+})
+
+it('production submit resets the recall cursor', () => {
+  const store = useCommandHistoryStore.getState()
+  const entry = { terminalId: 'other-pane', terminalName: 'Shell', projectId: 'p1', timestamp: 1 }
+  store.addCommand({ ...entry, command: 'older' })
+  store.addCommand({ ...entry, command: 'newest', timestamp: 2 })
+  const submit = vi.fn()
+  const { view } = mountKeys('', '', true, { submit })
+
+  fireEvent.keyDown(view.contentDOM, { key: 'ArrowUp' })
+  expect(view.state.doc.toString()).toBe('newest')
+  fireEvent.keyDown(view.contentDOM, { key: 'ArrowUp' })
+  expect(view.state.doc.toString()).toBe('older')
+  expect(useCommandHistoryStore.getState().recalls['keys-live']).toBeDefined()
+
+  fireEvent.keyDown(view.contentDOM, { key: 'Enter' })
+  expect(submit).toHaveBeenCalledWith('older')
+  expect(useCommandHistoryStore.getState().recalls['keys-live']).toBeUndefined()
+
+  fireEvent.keyDown(view.contentDOM, { key: 'ArrowDown' })
   expect(view.state.doc.toString()).toBe('older')
 })
 

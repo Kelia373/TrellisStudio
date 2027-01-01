@@ -4,6 +4,7 @@ import { clipboardApi, terminalApi } from '@/lib/api'
 import { canTerminalWriteToPty } from '@/lib/command-lifecycle/input-guard'
 import { sessionStore } from '@/lib/command-lifecycle/session-store'
 import { logFrontendError } from '@/lib/log-api'
+import { projectTargetId } from '@/lib/workspace-target'
 import { useCommandHistoryStore } from '@/stores/command-history-store'
 import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import type { EditorKeymapDeps } from './editor-keys'
@@ -67,18 +68,26 @@ export function useTerminalEditorKeymap(
   options: TerminalEditorKeymapOptions
 ): Partial<EditorKeymapDeps> {
   const { terminalId, projectId, viewRef } = options
+  const target = projectTargetId(projectId)
   return {
     isSubmitting: () => sessionStore.read(terminalId).phase === 'Submitting',
     composition: () => ({
       open: !!(viewRef.current?.composing || viewRef.current?.compositionStarted),
       text: ''
     }),
-    history: () =>
-      useCommandHistoryStore
+    history: () => {
+      if (!target) return []
+      return useCommandHistoryStore
         .getState()
-        .entries.filter((entry) => !!projectId && entry.projectId === projectId)
+        .entries.filter((entry) => entry.projectId === target)
         .map((entry) => entry.command)
-        .reverse(),
+        .reverse()
+    },
+    recall: {
+      step: (direction, draft, history) =>
+        useCommandHistoryStore.getState().stepRecall(terminalId, target, history, direction, draft),
+      reset: () => useCommandHistoryStore.getState().resetRecall(terminalId)
+    },
     selection: () => '',
     copy: copySelection,
     leave: () => {

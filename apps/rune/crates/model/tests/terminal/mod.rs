@@ -358,3 +358,26 @@ fn history_keeps_and_writes_what_the_web_client_does() {
     assert_eq!(history::key("p3"), "projects/p3/command-history");
     report("history", &failures);
 }
+
+#[test]
+fn history_loaded_caps_each_project_and_keeps_the_key_scope() {
+    let mut history = History::default();
+    history.add("p2-command", "zsh", "t1", "p2", 1, "p2-1".into());
+    let entries: Vec<history::Entry> = (0..history::MAX_ENTRIES + 10)
+        .map(|i| history::Entry {
+            command: format!("p1-{i}"),
+            terminal_name: "zsh".into(),
+            terminal_id: "t1".into(),
+            project_id: "leaked".into(),
+            timestamp: i as i64,
+            id: format!("e{i}"),
+        })
+        .collect();
+    history.loaded("p1", entries);
+    let p1: Vec<&history::Entry> = history.entries.iter().filter(|e| e.project_id == "p1").collect();
+    assert_eq!(p1.len(), history::MAX_ENTRIES);
+    assert_eq!(p1.first().map(|e| e.command.as_str()), Some("p1-0"));
+    assert_eq!(p1.last().map(|e| e.command.as_str()), Some("p1-499"));
+    assert_eq!(history.recall("p2"), ["p2-command"]);
+    assert_eq!(history.entries.iter().filter(|e| e.project_id == "leaked").count(), 0);
+}

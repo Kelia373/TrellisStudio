@@ -357,7 +357,7 @@ export async function recordRoutes() {
 // `useAddCommand` is a hook, so it cannot be called here; this repeats it around the real
 // store and `trimListToCap`.
 
-/** `useAddCommand` and `useCommandHistory`'s recall list, around the real store. */
+/** `recordCommand`'s add/write rules and `useCommandHistory`'s recall list, around the real store. */
 export function recordHistory() {
   const store = useCommandHistoryStore
   store.setState({ entries: [] })
@@ -377,21 +377,21 @@ export function recordHistory() {
     ['p1', 'echo "a\nb"'],
     ['p2', 'git stash'],
     ['p1', 'git stash pop'],
+    ['p1', 'x'.repeat(300)],
     ['p1', 'x'.repeat(300)]
   ]
   try {
     for (const [projectId, command] of adds) {
       clock += 1000
-      const trimmed = command.trim()
+      const added = store.getState().addCommand({
+        command,
+        terminalName: 'zsh',
+        terminalId: 't1',
+        projectId,
+        timestamp: Date.now()
+      })
       let write = null
-      if (trimmed) {
-        store.getState().addCommand({
-          command: trimmed,
-          terminalName: 'zsh',
-          terminalId: 't1',
-          projectId,
-          timestamp: Date.now()
-        })
+      if (added) {
         const projectEntries = store.getState().entries.filter((e) => e.projectId === projectId)
         write = {
           key: `projects/${projectId}/command-history`,
