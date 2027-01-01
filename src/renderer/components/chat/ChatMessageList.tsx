@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/message-scroller'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import type { SessionId } from '@/lib/acp-api'
+import { readChatScroll, rememberChatScroll } from '@/lib/chat-scroll-memory'
 import type { SelectionContext } from '@/lib/composer/selection-context'
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
 import type { NoteSourceState, ThreadNote } from '@/lib/thread-notes/note-model'
@@ -113,6 +114,8 @@ interface ChatMessageListProps {
   items: TimelineItem[]
   /** Active session — resets enter-animation baseline on switch. */
   sessionId: SessionId
+  /** Stable tab mount identity for cold-restore scroll memory (Item #269). */
+  memoryKey?: string
   /** True for the complete duration of an in-flight agent turn. */
   showRunningIndicator: boolean
   /** Seed the composer with a user message's text (edit affordance). */
@@ -145,6 +148,7 @@ function timelineItemId(it: TimelineItem): string {
 /** Props shared between the list and its virtualized inner timeline. */
 interface TimelineRenderProps {
   sessionId: SessionId
+  memoryKey?: string
   groupedItems: TurnTimelineItem[]
   lastMsgIndex: number
   enter: EnterTracker
@@ -242,6 +246,7 @@ function MeasuredTimelineRow({
  */
 function VirtualizedTimeline({
   sessionId,
+  memoryKey,
   groupedItems,
   lastMsgIndex,
   enter,
@@ -328,12 +333,48 @@ function VirtualizedTimeline({
     return () => setEndScroller(null)
   }, [virtualizer, setEndScroller])
 
-  // Open a session at its live edge. The list stays mounted across session
+  // Open a session at its live edge (or at its remembered reading position
+  // after a cold unmount), Item #269. The list stays mounted across session
   // switches, and new keys give `anchorTo: 'end'` nothing to anchor to.
+  const restoredMemoryKeyRef = useRef<string | null>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId retriggers the jump on a session switch
   useEffect(() => {
-    if (viewportEl) scrollToEnd('auto')
-  }, [sessionId, viewportEl, scrollToEnd])
+    if (!viewportEl) return
+    if (memoryKey && restoredMemoryKeyRef.current !== memoryKey) {
+      restoredMemoryKeyRef.current = memoryKey
+      const saved = readChatScroll(memoryKey)
+      if (saved && !saved.atBottom && saved.scrollTop > 0) {
+        const apply = (): void => {
+          if (viewportEl.isConnected !== false) viewportEl.scrollTop = saved.scrollTop
+        }
+        apply()
+        const frame =
+          typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => apply()) : null
+        return () => {
+          if (frame !== null) cancelAnimationFrame(frame)
+        }
+      }
+    }
+    scrollToEnd('auto')
+  }, [sessionId, viewportEl, scrollToEnd, memoryKey])
+
+  // Keep the reading position for cold unmount/remount (bounded module memory).
+  useEffect(() => {
+    if (!memoryKey || !viewportEl) return
+    const save = (): void => {
+      const { scrollTop, scrollHeight, clientHeight } = viewportEl
+      const atBottom =
+        scrollHeight <= clientHeight
+          ? scrollTop === 0
+          : scrollHeight - scrollTop - clientHeight <= BOTTOM_THRESHOLD_PX
+      rememberChatScroll(memoryKey, { scrollTop, atBottom })
+    }
+    viewportEl.addEventListener('scroll', save, { passive: true })
+    return () => {
+      save()
+      viewportEl.removeEventListener('scroll', save)
+    }
+  }, [memoryKey, viewportEl])
 
   // `followOnAppend` follows only when the count grows. A coalesced flush can
   // append rows and trim the same number from the head of the live window
@@ -653,6 +694,7 @@ function VirtualizedTimeline({
 export function ChatMessageList({
   items,
   sessionId,
+  memoryKey,
   showRunningIndicator,
   onEditMessage,
   onAddSelectionContext,
@@ -719,6 +761,7 @@ export function ChatMessageList({
             >
               <VirtualizedTimeline
                 sessionId={sessionId}
+                memoryKey={memoryKey}
                 groupedItems={stableItems}
                 lastMsgIndex={lastMsgIndex}
                 enter={enter}

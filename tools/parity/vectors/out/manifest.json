@@ -4,7 +4,7 @@
       "sources": {
         "src/renderer/stores/workspace-store/tree.ts": "f9b68ef60a19be48a31612c7fbb44ceea805187a",
         "src/renderer/stores/workspace-store/slices/pane.ts": "e05bd7c274370dca74f6202593de29436027c0c8",
-        "src/renderer/stores/workspace-store/slices/projects.ts": "e1bfbf9a8bd00e4f0ab182d7c993ef25a9c97215",
+        "src/renderer/stores/workspace-store/slices/projects.ts": "7efb940004470c300f23b903872eded75efc406d",
         "src/renderer/stores/workspace-store/slices/sync.ts": "ad3c4538050c7c608965243b9aed175eb5929b7f",
         "src/renderer/stores/workspace-store/slices/tabs.ts": "b115b1e432099d6168fcbf607a0d80fc1ca52577",
         "src/renderer/lib/diff-tab-identity.ts": "0747a66f3e793b31939459bd57f2870ded43dff9",

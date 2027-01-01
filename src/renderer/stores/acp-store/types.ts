@@ -230,10 +230,23 @@ export interface HeldBackgroundCommands extends BackgroundCommandList {
   agentId: AgentId
 }
 
+/** Minimal restorable view state kept while a cold chat's heavy snapshot is released (Item #269). */
+export interface ColdSessionSnapshot {
+  scrollTop: number
+  atBottom: boolean
+  capturedAt: number
+}
+
 export interface AcpSession {
   id: SessionId
   agentId: AgentId
   cwd: string
+  /**
+   * Ephemeral (Item #269): the heavy in-memory transcript maps were released
+   * while this chat sat in the cold tier. `hydrateColdSession` lazy-loads the
+   * persisted history back when the chat returns hot; cleared on hydrate.
+   */
+  transcriptReleased?: true
   /**
    * Owning `Project.id`. Persisted onto every history entry so the index can
    * be scoped per-project + per-worktree (`(projectId, cwd)`, with a
@@ -681,6 +694,8 @@ export interface AcpState {
   // Sessions
   sessions: Record<SessionId, AcpSession>
   activeSessionId: SessionId | null
+  /** Minimal restorable view state (scroll position) for cold-released chats (Item #269). */
+  coldSessionSnapshots: Record<SessionId, ColdSessionSnapshot>
 
   /** Agent-reported context window utilization keyed by session id. */
   sessionUsage: Record<SessionId, SessionUsage>
@@ -833,6 +848,17 @@ export interface AcpState {
   ) => Promise<SessionId>
   closeSession: (sessionId: SessionId) => Promise<void>
   setActiveSession: (sessionId: SessionId | null) => void
+  /**
+   * Release a cold background chat's heavy in-memory transcript maps while
+   * keeping its session record, index entry and minimal view snapshot. Refuses
+   * (returns false) for protected / live / non-durable sessions.
+   */
+  suspendColdSession: (
+    sessionId: SessionId,
+    snapshot?: { scrollTop: number; atBottom: boolean }
+  ) => boolean
+  /** Lazy-load durable history back into a cold-released session (idempotent). */
+  hydrateColdSession: (sessionId: SessionId) => Promise<void>
 
   // Actions — configured agents
   loadAgentConfigs: () => Promise<void>

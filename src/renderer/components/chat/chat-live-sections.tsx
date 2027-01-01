@@ -110,6 +110,8 @@ export function useLastUserBlocks(sessionId: SessionId, isVisible: boolean): Con
 interface ChatTimelineViewProps {
   sessionId: SessionId
   isVisible: boolean
+  /** Stable tab mount identity for cold-restore scroll memory (Item #269). */
+  memoryKey?: string
   worktreeProgressId: string | null | undefined
   showRunningIndicator: boolean
   filePathContext?: FilePathResolutionContext
@@ -122,6 +124,7 @@ interface ChatTimelineViewProps {
 export function ChatTimelineView({
   sessionId,
   isVisible,
+  memoryKey,
   worktreeProgressId,
   showRunningIndicator,
   filePathContext,
@@ -191,6 +194,7 @@ export function ChatTimelineView({
       <ChatMessageList
         items={timeline}
         sessionId={sessionId}
+        memoryKey={memoryKey}
         showRunningIndicator={showRunningIndicator}
         filePathContext={filePathContext}
         onEditMessage={onEditMessage}
@@ -201,6 +205,7 @@ export function ChatTimelineView({
     [
       timeline,
       sessionId,
+      memoryKey,
       showRunningIndicator,
       filePathContext,
       onEditMessage,

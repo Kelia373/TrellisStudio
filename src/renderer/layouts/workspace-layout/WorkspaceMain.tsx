@@ -54,7 +54,9 @@ export function WorkspaceMain({
   closingTerminalIds
 }: WorkspaceMainProps): React.JSX.Element {
   const { renameTerminal } = useTerminalActions()
-  // Every visited project's tree stays mounted; only the active one is visible.
+  // Tiered tree mounting (Item #269): the active tree is hot, the most recent
+  // parked trees (plus protected work) stay warm-mounted hidden, and older
+  // parked trees are cold (no host mounted; lazily remounted on activation).
   const mountedProjectIds = useMountedProjectIds()
   const activeTreeProjectId = useWorkspaceStore((state) => state.activeProjectId)
   // Flagged shell only: the SSH header is the top row in SSH mode (no

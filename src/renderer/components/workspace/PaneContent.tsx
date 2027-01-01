@@ -11,10 +11,14 @@ import { usePaneTopRow } from '@/components/shell/top-row-context'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { usePaneDnd } from '@/hooks/use-pane-dnd'
+import { useProtectedAcpSessionIds } from '@/hooks/use-panel-protection'
 import { useWindowLifecycleState, windowStateAllowsRender } from '@/hooks/use-visibility-state'
+import { readChatScroll } from '@/lib/chat-scroll-memory'
 import { OVERFLOW_CLIP } from '@/lib/overflow-clip'
+import { type PanelTier, WARM_CHAT_LIMIT } from '@/lib/panel-tiers'
 import { cn } from '@/lib/utils'
 import { parseWorkspaceTarget } from '@/lib/workspace-target'
+import { useAcpStore } from '@/stores/acp-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useTerminalActions, useTerminalStore } from '@/stores/terminal-store'
 import type { WorkspaceTab } from '@/stores/workspace-store'
@@ -29,12 +33,12 @@ import { DropZoneOverlay } from './DropZoneOverlay'
 import { usePaneScrollLock } from './use-pane-scroll-lock'
 import { WorkspaceTabBar } from './WorkspaceTabBar'
 
-/** Inactive tabs stay mounted but must not intercept clicks on the active tab beneath. */
+/** Warm inactive tabs stay mounted but must not intercept clicks on the active tab beneath. */
 const INACTIVE_TAB_PANE_CLASS = 'w-full h-full absolute inset-0 invisible pointer-events-none'
 
-// Memoized: every chat tab in a pane stays mounted and its props are two
-// primitives, so a tab switch re-renders only the two panels whose visibility
-// flipped instead of every chat the pane holds.
+// Memoized: warm chat tabs stay mounted and their props are primitives, so a
+// tab switch re-renders only the two panels whose visibility flipped instead
+// of every chat the pane holds; cold chats are unmounted by the tier gate below.
 const AgentChatPanel = lazy(() =>
   import('@/components/chat/AgentChatPanel').then((m) => ({ default: memo(m.AgentChatPanel) }))
 )
@@ -106,6 +110,7 @@ export function PaneContent({
   const hostTarget = parseWorkspaceTarget(hostProjectId)
   const hostBotSlug = hostTarget.kind === 'bot' ? hostTarget.slug : null
   const isActiveProject = useIsPaneProjectActive()
+  const protectedSessionIds = useProtectedAcpSessionIds()
   const treeProjectId = useProjectStore((state) => hostProjectId || state.activeProjectId)
   const terminalsInPane = useTerminalStore(
     useShallow((state) =>
@@ -151,6 +156,98 @@ export function PaneContent({
   const visibleTabId =
     isActiveProject && !launcherCoversPane && windowAllowsRender ? activeTab?.id : undefined
   const visibleBrowserTabId = visibleTabId
+
+  // --- Tiered chat panel mounting (Item #269) ------------------------------
+  // Hot: visible chat. Warm: the pane's active chat, the last 1-2 recently
+  // viewed chats, and any protected chat (running task / approval / question /
+  // subagent / launch handoff). Cold: every other background chat unmounts
+  // its heavy DOM and lazy-hydrates history on return; drafts and scroll
+  // position survive via composer persistence + bounded scroll memory.
+  const chatTabEntries = useMemo(
+    () =>
+      pane.tabs
+        .filter(
+          (tab): tab is Extract<WorkspaceTab, { type: 'agent-chat' }> => tab.type === 'agent-chat'
+        )
+        .map((tab) => ({ tab, key: tab.mountKey ?? tab.id })),
+    [pane.tabs]
+  )
+  const paneActiveChatKey =
+    activeTab?.type === 'agent-chat' ? (activeTab.mountKey ?? activeTab.id) : null
+  const visibleChatKey = visibleTabId
+    ? (chatTabEntries.find((entry) => entry.tab.id === visibleTabId)?.key ?? null)
+    : null
+  const [recentChatKeys, setRecentChatKeys] = useState<string[]>(() => {
+    const keys = chatTabEntries.map((entry) => entry.key)
+    if (paneActiveChatKey && keys.includes(paneActiveChatKey)) {
+      return [paneActiveChatKey, ...keys.filter((key) => key !== paneActiveChatKey)].slice(
+        0,
+        WARM_CHAT_LIMIT + 1
+      )
+    }
+    return keys.slice(0, WARM_CHAT_LIMIT + 1)
+  })
+  useEffect(() => {
+    if (!visibleChatKey) return
+    setRecentChatKeys((previous) =>
+      [visibleChatKey, ...previous.filter((key) => key !== visibleChatKey)].slice(
+        0,
+        WARM_CHAT_LIMIT + 1
+      )
+    )
+  }, [visibleChatKey])
+  const warmChatKeys = useMemo(() => {
+    const recentWithoutVisible = visibleChatKey
+      ? recentChatKeys.filter((key) => key !== visibleChatKey)
+      : recentChatKeys
+    return new Set(recentWithoutVisible.slice(0, WARM_CHAT_LIMIT))
+  }, [recentChatKeys, visibleChatKey])
+  const chatTiers = useMemo(
+    () =>
+      chatTabEntries.map(({ tab, key }) => {
+        const isHot = visibleTabId === tab.id
+        const isProtected = protectedSessionIds.has(tab.sessionId)
+        const isPaneActiveTab = pane.activeTabId === tab.id
+        const tier: PanelTier = isHot
+          ? 'hot'
+          : isProtected || isPaneActiveTab || warmChatKeys.has(key)
+            ? 'warm'
+            : 'cold'
+        return { tab, key, tier, isVisible: isHot }
+      }),
+    [chatTabEntries, visibleTabId, protectedSessionIds, pane.activeTabId, warmChatKeys]
+  )
+  const coldChatSignature = chatTiers
+    .filter((entry) => entry.tier === 'cold')
+    .map((entry) => `${entry.tab.sessionId}:${entry.key}`)
+    .join('\u0000')
+  const coldChatsRef = useRef(chatTiers.filter((entry) => entry.tier === 'cold'))
+  coldChatsRef.current = chatTiers.filter((entry) => entry.tier === 'cold')
+  useEffect(() => {
+    if (!coldChatSignature) return
+    const state = typeof useAcpStore.getState === 'function' ? useAcpStore.getState() : null
+    const suspend = state?.suspendColdSession
+    if (typeof suspend !== 'function') return
+    for (const entry of coldChatsRef.current) {
+      suspend(entry.tab.sessionId, readChatScroll(entry.key) ?? undefined)
+    }
+  }, [coldChatSignature])
+  const allChatsRef = useRef(chatTabEntries)
+  allChatsRef.current = chatTabEntries
+  // Unmounting this pane (its project tree went cold, or the workspace
+  // surface left) cold-releases every non-protected chat it owned; protected
+  // sessions are refused inside `suspendColdSession`.
+  useEffect(
+    () => () => {
+      const state = typeof useAcpStore.getState === 'function' ? useAcpStore.getState() : null
+      const suspend = state?.suspendColdSession
+      if (typeof suspend !== 'function') return
+      for (const entry of allChatsRef.current) {
+        suspend(entry.tab.sessionId, readChatScroll(entry.key) ?? undefined)
+      }
+    },
+    []
+  )
   // File drags from Explorer onto a chat surface belong to the composer drop
   // zone (attach as resource_link), not the pane-split editor drop overlay.
   const fileDragOnChatSurface =
@@ -610,33 +707,42 @@ export function PaneContent({
                 )
               })}
 
-            {pane.tabs
-              .filter((t): t is WorkspaceTab & { type: 'agent-chat' } => t.type === 'agent-chat')
-              .map((tab) => {
-                const isVisible = visibleTabId === tab.id
-                return (
-                  // Mount fade: a chat tab that appears while the launcher
-                  // exits reveals its content gradually — the text doesn't
-                  // pop in behind the morphing composer.
-                  // mountKey (not tab.id): remapAgentChatSession swaps the
-                  // tab id placeholder→real session, and keying on id would
-                  // unmount the whole chat panel — a blank flash + fade
-                  // replay. The stable key turns it into a sessionId prop
-                  // change on the same mounted AgentChatPanel.
-                  <motion.div
-                    key={tab.mountKey ?? tab.id}
-                    className={isVisible ? 'w-full h-full' : INACTIVE_TAB_PANE_CLASS}
-                    data-chat-tab-state={isVisible ? 'visible' : 'hidden'}
-                    initial={reducedMotion ? false : { opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    transition={{ duration: 0.22, ease: 'easeOut' }}
-                  >
-                    <Suspense fallback={<PaneSkeleton />}>
-                      <AgentChatPanel sessionId={tab.sessionId} isVisible={isVisible} />
-                    </Suspense>
-                  </motion.div>
-                )
-              })}
+            {chatTiers.map(({ tab, key, tier, isVisible }) => {
+              if (tier === 'cold') {
+                // Cold: no heavy panel DOM or store subscription is mounted.
+                // The acp store keeps the minimal session/index record, the
+                // composer draft persists, and scroll memory restores lazily.
+                return null
+              }
+              return (
+                // Mount fade: a chat tab that appears while the launcher
+                // exits reveals its content gradually — the text doesn't
+                // pop in behind the morphing composer.
+                // mountKey (not tab.id): remapAgentChatSession swaps the
+                // tab id placeholder→real session, and keying on id would
+                // unmount the whole chat panel — a blank flash + fade
+                // replay. The stable key turns it into a sessionId prop
+                // change on the same mounted AgentChatPanel.
+                <motion.div
+                  key={key}
+                  className={isVisible ? 'w-full h-full' : INACTIVE_TAB_PANE_CLASS}
+                  data-chat-tab-state={isVisible ? 'visible' : 'hidden'}
+                  data-chat-tab-tier={tier}
+                  data-chat-tab-session={tab.sessionId}
+                  initial={reducedMotion ? false : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.22, ease: 'easeOut' }}
+                >
+                  <Suspense fallback={<PaneSkeleton />}>
+                    <AgentChatPanel
+                      sessionId={tab.sessionId}
+                      isVisible={isVisible}
+                      memoryKey={key}
+                    />
+                  </Suspense>
+                </motion.div>
+              )
+            })}
 
             {/* Launcher→chat handoff boundary: the launcher unmounts through
                 AnimatePresence so its exit choreography (composer morph /

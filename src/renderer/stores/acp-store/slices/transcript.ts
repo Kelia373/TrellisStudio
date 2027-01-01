@@ -792,9 +792,10 @@ export type SessionTranscriptState = Pick<
  */
 export function dropSessionTranscriptState(
   state: SessionTranscriptState,
-  sessionId: SessionId
+  sessionId: SessionId,
+  opts: { keepLiveSwitchLinks?: boolean } = {}
 ): SessionTranscriptState {
-  dropSessionBookkeeping(sessionId)
+  dropSessionBookkeeping(sessionId, opts)
   forgetTurnTelemetry(sessionId)
   forgetHostReports(sessionId)
   for (const call of state.toolCalls[sessionId] ?? []) {
