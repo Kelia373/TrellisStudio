@@ -178,7 +178,10 @@ impl Line {
     /// `terminal_selection` the text selected in the terminal above.
     pub fn key(&mut self, key: Key, history: &[String], terminal_selection: &str, now: f64) -> Action {
         match key {
-            Key::Enter => Action::Submit(self.text()),
+            Key::Enter => {
+                self.recall = None;
+                Action::Submit(self.text())
+            }
             Key::ShiftEnter => {
                 self.apply(Command::Insert("\n".into()), now);
                 Action::Handled

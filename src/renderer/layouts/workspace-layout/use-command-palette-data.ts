@@ -1,4 +1,3 @@
-import { PersistenceKeys } from '@shared/types/persistence.types'
 import { useCallback } from 'react'
 import { toast } from 'sonner'
 import {
@@ -13,7 +12,7 @@ import {
 import { usePinnedCommandsLoader } from '@/hooks/use-pinned-commands'
 import { useRecentCommandsLoader } from '@/hooks/use-recent-commands'
 import { useCreateSnapshot, useSnapshotLoader } from '@/hooks/use-snapshots'
-import { persistenceApi, terminalApi } from '@/lib/api'
+import { terminalApi } from '@/lib/api'
 import { canTerminalWriteToPty } from '@/lib/command-lifecycle/input-guard'
 import { projectTargetId } from '@/lib/workspace-target'
 import { useCommandHistoryStore } from '@/stores/command-history-store'
@@ -40,6 +39,7 @@ export function useCommandPaletteData({ activeProjectId }: UseCommandPaletteData
   const commandHistory = useCommandHistory(projectId)
   // Explicit global history search stays available even without a project.
   const allCommandHistory = useAllCommandHistory()
+  const clearProjectHistory = useCommandHistoryStore((state) => state.clearProjectHistory)
   const createSnapshot = useCreateSnapshot(projectId)
 
   const handleCreateSnapshot = useCallback(
@@ -81,16 +81,15 @@ export function useCommandPaletteData({ activeProjectId }: UseCommandPaletteData
 
   const handleClearCommandHistory = useCallback(async () => {
     if (!projectId) return
-    // Persist empty array first, then clear in-memory on success
-    const result = await persistenceApi.write(PersistenceKeys.commandHistory(projectId), [])
-    if (!result.success) {
-      toast.error(`Failed to clear history: ${result.error}`)
-      throw new Error(result.error)
+    try {
+      // The store owns the single persistence path (write empty, then clear local).
+      await clearProjectHistory(projectId)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      toast.error(`Failed to clear history: ${message}`)
+      throw error
     }
-    // Only clear in-memory state after successful persistence
-    const { clearHistory } = useCommandHistoryStore.getState()
-    clearHistory(projectId)
-  }, [projectId])
+  }, [projectId, clearProjectHistory])
 
   return {
     commandHistory,

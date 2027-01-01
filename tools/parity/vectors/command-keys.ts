@@ -93,6 +93,18 @@ export const keyCases: KeyCase[] = [
     ]
   },
   {
+    name: 'submit_resets_recall_cursor',
+    doc: '',
+    history: HISTORY,
+    steps: [
+      { key: 'ArrowUp' },
+      { key: 'ArrowUp' },
+      { key: 'Enter' },
+      { key: 'ArrowDown' },
+      { key: 'ArrowUp' }
+    ]
+  },
+  {
     // jsdom has no layout, so Arrow Up and Down are pressed only on a draft's first or last line.
     name: 'recall_of_a_multi_line_entry',
     doc: '',

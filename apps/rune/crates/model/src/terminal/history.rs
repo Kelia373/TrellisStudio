@@ -1,7 +1,8 @@
 //! The commands sent from the command editor, per project (`stores/command-history-store.ts`,
-//! `hooks/use-command-history.ts`). Newest first, at most [`MAX_ENTRIES`] per project. After
-//! each accepted submit the project's list is written to the host store under [`key`], cut to
-//! the host's value cap from the oldest end. Arrow Up in the editor walks [`History::recall`].
+//! `hooks/use-command-history.ts`). Newest first, at most [`MAX_ENTRIES`] per project, with
+//! consecutive duplicates dropped. After each accepted submit the project's list is written to
+//! the host store under [`key`], cut to the host's value cap from the oldest end. Arrow Up in
+//! the editor walks [`History::recall`].
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,11 +47,15 @@ pub struct History {
 }
 
 impl History {
-    /// Records a sent command (`useAddCommand`). Blank commands are not kept. Returns the write
-    /// the project's list needs.
+    /// Records a sent command (`recordCommand`). Blank commands are not kept. A consecutive
+    /// duplicate of the project's newest command is a no-op. Returns the write the project's
+    /// list needs.
     pub fn add(&mut self, command: &str, terminal_name: &str, terminal_id: &str, project_id: &str, timestamp: i64, id: String) -> Option<Write> {
         let command = command.trim();
         if command.is_empty() {
+            return None;
+        }
+        if self.of_project(project_id).next().is_some_and(|newest| newest.command == command) {
             return None;
         }
         let entry = Entry {
@@ -76,12 +81,20 @@ impl History {
         Write { key: key(project_id), value: stored(json!(kept)) }
     }
 
-    /// A project's list read from the host store (`useCommandHistoryLoader`): it replaces that
-    /// project's entries in front of the other projects'.
+    /// A project's list read from the host store (`loadProjectHistory`): the key owns the
+    /// scope, the list is capped, and it replaces that project's entries in front of the other
+    /// projects'.
     pub fn loaded(&mut self, project_id: &str, entries: Vec<Entry>) {
         self.entries.retain(|e| e.project_id != project_id);
         let others = std::mem::take(&mut self.entries);
-        self.entries = entries;
+        self.entries = entries
+            .into_iter()
+            .take(MAX_ENTRIES)
+            .map(|mut entry| {
+                entry.project_id = project_id.to_owned();
+                entry
+            })
+            .collect();
         self.entries.extend(others);
     }
 
