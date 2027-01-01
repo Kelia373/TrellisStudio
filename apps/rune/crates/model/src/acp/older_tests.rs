@@ -141,7 +141,7 @@ fn a_dropped_session_lets_its_next_load_read_again() {
 }
 
 #[test]
-fn at_the_oldest_message_new_rows_do_not_read_again_until_the_window_trims() {
+fn at_the_oldest_message_new_rows_do_not_read_again_until_a_new_head() {
     let row = |id: &str| json!({ "id": id, "role": "agent", "blocks": [{ "type": "text", "text": id }], "streaming": false, "timestamp": 1, "hostSeq": 1 });
     let mut state: State = serde_json::from_value(json!({
         "sessions": {}, "messages": { "s1": [row("a")] }, "toolCalls": {}, "plans": {}, "commands": {},
@@ -165,14 +165,15 @@ fn at_the_oldest_message_new_rows_do_not_read_again_until_the_window_trims() {
     let streamed: ChatMessage = serde_json::from_value(row("b")).expect("a row");
     state.messages.get_mut("s1").expect("the chat").push(streamed);
     assert!(read(&apply(&mut state, load())).is_none());
-    // The window trims: its new head may have older history again.
-    state.book.durable_history.insert("s1".into());
-    let filler: Vec<ChatMessage> = (0..super::window::MAX_LIVE_WINDOW_MESSAGES)
-        .map(|n| serde_json::from_value(row(&format!("r{n}"))).expect("a row"))
-        .collect();
-    state.messages.get_mut("s1").expect("the chat").extend(filler);
-    state.trim_live_window("s1", &mut Vec::new());
-    assert!(read(&apply(&mut state, load())).is_some(), "a trimmed window reads again");
+    // A budget trim or a restored older page moves the head: it may have
+    // older history again.
+    let older: ChatMessage = serde_json::from_value(row("older")).expect("a row");
+    state
+        .messages
+        .get_mut("s1")
+        .expect("the chat")
+        .insert(0, older);
+    assert!(read(&apply(&mut state, load())).is_some(), "a new head reads again");
 }
 
 #[test]

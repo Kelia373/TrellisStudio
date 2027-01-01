@@ -292,13 +292,10 @@ impl State {
         self.book.history.redirected.push(open);
     }
 
-    fn install_spliced(&mut self, target: &str, band: Band, fx: &mut Vec<Effect>) {
+    fn install_spliced(&mut self, target: &str, band: Band, _fx: &mut Vec<Effect>) {
         self.messages.insert(target.to_owned(), band.messages);
-        let mut calls = band.tool_calls;
-        super::window::trim_live_tool_calls(&mut calls);
-        self.tool_calls.insert(target.to_owned(), calls);
+        self.tool_calls.insert(target.to_owned(), band.tool_calls);
         self.agent_switches.insert(target.to_owned(), band.switches);
-        self.trim_live_window(target, fx);
     }
 
     /// `respliceLiveSwitchTarget`: walk back through the chat's sources, by

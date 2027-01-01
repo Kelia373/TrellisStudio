@@ -2,8 +2,8 @@
   "stores": {
     "acp": {
       "sources": {
-        "src/renderer/stores/acp-store/slices/transcript.ts": "81855f39b9f3192339cd911e0ef3cb3ad069fd4e",
-        "src/renderer/stores/acp-store/helpers.ts": "79367748da8b27c68f97b01d6c895c56c23b937b",
+        "src/renderer/stores/acp-store/slices/transcript.ts": "dad71fada61f8bd490abaf64280c7fc90e1e0e44",
+        "src/renderer/stores/acp-store/helpers.ts": "71a7d6e9fa9fd777aea1d4ff89be3e6b8232ffc6",
         "src/renderer/stores/acp-store/shared-state.ts": "b8ff4094cd63986c1811f1e1d730b82a6be4f3c2",
         "src/renderer/stores/acp-store/rate-limit.ts": "29fce98761782e12f4d2ac499bb3788453d50124",
         "src/renderer/stores/prompt-queue-orchestration.ts": "2ebe2b07b8c9d4f60fdfce5e74af2de8f8281810",
@@ -15,7 +15,7 @@
         "src/renderer/stores/acp-store/subagent-lifecycle.ts": "3c384a68d9c9cf5078d7128733265e07dcf6b453",
         "src/renderer/stores/acp-store/subagent-transcript.ts": "b5669f195d70dca628699e3b966557a4d26a1bfe",
         "src/renderer/stores/acp-store/child-approvals.ts": "c0f312dcbacdca1535eac1450397a2b6f0410bda",
-        "src/renderer/stores/acp-store/slices/prompt.ts": "5bb2715d23c6be7c1786262fd1728efbd88ce0a4",
+        "src/renderer/stores/acp-store/slices/prompt.ts": "5d10d16476877d46706f49c214dcbdb835d8ead8",
         "src/renderer/stores/acp-store/slices/agent.ts": "27fb252ff94607c71fc88e88904d29650d485dce",
         "src/renderer/lib/browser-consent-api.ts": "653bc724d545e28af1b1a4b8e822138534f61acf",
         "src/renderer/stores/acp-store/host-session-reports.ts": "8ae4f30faff5eacf60c377f3e4913395e9d5ba3e",
@@ -26,7 +26,7 @@
         "src/renderer/stores/acp-store/model-catalog.ts": "99aee7c7a5002f043c54f334f0185678a4556bdf",
         "src/renderer/stores/acp-reuse-keys.ts": "c1a2366a2d0a8bb686a4f3f937af608265c68d3f",
         "src/renderer/lib/command-engine.ts": "edaa16577ceace3a0ea18f69ff74091e7ed176be",
-        "src/renderer/stores/acp-store/slices/session.ts": "ff0fafe48cd4fb53aa520a12e285d06455e2056d",
+        "src/renderer/stores/acp-store/slices/session.ts": "2335cdd2bf6ded23c5431245a7bd9e4419da2a45",
         "src/renderer/stores/acp-store/slices/import-sessions.ts": "154ca3fb722c5a7edd86d883b335f2d530e963c7",
         "src/renderer/components/chat/subagent-strip.ts": "7967ca6dbe626c7bbc2fb68ed4baaa9047c4e77a",
         "src/renderer/components/chat/tool-call-summary.ts": "dd533b9f18653865f0c872a940e2a90adabb558c",
@@ -35,7 +35,7 @@
         "src/shared/types/web-protocol.types.ts": "6e9b93478e1ebfdb201770f4b929cb168154d607",
         "src/renderer/stores/acp-store/composer-options.ts": "324f2f7eb28823137033797ef800208cab0619dc",
         "src/renderer/stores/acp-store/chat-tab-prune.ts": "d71996dd7ade033932cd54eab92b0db45edcae62",
-        "src/renderer/lib/acp-history-persistence.ts": "f3c162d1cc02badcc8bb9430fad26ac2ef68f627",
+        "src/renderer/lib/acp-history-persistence.ts": "9b422196b84c267a734480df650e61e37f289ee4",
         "src/renderer/stores/acp-store/agent-roster-watch.ts": "5e03abacf09822c32bfcd055e661c2a63dfd3bef",
         "src/renderer/stores/acp-store/browser-agent-tabs.ts": "17e0cfcad6dc3306c3d6823cc293f1f9b9c11130",
         "src/renderer/stores/acp-store/session-agent-config.ts": "5d19019e0ef31394b751fa19ac5509a460d5f46d",
@@ -51,7 +51,7 @@
         "src/renderer/lib/acp-transport/tauri-verdicts.ts": "2ea6b118cea8cdf7700c162cc74fef4a86f5f11c",
         "src/renderer/lib/agents/acp-registry.ts": "4578e9fb6dec97664c41eeb8573f269f6f0ed016",
         "src/renderer/stores/acp-store/slices/misc.ts": "af89ac71622c2c4afd59b9610a4fd6f9af97f8a4",
-        "src/renderer/stores/acp-store/slices/switch.ts": "a63e690975235c0973433af83d3af794d9283b10",
+        "src/renderer/stores/acp-store/slices/switch.ts": "2e4c1d4276e720fc3b695e4e32a0fbebcda40d4c",
         "src/renderer/stores/acp-store/registry-mcp-fingerprints.ts": "7626335c928a55bab4e0a460f23a8ceaa837a434",
         "src/renderer/stores/acp-store/ephemeral-ids.ts": "60d8281e7c6d76945ba08760580aa441605644f7",
         "src/renderer/stores/acp-store/slices/prompt-reconcile.ts": "1ba7b70dc6fdccc028c95b5128d2453b527e398b"

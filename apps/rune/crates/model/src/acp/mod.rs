@@ -362,10 +362,6 @@ pub struct Book {
     /// Per agent, the flight whose first browser open was let open by itself.
     #[serde(skip)]
     pub(crate) auto_open_granted: BTreeMap<String, FlightId>,
-    /// Per session, the older messages the reader paged in, which the live
-    /// window keeps on top of its bound.
-    #[serde(skip)]
-    pub(crate) backfill_counts: BTreeMap<String, usize>,
     /// Sessions whose `loadOlderMessages` is in flight.
     #[serde(skip)]
     pub(crate) loading_older: BTreeSet<String>,
@@ -374,15 +370,6 @@ pub struct Book {
     /// top on screen does not read the payload again.
     #[serde(skip)]
     pub(crate) at_oldest: BTreeMap<String, String>,
-    /// Sessions whose history is known durable, so their window may trim.
-    #[serde(skip)]
-    pub(crate) durable_history: BTreeSet<String>,
-    /// Sessions with no durable history: their window never trims.
-    #[serde(skip)]
-    pub(crate) untrimmable: BTreeSet<String>,
-    /// Sessions whose durability probe is in flight.
-    #[serde(skip)]
-    pub(crate) durability_probes: BTreeSet<String>,
     /// The user's Projects (`useProjectStore`), which the app keeps current:
     /// a spawn takes its Project, its env and its reuse key from them.
     #[serde(skip)]
@@ -524,7 +511,6 @@ impl Env<'_> {
 /// Apply one event.
 pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
     let mut fx = Vec::new();
-    let flushed = event.coalesced_session(state);
     match event {
         Event::UserPrompt(event, seq) => state.on_user_prompt(event, seq, env),
         Event::MessageChunk(event, seq) => state.on_message_chunk(event, seq, env, &mut fx),
@@ -840,9 +826,6 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         Event::AnswerFailed(answer, message, code) => {
             state.on_answer_failed(answer, &message, code.as_deref(), &mut fx);
         }
-    }
-    if let Some(session_id) = flushed {
-        state.trim_flushed(&session_id, &mut fx);
     }
     // A one-shot whose collector settled moves on after the handler, as the
     // TypeScript promise chain does.
