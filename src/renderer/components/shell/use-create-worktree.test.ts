@@ -9,7 +9,9 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   createSymlinks: vi.fn(),
   reconcile: vi.fn(),
+  toast: vi.fn(),
   toastSuccess: vi.fn(),
+  toastWarning: vi.fn(),
   toastError: vi.fn(),
   log: vi.fn(),
   order: [] as string[]
@@ -23,7 +25,13 @@ vi.mock('@/lib/worktree-reconciler', async (importOriginal) => ({
   reconcileProjectWorktrees: mocks.reconcile
 }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: mocks.log }))
-vi.mock('sonner', () => ({ toast: { success: mocks.toastSuccess, error: mocks.toastError } }))
+vi.mock('sonner', () => ({
+  toast: Object.assign(mocks.toast, {
+    success: mocks.toastSuccess,
+    warning: mocks.toastWarning,
+    error: mocks.toastError
+  })
+}))
 
 const NEW_PATH = '/work/.termul/worktrees/fix-login'
 const initialProjects = useProjectStore.getState().projects
@@ -172,14 +180,134 @@ describe('useCreateWorktree', () => {
     expect(useProjectStore.getState().isWorktreeOperationLocked).toBe(true)
   })
 
-  it('refuses a target path over 240 characters', async () => {
-    const project = seed({ path: `/work/${'a'.repeat(230)}` })
-    const { result } = renderHook(() => useCreateWorktree(project))
-    await act(async () => {
-      await result.current.create('fix-login')
+  it.each([
+    ['over 240 UTF-16 characters', `/work/${'a'.repeat(230)}`],
+    ['multi-byte, under 240 characters but over 200 UTF-8 bytes', `/work/${'中'.repeat(80)}`]
+  ])('sends a target path %s to the backend and shows PATH_TOO_LONG inline', async (_label, projectPath) => {
+    const project = seed({ path: projectPath })
+    mocks.create.mockResolvedValue({
+      success: false,
+      error: 'The worktree path is too long. Choose a shorter name.',
+      code: 'PATH_TOO_LONG'
     })
-    expect(result.current.error).toBe('Path too long')
-    expect(mocks.create).not.toHaveBeenCalled()
+    const { result } = renderHook(() => useCreateWorktree(project))
+    let status = ''
+    await act(async () => {
+      status = await result.current.create('fix-login')
+    })
+    expect(mocks.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath,
+        name: 'fix-login',
+        branch: 'fix-login',
+        isNewBranch: true
+      })
+    )
+    expect(status).toBe('failed')
+    expect(result.current.error).toBe('The worktree path is too long. Choose a shorter name.')
+    expect(mocks.toastError).toHaveBeenCalledWith('Failed to create worktree', {
+      description: 'The worktree path is too long. Choose a shorter name.'
+    })
+    expect(mocks.log).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(mocks.log.mock.calls)).not.toContain('fix-login')
+    expect(mocks.reconcile).not.toHaveBeenCalled()
+    expect(setPick).not.toHaveBeenCalled()
+  })
+
+  it('shows symlink warnings without a success toast when a link fails', async () => {
+    const project = seed({ symlinkDirs: ['node_modules', '.cache'] })
+    mocks.createSymlinks.mockResolvedValue({
+      success: true,
+      data: [
+        { path: `${NEW_PATH}/node_modules`, target: '/work/node_modules', status: 'failed' },
+        { path: `${NEW_PATH}/.cache`, target: '/work/.cache', status: 'skipped' }
+      ]
+    })
+    const { result } = renderHook(() => useCreateWorktree(project))
+    let status = ''
+    await act(async () => {
+      status = await result.current.create('fix-login')
+    })
+    expect(status).toBe('created')
+    expect(mocks.reconcile).toHaveBeenCalled()
+    expect(setPick).toHaveBeenCalledWith('p1', NEW_PATH)
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith('Worktree created with symlink warnings', {
+      description: '0 symlink(s) created, 1 skipped, 1 failed.'
+    })
+    expect(mocks.log).toHaveBeenCalledWith({
+      level: 'warn',
+      source: 'shell-worktree-switcher.symlinks',
+      message: '[worktree-symlinks] symlink setup partial: created=0 skipped=1 failed=1'
+    })
+    expect(JSON.stringify(mocks.log.mock.calls)).not.toContain('fix-login')
+    expect(useProjectStore.getState().isWorktreeOperationLocked).toBe(false)
+  })
+
+  it('warns when createSymlinks reports an unsuccessful result', async () => {
+    const project = seed({ symlinkDirs: ['node_modules'] })
+    mocks.createSymlinks.mockResolvedValue({
+      success: false,
+      error: 'FORBIDDEN /work/fix-login',
+      code: 'FORBIDDEN'
+    })
+    const { result } = renderHook(() => useCreateWorktree(project))
+    let status = ''
+    await act(async () => {
+      status = await result.current.create('fix-login')
+    })
+    expect(status).toBe('created')
+    expect(setPick).toHaveBeenCalledWith('p1', NEW_PATH)
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith('Worktree created with symlink warnings', {
+      description: 'Symlink setup had issues.'
+    })
+    expect(mocks.log).toHaveBeenCalledWith({
+      level: 'warn',
+      source: 'shell-worktree-switcher.symlinks',
+      message: '[worktree-symlinks] symlink setup failed code=FORBIDDEN'
+    })
+    expect(JSON.stringify(mocks.log.mock.calls)).not.toContain('fix-login')
+  })
+
+  it('warns when createSymlinks throws and still keeps the created worktree', async () => {
+    const project = seed({ symlinkDirs: ['node_modules'] })
+    mocks.createSymlinks.mockRejectedValue(new Error('denied /work/fix-login'))
+    const { result } = renderHook(() => useCreateWorktree(project))
+    let status = ''
+    await act(async () => {
+      status = await result.current.create('fix-login')
+    })
+    expect(status).toBe('created')
+    expect(mocks.reconcile).toHaveBeenCalled()
+    expect(setPick).toHaveBeenCalledWith('p1', NEW_PATH)
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith('Worktree created with symlink warnings', {
+      description: 'Symlink setup skipped.'
+    })
+    expect(mocks.log).toHaveBeenCalledWith({
+      level: 'warn',
+      source: 'shell-worktree-switcher.symlinks',
+      message: '[worktree-symlinks] symlink setup threw code=UNKNOWN'
+    })
+    expect(JSON.stringify(mocks.log.mock.calls)).not.toContain('fix-login')
+    expect(useProjectStore.getState().isWorktreeOperationLocked).toBe(false)
+  })
+
+  it('keeps the success toast when symlinks succeed without failures', async () => {
+    const project = seed({ symlinkDirs: ['node_modules'] })
+    mocks.createSymlinks.mockResolvedValue({
+      success: true,
+      data: [{ path: `${NEW_PATH}/node_modules`, target: '/work/node_modules', status: 'created' }]
+    })
+    const { result } = renderHook(() => useCreateWorktree(project))
+    let status = ''
+    await act(async () => {
+      status = await result.current.create('fix-login')
+    })
+    expect(status).toBe('created')
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('Worktree created')
+    expect(mocks.toastWarning).not.toHaveBeenCalled()
   })
 
   it('clears the inline error on request', async () => {

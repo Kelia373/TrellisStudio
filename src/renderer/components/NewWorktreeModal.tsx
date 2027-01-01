@@ -23,6 +23,7 @@ import { openTerminalAtCwd } from '@/lib/terminal-spawn'
 import { cn } from '@/lib/utils'
 import { randomUUID } from '@/lib/uuid'
 import { reconcileProjectWorktrees } from '@/lib/worktree-reconciler'
+import { setupWorktreeSymlinks } from '@/lib/worktree-symlinks'
 import { useOverlayRegistration } from '@/stores/overlay-stack-store'
 import { useProjectActions, useProjectStore } from '@/stores/project-store'
 import { useWorktreeProgressStore } from '@/stores/worktree-progress-store'
@@ -189,10 +190,6 @@ export function NewWorktreeModal({ isOpen, onClose, projectId }: NewWorktreeModa
 
     if (!worktreeName.trim()) return 'Name is required'
 
-    // Check for path length (Windows MAX_PATH = 260)
-    const targetPath = `${projectPath}/.termul/worktrees/${worktreeName}/`
-    if (targetPath.length > 240) return 'Path too long'
-
     return null
   }, [
     isGitRepo,
@@ -202,8 +199,7 @@ export function NewWorktreeModal({ isOpen, onClose, projectId }: NewWorktreeModa
     newBranchName,
     worktreeName,
     project,
-    sanitizeBranchName,
-    projectPath
+    sanitizeBranchName
   ])
 
   // Pre-check before modal can proceed
@@ -272,41 +268,31 @@ export function NewWorktreeModal({ isOpen, onClose, projectId }: NewWorktreeModa
 
         // Create symlinks for enabled directories
         const enabledDirs = Array.from(enabledSymlinkDirs)
-        if (enabledDirs.length > 0) {
-          try {
-            const symlinkResult = await worktreeApi.createSymlinks(
-              projectPath,
-              result.data.path,
-              enabledDirs
-            )
-            if (symlinkResult.success && symlinkResult.data) {
-              const created = symlinkResult.data.filter((r) => r.status === 'created').length
-              const skipped = symlinkResult.data.filter((r) => r.status === 'skipped').length
-              const failed = symlinkResult.data.filter((r) => r.status === 'failed').length
-              if (failed > 0) {
-                toast('Worktree created with symlink warnings', {
-                  description: `${created} symlink(s) created, ${skipped} skipped, ${failed} failed.`
-                })
-              } else {
-                toast('Worktree created', {
-                  description: `"${result.data.name}" created on branch "${result.data.branch}" with ${created} symlink(s).`
-                })
-              }
-            } else {
-              // Symlink creation failed but worktree was created successfully
-              toast('Worktree created', {
-                description: `"${result.data.name}" created on branch "${result.data.branch}". Symlink setup had issues.`
-              })
-            }
-          } catch {
-            // Symlink failure is non-blocking
-            toast('Worktree created', {
-              description: `"${result.data.name}" created on branch "${result.data.branch}". Symlink setup skipped.`
-            })
-          }
-        } else {
+        const symlinkOutcome = await setupWorktreeSymlinks({
+          projectPath,
+          worktreePath: result.data.path,
+          symlinkDirs: enabledDirs,
+          source: 'newWorktreeModal.symlinks'
+        })
+        if (symlinkOutcome.status === 'none') {
           toast('Worktree created', {
             description: `"${result.data.name}" created successfully on branch "${result.data.branch}".`
+          })
+        } else if (symlinkOutcome.status === 'warnings') {
+          toast('Worktree created with symlink warnings', {
+            description: `${symlinkOutcome.created} symlink(s) created, ${symlinkOutcome.skipped} skipped, ${symlinkOutcome.failed} failed.`
+          })
+        } else if (symlinkOutcome.status === 'ok') {
+          toast('Worktree created', {
+            description: `"${result.data.name}" created on branch "${result.data.branch}" with ${symlinkOutcome.created} symlink(s).`
+          })
+        } else if (symlinkOutcome.status === 'issues') {
+          toast('Worktree created', {
+            description: `"${result.data.name}" created on branch "${result.data.branch}". Symlink setup had issues.`
+          })
+        } else {
+          toast('Worktree created', {
+            description: `"${result.data.name}" created on branch "${result.data.branch}". Symlink setup skipped.`
           })
         }
 
