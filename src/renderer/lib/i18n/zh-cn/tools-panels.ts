@@ -458,6 +458,7 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Delete Snapshot': '删除快照',
   'Rename snapshot': '重命名快照',
   'Could not rename the snapshot. Try again.': '无法重命名快照，请重试。',
+  'Could not delete the snapshot. Try again.': '无法删除快照，请重试。',
   Restore: '恢复',
   'Restoring...': '正在恢复…',
   'Retry restore': '重试恢复',

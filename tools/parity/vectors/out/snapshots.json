@@ -67,8 +67,8 @@
    }
   },
   "initial": {
-   "snapshots": [],
-   "isLoading": false
+   "snapshotsByProject": {},
+   "loadingByProject": {}
   },
   "steps": [
    {
@@ -81,36 +81,40 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -123,8 +127,42 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ],
+      "p2": []
+     },
+     "loadingByProject": {
+      "p1": false,
+      "p2": false
+     }
     }
    }
   ]
@@ -197,8 +235,8 @@
    }
   },
   "initial": {
-   "snapshots": [],
-   "isLoading": false
+   "snapshotsByProject": {},
+   "loadingByProject": {}
   },
   "steps": [
    {
@@ -211,36 +249,40 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -381,44 +423,48 @@
      }
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "1795168800000-4fzzzxjyl",
-       "projectId": "p1",
-       "name": "Before deploy",
-       "createdAt": "2026-11-20T10:00:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "1795168800000-4fzzzxjyl",
+        "projectId": "p1",
+        "name": "Before deploy",
+        "createdAt": "2026-11-20T10:00:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -525,53 +571,57 @@
      }
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "1795168800000-4fzzzxjyl",
-       "projectId": "p1",
-       "name": "With notes",
-       "description": "Two terminals",
-       "createdAt": "2026-11-20T10:00:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      },
-      {
-       "id": "1795168800000-4fzzzxjyl",
-       "projectId": "p1",
-       "name": "Before deploy",
-       "createdAt": "2026-11-20T10:00:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "1795168800000-4fzzzxjyl",
+        "projectId": "p1",
+        "name": "With notes",
+        "description": "Two terminals",
+        "createdAt": "2026-11-20T10:00:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       },
+       {
+        "id": "1795168800000-4fzzzxjyl",
+        "projectId": "p1",
+        "name": "Before deploy",
+        "createdAt": "2026-11-20T10:00:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    }
   ]
@@ -580,8 +630,8 @@
   "store": "snapshots",
   "name": "creates_the_first_snapshot_of_a_project",
   "initial": {
-   "snapshots": [],
-   "isLoading": false
+   "snapshotsByProject": {},
+   "loadingByProject": {}
   },
   "steps": [
    {
@@ -667,17 +717,19 @@
      }
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "1795168800000-4fzzzxjyl",
-       "projectId": "p2",
-       "name": "First",
-       "createdAt": "2026-11-20T10:00:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p2": [
+       {
+        "id": "1795168800000-4fzzzxjyl",
+        "projectId": "p2",
+        "name": "First",
+        "createdAt": "2026-11-20T10:00:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {}
     }
    }
   ]
@@ -753,8 +805,8 @@
    }
   },
   "initial": {
-   "snapshots": [],
-   "isLoading": false
+   "snapshotsByProject": {},
+   "loadingByProject": {}
   },
   "steps": [
    {
@@ -799,8 +851,10 @@
      "error": "Failed to read persisted snapshots: code=IO_ERROR error=snapshots/p1"
     },
     "state": {
-     "snapshots": [],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": []
+     },
+     "loadingByProject": {}
     }
    }
   ]
@@ -876,8 +930,8 @@
    }
   },
   "initial": {
-   "snapshots": [],
-   "isLoading": false
+   "snapshotsByProject": {},
+   "loadingByProject": {}
   },
   "steps": [
    {
@@ -890,36 +944,40 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -1053,36 +1111,40 @@
      "error": "Failed to persist snapshot: disk full"
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    }
   ]
@@ -1155,8 +1217,8 @@
    }
   },
   "initial": {
-   "snapshots": [],
-   "isLoading": false
+   "snapshotsByProject": {},
+   "loadingByProject": {}
   },
   "steps": [
    {
@@ -1169,36 +1231,40 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -1285,36 +1351,40 @@
      "ok": true
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "After the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "After the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -1379,26 +1449,30 @@
      "ok": true
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "After the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "After the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -1415,26 +1489,30 @@
      "ok": true
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "After the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "After the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -1450,26 +1528,30 @@
      "ok": true
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "After the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "After the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    }
   ]
@@ -1545,8 +1627,8 @@
    }
   },
   "initial": {
-   "snapshots": [],
-   "isLoading": false
+   "snapshotsByProject": {},
+   "loadingByProject": {}
   },
   "steps": [
    {
@@ -1559,36 +1641,40 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -1675,36 +1761,40 @@
      "error": "Failed to persist snapshot rename: disk full"
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -1781,27 +1871,40 @@
      "error": "Failed to persist snapshot delete: disk full"
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -1814,27 +1917,40 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -1858,34 +1974,47 @@
      "error": "snapshot list unreadable for rename: snapshots/p1"
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    }
   ]
  },
  {
   "store": "snapshots",
-  "name": "delete_keeps_the_local_removal_when_the_list_is_missing_or_unreadable",
+  "name": "delete_keeps_missing_lists_removed_and_rolls_back_when_the_list_cannot_be_read",
   "context": {
    "reads": {
     "snapshots/p1": {
@@ -1951,8 +2080,8 @@
    }
   },
   "initial": {
-   "snapshots": [],
-   "isLoading": false
+   "snapshotsByProject": {},
+   "loadingByProject": {}
   },
   "steps": [
    {
@@ -1965,36 +2094,40 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -2007,36 +2140,40 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -2059,28 +2196,32 @@
      "ok": true
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -2094,28 +2235,32 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -2138,19 +2283,249 @@
      "error": "Failed to read persisted snapshots for delete: snapshots/p1"
     },
     "state": {
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "store": "snapshots",
+  "name": "delete_rolls_back_at_its_original_position_when_the_write_fails",
+  "context": {
+   "reads": {
+    "snapshots/p1": {
      "snapshots": [
       {
        "id": "s3",
        "projectId": "p1",
        "name": "Release candidate",
-       "description": "Green CI",
        "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
+       "terminals": [
+        {
+         "id": "t1",
+         "name": "Terminal 1",
+         "shell": "bash",
+         "cwd": "/w/alpha",
+         "scrollback": [
+          "$ ls",
+          "README.md"
+         ]
+        }
+       ],
+       "activeTerminalId": "t1",
+       "description": "Green CI",
        "tag": "stable"
+      },
+      {
+       "id": "s2",
+       "projectId": "p1",
+       "name": "Before the refactor",
+       "createdAt": "2026-11-19T08:30:00.000Z",
+       "terminals": [
+        {
+         "id": "t1",
+         "name": "Terminal 1",
+         "shell": "bash",
+         "cwd": "/w/alpha",
+         "scrollback": []
+        },
+        {
+         "id": "t2",
+         "name": "Server",
+         "shell": "bash",
+         "cwd": "/w/alpha/server",
+         "scrollback": [
+          "listening on 8080"
+         ]
+        }
+       ],
+       "activeTerminalId": "t1"
+      },
+      {
+       "id": "s1",
+       "projectId": "p1",
+       "name": "First",
+       "createdAt": "2026-11-19T08:30:00.000Z",
+       "terminals": [],
+       "activeTerminalId": null,
+       "description": "Empty workspace"
       }
      ],
-     "isLoading": false
+     "updatedAt": "2026-11-19T09:00:00.000Z"
+    }
+   },
+   "writeFailures": {
+    "snapshots/p1": "disk full"
+   }
+  },
+  "initial": {
+   "snapshotsByProject": {},
+   "loadingByProject": {}
+  },
+  "steps": [
+   {
+    "event": {
+     "action": "loadSnapshots",
+     "args": [
+      "p1"
+     ]
+    },
+    "ids": [],
+    "effects": [],
+    "state": {
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
+    }
+   },
+   {
+    "event": {
+     "action": "deleteSnapshot",
+     "args": [
+      "s2"
+     ]
+    },
+    "ids": [],
+    "effects": [
+     {
+      "kind": "writeSnapshots",
+      "key": "snapshots/p1",
+      "record": {
+       "snapshots": [
+        {
+         "id": "s3",
+         "projectId": "p1",
+         "name": "Release candidate",
+         "createdAt": "2026-11-19T08:30:00.000Z",
+         "terminals": [
+          {
+           "id": "t1",
+           "name": "Terminal 1",
+           "shell": "bash",
+           "cwd": "/w/alpha",
+           "scrollback": [
+            "$ ls",
+            "README.md"
+           ]
+          }
+         ],
+         "activeTerminalId": "t1",
+         "description": "Green CI",
+         "tag": "stable"
+        },
+        {
+         "id": "s1",
+         "projectId": "p1",
+         "name": "First",
+         "createdAt": "2026-11-19T08:30:00.000Z",
+         "terminals": [],
+         "activeTerminalId": null,
+         "description": "Empty workspace"
+        }
+       ]
+      }
+     },
+     {
+      "kind": "log",
+      "level": "error",
+      "source": "snapshot-store.deleteSnapshot",
+      "message": "snapshot delete failed project=p1 Failed to persist snapshot delete: disk full"
+     }
+    ],
+    "result": {
+     "error": "Failed to persist snapshot delete: disk full"
+    },
+    "state": {
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    }
   ]
@@ -2223,8 +2598,8 @@
    }
   },
   "initial": {
-   "snapshots": [],
-   "isLoading": false
+   "snapshotsByProject": {},
+   "loadingByProject": {}
   },
   "steps": [
    {
@@ -2237,36 +2612,40 @@
     "ids": [],
     "effects": [],
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -2305,36 +2684,40 @@
      "activeTerminalId": "t1"
     },
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    },
    {
@@ -2349,36 +2732,40 @@
     "effects": [],
     "result": null,
     "state": {
-     "snapshots": [
-      {
-       "id": "s3",
-       "projectId": "p1",
-       "name": "Release candidate",
-       "description": "Green CI",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 1,
-       "processCount": 0,
-       "tag": "stable"
-      },
-      {
-       "id": "s2",
-       "projectId": "p1",
-       "name": "Before the refactor",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 2,
-       "processCount": 0
-      },
-      {
-       "id": "s1",
-       "projectId": "p1",
-       "name": "First",
-       "description": "Empty workspace",
-       "createdAt": "2026-11-19T08:30:00.000Z",
-       "paneCount": 0,
-       "processCount": 0
-      }
-     ],
-     "isLoading": false
+     "snapshotsByProject": {
+      "p1": [
+       {
+        "id": "s3",
+        "projectId": "p1",
+        "name": "Release candidate",
+        "description": "Green CI",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 1,
+        "processCount": 0,
+        "tag": "stable"
+       },
+       {
+        "id": "s2",
+        "projectId": "p1",
+        "name": "Before the refactor",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 2,
+        "processCount": 0
+       },
+       {
+        "id": "s1",
+        "projectId": "p1",
+        "name": "First",
+        "description": "Empty workspace",
+        "createdAt": "2026-11-19T08:30:00.000Z",
+        "paneCount": 0,
+        "processCount": 0
+       }
+      ]
+     },
+     "loadingByProject": {
+      "p1": false
+     }
     }
    }
   ]
@@ -2387,8 +2774,8 @@
   "store": "snapshots",
   "name": "trims_output_first_then_the_oldest_snapshots",
   "initial": {
-   "snapshots": [],
-   "isLoading": false
+   "snapshotsByProject": {},
+   "loadingByProject": {}
   },
   "steps": [
    {
@@ -2532,8 +2919,8 @@
      "droppedIds": []
     },
     "state": {
-     "snapshots": [],
-     "isLoading": false
+     "snapshotsByProject": {},
+     "loadingByProject": {}
     }
    },
    {
@@ -2777,8 +3164,8 @@
      "droppedIds": []
     },
     "state": {
-     "snapshots": [],
-     "isLoading": false
+     "snapshotsByProject": {},
+     "loadingByProject": {}
     }
    },
    {
@@ -2956,8 +3343,8 @@
      "droppedIds": []
     },
     "state": {
-     "snapshots": [],
-     "isLoading": false
+     "snapshotsByProject": {},
+     "loadingByProject": {}
     }
    },
    {
@@ -3096,8 +3483,8 @@
      ]
     },
     "state": {
-     "snapshots": [],
-     "isLoading": false
+     "snapshotsByProject": {},
+     "loadingByProject": {}
     }
    }
   ]

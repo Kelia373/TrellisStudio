@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
+import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Snapshot } from '@/types/project'
 
@@ -246,5 +247,19 @@ describe('WorkspaceSnapshots modal ownership across workspace targets', () => {
       expect(mocks.renameSnapshot).toHaveBeenCalledWith('snap-b', 'Beta renamed')
     })
     expect(mocks.renameSnapshot).not.toHaveBeenCalledWith('snap-a', expect.anything())
+  })
+
+  it('surfaces a visible toast when delete fails (rollback handled by the store)', async () => {
+    mobileRef.current = true
+    mocks.deleteSnapshot.mockRejectedValue(new Error('disk full'))
+    render(renderTree())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete snapshot' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Could not delete the snapshot. Try again.')
+    })
+    expect(screen.getByTestId('delete-snapshot-modal')).toBeInTheDocument()
   })
 })

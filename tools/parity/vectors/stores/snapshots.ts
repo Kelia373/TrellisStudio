@@ -58,7 +58,7 @@ export const snapshotsRecorder: StoreRecorder = {
   store: 'snapshots',
   sources: ['src/renderer/stores/snapshot-store.ts', 'src/renderer/lib/persistence-trim.ts'],
   reset(context) {
-    useSnapshotStore.setState({ snapshots: [], isLoading: false })
+    useSnapshotStore.getState().clearSnapshots()
     snapshotMock.active = true
     snapshotMock.writeFailures.clear()
     for (const key of KEYS) {
@@ -77,8 +77,8 @@ export const snapshotsRecorder: StoreRecorder = {
   },
   seed() {},
   snapshot() {
-    const { snapshots, isLoading } = useSnapshotStore.getState()
-    return { snapshots, isLoading }
+    const { snapshotsByProject, loadingByProject } = useSnapshotStore.getState()
+    return { snapshotsByProject, loadingByProject }
   },
   dispatch({ action, args }) {
     const store = useSnapshotStore.getState()
@@ -238,7 +238,7 @@ export const snapshotsScenarios: Scenario[] = [
     ]
   },
   {
-    name: 'delete_keeps_the_local_removal_when_the_list_is_missing_or_unreadable',
+    name: 'delete_keeps_missing_lists_removed_and_rolls_back_when_the_list_cannot_be_read',
     context: { reads: { 'snapshots/p1': LIST } },
     steps: [
       ev('loadSnapshots', 'p1'),
@@ -247,6 +247,11 @@ export const snapshotsScenarios: Scenario[] = [
       ev('hostFails', 'snapshots/p1', 'IO_ERROR'),
       ev('deleteSnapshot', 's1')
     ]
+  },
+  {
+    name: 'delete_rolls_back_at_its_original_position_when_the_write_fails',
+    context: { reads: { 'snapshots/p1': LIST }, writeFailures: { 'snapshots/p1': 'disk full' } },
+    steps: [ev('loadSnapshots', 'p1'), ev('deleteSnapshot', 's2')]
   },
   {
     name: 'gets_a_snapshot_with_its_terminals',

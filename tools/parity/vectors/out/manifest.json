@@ -265,7 +265,7 @@
     },
     "snapshots": {
       "sources": {
-        "src/renderer/stores/snapshot-store.ts": "c5d04ffcd2ab974d74ddea11dc94412c23d2e526",
+        "src/renderer/stores/snapshot-store.ts": "3547ee4c40798259903be047e507f51ba2cebb54",
         "src/renderer/lib/persistence-trim.ts": "abbb5edd6acf7a7f674afd6e54c99b9fb644dd0b"
       },
       "vectors": [
@@ -276,7 +276,8 @@
         "create_rolls_back_when_the_write_fails",
         "renames_and_deletes_only_the_picked_snapshot",
         "rename_rolls_back_when_the_write_fails_or_the_list_is_gone",
-        "delete_keeps_the_local_removal_when_the_list_is_missing_or_unreadable",
+        "delete_keeps_missing_lists_removed_and_rolls_back_when_the_list_cannot_be_read",
+        "delete_rolls_back_at_its_original_position_when_the_write_fails",
         "gets_a_snapshot_with_its_terminals",
         "trims_output_first_then_the_oldest_snapshots"
       ]
