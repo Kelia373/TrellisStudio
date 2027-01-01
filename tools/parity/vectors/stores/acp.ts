@@ -4,12 +4,18 @@ import {
   _setAcpTransportForTests,
   type AcpTransport
 } from '../../../../src/renderer/lib/acp-transport'
+import {
+  _resetChatHistoryBudgetForTesting,
+  _setTranscriptByteBudgetForTesting
+} from '../../../../src/renderer/lib/chat-history-budget'
 import { __resetCommandEngineForTesting } from '../../../../src/renderer/lib/command-engine'
 import {
   _flushCoalescedForTesting,
+  _resetBackfillForTesting,
   _resetCoalesceForTesting,
   _resetHistorySeqWatermarksForTesting,
   _resetInFlightHistoryOpensForTesting,
+  _resetTranscriptBudgetForTesting,
   type AcpState,
   useAcpStore
 } from '../../../../src/renderer/stores/acp-store'
@@ -234,6 +240,8 @@ export const acpRecorder: StoreRecorder = {
     'src/renderer/stores/acp-store/composer-options.ts',
     'src/renderer/stores/acp-store/chat-tab-prune.ts',
     'src/renderer/lib/acp-history-persistence.ts',
+    'src/renderer/lib/chat-history-budget.ts',
+    'src/renderer/stores/acp-store/transcript-releasability.ts',
     'src/renderer/stores/acp-store/agent-roster-watch.ts',
     'src/renderer/stores/acp-store/browser-agent-tabs.ts',
     'src/renderer/stores/acp-store/session-agent-config.ts',
@@ -268,6 +276,12 @@ export const acpRecorder: StoreRecorder = {
       dropSessionTranscriptState(state, sessionId)
     }
     _clearPayloadCacheForTesting()
+    _resetBackfillForTesting()
+    _resetTranscriptBudgetForTesting()
+    _resetChatHistoryBudgetForTesting()
+    if (typeof context.transcriptBudget === 'number') {
+      _setTranscriptByteBudgetForTesting(context.transcriptBudget)
+    }
     sessionPayloads.clear()
     for (const [id, payload] of Object.entries(
       (context.payloads as Record<string, unknown>) ?? {}
@@ -317,8 +331,15 @@ export const acpRecorder: StoreRecorder = {
     shared.rebaseSeqCounter(Math.ceil((peekSeq() + 1) / 100) * 100)
     // The desktop keeps history in its own store and reloads the index after
     // a lifecycle event; the web client's host owns it (`serverHistory`).
+    const historyMode =
+      typeof context.historyMode === 'string'
+        ? context.historyMode
+        : context.serverHistory
+          ? 'server'
+          : 'tauri_store'
     _setAcpTransportForTests({
-      historyMode: () => (context.serverHistory ? 'server' : 'tauri_store'),
+      historyMode: () => historyMode,
+      hostHistoryMode: () => (historyMode === 'tauri_store' ? 'server' : historyMode),
       dispose: () => {}
     } as unknown as AcpTransport)
     clock = typeof context.now === 'number' ? context.now : NOW
@@ -330,6 +351,11 @@ export const acpRecorder: StoreRecorder = {
   },
   seed(initial) {
     useAcpStore.setState(initial as Partial<AcpState>)
+    // Seeding is fixture setup, not a user event: start the budget pass with
+    // clean recency/probe bookkeeping, exactly as the Rust replay starts from
+    // the parsed initial state.
+    _resetBackfillForTesting()
+    _resetTranscriptBudgetForTesting()
   },
   snapshot() {
     const state = useAcpStore.getState()

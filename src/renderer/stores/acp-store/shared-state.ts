@@ -12,6 +12,7 @@ import {
   deriveTitle,
   isUntitledTitle,
   maxPayloadSeq,
+  noteHostConfirmedPayload,
   payloadSeqFloor,
   type SessionIndexEntry,
   type SessionPayload,
@@ -205,6 +206,7 @@ export function isHistoryCoveredToolEvent(sessionId: SessionId, eventSeq?: numbe
 
 /** Record the authoritative history watermark for an installed payload. */
 export function noteHistoryWatermark(sessionId: SessionId, payload: SessionPayload): void {
+  noteHostConfirmedPayload(sessionId, payload)
   // `metadata.lastSeq` is the persisted-log cursor and can legitimately exceed
   // every transcript seq (non-transcript records consume seqs) — but a
   // stale-low value must never under-cover the payload's own messages.

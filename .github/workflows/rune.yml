@@ -55,6 +55,8 @@ on:
       - 'src/renderer/hooks/editor-persistence/pane-tree.ts'
       - 'src/renderer/lib/acp-api.ts'
       - 'src/renderer/lib/acp-history-persistence.ts'
+      - 'src/renderer/lib/chat-history-budget.ts'
+      - 'src/renderer/stores/acp-store/transcript-releasability.ts'
       - 'src/renderer/lib/acp-mcp-persistence.ts'
       - 'src/renderer/lib/agent-chat-notify.ts'
       - 'src/renderer/lib/agents/acp-spawn-errors.ts'

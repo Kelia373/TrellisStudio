@@ -207,8 +207,17 @@ vi.mock('@/components/chat/AgentChatPanel', async () => {
   return { AgentChatPanel: AgentChatPanelProbe }
 })
 
-import type { SessionIndexEntry, SessionPayload } from '@/lib/acp-history-persistence'
+import {
+  type SessionIndexEntry,
+  type SessionPayload,
+  setCachedSessionPayload
+} from '@/lib/acp-history-persistence'
 import { _resetProtectedAcpSessionSignatureForTesting } from '@/lib/acp-session-protection'
+import {
+  _setAcpTransportForTests,
+  type AcpTransport,
+  createAcpTransport
+} from '@/lib/acp-transport'
 import { _resetChatScrollMemoryForTesting } from '@/lib/chat-scroll-memory'
 import { docToDisplayText } from '@/lib/composer/doc-to-prompt'
 import { draftFromTokens } from '@/lib/composer/draft-from-tokens'
@@ -415,6 +424,12 @@ beforeEach(() => {
   _resetProtectedAcpSessionSignatureForTesting()
   _resetCoalesceForTesting()
   _resetInFlightHistoryOpensForTesting()
+  const transport = createAcpTransport({ force: 'tauri' })
+  Object.assign(transport, {
+    historyMode: () => 'tauri_store',
+    hostHistoryMode: () => 'server'
+  })
+  _setAcpTransportForTests(transport as unknown as AcpTransport)
   useAcpStore.setState({ ...FRESH } as never)
   useWorkspaceStore.setState({
     ...createProjectWorkspace(),
@@ -483,7 +498,9 @@ describe('Item #269 tiered workspace and chat panel mounting', () => {
       s3: [message('s3-live', 'S3 live message')],
       s4: [message('s4-live', 'S4 live message')]
     })
-    payloads.set(s1.id, payloadFor(s1, ['S1 durable history', 'S1 durable reply']))
+    const s1Payload = payloadFor(s1, ['S1 durable history', 'S1 durable reply'])
+    payloads.set(s1.id, s1Payload)
+    setCachedSessionPayload(s1.id, s1Payload)
 
     activateProject('p1', chatTree('p1', ['s1']))
     renderTrees()
@@ -536,7 +553,9 @@ describe('Item #269 tiered workspace and chat panel mounting', () => {
       s3: [message('s3-live', 'S3 live message')],
       s4: [message('s4-live', 'S4 live message')]
     })
-    payloads.set(s1.id, payloadFor(s1, ['S1 durable history', 'S1 durable reply']))
+    const s1Payload = payloadFor(s1, ['S1 durable history', 'S1 durable reply'])
+    payloads.set(s1.id, s1Payload)
+    setCachedSessionPayload(s1.id, s1Payload)
     activateProject('p1', chatTree('p1', ['s1', 's2', 's3', 's4']))
     renderTrees()
 
@@ -766,5 +785,43 @@ describe('Item #269 tiered workspace and chat panel mounting', () => {
     expect(after).toBe(before)
     expect(probes.chatMounts['launch-1']).toBe(1)
     expect(probes.chatUnmounts['launch-1'] ?? 0).toBe(0)
+  })
+
+  it('live_only keeps all four chats across cold tier switches and switch-back', async () => {
+    const transport = createAcpTransport({ force: 'tauri' })
+    Object.assign(transport, {
+      historyMode: () => 'live_only',
+      hostHistoryMode: () => 'live_only'
+    })
+    _setAcpTransportForTests(transport as unknown as AcpTransport)
+    const sessions = [1, 2, 3, 4].map((n) => sessionRecord(`s${n}`, 'p1'))
+    seedAcp(sessions, {
+      s1: [message('s1-live', 'S1 live message')],
+      s2: [message('s2-live', 'S2 live message')],
+      s3: [message('s3-live', 'S3 live message')],
+      s4: [message('s4-live', 'S4 live message')]
+    })
+    useAcpStore.setState((s) => ({
+      toolCalls: { ...s.toolCalls, s1: [{ toolCallId: 's1-tool', status: 'completed', seq: 2 }] }
+    }))
+    activateProject('p1', chatTree('p1', ['s1', 's2', 's3', 's4']))
+    renderTrees()
+    await waitFor(() =>
+      expect(screen.getByTestId('chat-probe-s1')).toHaveAttribute('data-visible', 'true')
+    )
+    for (const id of ['s2', 's3', 's4']) switchTab('pane-p1', id)
+    await waitFor(() => expect(screen.queryByTestId('chat-probe-s1')).toBeNull())
+    const cold = useAcpStore.getState()
+    expect(cold.sessions.s1.transcriptReleased).toBeUndefined()
+    expect(cold.messages.s1?.map((entry) => entry.id)).toEqual(['s1-live'])
+    expect(cold.toolCalls.s1?.map((call) => call.toolCallId)).toEqual(['s1-tool'])
+    switchTab('pane-p1', 's1')
+    await waitFor(() =>
+      expect(screen.getByTestId('chat-probe-s1')).toHaveAttribute('data-visible', 'true')
+    )
+    const back = useAcpStore.getState()
+    expect(back.messages.s1?.map((entry) => entry.id)).toEqual(['s1-live'])
+    expect(back.toolCalls.s1?.map((call) => call.toolCallId)).toEqual(['s1-tool'])
+    expect(tailLoads).not.toContain('s1')
   })
 })

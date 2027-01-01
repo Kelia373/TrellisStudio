@@ -144,7 +144,7 @@ pub struct HistoryPayload {
 
 impl HistoryPayload {
     /// The payload's restorable tool calls: objects with a non-empty id.
-    fn tool_calls(&self) -> impl Iterator<Item = &Object> {
+    pub(crate) fn tool_calls(&self) -> impl Iterator<Item = &Object> {
         self.tool_calls
             .as_ref()
             .and_then(Value::as_array)
@@ -159,7 +159,7 @@ impl HistoryPayload {
     }
 
     /// `maxPayloadSeq`, without the switch markers (ported with the switch).
-    fn max_seq(&self) -> f64 {
+    pub(crate) fn max_seq(&self) -> f64 {
         let messages = self
             .messages
             .iter()
@@ -350,6 +350,18 @@ impl State {
         env: &mut Env<'_>,
     ) {
         let session_id = event.session_id;
+        let turn_message_id = event
+            .turn_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("turn:{id}"));
+        super::budget::record_event_coverage(
+            &mut self.book,
+            &session_id,
+            event_seq,
+            turn_message_id.as_deref(),
+            None,
+        );
         // An echo citing a turn id proves the host accepted that command,
         // even one the installed history already covers.
         if let Some(turn_id) = event.turn_id.as_deref().filter(|id| !id.is_empty()) {
@@ -443,6 +455,18 @@ impl State {
         let agent = event.role == Role::Agent;
         if self.collect_chunk(&event.session_id, agent, &event.content) {
             return;
+        }
+        let live_for_coverage = self.sessions.get(&event.session_id).is_some_and(|session| {
+            session.status != SessionStatus::Closed || session.replaying().is_some()
+        });
+        if live_for_coverage {
+            super::budget::record_event_coverage(
+                &mut self.book,
+                &event.session_id,
+                event_seq,
+                None,
+                None,
+            );
         }
         if event
             .parent_tool_call_id
@@ -749,6 +773,7 @@ impl State {
     /// `noteHistoryWatermark`: the installed payload covers every live event
     /// up to its last seq, and the local counter moves above it.
     pub(crate) fn note_history_watermark(&mut self, session_id: &str, payload: &HistoryPayload) {
+        super::budget::record_history_payload_coverage(&mut self.book, session_id, payload);
         let watermark = payload
             .metadata
             .last_seq

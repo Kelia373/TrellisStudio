@@ -41,7 +41,7 @@ fn state(sessions: Value) -> State {
 
 fn run(state: &mut State, event: Event) -> Vec<Effect> {
     let mut ids = Counter(0);
-    let mut env = Env { now: 1_000.0, ids: &mut ids, server_history: true };
+    let mut env = Env { now: 1_000.0, ids: &mut ids, server_history: true, host_persistence: true, transcript_budget: None };
     step(state, event, &mut env)
 }
 
@@ -165,7 +165,7 @@ fn a_stopped_chat_retry_reopens_then_resends_its_last_prompt_without_a_second_bu
     let restart = s.book.restarts_for_test("s1");
     s.book.restarts.done.push((restart, None));
     let mut ids = Counter(0);
-    let mut env = Env { now: 2_000.0, ids: &mut ids, server_history: true };
+    let mut env = Env { now: 2_000.0, ids: &mut ids, server_history: true, host_persistence: true, transcript_budget: None };
     let mut fx = Vec::new();
     s.after_restarts(&mut env, &mut fx);
     let dispatched = fx.iter().find_map(|e| match e {
@@ -187,7 +187,7 @@ fn a_failed_retry_says_so_and_sends_nothing() {
     let restart = s.book.restarts_for_test("s1");
     s.book.restarts.done.push((restart, Some(super::host_error::HostError::new("spawn failed".into(), None))));
     let mut ids = Counter(0);
-    let mut env = Env { now: 2_000.0, ids: &mut ids, server_history: true };
+    let mut env = Env { now: 2_000.0, ids: &mut ids, server_history: true, host_persistence: true, transcript_budget: None };
     let mut fx = Vec::new();
     s.after_restarts(&mut env, &mut fx);
     assert_eq!(toast(&fx), Some("Could not retry. Try again."));
@@ -218,7 +218,7 @@ fn finish_retry(s: &mut State) -> Vec<Effect> {
     let restart = s.book.restarts_for_test("s1");
     s.book.restarts.done.push((restart, None));
     let mut ids = Counter(0);
-    let mut env = Env { now: 2_000.0, ids: &mut ids, server_history: true };
+    let mut env = Env { now: 2_000.0, ids: &mut ids, server_history: true, host_persistence: true, transcript_budget: None };
     let mut fx = Vec::new();
     s.after_restarts(&mut env, &mut fx);
     fx

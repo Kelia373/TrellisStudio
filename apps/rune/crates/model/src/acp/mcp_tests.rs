@@ -35,6 +35,8 @@ fn apply(state: &mut State, event: Event) -> Vec<Effect> {
         now: 1_000.0,
         ids: &mut ids,
         server_history: false,
+    host_persistence: true,
+    transcript_budget: None,
     };
     step(state, event, &mut env)
 }

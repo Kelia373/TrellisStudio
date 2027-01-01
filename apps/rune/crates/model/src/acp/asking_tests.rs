@@ -15,7 +15,7 @@ impl Ids for NoIds {
 fn apply(state: &mut State, event: Value) {
     let event: Event = serde_json::from_value(event).expect("an event");
     let mut ids = NoIds;
-    let mut env = Env { now: 1_000.0, ids: &mut ids, server_history: true };
+    let mut env = Env { now: 1_000.0, ids: &mut ids, server_history: true, host_persistence: true, transcript_budget: None };
     step(state, event, &mut env);
 }
 

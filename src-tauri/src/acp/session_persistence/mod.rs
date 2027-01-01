@@ -2154,7 +2154,7 @@ impl SessionPersistence {
 
     /// Tail-first replay: reads only the last `limit` message records from
     /// `messages.jsonl` (via [`load_jsonl_tail`]) plus ALL tool-call records
-    /// from `tool-calls.jsonl` (bounded by the persist-time limit of 500),
+    /// from `tool-calls.jsonl` (the projection is byte-budgeted, never count-capped),
     /// filters tool calls to those whose `seq` ≥ the oldest tail message seq,
     /// and merges + sorts. Returns a seq-sorted `Vec<PersistedEventRecord>`
     /// covering only the tail — the caller folds these into messages.
@@ -2207,10 +2207,11 @@ impl SessionPersistence {
         // the file is deserialized, not the full transcript. The window
         // doubles whenever the fold-boundary check needs more context.
         let mut max_lines = limit.saturating_mul(4).max(limit + 4);
-        // Tool calls are bounded at persist time (PERSISTED_TOOL_CALLS_LIMIT
-        // = 500), so reading all of them once is cheap. They are needed
-        // beyond the window because a `tool_call` just outside it is the
-        // boundary that may end an open chunk run.
+        // The raw durable tool-call log is never truncated by a count cap; the
+        // materialized payload's toolCalls projection is bounded separately by
+        // `session_payload::PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET`. Reading
+        // the log once is needed beyond the window because a `tool_call` just
+        // outside it is the boundary that may end an open chunk run.
         let mut tool_calls = load_jsonl(&tool_calls_path, session_id, false)?;
         tool_calls.sort_by_key(|record| record.seq);
         loop {

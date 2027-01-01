@@ -189,7 +189,8 @@ function fakeTransport(historyMode: 'server' | 'tauri_store', tail: SessionPaylo
     seedSessionCursor: vi.fn(),
     connect: async () => {},
     dispose: () => {},
-    historyMode: () => historyMode
+    historyMode: () => historyMode,
+    hostHistoryMode: () => historyMode
   }
 }
 

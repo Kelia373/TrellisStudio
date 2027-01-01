@@ -63,7 +63,11 @@ impl State {
         env: &Env<'_>,
     ) {
         let session_id = event.session_id.as_str();
-        if self.book.history_covered(session_id, event_seq) || !self.accepts_switch(session_id) {
+        if self.book.history_covered(session_id, event_seq) {
+            return;
+        }
+        super::budget::record_event_coverage(&mut self.book, session_id, event_seq, None, None);
+        if !self.accepts_switch(session_id) {
             return;
         }
         let seq = event_seq

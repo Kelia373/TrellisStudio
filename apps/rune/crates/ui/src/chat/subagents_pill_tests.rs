@@ -173,7 +173,7 @@ fn lenses() -> Lenses<S> {
         reader: |s: &S| &s.reader,
         reader_mut: |s: &mut S| &mut s.reader,
         step: |s: &mut S, e| {
-            acp::step(&mut s.acp, e, &mut acp::Env { now: 0.0, ids: &mut NoIds, server_history: true });
+            acp::step(&mut s.acp, e, &mut acp::Env { now: 0.0, ids: &mut NoIds, server_history: true, host_persistence: true, transcript_budget: None });
         },
         stop_subagent: |s: &mut S, session, id| s.stopped.push((session, id)),
         open_file: |_: &mut S, _, _| {},

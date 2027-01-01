@@ -20,7 +20,7 @@ impl Ids for Counter {
 
 fn apply(state: &mut State, event: Event) -> Vec<Effect> {
     let mut ids = Counter(0);
-    let mut env = Env { now: 1_000.0, ids: &mut ids, server_history: false };
+    let mut env = Env { now: 1_000.0, ids: &mut ids, server_history: false, host_persistence: true, transcript_budget: None };
     step(state, event, &mut env)
 }
 

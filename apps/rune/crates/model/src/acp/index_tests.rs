@@ -26,6 +26,8 @@ fn apply(state: &mut State, entries: Vec<Value>) -> Vec<super::Effect> {
         now: 1_000.0,
         ids: &mut ids,
         server_history: true,
+    host_persistence: true,
+    transcript_budget: None,
     };
     step(state, Event::ApplySessionIndexSnapshot(entries), &mut env)
 }

@@ -680,6 +680,40 @@ pub(crate) struct ToolSummaryFields<'a> {
 /// Newest restored tool calls kept per subagent.
 pub(crate) const MAX_RESTORED_CHILD_CALLS: usize = 100;
 
+/// Total serialized JSON byte budget for the restored `toolCalls` projection.
+/// Mirrors the renderer's historical 8 MiB tool-call budget at the Rust
+/// projection layer: the materialized payload stays bounded while the raw
+/// `tool-calls.jsonl` durable log is never truncated or rewritten.
+pub const PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET: usize = 8 * 1024 * 1024;
+
+/// Cap a materialized tool-call projection newest-first without touching the
+/// durable log. Lower-`seq` calls are dropped once the byte budget is spent.
+pub(crate) fn apply_tool_call_projection_budget(
+    calls: Vec<MaterializedToolCallSummary>,
+) -> Vec<MaterializedToolCallSummary> {
+    apply_tool_call_projection_budget_limit(calls, PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET)
+}
+
+fn apply_tool_call_projection_budget_limit(
+    calls: Vec<MaterializedToolCallSummary>,
+    limit: usize,
+) -> Vec<MaterializedToolCallSummary> {
+    if calls.is_empty() {
+        return calls;
+    }
+    let mut kept_rev = Vec::new();
+    let mut retained = 0usize;
+    for call in calls.into_iter().rev() {
+        let bytes = serde_json::to_vec(&call).map_or(usize::MAX, |encoded| encoded.len());
+        if bytes <= limit && retained.saturating_add(bytes) <= limit {
+            retained = retained.saturating_add(bytes);
+            kept_rev.push(call);
+        }
+    }
+    kept_rev.reverse();
+    kept_rev
+}
+
 /// Incremental form of [`fold_tool_call_summaries`]: feed seq-sorted records
 /// (or light-parsed tool fields) one at a time, then [`Self::finish`].
 #[derive(Default)]
@@ -923,7 +957,7 @@ fn finish_tool_summaries(folds: Vec<ToolSummaryFold>) -> Vec<MaterializedToolCal
         .filter(|fold| child_parent(fold, &dispatches).is_some())
         .map(|fold| fold.tool_call_id.clone())
         .collect();
-    folds
+    let summaries: Vec<MaterializedToolCallSummary> = folds
         .into_iter()
         .zip(keep)
         .filter_map(|(fold, keep)| {
@@ -1016,7 +1050,8 @@ fn finish_tool_summaries(folds: Vec<ToolSummaryFold>) -> Vec<MaterializedToolCal
                 restored_summary: true,
             })
         })
-        .collect()
+        .collect();
+    apply_tool_call_projection_budget(summaries)
 }
 
 /// The dispatch a subagent's own call belongs to: its parent, when that

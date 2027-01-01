@@ -24,8 +24,11 @@ import type {
 } from '@/lib/acp-api'
 import {
   getCachedSessionPayload,
+  getHostConfirmedCoverage,
+  isHostPersistenceAvailable,
   loadSessionPayload,
   markSessionPayloadPinned,
+  noteHostConfirmedEvent,
   releaseSessionPayloadCache,
   reloadSessionPayloadFromHost,
   restoredToolCalls,
@@ -104,6 +107,13 @@ import {
   terminalAssistCollectors
 } from '../shared-state'
 import { appendSubagentChunk, withSubagentIngest } from '../subagent-transcript'
+import {
+  canReleaseSessionTranscript,
+  hasProtectedTranscriptContent,
+  hostConfirmedPrefixLength,
+  hostCoverageForSession,
+  isMessageHostConfirmed
+} from '../transcript-releasability'
 import {
   beginTurnTelemetry,
   forgetTurnTelemetry,
@@ -247,7 +257,7 @@ function sealPendingTextDeltas(): void {
 /**
  * Maximum UTF-16 length of a string `rawOutput` retained on a live tool card
  * (CAP-2). Mirrors the host's per-call byte budget
- * (`PERSISTED_TOOL_CALL_BYTE_BUDGET` = 32 KiB): a giant tool result clamps to
+ * (the host durable projection's 32 KiB per-call cap): a giant tool result clamps to
  * this length + a truncation marker so one call cannot balloon the live
  * window. Only string `rawOutput` is clamped on live update; non-string
  * `rawOutput` and `content` are agent-structural and left to the host's
@@ -366,7 +376,7 @@ const MAX_LIVE_TOOL_CALL_FIELD_CHARS = 64 * 1024
 /**
  * Serialized bound for a live call's whole `content` array after per-item
  * clamps. Still-over-budget content degrades field-wise — the same degrade
- * the durable mirror (`sanitizeToolCallsForPersistence`) applies to
+ * the durable Rust projection applies to
  * over-budget calls — rather than retaining megabytes of serialized items.
  */
 const MAX_LIVE_TOOL_CALL_CONTENT_CHARS = 256 * 1024
@@ -517,7 +527,7 @@ function rewriteField<T extends LiveToolCallShape>(call: T, key: string, value: 
  * structural subset exceeds the bound — the `toolCallId` itself is the
  * payload and cannot be truncated without breaking upsert/update
  * correlation — the call is omitted entirely (`null`), matching
- * `sanitizeToolCallsForPersistence`. Returns the same object when nothing
+ * the Rust durable projection. Returns the same object when nothing
  * needed bounding; clamps log once per toolCallId, without the content.
  */
 export function clampLiveToolCallFields<T extends LiveToolCallShape>(
@@ -658,8 +668,6 @@ function payloadReachesHead(payload: SessionPayload, head: ChatMessage): boolean
  */
 const inFlightDurabilityProbes = new Set<SessionId>()
 
-const untrimmableSessions = new Set<SessionId>()
-
 /**
  * Bytes of active scroll-back pages the reader just pulled in, by session.
  * Budget enforcement does not immediately evict the page that was just
@@ -692,41 +700,52 @@ function isSessionViewedForBudget(state: AcpState, sessionId: SessionId): boolea
   return state.activeSessionId === sessionId
 }
 
-/**
- * True when the session carries in-memory content that must not be released:
- * protected running work (turn/replay/queue/approval/question/subagent/
- * background command/restore) plus any streaming bubble or non-terminal tool
- * call that has not been proven persisted.
- */
-function hasProtectedUnpersistedContent(state: AcpState, sessionId: SessionId): boolean {
-  if (isAcpSessionProtected(state, sessionId)) return true
-  const messages = state.messages[sessionId] ?? []
-  if (messages.some((message) => message.streaming === true)) return true
-  const calls = state.toolCalls[sessionId] ?? []
-  return calls.some((call) => {
-    if (call.subagent?.activity === 'running' || call.subagent?.activity === 'requires_action') {
-      return true
-    }
-    if (call.restoredSummary === true) return false
-    return call.status !== 'completed' && call.status !== 'failed'
-  })
+const untrimmableSessions = new Set<SessionId>()
+
+interface ProbeVersionKey {
+  messages?: ChatMessage[]
+  toolCalls?: ToolCall[]
+  agentSwitches?: AcpState['agentSwitches'][SessionId]
+  plans?: AcpState['plans'][SessionId]
+  commands?: AcpState['commands'][SessionId]
 }
 
-/** True when host history can losslessly restore this session on return. */
-function hasDurableHistoryForBudget(state: AcpState, sessionId: SessionId): boolean {
-  const session = state.sessions[sessionId]
-  if (
-    session &&
-    (session.status === 'closed' ||
-      session.deferredWake === true ||
-      session.transcriptReleased === true)
-  ) {
-    return true
+/**
+ * Sessions whose current content version produced a payload probe (or a trim
+ * pass) with no reclaim progress. Re-probing the same unchanged content would
+ * only re-read the full host payload and can oscillate forever between two
+ * over-budget active turns, so the exact content version is remembered until
+ * the session's transcript maps change or the session is dropped.
+ */
+const probeExhaustedVersions = new Map<SessionId, ProbeVersionKey>()
+
+function sameProbeVersion(a: ProbeVersionKey, b: ProbeVersionKey): boolean {
+  return (
+    a.messages === b.messages &&
+    a.toolCalls === b.toolCalls &&
+    a.agentSwitches === b.agentSwitches &&
+    a.plans === b.plans &&
+    a.commands === b.commands
+  )
+}
+
+function probeVersionKey(state: AcpState, sessionId: SessionId): ProbeVersionKey {
+  return {
+    messages: state.messages[sessionId],
+    toolCalls: state.toolCalls[sessionId],
+    agentSwitches: state.agentSwitches[sessionId],
+    plans: state.plans[sessionId],
+    commands: state.commands[sessionId]
   }
-  if (state.sessionIndex.some((entry) => entry.id === sessionId && entry.discovered !== true)) {
-    return true
-  }
-  return getCachedSessionPayload(sessionId) !== undefined
+}
+
+function isProbeExhausted(state: AcpState, sessionId: SessionId): boolean {
+  const recorded = probeExhaustedVersions.get(sessionId)
+  return recorded !== undefined && sameProbeVersion(recorded, probeVersionKey(state, sessionId))
+}
+
+function markProbeExhausted(state: AcpState, sessionId: SessionId): void {
+  probeExhaustedVersions.set(sessionId, probeVersionKey(state, sessionId))
 }
 
 interface SessionSizeCacheEntry {
@@ -782,9 +801,21 @@ function measuredSessionBytes(state: AcpState, sessionId: SessionId): number {
  * Sessions with no durable history (`live_only` / degraded host → probe
  * resolves `null`) are marked untrimmable and keep every message.
  */
-function ensurePayloadForTrim(sessionId: SessionId): boolean {
-  if (getCachedSessionPayload(sessionId)) return true
+function ensurePayloadForTrim(
+  sessionId: SessionId,
+  state: AcpState = useAcpStore.getState()
+): boolean {
+  // No durable host persistence means there is nothing to probe or reload:
+  // never trim or evict the only copy (P0-1).
+  if (!isHostPersistenceAvailable()) return false
   if (untrimmableSessions.has(sessionId)) return false
+  if (isProbeExhausted(state, sessionId)) return false
+  const cached = getCachedSessionPayload(sessionId)
+  if (cached) {
+    // A cached payload only proves coverage for what the host actually
+    // returned (and at the watermark it was read at).
+    return hostCoverageForSession(sessionId) !== undefined
+  }
   if (inFlightDurabilityProbes.has(sessionId)) return false
   inFlightDurabilityProbes.add(sessionId)
   void loadSessionPayload(sessionId)
@@ -865,6 +896,63 @@ function droppableToolCall(call: ToolCall): boolean {
   return call.status === 'completed' || call.status === 'failed'
 }
 
+/**
+ * Local timeline seq of a message (the renderer counter live messages and
+ * tool calls share; host seq for payload-restored records). Used to keep the
+ * active turn's tool cards out of the trimmable prefix.
+ */
+function localSeqOf(message: ChatMessage): number | undefined {
+  if (typeof message.seq === 'number' && Number.isFinite(message.seq)) return message.seq
+  return typeof message.hostSeq === 'number' && Number.isFinite(message.hostSeq)
+    ? message.hostSeq
+    : undefined
+}
+
+/**
+ * Tool calls at or after this seq belong to the active protected turn and
+ * must never be trimmed. `Number.NEGATIVE_INFINITY` protects every call.
+ */
+function protectedTurnToolCutoff(state: AcpState, sessionId: SessionId): number {
+  const session = state.sessions[sessionId]
+  const busy =
+    isAcpSessionProtected(state, sessionId) ||
+    Boolean(session && (session.openTurnId || session.activeTurn || session.agentWorking))
+  if (!busy) return Number.POSITIVE_INFINITY
+  const messages = state.messages[sessionId] ?? []
+  const lastUser = lastUserIndex(messages)
+  if (lastUser < 0) return Number.NEGATIVE_INFINITY
+  const seq = localSeqOf(messages[lastUser])
+  return seq === undefined ? Number.NEGATIVE_INFINITY : seq
+}
+
+/**
+ * Tool cards this budget pass may actually release: finished/failed calls
+ * (not subagents/restored summaries), outside the active turn, carrying a
+ * host seq, and present in the cached host payload so scroll-back can restore
+ * them. An ordinary live `read` card absent from the host projection is kept.
+ */
+function recoverableHostToolCallIds(sessionId: SessionId): ReadonlySet<string> {
+  const payload = getCachedSessionPayload(sessionId)
+  const ids = new Set<string>()
+  for (const call of payload?.toolCalls ?? []) {
+    if (typeof call?.toolCallId === 'string' && call.toolCallId.length > 0) {
+      ids.add(call.toolCallId)
+    }
+  }
+  return ids
+}
+
+function canTrimToolCall(
+  call: ToolCall,
+  cutoffSeq: number,
+  recoverableIds: ReadonlySet<string>
+): boolean {
+  if (!droppableToolCall(call)) return false
+  if (typeof call.seq !== 'number' || !Number.isFinite(call.seq)) return false
+  if (call.seq >= cutoffSeq) return false
+  return recoverableIds.has(call.toolCallId)
+}
+
 function toolCallSavedBytes(call: ToolCall, summary: ToolCall | null): number {
   return estimateToolCallBytes(call) - (summary ? estimateRecordBytes(summary) : 0)
 }
@@ -941,8 +1029,7 @@ export function enforceTranscriptMemoryBudget(
     if (countedTotal() <= budget) break
     if (!sizes.has(sessionId)) continue
     if (isSessionViewedForBudget(working, sessionId)) continue
-    if (hasProtectedUnpersistedContent(working, sessionId)) continue
-    if (!hasDurableHistoryForBudget(working, sessionId)) continue
+    if (!canReleaseSessionTranscript(working, sessionId)) continue
     const dropped = dropSessionTranscriptState(working, sessionId, { keepLiveSwitchLinks: true })
     for (const key of Object.keys(dropped) as (keyof SessionTranscriptState)[]) {
       assign(key, dropped[key] as never)
@@ -988,17 +1075,41 @@ export function enforceTranscriptMemoryBudget(
   for (const sessionId of trimCandidates) {
     if (countedTotal() <= budget) break
     if (!sizes.has(sessionId)) continue
+    if (!isHostPersistenceAvailable()) break
     if (untrimmableSessions.has(sessionId)) continue
+    if (isProbeExhausted(working, sessionId)) continue
+    // A replay is actively replacing this transcript; never trim it mid-flight.
+    if (working.sessions[sessionId]?.replaying) continue
     if ((backfillProtectedBytes.get(sessionId) ?? 0) > 0) continue
-    if (!ensurePayloadForTrim(sessionId)) continue
-    markSessionPayloadPinned(sessionId)
 
     const messages = working.messages[sessionId] ?? []
     const calls = working.toolCalls[sessionId] ?? []
     if (messages.length === 0 && calls.length === 0) continue
 
+    // P0-2: before any host full-payload read, prove this session actually has
+    // a reclaimable prefix (messages outside the protected tail, or old tool
+    // cards outside the active turn). An active 33 MiB turn with nothing
+    // trimmable never probes the host at all.
+    const structuralMinKeep = protectedTailStartIndex(working, sessionId)
+    const activeCutoff = protectedTurnToolCutoff(working, sessionId)
+    const hasMessagePrefix = messages.length > 0 && structuralMinKeep > 0
+    const hasToolCandidates = calls.some((call) => {
+      if (!droppableToolCall(call)) return false
+      if (typeof call.seq !== 'number' || !Number.isFinite(call.seq)) return false
+      return call.seq < activeCutoff
+    })
+    if (!hasMessagePrefix && !hasToolCandidates) continue
+
+    if (!ensurePayloadForTrim(sessionId, working)) continue
+    const coverage = hostCoverageForSession(sessionId)
+    if (!coverage) continue
+    markSessionPayloadPinned(sessionId)
+
     const reductionNeeded = countedTotal() - budget
-    const minKeep = protectedTailStartIndex(working, sessionId)
+    // Prefix trimming may only drop messages the host has confirmed persisted;
+    // the protected tail and any unconfirmed newer content stay in memory.
+    const minKeep = Math.min(structuralMinKeep, hostConfirmedPrefixLength(messages, coverage))
+    const recoverableIds = recoverableHostToolCallIds(sessionId)
     let keptStart = 0
     let saved = 0
     const droppedCalls = new Map<string, ToolCall | null>()
@@ -1011,29 +1122,32 @@ export function enforceTranscriptMemoryBudget(
     const dropCallsBefore = (cutoffSeq: number): void => {
       for (const call of calls) {
         if (droppedCalls.has(call.toolCallId)) continue
-        if (!droppableToolCall(call)) continue
-        if (typeof call.seq === 'number' && call.seq < cutoffSeq) {
-          saved += dropCall(call)
-        }
+        if (!canTrimToolCall(call, cutoffSeq, recoverableIds)) continue
+        saved += dropCall(call)
       }
     }
 
     while (saved < reductionNeeded && keptStart < minKeep) {
-      saved += estimateMessageBytes(messages[keptStart])
+      const current = messages[keptStart]
+      if (!current || !isMessageHostConfirmed(current, coverage)) break
+      saved += estimateMessageBytes(current)
       keptStart += 1
       const next = messages[keptStart]
-      const cutoff = next ? (hostSeqOf(next) ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY
-      if (cutoff !== Number.POSITIVE_INFINITY) dropCallsBefore(cutoff)
+      const cutoff = next ? localSeqOf(next) : Number.POSITIVE_INFINITY
+      if (cutoff !== undefined && cutoff !== Number.POSITIVE_INFINITY) dropCallsBefore(cutoff)
     }
     if (saved < reductionNeeded) {
       for (const call of [...calls].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))) {
         if (saved >= reductionNeeded) break
         if (droppedCalls.has(call.toolCallId)) continue
-        if (!droppableToolCall(call)) continue
+        if (!canTrimToolCall(call, activeCutoff, recoverableIds)) continue
         saved += dropCall(call)
       }
     }
-    if (keptStart === 0 && droppedCalls.size === 0) continue
+    if (keptStart === 0 && droppedCalls.size === 0) {
+      markProbeExhausted(working, sessionId)
+      continue
+    }
 
     if (keptStart > 0) {
       assign('messages', {
@@ -1121,6 +1235,7 @@ export function dropSessionBookkeeping(
   forgetWakeTurnAgents(sessionId)
   inFlightDurabilityProbes.delete(sessionId)
   untrimmableSessions.delete(sessionId)
+  probeExhaustedVersions.delete(sessionId)
   forgetRegistryMcpServers(sessionId)
   forgetComposerSession(sessionId)
   // A close that keeps the transcript for an open tab keeps the links too: a
@@ -1142,6 +1257,7 @@ export function _resetTranscriptBudgetForTesting(): void {
   sessionSizeCache.clear()
   untrimmableSessions.clear()
   inFlightDurabilityProbes.clear()
+  probeExhaustedVersions.clear()
 }
 
 export type SessionTranscriptState = Pick<
@@ -1988,6 +2104,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // wake driver resumes the chat on its own private agent id, so the
     // `[Orca:ITEMS]` / `bot-wake-*` prompt must be allowed through.
     const owner = get().sessions[e.sessionId]
+    noteHostConfirmedEvent(e.sessionId, eventSeq, e.turnId ? { messageId: `turn:${e.turnId}` } : {})
     const promptText = (e.content ?? [])
       .map((block) => (block.type === 'text' ? (block.text ?? '') : ''))
       .join('')
@@ -2178,6 +2295,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // no buffered apply for an event that could never render). A session/load
     // replay keeps `replaying` truthy while status is closed and passes here.
     if (!session || (session.status === 'closed' && !session.replaying && !wakeAgent)) return
+    noteHostConfirmedEvent(e.sessionId, eventSeq)
     const useCoalesce = !session.replaying
     const parentToolCallId = e.parentToolCallId
     if (parentToolCallId) {
@@ -2241,6 +2359,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // CAP-3 replay contract: drop events the installed payload already covers,
     // unless the open turn's attach replay re-delivers them in full.
     if (isHistoryCoveredToolEvent(e.sessionId, eventSeq)) return
+    noteHostConfirmedEvent(e.sessionId, eventSeq, { toolCallId: e.toolCall.toolCallId })
     dismissSettledChildApprovals(get, set, e.sessionId, e.toolCall)
     const replaySeq = liveTurnReplaySeq(e.sessionId, eventSeq)
     const session = get().sessions[e.sessionId]
@@ -2334,6 +2453,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // (the restored card already reflects the persisted update), unless the
     // open turn's attach replay re-delivers them in full.
     if (isHistoryCoveredToolEvent(e.sessionId, eventSeq)) return
+    noteHostConfirmedEvent(e.sessionId, eventSeq, { toolCallId: e.update.toolCallId })
     dismissSettledChildApprovals(get, set, e.sessionId, e.update)
     const session = get().sessions[e.sessionId]
     const useCoalesce = !session?.replaying
