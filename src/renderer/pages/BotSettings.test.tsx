@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// Radix Select scrolls the active option into view; jsdom has no scrollIntoView.
+window.HTMLElement.prototype.scrollIntoView = vi.fn()
+
 const { api, clipboard, acpState } = vi.hoisted(() => ({
   api: {
     listBots: vi.fn(),
@@ -69,6 +72,7 @@ vi.mock('sonner', () => ({
 
 import { resetBotConnectorsStoreForTests } from '@/stores/bot-connectors-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
+import { useProjectStore } from '@/stores/project-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { BotSettingsModal } from './BotSettings'
 
@@ -219,6 +223,7 @@ beforeEach(() => {
     loaded: true,
     busySlug: null
   })
+  useProjectStore.setState({ projects: [], activeProjectId: '' } as never)
   act(() => useSettingsModalStore.getState().openBot('dev', 'general'))
 })
 
@@ -231,11 +236,11 @@ afterEach(() => {
 })
 
 describe('BotSettingsModal (full-window)', () => {
-  it('renders inside SettingsWindow with read-only managed folder (no Default working directory field) and copies path', async () => {
+  it('renders inside SettingsWindow with read-only managed folder, a default project control, and copies path', async () => {
     render(<BotSettingsModal />)
 
     expect(await screen.findByText('C:/data/bots/dev')).toBeTruthy()
-    expect(screen.queryByText('Default working directory')).toBeNull()
+    expect(screen.getByRole('combobox', { name: '默认项目' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /复制路径/ }))
     expect(clipboard.writeText).toHaveBeenCalledWith('C:/data/bots/dev')
@@ -376,6 +381,80 @@ describe('BotSettingsModal (full-window)', () => {
     fireEvent.click(screen.getByTestId('bot-memory-open-file'))
     await waitFor(() => expect(api.openBotMemoryFile).toHaveBeenCalledWith('dev'))
     expect(api.openBotFolder).not.toHaveBeenCalled()
+  })
+
+  it('configures the default project into the single defaultWorkingDir field (plain folder and Git project)', async () => {
+    useProjectStore.setState({
+      projects: [
+        { id: 'plain', name: 'Notes', color: 'blue', path: '/work/notes', isGitRepo: false },
+        { id: 'repo', name: 'Repo', color: 'green', path: '/work/repo', isGitRepo: true }
+      ],
+      activeProjectId: ''
+    } as never)
+    render(<BotSettingsModal />)
+    await screen.findByText('C:/data/bots/dev')
+
+    fireEvent.click(screen.getByRole('combobox', { name: '默认项目' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Notes' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(api.saveBot).toHaveBeenCalledTimes(1))
+    expect(api.saveBot.mock.calls[0][0]).toMatchObject({
+      slug: 'dev',
+      defaultWorkingDir: '/work/notes'
+    })
+    expect(api.saveBot.mock.calls[0][0]).not.toHaveProperty('defaultProject')
+
+    fireEvent.click(screen.getByRole('combobox', { name: '默认项目' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Repo' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(api.saveBot).toHaveBeenCalledTimes(2))
+    expect(api.saveBot.mock.calls[1][0]).toMatchObject({
+      slug: 'dev',
+      defaultWorkingDir: '/work/repo'
+    })
+  })
+
+  it('clears the default project back to null through defaultWorkingDir', async () => {
+    const botWithDefault = { ...DEV_BOT, defaultWorkingDir: '/work/notes' }
+    api.listBots.mockResolvedValue({ ok: true, data: [botWithDefault] })
+    useBotWorkspaceStore.setState({ bots: [botWithDefault], loaded: true, busySlug: null })
+    useProjectStore.setState({
+      projects: [{ id: 'plain', name: 'Notes', color: 'blue', path: '/work/notes' }],
+      activeProjectId: ''
+    } as never)
+    render(<BotSettingsModal />)
+    await screen.findByText('C:/data/bots/dev')
+    expect(screen.getByRole('combobox', { name: '默认项目' })).toHaveTextContent('Notes')
+
+    fireEvent.click(screen.getByRole('button', { name: '清除默认项目' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(api.saveBot).toHaveBeenCalledTimes(1))
+    expect(api.saveBot.mock.calls[0][0]).toMatchObject({
+      slug: 'dev',
+      defaultWorkingDir: null
+    })
+  })
+
+  it('shows a stale saved defaultWorkingDir without dropping it until cleared', async () => {
+    const staleBot = { ...DEV_BOT, defaultWorkingDir: '/work/removed' }
+    api.listBots.mockResolvedValue({ ok: true, data: [staleBot] })
+    useBotWorkspaceStore.setState({ bots: [staleBot], loaded: true, busySlug: null })
+    render(<BotSettingsModal />)
+    await screen.findByText('C:/data/bots/dev')
+    expect(screen.getByRole('combobox', { name: '默认项目' })).toHaveTextContent(
+      '已失效目录（/work/removed）'
+    )
+
+    fireEvent.change(screen.getByLabelText('显示名称'), { target: { value: 'Still Here' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(api.saveBot).toHaveBeenCalledTimes(1))
+    expect(api.saveBot.mock.calls[0][0]).toMatchObject({
+      name: 'Still Here',
+      defaultWorkingDir: '/work/removed'
+    })
   })
 
   it('omits Soul injection preview, uses Orca Connectors list/catalog, and supports deletion', async () => {

@@ -3,6 +3,7 @@ import type { Editor } from '@tiptap/core'
 import { useIsPresent, useReducedMotion } from 'framer-motion'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { BotProjectSelect } from '@/components/agents/launcher/bot-project-select'
 import { EMPTY_COMMANDS, EMPTY_WORKTREES } from '@/components/agents/launcher/constants'
 import { LauncherContextStrip } from '@/components/agents/launcher/context-strip'
 import { type LaunchCheckout, launchChat } from '@/components/agents/launcher/launch-chat'
@@ -138,6 +139,7 @@ import { dialogApi, persistenceApi } from '@/lib/api'
 import { registerSessionTempFiles } from '@/lib/attachment-temp-cleanup'
 import { agentForBot } from '@/lib/bot-agent'
 import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
+import type { BotProjectChoice } from '@/lib/bot-placement'
 import { type BotView, type EngineBinding, listBots } from '@/lib/bots-api'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
 import { logFrontendError } from '@/lib/log-api'
@@ -156,6 +158,8 @@ import {
   useAcpSession,
   useAcpStore
 } from '@/stores/acp-store'
+import { forgetBotProject, rememberBotProject } from '@/stores/bot-project-memory-store'
+import { useProjectStore } from '@/stores/project-store'
 
 /** Radix Select reserves the empty string: "no bot" needs a value. */
 const NO_BOT = '__no_bot__'
@@ -286,8 +290,10 @@ export function AgentLauncher({
   seedText,
   seedNonce
 }: AgentLauncherProps): React.JSX.Element {
+  const projects = useProjectStore((s) => s.projects)
+  const [botProjectChoice, setBotProjectChoice] = useState<BotProjectChoice | null>(null)
   // Project, folder, pane and chat surface of this launcher, resolved once.
-  const place = useLauncherPlace(target)
+  const place = useLauncherPlace(target, botProjectChoice)
   const { paneId } = place
   const botLauncher = place.bot
   const [prompt, setPrompt] = useState('')
@@ -522,9 +528,35 @@ export function AgentLauncher({
   const serverAdmitsWrites = useServerAdmitsRemoteWrites()
   const canUseWorktree = projectIsGitRepo && serverAdmitsWrites
   // Workspace chip (Current checkout / Existing / New worktree); it only reads the pick.
-  const workspace = useLaunchWorkspace(activeProject, useWorktreePick(activeProjectId ?? ''))
+  // A Bot placement starts on its resolved working copy (a session's worktree
+  // or a project's workspace pick); a plain pane keeps its workspace pick.
+  const worktreePick = useWorktreePick(activeProjectId ?? '')
+  const launchPick = place.bot ? (place.botPlacement?.worktreePath ?? null) : worktreePick
+  const workspace = useLaunchWorkspace(activeProject, launchPick)
   const { isolationMode, setIsolationMode, existingWorktreeId } = workspace
   const [baseBranch, setBaseBranch] = useState<string | null>(null)
+  const handleBotProjectSelect = useCallback(
+    (projectId: string | null) => {
+      const bot = place.bot
+      if (!bot) return
+      setBaseBranch(null)
+      if (projectId === null) {
+        setBotProjectChoice({ kind: 'bot-root' })
+        forgetBotProject(bot.slug)
+        return
+      }
+      const project = projects.find(
+        (candidate) =>
+          candidate.id === projectId &&
+          candidate.isArchived !== true &&
+          Boolean(candidate.path?.trim())
+      )
+      if (!project?.path) return
+      setBotProjectChoice({ kind: 'project', projectId })
+      rememberBotProject(bot.slug, { id: project.id, path: project.path.trim() })
+    },
+    [place.bot, projects]
+  )
   // CAP-2 base-branch picker: default base, local branches, fallbacks.
   const { baseBranchInfo, branches, baseOptions } = useBaseBranchChoices({
     projectRoot,
@@ -1141,6 +1173,7 @@ export function AgentLauncher({
     botUserPickedAgentForRef.current = null
     botUserPickedOptionsForRef.current = null
     setPendingOptions(emptyPendingLauncherOptions())
+    setBotProjectChoice(null)
   }, [botLauncherSlug])
 
   // Restore persisted composer selections for the current agent on mount and
@@ -1485,7 +1518,7 @@ export function AgentLauncher({
         place.bot.permissionBias && place.bot.permissionBias !== 'same-as-chat'
           ? place.bot.permissionBias
           : undefined
-      store.prepareChat(activeConfigId, prepareCwd, undefined, '', {
+      store.prepareChat(activeConfigId, prepareCwd, undefined, activeProjectId, {
         botSlug: place.bot.slug,
         botHome: place.bot.home,
         ...(place.bot.homeTxn ? { botHomeTxn: place.bot.homeTxn } : {}),
@@ -1719,7 +1752,9 @@ export function AgentLauncher({
     const surfaceSnapshot = place.surface
     const quickLauncherSnapshot = surfaceSnapshot.kind === 'quick' ? quickLauncherOnScreen() : null
     const projectIdSnapshot = activeProjectId
-    const projectRootSnapshot = place.launchCwd
+    // Worktree creation and Current checkout start from the project root (or
+    // the Bot folder); the initial checkout follows the resolved placement.
+    const projectRootSnapshot = place.projectRoot || place.launchCwd || ''
     const needsSave = !acpConfigs.some((config) => config.id === configSnapshot.id)
 
     // Build the wire text (skills framed by path under `# Agent Skills`, then
@@ -1848,6 +1883,20 @@ export function AgentLauncher({
       return
     }
 
+    // Record the real project this Bot chat launched into (or forget it when
+    // the chat explicitly starts in the Bot root).
+    if (place.bot) {
+      const placement = place.botPlacement
+      if (placement?.project && placement.projectId && placement.project.path?.trim()) {
+        rememberBotProject(place.bot.slug, {
+          id: placement.projectId,
+          path: placement.project.path
+        })
+      } else if (placement?.kind === 'bot-root') {
+        forgetBotProject(place.bot.slug)
+      }
+    }
+
     // Open the chat immediately; worktree prepare + ACP spawn/session/send
     // continue in the chat view.
     const launchBotSlug = place.quick ? undefined : (place.bot?.slug ?? (botSlug || undefined))
@@ -1960,6 +2009,8 @@ export function AgentLauncher({
   }, [
     activeProjectId,
     place.launchCwd,
+    place.projectRoot,
+    place.botPlacement,
     place.surface,
     place.quick,
     selectedConfig,
@@ -2096,9 +2147,22 @@ export function AgentLauncher({
 
   // The worktree pick: in the Composer V2 foot row on desktop, under the
   // card on the phone.
-  // A quick chat has none: it runs in a folder the host owns.
+  // A quick chat has none: it runs in a folder the host owns. A Bot launcher
+  // always carries its project switch (Bot root or any registered project),
+  // followed by the Git workspace controls only when the project is a Git repo.
+  const botProjectSelect = place.bot ? (
+    <BotProjectSelect
+      botName={place.bot.name}
+      botFolderPath={place.bot.folderPath}
+      projectId={activeProjectId || null}
+      defaultWorkingDir={place.bot.defaultWorkingDir}
+      projects={projects}
+      busy={worktreeCreating}
+      onSelect={handleBotProjectSelect}
+    />
+  ) : undefined
   const contextStrip = (className?: string): React.JSX.Element | null =>
-    place.quick || place.bot ? null : (
+    place.quick ? null : (
       <LauncherContextStrip
         workspace={workspace}
         worktrees={activeProject?.worktrees ?? EMPTY_WORKTREES}
@@ -2110,6 +2174,8 @@ export function AgentLauncher({
         newWorktreeDisabledReason={serverAdmitsWrites ? undefined : READ_ONLY_SERVER_REASON}
         gitBranch={projectGitBranch}
         isGitRepo={projectIsGitRepo}
+        leading={botProjectSelect}
+        allowNonGit={Boolean(place.bot)}
         className={className}
       />
     )

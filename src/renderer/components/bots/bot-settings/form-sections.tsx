@@ -31,12 +31,15 @@ function GeneralSection({
       avatar={draft.avatar}
       enabled={draft.enabled}
       folderPath={bot.folderPath}
+      projects={settings.projects}
+      defaultWorkingDir={draft.defaultWorkingDir}
       busy={busy}
       showEnabledSwitch={showEnabledSwitch}
       showDangerZone={showDangerZone}
       onNameChange={(name) => settings.patchDraft({ name })}
       onAvatarChange={(encoded) => void settings.handleAvatarChange(encoded)}
       onEnabledChange={(enabled) => void settings.handleEnabledChange(enabled)}
+      onDefaultWorkingDirChange={(defaultWorkingDir) => settings.patchDraft({ defaultWorkingDir })}
       onCopyPath={() => void settings.handleCopyPath()}
       onOpenFolder={() => void settings.handleOpenFolder()}
       onRequestDelete={() => settings.setDeleteConfirmOpen(true)}

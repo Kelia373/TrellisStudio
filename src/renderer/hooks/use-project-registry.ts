@@ -16,6 +16,7 @@ import {
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { useWebAuthGateOk } from '@/lib/web-auth-gate'
 import { reconcileProjectWorktrees } from '@/lib/worktree-reconciler'
+import { loadBotProjectMemory } from '@/stores/bot-project-memory-store'
 import { applyRegistryList } from '@/stores/project-registry-feed'
 import { useProjectStore } from '@/stores/project-store'
 import { useShellLayoutStore } from '@/stores/shell-layout-store'
@@ -275,7 +276,14 @@ export function useProjectRegistry(): void {
         )
       }
       const prefsReadable = await loadProjectPrefsWithRetry(() => cancelled)
-      const savedActiveProjectId = await readActiveProject().catch(() => null)
+      const [savedActiveProjectId] = await Promise.all([
+        readActiveProject().catch(() => null),
+        // Bot placement falls back to each Bot's last used project; load it
+        // with the project list so the first launcher frame already knows it.
+        loadBotProjectMemory().catch((error: unknown) =>
+          logFailure('botProjectMemory', 'reading the Bot last-project memory failed', error)
+        )
+      ])
       if (cancelled) return
 
       const granted = new Set<string>()

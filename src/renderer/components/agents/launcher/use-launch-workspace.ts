@@ -59,6 +59,18 @@ export function useLaunchWorkspace(
     }
   }, [pickedId])
 
+  // A Bot launcher can switch to another project in place: the previous
+  // project's user pick must not stick to the new project.
+  const projectKey = project?.path ?? ''
+  const previousProjectKey = useRef(projectKey)
+  useEffect(() => {
+    if (previousProjectKey.current === projectKey) return
+    previousProjectKey.current = projectKey
+    touched.current = false
+    setMode(pickedId ? 'existing' : 'current')
+    setExistingId(pickedId)
+  }, [projectKey, pickedId])
+
   // Keep the Existing selection valid: default it, drop it when it vanishes.
   const selectable = (project?.worktrees ?? []).filter((w) => w.outsideProjectRoot !== true)
   const selectableKey = selectable.map((w) => w.id).join('\n')

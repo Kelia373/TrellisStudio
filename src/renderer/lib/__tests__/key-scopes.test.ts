@@ -44,7 +44,8 @@ const DECLARED_SCOPES: Record<keyof typeof PersistenceKeys, KeyScope> = {
   mobileFileExplorerFolder: 'device',
   activeProject: 'device',
   workspace: 'device',
-  shellLayout: 'device'
+  shellLayout: 'device',
+  botLastProjects: 'device'
 }
 
 /** The logical key an entry stands for; parametrized entries get sample ids. */

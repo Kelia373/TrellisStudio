@@ -1,14 +1,27 @@
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
+import {
+  type BotPlacement,
+  type BotPlacementSession,
+  type BotProjectChoice,
+  resolveBotPlacement
+} from '@/lib/bot-placement'
 import { botWorkspaceId } from '@/lib/bot-workspace'
 import type { EngineBinding, PermissionBias } from '@/lib/bots-api'
 import type { InitialRouteDecision } from '@/lib/model-pools-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
+import { normalizePath } from '@/lib/working-copy'
 import { getDefaultCwdForProject, getProjectRootPath } from '@/lib/worktree-context'
 import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
+import { useBotProjectMemoryStore } from '@/stores/bot-project-memory-store'
+import {
+  probePathAvailability,
+  usePathAvailabilityStore
+} from '@/stores/project-path-availability-store'
 import { useActiveProject, useProjectStore } from '@/stores/project-store'
-import { useWorkspaceStore } from '@/stores/workspace-store'
+import { useShellLayoutStore } from '@/stores/shell-layout-store'
+import { findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
 import type { Project } from '@/types/project'
 import type { LaunchSurface } from './launch-chat'
 
@@ -17,6 +30,10 @@ export interface LauncherTargetBot {
   slug: string
   name: string
   folderPath: string
+  /** The Bot's configured default project folder path (single `defaultWorkingDir`). */
+  defaultWorkingDir?: string | null
+  /** Real session working copy a new Bot draft was opened from. */
+  seedSession?: BotPlacementSession | null
   /** True when the bot has no home chat yet, so this first send becomes it. */
   home: boolean
   /** Pending home launch transaction id (placeholder/real correlation). */
@@ -29,7 +46,8 @@ export interface LauncherTargetBot {
  * Where an agent launcher sits and what its chat belongs to: a pane of the
  * active project (empty pane or the New chat overlay), the quick chat view
  * (a quick chat has no project; the host owns its folder), or a Bot workspace
- * pane (the chat runs as that bot, in the bot's own folder).
+ * pane (the chat runs as that bot, in its resolved project/worktree or the
+ * Bot's own folder).
  */
 export type LauncherTarget =
   | { kind: 'pane'; paneId: string }
@@ -67,6 +85,8 @@ export interface LauncherPlace {
   quick: boolean
   /** Present when the launcher is the welcome surface of a Bot workspace. */
   bot?: LauncherTargetBot
+  /** The Bot placement decision (project/worktree/Bot root + its source). */
+  botPlacement?: BotPlacement
   /**
    * The cwd and project the agent process runs under (its reuse key): sign-in
    * reads the live agent's auth methods there.
@@ -88,18 +108,108 @@ export interface LauncherPlace {
 }
 
 /** The {@link LauncherPlace} of `target`. */
-export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
-  const activeProjectId = useProjectStore((s) => s.activeProjectId)
-  const activeProject = useActiveProject() ?? null
-  const paneId = target.kind === 'pane' || target.kind === 'bot' ? target.paneId : undefined
+export function useLauncherPlace(
+  target: LauncherTarget,
+  botChoice?: BotProjectChoice | null
+): LauncherPlace {
   const bot = target.kind === 'bot' ? target : null
   const botSlug = bot?.slug
   const botName = bot?.name
   const botFolderPath = bot?.folderPath
+  const botDefaultWorkingDir = bot?.defaultWorkingDir
+  const botSeedSession = bot?.seedSession ?? null
   const botHome = bot?.home
   const botHomeTxn = bot?.homeTxn
   const botBinding = bot?.binding
   const botPermissionBias = bot?.permissionBias
+  const paneId = target.kind === 'pane' || target.kind === 'bot' ? target.paneId : undefined
+
+  const activeProjectId = useProjectStore((s) => s.activeProjectId)
+  const activeProject = useActiveProject() ?? null
+  const projects = useProjectStore((s) => s.projects)
+  const worktreePicks = useShellLayoutStore((s) => s.worktreePickByProject)
+  const lastProject = useBotProjectMemoryStore((s) =>
+    botSlug ? s.lastProjectByBot[botSlug] : undefined
+  )
+  const pathStatuses = usePathAvailabilityStore((s) => s.statusByPath)
+
+  // The active chat tab of this pane, when it belongs to the same Bot, is the
+  // session's real working copy: it outranks the configured default and the
+  // remembered last project.
+  const activeSessionId = useWorkspaceStore((s) => {
+    if (!botSlug || paneId === undefined) return null
+    const node = findPaneById(s.root, paneId)
+    if (node?.type !== 'leaf') return null
+    const tab = node.tabs.find((candidate) => candidate.id === node.activeTabId)
+    return tab?.type === 'agent-chat' ? tab.sessionId : null
+  })
+  const activeBotSession = useAcpStore((s) => {
+    if (!activeSessionId) return null
+    return (
+      s.sessions[activeSessionId] ??
+      s.sessionIndex.find((entry) => entry.id === activeSessionId) ??
+      null
+    )
+  })
+
+  const sessionForPlacement = useMemo((): BotPlacementSession | null => {
+    if (activeBotSession && activeBotSession.botSlug === botSlug) return activeBotSession
+    if (botSeedSession && botSlug) return { ...botSeedSession, botSlug }
+    return activeBotSession ?? null
+  }, [activeBotSession, botSeedSession, botSlug])
+
+  const botPlacement = useMemo((): BotPlacement | null => {
+    if (
+      !botSlug ||
+      !botName ||
+      botFolderPath === undefined ||
+      !botBinding ||
+      paneId === undefined
+    ) {
+      return null
+    }
+    return resolveBotPlacement({
+      bot: {
+        slug: botSlug,
+        name: botName,
+        folderPath: botFolderPath,
+        defaultWorkingDir: botDefaultWorkingDir ?? null
+      },
+      projects,
+      worktreePicks,
+      lastProject: lastProject ?? null,
+      session: sessionForPlacement,
+      explicit: botChoice ?? null,
+      isPathAvailable: (path) => pathStatuses[normalizePath(path)] !== 'missing'
+    })
+  }, [
+    botSlug,
+    botName,
+    botFolderPath,
+    botDefaultWorkingDir,
+    botBinding,
+    paneId,
+    projects,
+    worktreePicks,
+    lastProject,
+    sessionForPlacement,
+    botChoice,
+    pathStatuses
+  ])
+
+  // Confirm the chosen directory still exists. A missing path is remembered in
+  // the availability store and the resolver re-runs to the next priority.
+  useEffect(() => {
+    if (!botPlacement || !botSlug || !botFolderPath) return
+    const botRootKey = normalizePath(botFolderPath)
+    for (const path of [botPlacement.launchCwd, botPlacement.projectRoot]) {
+      const key = normalizePath(path)
+      if (!key || key === botRootKey) continue
+      if (pathStatuses[key]) continue
+      probePathAvailability(path)
+    }
+  }, [botPlacement, botSlug, botFolderPath, pathStatuses])
+
   // The folders are read per render: a project's path can change while the
   // launcher is shown, and a project picked before it is listed has none yet.
   // The rest (and the callbacks effects depend on) stays stable while the
@@ -112,6 +222,9 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
     paneId !== undefined && !bot && activeProjectId
       ? getProjectRootPath(activeProjectId)
       : undefined
+  const placementProjectId = botPlacement?.projectId ?? ''
+  const placementProjectRoot = botPlacement?.projectRoot ?? ''
+  const placementLaunchCwd = botPlacement?.launchCwd || botFolderPath || ''
   const place = useMemo((): Omit<LauncherPlace, 'project'> => {
     if (paneId === undefined) {
       return {
@@ -138,29 +251,40 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
         }
       }
     }
-    if (botSlug && botName !== undefined && botFolderPath !== undefined && botBinding) {
-      // A bot chat runs as the bot in its own managed folder: no project
-      // belongs to it, and its warm-pool key carries the bot slug so it can
-      // never be claimed by another bot or a plain project chat. The host
-      // stamps `botSlug` when the session is created.
+    if (
+      botSlug &&
+      botName !== undefined &&
+      botFolderPath !== undefined &&
+      botBinding &&
+      botPlacement
+    ) {
+      // A bot chat runs as the bot in its resolved placement: the session's
+      // real working copy, the Bot's default project, its last used project or
+      // the Bot's own folder. Its warm-pool key still carries the bot slug so
+      // it can never be claimed by another bot or a plain project chat.
       return {
         key: `bot:${botSlug}:${paneId}`,
         paneId,
-        projectId: '',
-        projectRoot: botFolderPath,
-        skillsRoot: botFolderPath,
-        launchCwd: botFolderPath,
+        projectId: placementProjectId,
+        projectRoot: placementProjectRoot,
+        skillsRoot: placementProjectRoot,
+        launchCwd: placementLaunchCwd,
         quick: false,
         bot: {
           slug: botSlug,
           name: botName,
           folderPath: botFolderPath,
+          defaultWorkingDir: botDefaultWorkingDir ?? null,
           home: botHome === true,
           ...(botHome === true && botHomeTxn ? { homeTxn: botHomeTxn } : {}),
           binding: botBinding,
           permissionBias: botPermissionBias ?? 'same-as-chat'
         },
-        agentScope: { cwd: botFolderPath, projectId: null },
+        botPlacement,
+        agentScope: {
+          cwd: placementLaunchCwd || undefined,
+          projectId: placementProjectId || null
+        },
         surface: { kind: 'pane', paneId },
         chatHostSelector: '[data-pane-content]',
         dismiss: () => useWorkspaceStore.getState().hideAgentLauncher(),
@@ -174,7 +298,7 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
             botPermissionBias && botPermissionBias !== 'same-as-chat'
               ? botPermissionBias
               : undefined
-          store.prepareChat(configId, botFolderPath, undefined, '', {
+          store.prepareChat(configId, placementProjectRoot, undefined, placementProjectId, {
             silent: true,
             botSlug,
             botHome: botHome === true,
@@ -219,12 +343,17 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
     botSlug,
     botName,
     botFolderPath,
+    botDefaultWorkingDir,
     botHome,
     botHomeTxn,
     botBinding,
-    botPermissionBias
+    botPermissionBias,
+    botPlacement,
+    placementProjectId,
+    placementProjectRoot,
+    placementLaunchCwd
   ])
-  const botProject = useMemo((): Project | null => {
+  const botVirtualProject = useMemo((): Project | null => {
     if (!botSlug || botName === undefined || botFolderPath === undefined) return null
     return {
       id: botWorkspaceId(botSlug),
@@ -234,8 +363,12 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
       isGitRepo: false
     }
   }, [botSlug, botName, botFolderPath])
+  const placementProject = botPlacement?.project ?? null
   return {
     ...place,
-    project: paneId === undefined ? null : botProject ? botProject : activeProject
+    project:
+      paneId === undefined
+        ? null
+        : ((bot ? (placementProject ?? botVirtualProject) : activeProject) ?? null)
   }
 }

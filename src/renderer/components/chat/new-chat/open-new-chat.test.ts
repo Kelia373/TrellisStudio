@@ -161,6 +161,44 @@ describe('openNewChat', () => {
     }
   })
 
+  it('carries a real project id into the Bot draft seed when New chat targets a Bot session', async () => {
+    useQuickChatStore.setState({ view: { mode: 'closed' } })
+    useBotWorkspaceStore.setState({
+      bots: [
+        {
+          slug: 'dev',
+          name: 'Dev',
+          avatar: null,
+          engineBinding: { kind: 'acp', agentId: null, providerId: null, model: null },
+          memoryMode: 'trellis',
+          includeUserMd: true,
+          mcpMode: 'inherit',
+          mcpServerIds: [],
+          skillMode: 'inherit',
+          skillNames: [],
+          permissionBias: 'same-as-chat',
+          enabled: true,
+          extraArgs: [],
+          defaultWorkingDir: '/work/two',
+          soulBytes: 0,
+          memoryLines: 0,
+          skills: [],
+          folderPath: 'C:/data/bots/dev'
+        }
+      ],
+      draftSeedByBot: {}
+    } as never)
+
+    try {
+      expect(
+        await openNewChat({ botSlug: 'dev', projectId: 'p1', reason: 'discarded-chat' })
+      ).toEqual({ kind: 'launcher' })
+      expect(useBotWorkspaceStore.getState().draftSeedByBot.dev).toEqual({ projectId: 'p1' })
+    } finally {
+      useBotWorkspaceStore.setState({ bots: [], draftSeedByBot: {} })
+    }
+  })
+
   it('puts focus in the launcher composer once it can take typing', async () => {
     useQuickChatStore.setState({ view: { mode: 'closed' } })
     const button = document.createElement('button')

@@ -50,6 +50,7 @@ import { botWorkspaceId, parseWorkspaceTarget, workspaceTargetId } from '@/lib/w
 import { agentReuseKey, parseReuseKey } from '@/stores/acp-reuse-keys'
 import { botSlugFromPreparedKey, useAcpStore } from '@/stores/acp-store'
 import { normalizeCwd } from '@/stores/acp-store/helpers'
+import { forgetBotProject } from '@/stores/bot-project-memory-store'
 import { useBotSettingsDraftStore } from '@/stores/bot-settings-draft-store'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
 import { sessionBindingNow } from '@/stores/session-bindings-store'
@@ -272,6 +273,14 @@ function releaseBotWarmProcesses(slug: string, folderPath?: string): void {
   }
 }
 
+/** Session working-copy seed handed to a Bot draft (e.g. discard & restart). */
+export interface BotDraftSeed {
+  projectId?: string
+  cwd?: string
+  worktreePath?: string
+  worktreeBranch?: string
+}
+
 interface BotWorkspaceState {
   bots: BotView[]
   loaded: boolean
@@ -281,6 +290,8 @@ interface BotWorkspaceState {
   busyKind: 'home' | 'new' | null
   /** Bots whose next blank draft send should create a fresh home chat. */
   draftHomeByBot: Record<string, boolean>
+  /** Real session working copy a Bot draft was opened from (consumed on unmount). */
+  draftSeedByBot: Record<string, BotDraftSeed | undefined>
 
   setBots: (bots: BotView[]) => void
   refreshBots: () => Promise<BotView[]>
@@ -304,9 +315,15 @@ interface BotWorkspaceState {
    */
   restartMainChat: (bot: BotView) => string | null
   /** Open an instant draft launcher in `bot`'s workspace (first send starts the chat). */
-  openBotDraft: (bot: BotView, paneId?: string, options?: { home?: boolean }) => void
+  openBotDraft: (
+    bot: BotView,
+    paneId?: string,
+    options?: { home?: boolean; seed?: BotDraftSeed }
+  ) => void
   /** Drop a bot's pending home-draft marker (it was sent or abandoned). */
   clearBotDraftHome: (slug: string) => void
+  /** Drop a consumed draft seed when it is still the same one. */
+  clearBotDraftSeed: (slug: string, seed: BotDraftSeed) => void
   /** Pause/resume a bot (persisted `enabled`), keeping the local list in sync. */
   setBotEnabled: (bot: BotView, enabled: boolean) => Promise<boolean>
 }
@@ -320,6 +337,7 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
   busySlug: null,
   busyKind: null,
   draftHomeByBot: {},
+  draftSeedByBot: {},
 
   setBots: (bots) => set({ bots, loaded: true }),
 
@@ -379,7 +397,10 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       const draftHomeByBot = { ...state.draftHomeByBot }
       if (options?.home === true) draftHomeByBot[bot.slug] = true
       else delete draftHomeByBot[bot.slug]
-      return { draftHomeByBot }
+      const draftSeedByBot = { ...state.draftSeedByBot }
+      if (options?.seed) draftSeedByBot[bot.slug] = options.seed
+      else delete draftSeedByBot[bot.slug]
+      return { draftHomeByBot, draftSeedByBot }
     })
     if (options?.home === true) {
       // Every home draft carries one launch transaction id; a restart already
@@ -400,6 +421,15 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       return { draftHomeByBot }
     })
     useBotHomeTxnStore.getState().clearDraftTxn(slug)
+  },
+
+  clearBotDraftSeed: (slug, seed) => {
+    set((state) => {
+      if (state.draftSeedByBot[slug] !== seed) return {}
+      const draftSeedByBot = { ...state.draftSeedByBot }
+      delete draftSeedByBot[slug]
+      return { draftSeedByBot }
+    })
   },
 
   setBotEnabled: async (bot, enabled) => {
@@ -427,9 +457,12 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     set((state) => {
       const draftHomeByBot = { ...state.draftHomeByBot }
       delete draftHomeByBot[slug]
+      const draftSeedByBot = { ...state.draftSeedByBot }
+      delete draftSeedByBot[slug]
       return {
         bots: state.bots.filter((bot) => bot.slug !== slug),
-        draftHomeByBot
+        draftHomeByBot,
+        draftSeedByBot
       }
     })
     const workspace = useWorkspaceStore.getState()
@@ -437,6 +470,7 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     useWorkspaceStore.getState().dropProjectTree(workspaceId)
     useFileExplorerStore.getState().clearExplorerScope(workspaceId)
     useBotHomeTxnStore.getState().clearDraftTxn(slug)
+    forgetBotProject(slug)
     useBotSettingsDraftStore.getState().dropScope(workspaceId)
     releaseBotPreparedSessions(slug)
     releaseBotWarmProcesses(slug, removedBot?.folderPath)

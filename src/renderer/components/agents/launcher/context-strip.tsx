@@ -1,4 +1,5 @@
 import type { BaseBranchInfo } from '@shared/types/worktree.types'
+import type { ReactNode } from 'react'
 import { Folder, FolderGit2, FolderPlus, GitBranch } from '@/components/icons'
 import {
   Select,
@@ -85,6 +86,8 @@ export function LauncherContextStrip({
   newWorktreeDisabledReason,
   gitBranch,
   isGitRepo,
+  leading,
+  allowNonGit = false,
   surface = 'launcher',
   className
 }: {
@@ -106,8 +109,12 @@ export function LauncherContextStrip({
   newWorktreeDisabledReason?: string
   /** Reactive project branch (the same fallback the empty chat row reads). */
   gitBranch: string | null
-  /** A project that is not a git repo has no row. */
+  /** A project that is not a git repo has no row unless a leading control is given. */
   isGitRepo: boolean
+  /** Leading control (a Bot's project selector); shown for Git and plain folders. */
+  leading?: ReactNode
+  /** Keep the row mounted for a plain folder when it only carries `leading`. */
+  allowNonGit?: boolean
   /** Which surface hosts the row (its data hook): the launcher or an empty chat. */
   surface?: 'launcher' | 'chat-start'
   /** Extra classes (Composer V2 foot row: no top inset). */
@@ -115,7 +122,7 @@ export function LauncherContextStrip({
 }): React.JSX.Element | null {
   const { isolationMode, setIsolationMode, existingWorktreeId, setExistingWorktreeId } = workspace
   const existingReason = existingDisabledReason(worktrees)
-  if (!isGitRepo) return null
+  if (!isGitRepo && !allowNonGit) return null
 
   return (
     <div
@@ -124,7 +131,8 @@ export function LauncherContextStrip({
         : { 'data-agent-launcher-context-strip': 'true' })}
       className={cn(CONTEXT_ROW_CLASS, className)}
     >
-      {interactive ? (
+      {leading}
+      {!isGitRepo ? null : interactive ? (
         <>
           <Select
             value={isolationMode}

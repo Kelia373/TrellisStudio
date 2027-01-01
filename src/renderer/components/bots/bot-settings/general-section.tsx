@@ -6,8 +6,20 @@ import { SettingsRow } from '@/components/settings/SettingsRow'
 import { SettingsSwitchRow } from '@/components/settings/SettingsSwitchRow'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { normalizePath } from '@/lib/working-copy'
+import type { Project } from '@/types/project'
 import { BotSettingsSurfaceBox, useBotSettingsSurface } from './surface-context'
+
+const NO_DEFAULT_PROJECT = '__bot_no_default_project__'
+const CUSTOM_DEFAULT_PROJECT_PREFIX = '__bot_custom_default_project__:'
 
 export interface BotGeneralSectionProps {
   slug: string
@@ -15,12 +27,17 @@ export interface BotGeneralSectionProps {
   avatar: string | null
   enabled: boolean
   folderPath: string
+  /** Registered projects the default project can point at (folders and Git repos alike). */
+  projects?: readonly Project[]
+  /** The Bot's single persisted default project folder path (`defaultWorkingDir`). */
+  defaultWorkingDir?: string | null
   busy: boolean
   showEnabledSwitch?: boolean
   showDangerZone?: boolean
   onNameChange: (next: string) => void
   onAvatarChange: (encoded: string) => void
   onEnabledChange: (next: boolean) => void
+  onDefaultWorkingDirChange?: (path: string | null) => void
   onCopyPath: () => void
   onOpenFolder: () => void
   onRequestDelete: () => void
@@ -32,18 +49,46 @@ export function BotGeneralSection({
   avatar,
   enabled,
   folderPath,
+  projects = [],
+  defaultWorkingDir = null,
   busy,
   showEnabledSwitch = true,
   showDangerZone = true,
   onNameChange,
   onAvatarChange,
   onEnabledChange,
+  onDefaultWorkingDirChange,
   onCopyPath,
   onOpenFolder,
   onRequestDelete
 }: BotGeneralSectionProps): React.JSX.Element {
   const flat = useBotSettingsSurface() === 'flat'
   const rowPad = flat ? 'px-0 py-2.5' : undefined
+  const defaultPath = defaultWorkingDir?.trim() ?? ''
+  const defaultKey = defaultPath ? normalizePath(defaultPath) : ''
+  const selectableProjects = projects.filter(
+    (project) => project.isArchived !== true && Boolean(project.path?.trim())
+  )
+  const matchedProject = defaultKey
+    ? selectableProjects.find((project) => normalizePath(project.path?.trim() ?? '') === defaultKey)
+    : undefined
+  const staleDefaultPath = defaultPath && !matchedProject ? defaultPath : null
+  const defaultProjectValue = matchedProject
+    ? matchedProject.id
+    : staleDefaultPath
+      ? `${CUSTOM_DEFAULT_PROJECT_PREFIX}${staleDefaultPath}`
+      : NO_DEFAULT_PROJECT
+
+  const handleDefaultProjectChange = (value: string): void => {
+    if (!onDefaultWorkingDirChange) return
+    if (value === NO_DEFAULT_PROJECT) {
+      onDefaultWorkingDirChange(null)
+      return
+    }
+    if (value.startsWith(CUSTOM_DEFAULT_PROJECT_PREFIX)) return
+    const project = selectableProjects.find((candidate) => candidate.id === value)
+    if (project?.path?.trim()) onDefaultWorkingDirChange(project.path.trim())
+  }
 
   return (
     <SettingsSection id="general" className={flat ? 'gap-5' : undefined}>
@@ -84,6 +129,62 @@ export function BotGeneralSection({
               onToggle={onEnabledChange}
             />
           ) : null}
+        </BotSettingsSurfaceBox>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="默认项目"
+        description="新对话默认在这个项目中开始；未设置时沿用上次项目或 Bot 根目录。"
+        className={flat ? 'border-t-[0.5px] border-border pt-4' : undefined}
+      >
+        <BotSettingsSurfaceBox>
+          <SettingsRow
+            htmlFor="bot-settings-default-project"
+            label="默认项目"
+            description="普通文件夹与 Git 项目同样适用；项目失效时自动降级到上次项目或 Bot 根目录。"
+            className={rowPad}
+          >
+            <div className="flex w-full items-center gap-1.5 @[35rem]/settings:w-64">
+              <Select value={defaultProjectValue} onValueChange={handleDefaultProjectChange}>
+                <SelectTrigger
+                  id="bot-settings-default-project"
+                  aria-label="默认项目"
+                  className="h-8 min-w-0 flex-1 text-xs"
+                  disabled={busy || !onDefaultWorkingDirChange}
+                >
+                  <SelectValue placeholder="未设置" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_DEFAULT_PROJECT}>
+                    未设置（上次项目或 Bot 根目录）
+                  </SelectItem>
+                  {selectableProjects.map((project) => (
+                    <SelectItem key={project.id} value={project.id}>
+                      {project.name}
+                    </SelectItem>
+                  ))}
+                  {staleDefaultPath ? (
+                    <SelectItem value={`${CUSTOM_DEFAULT_PROJECT_PREFIX}${staleDefaultPath}`}>
+                      已失效目录（{staleDefaultPath}）
+                    </SelectItem>
+                  ) : null}
+                </SelectContent>
+              </Select>
+              {defaultPath && onDefaultWorkingDirChange ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  className="shrink-0 whitespace-nowrap"
+                  disabled={busy}
+                  aria-label="清除默认项目"
+                  onClick={() => onDefaultWorkingDirChange(null)}
+                >
+                  清除
+                </Button>
+              ) : null}
+            </div>
+          </SettingsRow>
         </BotSettingsSurfaceBox>
       </SettingsGroup>
 
