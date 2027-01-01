@@ -70,6 +70,7 @@ vi.mock('./hooks/use-visibility-state', () => {
   return {
     useVisibilityState: mockUseVisibilityState,
     useWindowLifecycleState: () => 'focused',
+    windowStateAllowsRender: (state: string) => state === 'focused' || state === 'blurred',
     useWindowLifecycleSnapshot: () => snapshot,
     getWindowLifecycleSnapshot: () => snapshot,
     subscribeWindowLifecycle: () => () => {}
