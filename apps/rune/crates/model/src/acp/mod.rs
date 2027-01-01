@@ -105,6 +105,7 @@ pub mod window;
 #[cfg(test)]
 mod window_tests;
 
+mod budget;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
@@ -416,6 +417,30 @@ pub struct Book {
     pub mcp_shared_sync: bool,
     #[serde(skip)]
     pub(crate) mcp: McpBook,
+    /// Per-session LRU clock for transcript-budget eviction.
+    #[serde(skip)]
+    pub(crate) transcript_recency: BTreeMap<String, f64>,
+    #[serde(skip)]
+    pub(crate) transcript_recency_counter: f64,
+    /// Host-confirmed durable coverage per session (payload watermark + ids).
+    #[serde(skip)]
+    pub(crate) host_coverage: BTreeMap<String, budget::HostCoverage>,
+    /// The tool-call ids of the cached host payload per session.
+    #[serde(skip)]
+    pub(crate) cached_payloads: BTreeMap<String, budget::CachedPayload>,
+    /// Sessions with no durable host history (probe resolved `null`).
+    #[serde(skip)]
+    pub(crate) untrimmable_sessions: BTreeSet<String>,
+    /// Sessions with an in-flight budget payload probe.
+    #[serde(skip)]
+    pub(crate) probe_in_flight: BTreeSet<String>,
+    /// Sessions whose current content version made no reclaim progress.
+    #[serde(skip)]
+    pub(crate) probe_exhausted: BTreeMap<String, budget::ProbeVersion>,
+    /// A probe answer or `clearSessionBackfill` asks for one budget pass even
+    /// without a transcript mutation.
+    #[serde(skip)]
+    pub(crate) force_budget: bool,
 }
 
 impl State {
@@ -499,6 +524,10 @@ pub struct Env<'a> {
     pub ids: &'a mut dyn Ids,
     /// The host owns the history (`historyMode` is `server`): the web client.
     pub server_history: bool,
+    /// Host persistence is durable (never `live_only`).
+    pub host_persistence: bool,
+    /// Test-only transcript byte budget override (`transcriptBudget`).
+    pub transcript_budget: Option<f64>,
 }
 
 impl Env<'_> {
@@ -511,6 +540,13 @@ impl Env<'_> {
 /// Apply one event.
 pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
     let mut fx = Vec::new();
+    let prev_messages = state.messages.clone();
+    let prev_tool_calls = state.tool_calls.clone();
+    let prev_agent_switches = state.agent_switches.clone();
+    let prev_plans = state.plans.clone();
+    let prev_commands = state.commands.clone();
+    let prev_sessions = state.sessions.clone();
+    let prev_active_session = state.active_session_id.clone();
     match event {
         Event::UserPrompt(event, seq) => state.on_user_prompt(event, seq, env),
         Event::MessageChunk(event, seq) => state.on_message_chunk(event, seq, env, &mut fx),
@@ -834,5 +870,47 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
     // A run waiting for re-advertised options moves on once an event changed
     // them, as the TypeScript poll would see.
     state.poll_readvertise(None, &mut fx);
+    // The renderer's store subscription: track transcript recency and enforce
+    // the global byte budget after every committed change.
+    if state.messages != prev_messages {
+        let touched: Vec<String> = state
+            .messages
+            .iter()
+            .filter(|(id, list)| prev_messages.get(*id) != Some(*list))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in touched {
+            budget::touch_recency(&mut state.book, &id);
+        }
+    }
+    if state.tool_calls != prev_tool_calls {
+        let touched: Vec<String> = state
+            .tool_calls
+            .iter()
+            .filter(|(id, list)| prev_tool_calls.get(*id) != Some(*list))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in touched {
+            budget::touch_recency(&mut state.book, &id);
+        }
+    }
+    if state.active_session_id != prev_active_session
+        && let Some(active) = state.active_session_id.clone()
+    {
+        budget::touch_recency(&mut state.book, &active);
+    }
+    let transcript_changed = state.messages != prev_messages
+        || state.tool_calls != prev_tool_calls
+        || state.agent_switches != prev_agent_switches
+        || state.plans != prev_plans
+        || state.commands != prev_commands;
+    let force_budget = std::mem::take(&mut state.book.force_budget);
+    if transcript_changed
+        || state.sessions != prev_sessions
+        || state.active_session_id != prev_active_session
+        || force_budget
+    {
+        state.enforce_transcript_budget(env, &mut fx);
+    }
     fx
 }

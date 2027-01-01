@@ -20,13 +20,6 @@ export const CHAT_TRANSCRIPT_BYTE_BUDGET = 64 * 1024 * 1024
 /** Global byte budget across every cached full session payload. */
 export const CHAT_PAYLOAD_CACHE_BYTE_BUDGET = 32 * 1024 * 1024
 
-/**
- * Global byte budget for the renderer's persisted tool-call mirror projection.
- * Replaces the old fixed 500-call slice; low-volume sessions keep every call
- * while a huge session is still bounded by payload size, not call count.
- */
-export const PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET = 8 * 1024 * 1024
-
 let transcriptBudgetOverride: number | null = null
 let payloadCacheBudgetOverride: number | null = null
 

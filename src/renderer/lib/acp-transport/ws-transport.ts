@@ -1198,6 +1198,11 @@ export class WsAcpTransport implements AcpTransport {
     return this.negotiatedHistoryMode
   }
 
+  /** The host persistence mode the auth handshake negotiated (never the desktop store alias). */
+  hostHistoryMode(): HistoryMode {
+    return this.negotiatedHistoryMode
+  }
+
   /** The WebSocket carrier is never the desktop's in-process IPC channel. */
   isDesktopIpcCarrier(): boolean {
     return false

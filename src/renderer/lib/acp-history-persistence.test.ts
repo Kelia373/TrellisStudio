@@ -50,8 +50,7 @@ import { persistenceApi } from '@/lib/api'
 import {
   _resetChatHistoryBudgetForTesting,
   _setPayloadCacheByteBudgetForTesting,
-  estimatePayloadBytes,
-  PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET
+  estimatePayloadBytes
 } from '@/lib/chat-history-budget'
 import { logFrontendError } from '@/lib/log-api'
 import { commandToken, skillToken } from '@/lib/skill-tokens'
@@ -77,7 +76,6 @@ import {
   maxPayloadSeq,
   normalizeCwdForScope,
   olderChats,
-  PERSISTED_TOOL_CALL_BYTE_BUDGET,
   payloadSeqFloor,
   queueSessionPayloadDelete,
   queueSessionPayloadSave,
@@ -88,7 +86,6 @@ import {
   SESSION_INDEX_KEY,
   type SessionIndexEntry,
   type SessionPayload,
-  sanitizeToolCallsForPersistence,
   saveSessionPayload,
   scopeSessionIndex,
   sessionPayloadKey,
@@ -367,146 +364,6 @@ describe('pure history helpers', () => {
     // Absent (old save or Rust index that does not surface it) → 0 (pre-R3).
     const withoutSeq = toPersistedSessionSummaries([entry('seq-0')])[0]
     expect(withoutSeq.lastSeq).toBe(0)
-  })
-})
-
-describe('durable tool-call sanitization', () => {
-  function toolCall(overrides: Partial<ToolCall> = {}): ToolCall {
-    return {
-      toolCallId: 'tc-1',
-      title: 'Read file',
-      kind: 'read',
-      status: 'completed',
-      timestamp: 100,
-      seq: 5,
-      rawInput: { path: '/a.ts' },
-      rawOutput: 'huge output',
-      ...overrides
-    }
-  }
-
-  it('returns undefined for absent or empty lists so the field is omitted', () => {
-    expect(sanitizeToolCallsForPersistence(undefined)).toBeUndefined()
-    expect(sanitizeToolCallsForPersistence([])).toBeUndefined()
-  })
-
-  it('strips rawOutput but keeps summary fields and timeline stamps', () => {
-    const [clean] = sanitizeToolCallsForPersistence([toolCall()])!
-    expect(clean.rawOutput).toBeUndefined()
-    expect(clean).toMatchObject({
-      toolCallId: 'tc-1',
-      title: 'Read file',
-      kind: 'read',
-      status: 'completed',
-      timestamp: 100,
-      seq: 5,
-      rawInput: { path: '/a.ts' }
-    })
-  })
-
-  it('keeps structured content and rawInput within the byte budget', () => {
-    const [clean] = sanitizeToolCallsForPersistence([
-      toolCall({
-        content: [{ type: 'text', text: 'short' }],
-        rawInput: { command: 'ls' }
-      })
-    ])!
-    expect(clean.content).toEqual([{ type: 'text', text: 'short' }])
-    expect(clean.rawInput).toEqual({ command: 'ls' })
-  })
-
-  it('degrades over-budget calls to the structural subset', () => {
-    const huge = 'x'.repeat(PERSISTED_TOOL_CALL_BYTE_BUDGET + 1)
-    const [clean] = sanitizeToolCallsForPersistence([
-      toolCall({ rawInput: { path: '/big.ts', blob: huge } })
-    ])!
-    expect(clean.rawInput).toBeUndefined()
-    expect(clean.content).toBeUndefined()
-    expect(clean).toMatchObject({ toolCallId: 'tc-1', title: 'Read file', kind: 'read', seq: 5 })
-  })
-
-  it('falls back to the structural subset for non-serializable fields', () => {
-    const circular: Record<string, unknown> = {}
-    circular.self = circular
-    const [clean] = sanitizeToolCallsForPersistence([toolCall({ rawInput: circular })])!
-    expect(clean.rawInput).toBeUndefined()
-    expect(clean).toMatchObject({ toolCallId: 'tc-1', status: 'completed', seq: 5 })
-  })
-
-  it('persists mid-flight statuses as failed so restored cards do not spin forever', () => {
-    const pending = sanitizeToolCallsForPersistence([toolCall({ status: 'pending' })])!
-    const inProgress = sanitizeToolCallsForPersistence([toolCall({ status: 'in_progress' })])!
-    expect(pending[0].status).toBe('failed')
-    expect(inProgress[0].status).toBe('failed')
-    const completed = sanitizeToolCallsForPersistence([toolCall({ status: 'completed' })])!
-    expect(completed[0].status).toBe('completed')
-  })
-
-  it('bounds agent-controlled titles so the degraded subset stays bounded', () => {
-    const hugeTitle = 't'.repeat(5000)
-    const [clean] = sanitizeToolCallsForPersistence([
-      toolCall({
-        title: hugeTitle,
-        rawInput: { blob: 'x'.repeat(PERSISTED_TOOL_CALL_BYTE_BUDGET) }
-      })
-    ])!
-    expect(clean.title!.length).toBeLessThanOrEqual(201)
-  })
-
-  it('drops unknown agent fields at the persistence boundary', () => {
-    const [clean] = sanitizeToolCallsForPersistence([
-      toolCall({ vendorBlob: 'should not survive' })
-    ])!
-    expect(clean.vendorBlob).toBeUndefined()
-    expect(clean.rawOutput).toBeUndefined()
-  })
-
-  it('keeps low-volume calls beyond the old 500-call count cap', () => {
-    const calls = Array.from({ length: 600 }, (_, index) => ({
-      toolCallId: `tc-${index}`,
-      seq: index + 1
-    }))
-    const clean = sanitizeToolCallsForPersistence(calls)!
-    expect(clean).toHaveLength(600)
-    expect(clean[0].toolCallId).toBe('tc-0')
-    expect(clean[599].toolCallId).toBe('tc-599')
-  })
-
-  it('bounds total persisted tool-call bytes newest-first (no count cap)', () => {
-    const calls = Array.from({ length: 300 }, (_, index) => ({
-      toolCallId: `big-${index}`,
-      seq: index + 1,
-      rawInput: { blob: 'x'.repeat(PERSISTED_TOOL_CALL_BYTE_BUDGET - 1024) }
-    }))
-    const clean = sanitizeToolCallsForPersistence(calls)!
-    expect(clean.length).toBeGreaterThan(0)
-    expect(clean.length).toBeLessThan(300)
-    expect(clean[clean.length - 1].toolCallId).toBe('big-299')
-    expect(clean.some((call) => call.toolCallId === 'big-0')).toBe(false)
-    const totalBytes = clean.reduce(
-      (total, call) => total + new TextEncoder().encode(JSON.stringify(call)).byteLength,
-      0
-    )
-    expect(totalBytes).toBeLessThanOrEqual(PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET)
-  })
-
-  it('tolerates non-array input without throwing', () => {
-    expect(sanitizeToolCallsForPersistence('corrupt' as unknown as ToolCall[])).toBeUndefined()
-  })
-
-  it('drops calls whose structural subset still exceeds the budget (oversized id)', () => {
-    const oversizedId = 'tc-'.concat('x'.repeat(PERSISTED_TOOL_CALL_BYTE_BUDGET + 1))
-    const clean = sanitizeToolCallsForPersistence([
-      toolCall({ toolCallId: oversizedId }),
-      toolCall({ toolCallId: 'tc-ok' })
-    ])!
-    expect(clean).toHaveLength(1)
-    expect(clean[0].toolCallId).toBe('tc-ok')
-  })
-
-  it('returns undefined when every call is dropped for exceeding the budget', () => {
-    const oversizedId = 'tc-'.concat('x'.repeat(PERSISTED_TOOL_CALL_BYTE_BUDGET + 1))
-    expect(sanitizeToolCallsForPersistence([toolCall({ toolCallId: oversizedId })])).toBeUndefined()
   })
 })
 

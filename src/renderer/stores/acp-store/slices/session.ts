@@ -32,7 +32,6 @@ import {
 } from '@/lib/acp-history-persistence'
 import { selectMcpServersForAgent } from '@/lib/acp-mcp-persistence'
 import { decideResume, resumeMissesSession } from '@/lib/acp-resume-policy'
-import { isAcpSessionProtected } from '@/lib/acp-session-protection'
 import { getAcpTransport, isTransientAcpTransportError } from '@/lib/acp-transport'
 import { classifySetupError } from '@/lib/agents/acp-spawn-errors'
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
@@ -152,6 +151,7 @@ import {
 } from '../shared-state'
 import { cancelRunningSubagents } from '../subagent-lifecycle'
 import { withSubagentIngest } from '../subagent-transcript'
+import { canReleaseSessionTranscript } from '../transcript-releasability'
 import {
   type AcpState,
   ChatLaunchCancelledError,
@@ -2072,12 +2072,6 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     const initialState = get()
     const initial = initialState.sessions[sessionId]
     if (!initial) return false
-    if (isAcpSessionProtected(initialState, sessionId)) return false
-    const hasDurableHistory =
-      initialState.sessionIndex.some((entry) => entry.id === sessionId) ||
-      initial.status === 'closed' ||
-      initial.deferredWake === true
-    if (!hasDurableHistory) return false
     if (initial.transcriptReleased === true && !(sessionId in initialState.messages)) {
       if (memory) {
         set((s) => {
@@ -2097,13 +2091,16 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       }
       return true
     }
+    // P0-1: one gate (host durable mode + host-confirmed watermark + active
+    // content protection). A local index row/closed status is never enough.
+    if (!canReleaseSessionTranscript(initialState, sessionId)) return false
     // Flush any coalesced streaming state first so the durable projection is
     // complete before the heavy in-memory maps are dropped.
     flushCoalescedSync()
     const latest = get()
     const session = latest.sessions[sessionId]
     if (!session) return false
-    if (isAcpSessionProtected(latest, sessionId)) return false
+    if (!canReleaseSessionTranscript(latest, sessionId)) return false
     persistSession(latest, sessionId, (entries) => set({ sessionIndex: entries }))
     const previousSnapshot = latest.coldSessionSnapshots?.[sessionId]
     const snapshot = {
@@ -2114,7 +2111,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     let released = false
     set((s) => {
       const current = s.sessions[sessionId]
-      if (!current || isAcpSessionProtected(s, sessionId)) return {}
+      if (!current || !canReleaseSessionTranscript(s, sessionId)) return {}
       released = true
       const dropped = dropSessionTranscriptState(s, sessionId, { keepLiveSwitchLinks: true })
       const coldSessionSnapshots = { ...(s.coldSessionSnapshots ?? {}), [sessionId]: snapshot }
@@ -2171,14 +2168,13 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
             source: 'acp.hydrateColdSession',
             message: `No persisted history to restore cold session ${sessionId}`
           })
+          // Keep `transcriptReleased` as the retry marker: clearing it here
+          // would permanently strand the chat blank after a transient read
+          // failure or a mode that has no durable copy.
           set((s) => {
             const current = s.sessions[sessionId]
             if (!current?.transcriptReleased) return {}
-            const { transcriptReleased: _released, ...rest } = current
-            return {
-              sessions: { ...s.sessions, [sessionId]: rest },
-              restoringChatIds: dropRecordKey(s.restoringChatIds, sessionId)
-            }
+            return { restoringChatIds: dropRecordKey(s.restoringChatIds, sessionId) }
           })
           return
         }

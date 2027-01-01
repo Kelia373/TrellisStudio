@@ -22,6 +22,9 @@ pub enum PayloadRead {
     Walk(super::history::OpenId),
     /// A band source a switched chat's scroll-back reads.
     OlderBand(Box<super::older_band::OlderBand>),
+    /// The budget's one-shot durability probe for a session with no cached
+    /// host payload.
+    Trim,
 }
 
 /// Why the model asked the host to read a session's payload again.
@@ -69,13 +72,16 @@ impl State {
             PayloadRead::Older { count } => self.on_older_payload(session_id, count, outcome, fx),
             PayloadRead::Walk(open) => self.on_walk_payload(open, outcome.ok().flatten(), fx),
             PayloadRead::OlderBand(band) => self.on_band_payload(*band, outcome.ok().flatten(), fx),
+            PayloadRead::Trim => self.on_trim_payload(&session_id, outcome, fx),
         }
     }
 
     /// `clearSessionBackfill`: the reader is back at the live edge. Retention
     /// is enforced by the renderer's global byte budget, not a fixed message
     /// count, so clearing the scroll-back allowance does not trim by itself.
-    pub(crate) fn clear_session_backfill(&mut self, _session_id: &str, _fx: &mut Vec<Effect>) {}
+    pub(crate) fn clear_session_backfill(&mut self, _session_id: &str, _fx: &mut Vec<Effect>) {
+        self.book.force_budget = true;
+    }
 }
 
 /// `describeToolCall(call).diffStat`: an edit's line counts, from its diff

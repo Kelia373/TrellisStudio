@@ -1815,3 +1815,97 @@ fn durable_plan_tool_calls_merge_and_replace_in_the_materialized_plan() {
         ])
     );
 }
+
+
+#[test]
+fn tool_call_projection_budget_keeps_newest_within_limit_and_preserves_order() {
+    let summary = |id: &str, seq: u64| MaterializedToolCallSummary {
+        tool_call_id: id.to_string(),
+        kind: "edit".to_string(),
+        status: Some("completed".to_string()),
+        locations: vec![MaterializedToolCallLocation {
+            path: format!("/work/{id}.ts"),
+        }],
+        diff_stat: None,
+        title: None,
+        raw_input: None,
+        content: None,
+        subagent_messages: Vec::new(),
+        seq,
+        timestamp: seq,
+        meta: None,
+        restored_summary: true,
+    };
+    let calls: Vec<_> = (0..10)
+        .map(|seq| summary(&format!("call-{seq}"), seq))
+        .collect();
+    let one = serde_json::to_vec(&calls[0]).unwrap().len();
+    let kept = apply_tool_call_projection_budget_limit(calls.clone(), one * 3 + 2);
+    let ids: Vec<&str> = kept.iter().map(|call| call.tool_call_id.as_str()).collect();
+    assert_eq!(ids, vec!["call-7", "call-8", "call-9"]);
+    let total: usize = kept
+        .iter()
+        .map(|call| serde_json::to_vec(call).unwrap().len())
+        .sum();
+    assert!(total <= one * 3 + 2);
+    assert_eq!(PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET, 8 * 1024 * 1024);
+    assert!(apply_tool_call_projection_budget(calls).len() <= 10);
+}
+
+#[test]
+fn tool_call_projection_budget_never_touches_the_materialized_messages() {
+    let records = vec![
+        user_prompt(1, Some("turn-1"), "hello"),
+        chunk(2, "agent", "reply"),
+    ];
+    let payload = materialize_session_payload(&metadata(), &records);
+    assert_eq!(payload.messages.len(), 2);
+    assert_eq!(payload.messages[0].id, "turn:turn-1");
+}
+
+
+#[test]
+fn tool_call_projection_budget_caps_summaries_without_touching_raw_records() {
+    let payload_text = "x".repeat(40_000);
+    let mut records = Vec::new();
+    for seq in 1..=230u64 {
+        records.push(tool_record(
+            seq,
+            "tool_call",
+            json!({
+                "toolCallId": format!("bot-{seq}"),
+                "kind": "other",
+                "status": "completed",
+                "botTool": {
+                    "name": "bot_item_list",
+                    "input": { "kind": "task" },
+                    "result": payload_text
+                }
+            }),
+        ));
+    }
+    let raw_len = records.len();
+    let payload = materialize_session_payload(&metadata(), &records);
+    assert_eq!(records.len(), raw_len, "raw durable records are untouched");
+    assert!(!payload.tool_calls.is_empty());
+    assert!(payload.tool_calls.len() < raw_len, "projection is capped");
+    let total: usize = payload
+        .tool_calls
+        .iter()
+        .map(|call| serde_json::to_vec(call).unwrap().len())
+        .sum();
+    assert!(
+        total <= PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET,
+        "projection bytes {total} exceed the budget"
+    );
+    assert_eq!(
+        payload.tool_calls.last().unwrap().tool_call_id,
+        "bot-230",
+        "newest summaries are kept"
+    );
+    assert_ne!(
+        payload.tool_calls.first().unwrap().tool_call_id,
+        "bot-1",
+        "oldest summaries are released first"
+    );
+}

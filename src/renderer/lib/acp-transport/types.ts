@@ -892,6 +892,13 @@ export interface AcpTransport {
   markChatRead?(sessionId: SessionId, seq: number, logEpoch: string | null): Promise<ChatReadMark>
   historyMode?(): HistoryMode | 'tauri_store'
   /**
+   * The host persistence mode actually negotiated over the auth handshake
+   * (`server` when the relay attached durable storage, `live_only` when it
+   * did not). Unlike `historyMode()` this is not overridden to `tauri_store`
+   * on desktop, so release/eviction gating can reject `live_only` there too.
+   */
+  hostHistoryMode?(): HistoryMode
+  /**
    * True only for the desktop's in-process Tauri IPC Channel carrier, and
    * never for the WebSocket carrier (even when its negotiated history mode is
    * supplied by a remote server). Used to fail closed on host-secret flows.

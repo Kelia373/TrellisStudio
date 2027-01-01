@@ -54,6 +54,8 @@ impl Chat {
             now: 1_000.0,
             ids: &mut self.ids,
             server_history: false,
+        host_persistence: true,
+        transcript_budget: None,
         };
         step(&mut self.state, event, &mut env)
     }

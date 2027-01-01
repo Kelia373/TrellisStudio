@@ -96,6 +96,8 @@ fn an_arm_on_a_chat_with_no_folder_arms_and_then_fails() {
         now: 1_000.0,
         ids: &mut NoIds,
         server_history: false,
+    host_persistence: true,
+    transcript_budget: None,
     };
     let event = Event::ArmAgentSwitch("s1".into(), "codex".into(), 4);
     let effects = step(&mut state, event, &mut env);
@@ -137,6 +139,8 @@ fn live_switch_links_die_with_either_endpoint_unless_an_open_tab_keeps_them() {
         now: 1_000.0,
         ids: &mut NoIds,
         server_history: false,
+    host_persistence: true,
+    transcript_budget: None,
     };
     let linked = |state: &State| -> Vec<(String, String)> {
         let links = &state.book.switch.live_sources;

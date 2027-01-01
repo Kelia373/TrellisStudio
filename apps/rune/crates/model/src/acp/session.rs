@@ -458,6 +458,10 @@ impl State {
     /// transcript.
     pub(crate) fn drop_session_bookkeeping(&mut self, session_id: &str, keep_switch_links: bool) {
         self.book.history_watermarks.remove(session_id);
+        self.book.transcript_recency.remove(session_id);
+        self.book.untrimmable_sessions.remove(session_id);
+        self.book.probe_in_flight.remove(session_id);
+        self.book.probe_exhausted.remove(session_id);
         self.forget_prompt_turn(session_id);
         self.book.loading_older.remove(session_id);
         self.book.at_oldest.remove(session_id);
@@ -476,6 +480,8 @@ impl State {
     /// whose last tab closed, and forget its clamp logs.
     pub(crate) fn drop_session_transcript(&mut self, session_id: &str) {
         self.drop_session_bookkeeping(session_id, false);
+        self.book.host_coverage.remove(session_id);
+        self.book.cached_payloads.remove(session_id);
         for call in self.tool_calls.get(session_id).into_iter().flatten() {
             let key = clamp::log_key(&js::string_of(call.get("toolCallId")));
             self.book.clamp_logged.retain(|logged| *logged != key);

@@ -152,6 +152,11 @@ import {
   setCachedSessionPayload
 } from '@/lib/acp-history-persistence'
 import {
+  _setAcpTransportForTests,
+  type AcpTransport,
+  createAcpTransport
+} from '@/lib/acp-transport'
+import {
   _resetChatHistoryBudgetForTesting,
   _setTranscriptByteBudgetForTesting
 } from '@/lib/chat-history-budget'
@@ -360,6 +365,12 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     vi.mocked(loadSessionPayload).mockImplementation(
       async (id: string) => getCachedSessionPayload(id) ?? null
     )
+    const transport = createAcpTransport({ force: 'tauri' })
+    Object.assign(transport, {
+      historyMode: () => 'tauri_store',
+      hostHistoryMode: () => 'server'
+    })
+    _setAcpTransportForTests(transport as unknown as AcpTransport)
     useAcpStore.setState(FRESH)
   })
 
@@ -2092,7 +2103,7 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     seedSession(sid, 'agent-1', true)
     // The structural fallback cannot shrink the id — it is the record's
     // identity — so the durable contract omits the call entirely when even
-    // the subset is over budget (sanitizeToolCallsForPersistence does the
+    // the subset is over budget (the host Rust projection does the
     // same at 32 KiB).
     useAcpStore.getState()._onToolCall({
       agentId: 'agent-1',

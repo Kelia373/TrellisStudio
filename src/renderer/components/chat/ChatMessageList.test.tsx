@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useHomeNavigation } from '@/components/bots/home-navigation'
 import type { ToolCall } from '@/lib/acp-api'
-import { restoredToolCalls, sanitizeToolCallsForPersistence } from '@/lib/acp-history-persistence'
+import { restoredToolCalls } from '@/lib/acp-history-persistence'
 import { useAcpStore } from '@/stores/acp-store'
 import { seedSession } from '@/stores/acp-store/testkit'
 import { useBotItemsStore } from '@/stores/bot-items-store'
@@ -1135,11 +1135,9 @@ describe('ChatMessage three-part layout: fold, exposed bot status rows, reply', 
         })
       ]
     }
-    // Persistence strips rawOutput and keeps rawInput/content; the restored
+    // Host-projected durable tool calls keep rawInput/content; the restored
     // calls must still render after unmounting/remounting the list.
-    const persistedTools = sanitizeToolCallsForPersistence(restoredPayload.toolCalls as ToolCall[])!
-    expect(persistedTools.every((tool) => tool.rawOutput === undefined)).toBe(true)
-    const restored = restoredToolCalls({ toolCalls: persistedTools })
+    const restored = restoredToolCalls({ toolCalls: restoredPayload.toolCalls as ToolCall[] })
     const items = buildTimeline(restoredPayload.messages, restored)
     const renderList = (): React.JSX.Element => (
       <ChatMessageList items={items} sessionId="session-1" showRunningIndicator={false} />

@@ -1,7 +1,11 @@
 /** Desktop ACP history persistence boundary. */
 
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
-import type { BotSessionKind, PersistedSessionSummary } from '@shared/types/web-protocol.types'
+import type {
+  BotSessionKind,
+  HistoryMode,
+  PersistedSessionSummary
+} from '@shared/types/web-protocol.types'
 import type {
   AvailableCommand,
   PlanEntry,
@@ -14,11 +18,7 @@ import type {
 import { acpHistoryApi } from '@/lib/acp-history-api'
 import { getAcpTransport } from '@/lib/acp-transport'
 import { persistenceApi } from '@/lib/api'
-import {
-  estimatePayloadBytes,
-  PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET,
-  payloadCacheByteBudget
-} from '@/lib/chat-history-budget'
+import { estimatePayloadBytes, payloadCacheByteBudget } from '@/lib/chat-history-budget'
 import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-context'
 import { replaceToolTokensWithLabels } from '@/lib/composer/tool-tokens'
 import { logFrontendError } from '@/lib/log-api'
@@ -152,10 +152,10 @@ export interface SessionPayload {
   metadata: SessionIndexEntry
   messages: ChatMessage[]
   /**
-   * Durable tool calls mirrored alongside the transcript so history reopens
-   * and post-reload resumes restore the tool cards in the timeline. Written
-   * through `sanitizeToolCallsForPersistence` (no `rawOutput`, per-call size
-   * bound). Absent on payloads persisted before this field existed.
+   * Durable tool-call summaries projected by the host `SessionPersistence`
+   * (the sole durable writer) so history reopens and post-reload resumes
+   * restore the tool cards in the timeline. Absent on payloads persisted
+   * before this field existed.
    */
   toolCalls?: ToolCall[]
   /**
@@ -205,121 +205,6 @@ export interface AgentSwitchRecord {
   summaryText: string
   timestamp: number
   seq: number
-}
-
-/**
- * Maximum serialized UTF-8 size of a single durable tool call. Calls exceeding
- * the budget degrade to the structural subset so a giant diff or tool input
- * cannot balloon the on-disk payload.
- */
-export const PERSISTED_TOOL_CALL_BYTE_BUDGET = 32 * 1024
-
-/** Agent-controlled titles are bounded so the degraded subset stays bounded. */
-const PERSISTED_TOOL_CALL_TITLE_LIMIT = 200
-
-const persistedTextEncoder = new TextEncoder()
-
-function boundedTitle(title: unknown): string | undefined {
-  if (typeof title !== 'string' || title.length === 0) return undefined
-  return title.length > PERSISTED_TOOL_CALL_TITLE_LIMIT
-    ? `${title.slice(0, PERSISTED_TOOL_CALL_TITLE_LIMIT)}…`
-    : title
-}
-
-/**
- * Structural subset of a durable tool call: routing/status fields + timeline
- * stamps only. Mid-flight statuses are persisted as `failed` — the turn that
- * owned them has ended, and restoring `pending`/`in_progress` would reopen the
- * card spinning forever.
- */
-function structuralToolCall(toolCall: ToolCall): ToolCall {
-  const reduced: ToolCall = { toolCallId: toolCall.toolCallId }
-  const title = boundedTitle(toolCall.title)
-  if (title !== undefined) reduced.title = title
-  if (toolCall.kind !== undefined) reduced.kind = toolCall.kind
-  const status =
-    toolCall.status === 'pending' || toolCall.status === 'in_progress' ? 'failed' : toolCall.status
-  if (status !== undefined) reduced.status = status
-  if (typeof toolCall.timestamp === 'number') reduced.timestamp = toolCall.timestamp
-  if (typeof toolCall.seq === 'number') reduced.seq = toolCall.seq
-  return reduced
-}
-
-/**
- * Mirror-ready tool calls for durable history. `rawOutput` (unbounded tool
- * results) is never persisted, and only the known summary/render fields
- * (`rawInput`, structured `content`) ride along — unknown agent fields are
- * dropped at the boundary. Over-budget calls degrade to the structural subset
- * instead of ballooning the payload; non-serializable calls degrade the same
- * way (and the degradation is logged, never silent).
- */
-export function sanitizeToolCallsForPersistence(
-  toolCalls: ToolCall[] | undefined
-): ToolCall[] | undefined {
-  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return undefined
-  const degraded: string[] = []
-  const dropped: string[] = []
-  const sanitized: ToolCall[] = []
-  let omittedForBytes = 0
-  let retainedBytes = 0
-  // Walk newest → oldest and keep calls until the session's total byte budget
-  // is spent. A low-volume session keeps every call (no count cap), while a
-  // huge session releases its oldest calls instead of keeping an arbitrary 500.
-  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
-    const toolCall = toolCalls[index]
-    const candidate = structuralToolCall(toolCall)
-    if (toolCall.rawInput !== undefined) candidate.rawInput = toolCall.rawInput
-    if (toolCall.content !== undefined) candidate.content = toolCall.content
-    let persisted: ToolCall | undefined
-    let persistedBytes = 0
-    try {
-      persistedBytes = persistedTextEncoder.encode(JSON.stringify(candidate)).byteLength
-      if (persistedBytes <= PERSISTED_TOOL_CALL_BYTE_BUDGET) persisted = candidate
-    } catch {
-      // Non-serializable fields: fall through to the structural subset.
-    }
-    if (!persisted) {
-      // Over budget or non-serializable: degrade to the structural subset, then
-      // re-measure it. `toolCallId` is agent-sourced and unbounded, so even the
-      // subset can exceed the cap — omit the call entirely in that case so the
-      // per-call budget actually holds.
-      const structural = structuralToolCall(toolCall)
-      const structuralBytes = persistedTextEncoder.encode(JSON.stringify(structural)).byteLength
-      if (structuralBytes <= PERSISTED_TOOL_CALL_BYTE_BUDGET) {
-        degraded.push(toolCall.toolCallId)
-        persisted = structural
-        persistedBytes = structuralBytes
-      } else {
-        dropped.push(toolCall.toolCallId)
-      }
-    }
-    if (!persisted) continue
-    if (retainedBytes + persistedBytes > PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET) {
-      omittedForBytes += 1
-      continue
-    }
-    sanitized.push(persisted)
-    retainedBytes += persistedBytes
-  }
-  sanitized.reverse()
-  if (degraded.length > 0 || dropped.length > 0 || omittedForBytes > 0) {
-    const parts: string[] = []
-    if (degraded.length > 0) {
-      parts.push(`degraded ${degraded.length}: ${degraded.slice(0, 3).join(', ')}`)
-    }
-    if (dropped.length > 0) {
-      parts.push(`dropped ${dropped.length} over-size: ${dropped.slice(0, 3).join(', ')}`)
-    }
-    if (omittedForBytes > 0) {
-      parts.push(`omitted ${omittedForBytes} past total byte budget`)
-    }
-    void logFrontendError({
-      level: 'warn',
-      source: 'acp.historyPersistence',
-      message: `Tool-call persistence budget enforced — ${parts.join('; ')}`
-    })
-  }
-  return sanitized.length > 0 ? sanitized : undefined
 }
 
 /** True for a restorable tool-call record: a non-null object with a string id. */
@@ -624,6 +509,123 @@ function historyMode(): 'server' | 'live_only' | 'tauri_store' | undefined {
 }
 
 /**
+ * The host persistence mode negotiated over the `/ws` auth handshake (see
+ * `src-tauri/src/web/mod.rs`: `server` when the relay attached durable
+ * `SessionPersistence`, else `live_only`). Desktop's `historyMode()` reports
+ * `tauri_store` for its Tauri history API surface, so this method reads the
+ * handshake mode instead; test doubles without `hostHistoryMode` fall back to
+ * `historyMode()`.
+ */
+export function hostHistoryPersistenceMode(): HistoryMode | 'tauri_store' | undefined {
+  const transport = getAcpTransport()
+  return transport.hostHistoryMode?.() ?? transport.historyMode?.()
+}
+
+/** True only when the host has durable history that can be reloaded. */
+export function isHostPersistenceAvailable(): boolean {
+  return hostHistoryPersistenceMode() !== 'live_only'
+}
+
+/**
+ * What the host has confirmed is durable, per session: the host log watermark
+ * and the ids host-authored payload reads or live durable events proved. A
+ * renderer-local `sessionIndex` row or cached copy alone is never proof.
+ */
+export interface HostConfirmedCoverage {
+  /** Highest host log watermark confirmed by a host-authored payload or event. */
+  lastSeq: number
+  logEpoch?: string
+  messageIds: ReadonlySet<string>
+  toolCallIds: ReadonlySet<string>
+}
+
+interface MutableHostCoverage {
+  lastSeq: number
+  logEpoch?: string
+  messageIds: Set<string>
+  toolCallIds: Set<string>
+}
+
+const hostConfirmedCoverage = new Map<string, MutableHostCoverage>()
+
+function coverageFor(id: string, epoch?: string): MutableHostCoverage {
+  const existing = hostConfirmedCoverage.get(id)
+  if (
+    existing &&
+    existing.logEpoch !== undefined &&
+    epoch !== undefined &&
+    existing.logEpoch !== epoch
+  ) {
+    const reset = {
+      lastSeq: 0,
+      logEpoch: epoch,
+      messageIds: new Set<string>(),
+      toolCallIds: new Set<string>()
+    }
+    hostConfirmedCoverage.set(id, reset)
+    return reset
+  }
+  if (existing) {
+    if (epoch !== undefined) existing.logEpoch = epoch
+    return existing
+  }
+  const created = {
+    lastSeq: 0,
+    logEpoch: epoch,
+    messageIds: new Set<string>(),
+    toolCallIds: new Set<string>()
+  }
+  hostConfirmedCoverage.set(id, created)
+  return created
+}
+
+/**
+ * Record what a host-authored payload proved is durable: its persisted-log
+ * watermark plus every restorable message/tool-call id it carried.
+ */
+export function noteHostConfirmedPayload(id: string, payload: SessionPayload): void {
+  const coverage = coverageFor(id, payload.metadata.logEpoch)
+  coverage.lastSeq = Math.max(
+    coverage.lastSeq,
+    payload.metadata.lastSeq ?? 0,
+    maxPayloadSeq(payload)
+  )
+  for (const message of payload.messages ?? []) {
+    if (typeof message?.id === 'string' && message.id.length > 0) {
+      coverage.messageIds.add(message.id)
+    }
+  }
+  for (const call of normalizedToolCalls(payload.toolCalls)) {
+    coverage.toolCallIds.add(call.toolCallId)
+  }
+}
+
+/**
+ * Record a live durable host event's envelope seq (the relay persists durable
+ * events before fan-out) and any ids it confirms (an optimistic prompt echo's
+ * turn bubble, a tool card id).
+ */
+export function noteHostConfirmedEvent(
+  id: string,
+  eventSeq: number | undefined,
+  ids: { messageId?: string; toolCallId?: string } = {}
+): void {
+  if (typeof eventSeq !== 'number' || !Number.isFinite(eventSeq) || eventSeq <= 0) return
+  const coverage = coverageFor(id)
+  coverage.lastSeq = Math.max(coverage.lastSeq, eventSeq)
+  if (ids.messageId) coverage.messageIds.add(ids.messageId)
+  if (ids.toolCallId) coverage.toolCallIds.add(ids.toolCallId)
+}
+
+export function getHostConfirmedCoverage(id: string): HostConfirmedCoverage | undefined {
+  return hostConfirmedCoverage.get(id)
+}
+
+export function forgetHostConfirmedCoverage(id: string): void {
+  hostConfirmedCoverage.delete(id)
+}
+
+/**
  * The title both host readers (desktop `acp_history` list, web summary
  * conversion) give a session the host has not titled yet.
  */
@@ -806,6 +808,7 @@ export function queueSessionPayloadSave(id: string, payload: SessionPayload): Pr
 export function queueSessionPayloadDelete(id: string): Promise<void> {
   deletedSessionIds.add(id)
   removeCachedPayload(id)
+  forgetHostConfirmedCoverage(id)
   planFences.delete(id)
   return new Promise<void>((resolve, reject) => {
     const existing = pendingHistoryOperations.get(id)
@@ -948,6 +951,7 @@ export function unpinSessionPayload(id: string): void {
 export function releaseSessionPayloadCache(id: string): void {
   removeCachedPayload(id)
   planFences.delete(id)
+  forgetHostConfirmedCoverage(id)
   evictPayloadCacheToBudget()
 }
 
@@ -970,6 +974,7 @@ export function getCachedSessionPayload(id: string): SessionPayload | undefined 
 }
 
 export function setCachedSessionPayload(id: string, payload: SessionPayload): void {
+  noteHostConfirmedPayload(id, payload)
   touchPayload(id, payload)
 }
 
@@ -978,17 +983,24 @@ export async function loadSessionPayload(id: string): Promise<SessionPayload | n
   const mode = transport.historyMode?.()
   if (mode === 'server' && transport.getSessionPayload) {
     const payload = withPlanFences(id, await transport.getSessionPayload(id))
-    if (payload) touchPayload(id, payload)
+    if (payload) {
+      noteHostConfirmedPayload(id, payload)
+      touchPayload(id, payload)
+    }
     return payload
   }
   const cached = payloadCache.get(id)
   if (cached) {
+    noteHostConfirmedPayload(id, cached)
     touchPayload(id, cached)
     return cached
   }
   if (mode === 'live_only') return null
   const payload = withPlanFences(id, await acpHistoryApi.get(id))
-  if (payload) touchPayload(id, payload)
+  if (payload) {
+    noteHostConfirmedPayload(id, payload)
+    touchPayload(id, payload)
+  }
   return payload
 }
 
@@ -1003,7 +1015,10 @@ export async function reloadSessionPayloadFromHost(id: string): Promise<SessionP
   const stale = payloadCache.get(id)
   if (stale) rememberPlanFences(id, stale)
   const payload = withPlanFences(id, await acpHistoryApi.get(id))
-  if (payload) touchPayload(id, payload)
+  if (payload) {
+    noteHostConfirmedPayload(id, payload)
+    touchPayload(id, payload)
+  }
   void logFrontendError({
     level: 'info',
     source: 'acp.historyPersistence',
@@ -1073,6 +1088,7 @@ export async function loadSessionPayloadTail(
     tail = deeper
     currentLimit = nextLimit
   }
+  if (tail) noteHostConfirmedPayload(id, tail)
   const cachedMeta = cached?.metadata
   if (
     cachedMeta &&
@@ -1162,6 +1178,7 @@ export async function saveSessionPayload(id: string, payload: SessionPayload): P
 
 export async function deleteSessionPayload(id: string): Promise<void> {
   removeCachedPayload(id)
+  forgetHostConfirmedCoverage(id)
   planFences.delete(id)
   const mode = historyMode()
   // CAP-11: server mode deletes through the WS transport (`delete_session`) —
@@ -1238,6 +1255,7 @@ export function _clearPayloadCacheForTesting(): void {
   payloadCacheBytes.clear()
   pinnedPayloads.clear()
   planFences.clear()
+  hostConfirmedCoverage.clear()
   oversizedPayloadBudgetLogged = false
 }
 
