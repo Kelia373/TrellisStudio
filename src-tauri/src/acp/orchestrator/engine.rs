@@ -257,36 +257,8 @@ impl OrchestratorEngine {
         abandoned: tokio_util::sync::CancellationToken,
         run_id: Option<RunId>,
     ) -> Result<RunSummary, StartError> {
-        let (checks, reservation) = self.reserve_start(&caller, &req, &abandoned, run_id)?;
-        self.start_reserved_until(caller, req, checks, reservation, abandoned)
-            .await
-    }
-
-    /// Validate a start and claim its capacity slot without spawning anything
-    /// yet. The task graph reserves first so a task is never published as
-    /// Running before it holds a slot.
-    pub(super) fn reserve_start(
-        self: &Arc<Self>,
-        caller: &CallerRef,
-        req: &StartRequest,
-        abandoned: &tokio_util::sync::CancellationToken,
-        run_id: Option<RunId>,
-    ) -> Result<(StartChecks, Reservation), StartError> {
-        let checks = self.checks(caller, req)?;
-        let reservation = self.reserve(&checks, abandoned, run_id)?;
-        Ok((checks, reservation))
-    }
-
-    /// Continue a start whose checks and capacity reservation were already
-    /// taken by [`reserve_start`](Self::reserve_start).
-    pub(super) async fn start_reserved_until(
-        self: &Arc<Self>,
-        caller: CallerRef,
-        req: StartRequest,
-        checks: StartChecks,
-        reservation: Reservation,
-        abandoned: tokio_util::sync::CancellationToken,
-    ) -> Result<RunSummary, StartError> {
+        let checks = self.checks(&caller, &req)?;
+        let reservation = self.reserve(&checks, &abandoned, run_id)?;
         let run = Arc::new(reservation.run.clone());
         let cancel = reservation.cancel.clone();
         let progress: Arc<Mutex<StartProgress>> = Arc::default();
@@ -791,7 +763,7 @@ impl OrchestratorEngine {
     }
 }
 
-pub(super) struct StartChecks {
+struct StartChecks {
     root: String,
     parent_run: Option<RunId>,
     parent_agent: AgentId,
