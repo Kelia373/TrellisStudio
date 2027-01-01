@@ -900,6 +900,10 @@ function renderLauncher(): void {
 beforeEach(() => {
   vi.clearAllMocks()
   vi.restoreAllMocks()
+  // `mockResolvedValueOnce` queues survive `clearAllMocks`, so an unconsumed
+  // queue from a quick-launcher test would leak bots into a later launcher.
+  mockListBots.mockReset()
+  mockListBots.mockResolvedValue({ ok: true, data: [] })
   __resetLastSelectedAgentCache()
   // Login terminals outlive the launcher; a test's unexited one must not
   // block the next test's sign-in.
