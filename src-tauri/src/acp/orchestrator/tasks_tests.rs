@@ -712,3 +712,110 @@ async fn engine_preminted_run_collision_settles_failed_and_starts_ready_task() {
     );
     engine.chat_closed("chat-1").await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn engine_same_graph_preminted_collision_settles_new_task_and_keeps_old_running() {
+    let Some(harness) = capacity_harness() else {
+        return;
+    };
+    let _serial = crate::acp::manager::real_loop_tests::TIMEOUT_TEST_LOCK
+        .lock()
+        .await;
+    let engine = harness.engine.clone();
+    engine
+        .update_settings(|settings| {
+            settings.max_running = 4;
+        })
+        .expect("settings");
+
+    let root = engine.caller_root(&harness.caller);
+    let (ids, ready) = {
+        let mut graphs = engine.task_graphs.lock();
+        let graph = graphs.entry(root.clone()).or_default();
+        let ids = graph
+            .add_tasks(
+                harness.caller.clone(),
+                vec![hanging_spec("a"), hanging_spec("b"), hanging_spec("c")],
+            )
+            .expect("graph");
+        (ids, graph.ready())
+    };
+    assert_eq!(ready.len(), 3);
+
+    // The graph scans tasks in task-id order when settling by run id. Make the
+    // old task the lowest id so a collision lookup by run id would hit it
+    // before the newly launched task.
+    let mut sorted_ids = ids.clone();
+    sorted_ids.sort();
+    let old_id = sorted_ids[0].clone();
+    let new_id = sorted_ids[1].clone();
+    let spare_id = sorted_ids[2].clone();
+    let new_effect = ready
+        .iter()
+        .find(|effect| effect.task_id == new_id)
+        .expect("new effect")
+        .clone();
+
+    let collided = RunId::mint();
+    {
+        let mut graphs = engine.task_graphs.lock();
+        let graph = graphs.get_mut(&root).expect("graph");
+        assert!(
+            graph.mark_running(&old_id, collided.clone()),
+            "old task holds the colliding run id"
+        );
+    }
+    // Occupy the same id under another chat so the capacity check passes and
+    // the new task's reservation fails with the collision SpawnFailed.
+    engine.ledger.lock().starting.insert(
+        collided.clone(),
+        crate::acp::orchestrator::run::Starting {
+            root: "other-chat".to_string(),
+            parent_agent: AgentId("agent-other".to_string()),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        },
+    );
+    engine
+        .launch_graph_task_with_preminted_run(&root, new_effect, collided.clone())
+        .await;
+    engine.ledger.lock().starting.remove(&collided);
+
+    let mut states = Vec::new();
+    for _ in 0..400 {
+        let snapshots = engine.list_tasks(&harness.caller);
+        states = vec![old_id.clone(), new_id.clone(), spare_id.clone()]
+            .into_iter()
+            .map(|id| {
+                snapshots
+                    .iter()
+                    .find(|task| task.task_id == id)
+                    .expect("task snapshot")
+                    .state
+            })
+            .collect();
+        if states == vec![TaskState::Running, TaskState::Failed, TaskState::Running] {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        states,
+        vec![TaskState::Running, TaskState::Failed, TaskState::Running],
+        "the colliding new task fails by id, the old task keeps running, and the parked ready task starts"
+    );
+    let snapshots = engine.list_tasks(&harness.caller);
+    let old = snapshots
+        .iter()
+        .find(|task| task.task_id == old_id)
+        .expect("old snapshot");
+    assert_eq!(old.state, TaskState::Running);
+    assert_eq!(old.subagent_id, Some(collided));
+    let collided_task = snapshots
+        .iter()
+        .find(|task| task.task_id == new_id)
+        .expect("new snapshot");
+    assert_eq!(collided_task.state, TaskState::Failed);
+    assert_eq!(collided_task.subagent_id, None);
+    assert!(collided_task.ended_at.is_some());
+    engine.chat_closed("chat-1").await;
+}
