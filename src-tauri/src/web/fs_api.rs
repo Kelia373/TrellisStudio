@@ -109,7 +109,9 @@ pub struct MkdirRequest {
 /// (`PRECONDITION_FAILED` otherwise; see [`precondition`]).
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[schemars(description = r#"`POST /fs/write` body. `expected` makes the write conditional on the file still being what the caller read: `{ "sha256": "<hex>" }` for its content hash, or `"absent"` when it must not exist yet. A mismatch is refused with `PRECONDITION_FAILED`."#)]
+#[schemars(
+    description = r#"`POST /fs/write` body. `expected` makes the write conditional on the file still being what the caller read: `{ "sha256": "<hex>" }` for its content hash, or `"absent"` when it must not exist yet. A mismatch is refused with `PRECONDITION_FAILED`."#
+)]
 pub struct WriteRequest {
     pub path: String,
     pub content: String,
@@ -182,7 +184,9 @@ pub struct DeleteRequest {
 /// `project_root` containment — intentional breadth per ADR-007).
 /// Loopback-guarded (`check_local_only`, `FORBIDDEN`).
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[schemars(description = r#"`POST /fs/rename` body. Both paths are resolved on the host and may not contain `..`; they need not lie inside a registered project. Accepted from loopback peers only, unless the server runs with `--allow-remote-writes`."#)]
+#[schemars(
+    description = r#"`POST /fs/rename` body. Both paths are resolved on the host and may not contain `..`; they need not lie inside a registered project. Accepted from loopback peers only, unless the server runs with `--allow-remote-writes`."#
+)]
 pub struct RenameRequest {
     pub from: String,
     pub to: String,
@@ -868,11 +872,44 @@ pub(crate) fn read_text_file_dto(path: &Path) -> Result<FileContentDto, (String,
     })
 }
 
+/// Map an OS stat failure to the stable `/fs/info` error code.
+///
+/// Raw OS codes are checked before `ErrorKind`: Windows network-path errors
+/// (`ERROR_BAD_NETPATH` 53, `ERROR_BAD_NET_NAME` 67, `ERROR_NETNAME_DELETED`
+/// 1231) are transient/unreachable `STAT_ERROR`s even though their text says
+/// "not found", while path-missing codes 2/3 map to `NOT_FOUND` and
+/// access-denied 5 to `FORBIDDEN`.
+pub(crate) fn stat_error_code(error: &std::io::Error) -> &'static str {
+    #[cfg(windows)]
+    if let Some(code) = error.raw_os_error() {
+        match code {
+            53 | 67 | 1231 => return "STAT_ERROR",
+            2 | 3 => return "NOT_FOUND",
+            5 => return "FORBIDDEN",
+            _ => {}
+        }
+    }
+    #[cfg(unix)]
+    if let Some(code) = error.raw_os_error() {
+        match code {
+            2 => return "NOT_FOUND",
+            1 | 13 => return "FORBIDDEN",
+            _ => {}
+        }
+    }
+    match error.kind() {
+        std::io::ErrorKind::NotFound => "NOT_FOUND",
+        std::io::ErrorKind::PermissionDenied => "FORBIDDEN",
+        _ => "STAT_ERROR",
+    }
+}
+
 /// `GET /fs/info?path=...` — return filesystem metadata for a file or
 /// directory (the web equivalent of the desktop `getFileInfo` facade). Returns
 /// `{ success: true, data: FileInfo }` or `{ success: false, error, code }`
-/// where code is `FORBIDDEN` (non-loopback peer), `PATH_TRAVERSAL` (explicit
-/// `..` component), or `STAT_ERROR` (missing path / io). Loopback-only:
+/// where code is `FORBIDDEN` (non-loopback peer or permission denied),
+/// `PATH_TRAVERSAL` (explicit `..` component), `NOT_FOUND` (missing file or
+/// path), or `STAT_ERROR` (other io/network error). Loopback-only:
 /// guarded by `check_local_only` so non-loopback peers are rejected before
 /// any path resolution or filesystem access.
 ///
@@ -905,7 +942,8 @@ pub async fn info(
     };
     let result =
         tokio::task::spawn_blocking(move || -> Result<FileInfoDto, (String, &'static str)> {
-            let metadata = fs::metadata(&path).map_err(|e| (format!("{e}"), "STAT_ERROR"))?;
+            let metadata =
+                fs::metadata(&path).map_err(|e| (format!("{e}"), stat_error_code(&e)))?;
             let modified_at = metadata
                 .modified()
                 .ok()
@@ -1034,7 +1072,9 @@ pub async fn rename(
         }
     };
     if crate::web::host_secrets::snapshot().exposes(&from) {
-        tracing::warn!("[Security] /fs/rename refused to move a directory holding a host credential");
+        tracing::warn!(
+            "[Security] /fs/rename refused to move a directory holding a host credential"
+        );
         return (
             StatusCode::OK,
             Json(IpcBody::<()>::err(

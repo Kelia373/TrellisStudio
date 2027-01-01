@@ -1,9 +1,9 @@
 use super::*;
 use crate::acp::AcpManager;
+use crate::web::auth::{WebAuth, WebAuthToken};
 use crate::web::project_registry::ProjectSummary;
 use crate::web::sink::WsRelaySink;
 use crate::web::test_pty_manager;
-use crate::web::auth::{WebAuth, WebAuthToken};
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use std::path::PathBuf;
@@ -756,7 +756,11 @@ async fn mkdir_remote_follows_registered_projects_not_the_default() {
     )
     .await;
     let body: IpcBody<()> = body_as_json(resp.into_body()).await;
-    assert!(body.success, "registered non-default project must admit: {:?}", body.error);
+    assert!(
+        body.success,
+        "registered non-default project must admit: {:?}",
+        body.error
+    );
     assert!(allowed.is_dir());
 
     assert!(state.registry.update("other", None, None, Some(true)));
@@ -772,7 +776,6 @@ async fn mkdir_remote_follows_registered_projects_not_the_default() {
     assert_eq!(body.code.as_deref(), Some("OUTSIDE_PROJECT_ROOT"));
     assert!(!refused.exists());
 }
-
 
 /// The file browser may look at a bot's own folder: a bot directory under
 /// `<app_data>/bots/<slug>` is admitted for an opted-in remote peer even
@@ -797,7 +800,11 @@ async fn remote_writes_into_a_bot_folder_are_admitted_when_opt_in() {
     )
     .await;
     let body: IpcBody<()> = body_as_json(resp.into_body()).await;
-    assert!(body.success, "bot subfolder must be admitted: {:?}", body.error);
+    assert!(
+        body.success,
+        "bot subfolder must be admitted: {:?}",
+        body.error
+    );
     assert!(nested.is_dir());
 
     // write and rewrite a bot file.
@@ -809,7 +816,11 @@ async fn remote_writes_into_a_bot_folder_are_admitted_when_opt_in() {
     )
     .await;
     let body: IpcBody<()> = body_as_json(resp.into_body()).await;
-    assert!(body.success, "bot SOUL.md must be writable: {:?}", body.error);
+    assert!(
+        body.success,
+        "bot SOUL.md must be writable: {:?}",
+        body.error
+    );
     assert_eq!(
         fs::read_to_string(bot_dir.join("SOUL.md")).expect("read soul"),
         "## Role\n\nBot."
@@ -825,7 +836,11 @@ async fn remote_writes_into_a_bot_folder_are_admitted_when_opt_in() {
     )
     .await;
     let body: IpcBody<()> = body_as_json(resp.into_body()).await;
-    assert!(body.success, "bot memory file must be writable: {:?}", body.error);
+    assert!(
+        body.success,
+        "bot memory file must be writable: {:?}",
+        body.error
+    );
     assert_eq!(
         fs::read_to_string(&topic).expect("read topic"),
         "2026-12-15 one fact"
@@ -895,11 +910,7 @@ async fn remote_writes_keep_refusing_paths_outside_projects_and_bots() {
         )
         .await;
         let body: IpcBody<()> = body_as_json(resp.into_body()).await;
-        assert!(
-            !body.success,
-            "{} must stay refused",
-            target.display()
-        );
+        assert!(!body.success, "{} must stay refused", target.display());
         assert_eq!(
             body.code.as_deref(),
             Some("OUTSIDE_PROJECT_ROOT"),
@@ -1490,10 +1501,10 @@ async fn info_rejects_traversal_sequence_in_path() {
     assert_eq!(body.code.as_deref(), Some("PATH_TRAVERSAL"));
 }
 
-/// `/fs/info` returns a stable `STAT_ERROR` for a missing path (no throw
-/// past the handler).
+/// `/fs/info` returns a structured `NOT_FOUND` for a missing path (no throw
+/// past the handler) so callers never have to scrape localized error text.
 #[tokio::test]
-async fn info_returns_stat_error_for_missing_path() {
+async fn info_returns_not_found_for_missing_path() {
     let root = TempDir::new("info-missing-root");
     let missing = root.path().join("does-not-exist");
     let uri = format!("/fs/info?path={}", urlencoding(&missing.to_string_lossy()));
@@ -1501,7 +1512,44 @@ async fn info_returns_stat_error_for_missing_path() {
     assert_eq!(resp.status(), StatusCode::OK);
     let body: IpcBody<FileInfoDto> = body_as_json(resp.into_body()).await;
     assert!(!body.success, "missing path must fail");
-    assert_eq!(body.code.as_deref(), Some("STAT_ERROR"));
+    assert_eq!(body.code.as_deref(), Some("NOT_FOUND"));
+}
+
+/// Raw OS stat codes and error kinds map to stable codes: path missing 2/3 →
+/// `NOT_FOUND`, access denied 5 → `FORBIDDEN`, Windows network paths 53/67 →
+/// retryable `STAT_ERROR` (never a false `NOT_FOUND`).
+#[test]
+fn stat_error_code_classifies_missing_permission_and_network_errors() {
+    use std::io::{Error, ErrorKind};
+    assert_eq!(
+        stat_error_code(&Error::from(ErrorKind::NotFound)),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        stat_error_code(&Error::from(ErrorKind::PermissionDenied)),
+        "FORBIDDEN"
+    );
+    assert_eq!(
+        stat_error_code(&Error::from(ErrorKind::Other)),
+        "STAT_ERROR"
+    );
+    #[cfg(windows)]
+    {
+        assert_eq!(stat_error_code(&Error::from_raw_os_error(2)), "NOT_FOUND");
+        assert_eq!(stat_error_code(&Error::from_raw_os_error(3)), "NOT_FOUND");
+        assert_eq!(stat_error_code(&Error::from_raw_os_error(5)), "FORBIDDEN");
+        assert_eq!(stat_error_code(&Error::from_raw_os_error(53)), "STAT_ERROR");
+        assert_eq!(stat_error_code(&Error::from_raw_os_error(67)), "STAT_ERROR");
+        assert_eq!(
+            stat_error_code(&Error::from_raw_os_error(1231)),
+            "STAT_ERROR"
+        );
+    }
+    #[cfg(unix)]
+    {
+        assert_eq!(stat_error_code(&Error::from_raw_os_error(2)), "NOT_FOUND");
+        assert_eq!(stat_error_code(&Error::from_raw_os_error(13)), "FORBIDDEN");
+    }
 }
 
 /// `/fs/info` echoes the requested path verbatim (not the resolved
@@ -2029,13 +2077,23 @@ async fn mkdir_remote_refused_when_no_project_is_registered() {
 #[test]
 fn listed_paths_drop_the_windows_verbatim_prefix() {
     assert_eq!(without_verbatim_prefix(r"\\?\C:\Users\me"), r"C:\Users\me");
-    assert_eq!(without_verbatim_prefix(r"\\?\UNC\server\share\dir"), r"\\server\share\dir");
+    assert_eq!(
+        without_verbatim_prefix(r"\\?\UNC\server\share\dir"),
+        r"\\server\share\dir"
+    );
     // Not a drive or UNC path: left as it is.
-    assert_eq!(without_verbatim_prefix(r"\\?\Volume{abc}\dir"), r"\\?\Volume{abc}\dir");
+    assert_eq!(
+        without_verbatim_prefix(r"\\?\Volume{abc}\dir"),
+        r"\\?\Volume{abc}\dir"
+    );
     assert_eq!(without_verbatim_prefix(r"C:\Users"), r"C:\Users");
     assert_eq!(without_verbatim_prefix("/home/me"), "/home/me");
     let entry = entry_dto(Path::new(r"\\?\C:\work"), "src".into(), None);
-    assert!(!entry.path.starts_with(r"\\?\"), "a picker row shows the plain path: {}", entry.path);
+    assert!(
+        !entry.path.starts_with(r"\\?\"),
+        "a picker row shows the plain path: {}",
+        entry.path
+    );
 }
 
 #[tokio::test]
@@ -2048,13 +2106,34 @@ async fn real_write_consumes_legacy_and_host_local_proofs_separately() {
         if host_local {
             headers = host_local_headers();
         } else {
-            headers.insert("authorization", HeaderValue::from_static("Bearer remote-bearer-token"));
+            headers.insert(
+                "authorization",
+                HeaderValue::from_static("Bearer remote-bearer-token"),
+            );
         }
-        headers.insert(COMMAND_ID_HEADER, HeaderValue::from_static("auth-proof-write"));
-        let response = write(State(state), ConnectInfo("127.0.0.1:8080".parse().unwrap()), headers,
-            Json(WriteRequest { path: path.to_str().unwrap().into(), content: "proof consumed".into(), expected: None })).await.into_response();
-        let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["success"], true);
+        headers.insert(
+            COMMAND_ID_HEADER,
+            HeaderValue::from_static("auth-proof-write"),
+        );
+        let response = write(
+            State(state),
+            ConnectInfo("127.0.0.1:8080".parse().unwrap()),
+            headers,
+            Json(WriteRequest {
+                path: path.to_str().unwrap().into(),
+                content: "proof consumed".into(),
+                expected: None,
+            }),
+        )
+        .await
+        .into_response();
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["success"],
+            true
+        );
         assert_eq!(std::fs::read_to_string(path).unwrap(), "proof consumed");
     }
 }

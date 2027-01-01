@@ -4263,6 +4263,12 @@ describe('AgentLauncher bot binding first frame', () => {
         model: string | null
         thoughtLevel?: string | null
       }
+      seedSession?: {
+        projectId?: string
+        cwd?: string
+        worktreePath?: string
+        worktreeBranch?: string
+      } | null
     } = {}
   ) => ({
     kind: 'bot' as const,
@@ -4272,6 +4278,7 @@ describe('AgentLauncher bot binding first frame', () => {
     folderPath: '/bots/arch',
     defaultWorkingDir: overrides.defaultWorkingDir ?? null,
     home: true,
+    ...(overrides.seedSession ? { seedSession: overrides.seedSession } : {}),
     binding: overrides.binding ?? {
       kind: 'acp' as const,
       agentId: ACP_CONFIG.id,
@@ -4458,6 +4465,58 @@ describe('AgentLauncher bot binding first frame', () => {
       )
     } finally {
       mockStoredWorktrees.length = 0
+    }
+  })
+
+  it('launches an existing Bot session into its registered external worktree and sends that cwd', async () => {
+    const EXT = 'D:/elsewhere/ext'
+    acpStateRef.current.agentConfigs = [ACP_CONFIG]
+    acpStateRef.current.agentOptionsCache = {}
+    mockProjectOverride.current = { isGitRepo: true, gitBranch: 'main' }
+    mockStoredWorktrees.length = 0
+    mockStoredWorktrees.push({
+      id: 'ext',
+      name: 'ext',
+      branch: 'chat/ext',
+      path: EXT,
+      outsideProjectRoot: true
+    })
+    try {
+      renderBot({
+        ...botTarget({ defaultWorkingDir: '/work' }),
+        seedSession: {
+          projectId: 'p1',
+          cwd: `${EXT}/src`,
+          worktreePath: EXT,
+          worktreeBranch: 'chat/ext'
+        }
+      })
+
+      const workspace = (await screen.findByLabelText('Workspace')) as HTMLSelectElement
+      expect(workspace.value).toBe('existing')
+      expect((await screen.findByLabelText('Worktree')) as HTMLSelectElement).toHaveValue('ext')
+
+      await screen.findByLabelText('Agent prompt')
+      setComposerValue('continue in the external worktree')
+      fireEvent.click(screen.getByLabelText('Start agent chat'))
+
+      await waitFor(() =>
+        expect(mockFinalizeChatLaunch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            projectId: 'p1',
+            cwd: EXT,
+            worktreePath: EXT,
+            worktreeBranch: 'chat/ext',
+            botSlug: 'arch'
+          })
+        )
+      )
+      expect(mockCreateLaunchPlaceholder).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: 'p1', cwd: EXT })
+      )
+    } finally {
+      mockStoredWorktrees.length = 0
+      mockProjectOverride.current = null
     }
   })
 

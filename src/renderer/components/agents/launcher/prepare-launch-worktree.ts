@@ -27,6 +27,12 @@ export interface PrepareLaunchWorktreeInput {
   /** `Worktree.id` of the listed worktree an `'existing'` launch runs in. */
   existingWorktreeId?: string | null
   /**
+   * The registered external worktree id already verified as the source
+   * session's own working copy by `resolveBotSessionAssociation`. Only this id
+   * may bypass the outside-project-root guard; new selections stay blocked.
+   */
+  verifiedSessionWorktreeId?: string | null
+  /**
    * Correlation id for the in-timeline worktree-creation progress card. When
    * set, git's `worktree add` stderr lines stream into
    * `useWorktreeProgressStore` (Tauri event / web NDJSON stream), and the
@@ -53,13 +59,17 @@ export interface PrepareLaunchWorktreeResult {
  */
 function resolveExistingWorktree(
   projectId: string,
-  worktreeId: string | null | undefined
+  worktreeId: string | null | undefined,
+  verifiedSessionWorktreeId?: string | null
 ): PrepareLaunchWorktreeResult {
   const worktree = useProjectStore
     .getState()
     .projects.find((p) => p.id === projectId)
     ?.worktrees?.find((w) => w.id === worktreeId)
-  if (!worktree || worktree.outsideProjectRoot === true) {
+  if (
+    !worktree ||
+    (worktree.outsideProjectRoot === true && worktree.id !== verifiedSessionWorktreeId)
+  ) {
     throw new Error('That worktree is no longer available.')
   }
   return {
@@ -83,7 +93,11 @@ export async function prepareLaunchWorktree(
 ): Promise<PrepareLaunchWorktreeResult> {
   const { isolationMode, canUseWorktree, baseBranch, projectRoot, projectId } = input
   if (isolationMode === 'existing') {
-    return resolveExistingWorktree(projectId, input.existingWorktreeId)
+    return resolveExistingWorktree(
+      projectId,
+      input.existingWorktreeId,
+      input.verifiedSessionWorktreeId
+    )
   }
   if (isolationMode !== 'worktree' || !canUseWorktree) {
     return { launchCwd: projectRoot }

@@ -88,6 +88,7 @@ import {
 } from '../desktop-watch-owner'
 import {
   _resetFilesystemStateForTesting,
+  classifyStatError,
   releaseOrphanedDesktopDirectoryWatches,
   tauriFilesystemApi
 } from '../tauri-filesystem-api'
@@ -450,7 +451,10 @@ describe('tauriFilesystemApi', () => {
     it.each([
       'ENOENT: no such file or directory, stat /test/gone',
       'No such file or directory (os error 2)',
-      'The system cannot find the file specified. (os error 2)'
+      'The system cannot find the file specified. (os error 2)',
+      'The system cannot find the path specified. (os error 3)',
+      '系统找不到指定的路径。 (os error 3)',
+      '系统找不到指定的文件。 (os error 2)'
     ])('classifies an explicit missing-path stat error as NOT_FOUND: %s', async (message) => {
       vi.mocked(stat).mockRejectedValue(new Error(message))
 
@@ -459,12 +463,31 @@ describe('tauriFilesystemApi', () => {
       expect(result).toMatchObject({ success: false, code: 'NOT_FOUND' })
     })
 
+    it.each([
+      'The network path was not found. (os error 53)',
+      'The network name cannot be found. (os error 67)',
+      '找不到网络路径。 (os error 53)'
+    ])('keeps a Windows network-path stat error retryable instead of NOT_FOUND: %s', async (message) => {
+      vi.mocked(stat).mockRejectedValue(new Error(message))
+
+      const result = await tauriFilesystemApi.getFileInfo('/test/network')
+
+      expect(result).toMatchObject({ success: false, code: 'STAT_ERROR' })
+    })
+
     it('classifies a permission stat error as FORBIDDEN instead of missing', async () => {
       vi.mocked(stat).mockRejectedValue(new Error('Permission denied (os error 13)'))
 
       const result = await tauriFilesystemApi.getFileInfo('/test/locked')
 
       expect(result).toMatchObject({ success: false, code: 'FORBIDDEN' })
+    })
+
+    it('prefers structured OS error codes over localized message text', () => {
+      expect(classifyStatError({ code: 'ENOENT' })).toBe('NOT_FOUND')
+      expect(classifyStatError({ code: 'EACCES' })).toBe('FORBIDDEN')
+      expect(classifyStatError({ rawOsError: 3, message: '本地化文本' })).toBe('NOT_FOUND')
+      expect(classifyStatError({ rawOsError: 53, message: 'not found' })).toBe('STAT_ERROR')
     })
   })
 

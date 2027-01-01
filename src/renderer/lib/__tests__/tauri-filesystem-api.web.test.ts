@@ -236,9 +236,13 @@ describe('tauriFilesystemApi (web branch)', () => {
     }
   })
 
-  it('getFileInfo classifies an explicit missing-path failure as NOT_FOUND on web', async () => {
+  it('getFileInfo preserves a structured NOT_FOUND code from /fs/info on web', async () => {
     mockFetch.mockResolvedValueOnce(
-      jsonResponse({ success: false, error: 'not found', code: 'STAT_ERROR' })
+      jsonResponse({
+        success: false,
+        error: 'The system cannot find the path specified. (os error 3)',
+        code: 'NOT_FOUND'
+      })
     )
 
     const result = await tauriFilesystemApi.getFileInfo('/web/missing')
@@ -246,6 +250,40 @@ describe('tauriFilesystemApi (web branch)', () => {
     expect(result.success).toBe(false)
     if (!result.success) {
       expect(result.code).toBe('NOT_FOUND')
+    }
+  })
+
+  it('getFileInfo classifies a legacy missing-path failure as NOT_FOUND on web', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        success: false,
+        error: '系统找不到指定的路径。 (os error 3)',
+        code: 'STAT_ERROR'
+      })
+    )
+
+    const result = await tauriFilesystemApi.getFileInfo('/web/missing')
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.code).toBe('NOT_FOUND')
+    }
+  })
+
+  it('getFileInfo keeps Windows network-path error 53 retryable on web', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        success: false,
+        error: 'The network path was not found. (os error 53)',
+        code: 'STAT_ERROR'
+      })
+    )
+
+    const result = await tauriFilesystemApi.getFileInfo('/web/network')
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.code).toBe('STAT_ERROR')
     }
   })
 
