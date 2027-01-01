@@ -13,6 +13,7 @@ import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { useProjectSwitch } from '@/hooks/use-project-switch'
 import { useQuickChatRouteSync } from '@/hooks/use-quick-chat-route-sync'
 import { useShellUnreadTracker } from '@/hooks/use-shell-unread-tracker'
+import { useWindowLifecycleState } from '@/hooks/use-visibility-state'
 import { useWorktreeShortcuts } from '@/hooks/use-worktree-shortcuts'
 import { useWorkspaceOverlayBackStack } from '@/layouts/use-workspace-overlay-back-stack'
 import { MobileWorkspaceShell } from '@/layouts/workspace-layout/MobileWorkspaceShell'
@@ -285,12 +286,13 @@ export default function WorkspaceLayout(): React.JSX.Element {
     if (isLaunchPlaceholderSessionId(visibleFocusedSessionId)) return null
     return visibleFocusedSessionId
   }, [isWorkspaceRoute, ssh.workspaceOpen, visibleFocusedSessionId])
-  const [appVisible, setAppVisible] = useState(() =>
-    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
-  )
+  // Window visibility/focus/minimize has one source of truth:
+  // use-visibility-state.ts. Presence counts a visible, focused window
+  // (focused / blurred / minimized / hidden -> appVisible only for focused).
+  const windowLifecycleState = useWindowLifecycleState()
+  const appVisible = windowLifecycleState === 'focused'
   const focusedSessionRef = useRef(focusedSessionId)
   const appVisibleRef = useRef(appVisible)
-  const windowFocusedRef = useRef(true)
   const lastUserActivityReportAtRef = useRef(0)
   focusedSessionRef.current = focusedSessionId
   appVisibleRef.current = appVisible
@@ -314,33 +316,11 @@ export default function WorkspaceLayout(): React.JSX.Element {
       })
       if (report) void report.catch(() => undefined)
     }
-    const refreshVisibility = (): void => {
-      const visible = document.visibilityState !== 'hidden' && windowFocusedRef.current
-      setAppVisible(visible)
-    }
-    const onVisibilityChange = (): void => {
-      if (document.visibilityState === 'hidden') windowFocusedRef.current = false
-      refreshVisibility()
-    }
-    const onFocus = (): void => {
-      windowFocusedRef.current = true
-      refreshVisibility()
-    }
-    const onBlur = (): void => {
-      windowFocusedRef.current = false
-      refreshVisibility()
-    }
     const activityEvents = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
-    window.addEventListener('focus', onFocus)
-    window.addEventListener('blur', onBlur)
-    document.addEventListener('visibilitychange', onVisibilityChange)
     for (const eventName of activityEvents) {
       window.addEventListener(eventName, reportActivity, { passive: true })
     }
     return () => {
-      window.removeEventListener('focus', onFocus)
-      window.removeEventListener('blur', onBlur)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
       for (const eventName of activityEvents) {
         window.removeEventListener(eventName, reportActivity)
       }

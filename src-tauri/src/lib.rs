@@ -104,6 +104,8 @@ mod updater_api;
 pub mod usage_analytics;
 pub mod web;
 mod window_chrome;
+// Main-window four-state lifecycle + WebView2 low-memory target scheduling.
+mod window_lifecycle;
 // Main-window show safety net + Wayland detection (gh-719).
 mod window_visibility;
 // Main-window WebView2 crash recovery; the pure decision logic is also
@@ -1597,6 +1599,22 @@ pub fn run() {
                 None => log::warn!("[webview-recovery] no main window; crash recovery not attached"),
             }
 
+            // Item #266: main-window low-memory lifecycle manager. The
+            // renderer reports focused/blurred/minimized/hidden; the manager
+            // owns the 30 s WebView2 MemoryUsageTargetLevel.Low downgrade.
+            #[cfg(target_os = "windows")]
+            let memory_sink: Arc<dyn window_lifecycle::MemoryTargetSink> =
+                match app.get_webview_window("main") {
+                    Some(window) => Arc::new(window_lifecycle::WebView2MemorySink::new(window)),
+                    None => Arc::new(window_lifecycle::UnsupportedMemorySink),
+                };
+            #[cfg(not(target_os = "windows"))]
+            let memory_sink: Arc<dyn window_lifecycle::MemoryTargetSink> =
+                Arc::new(window_lifecycle::UnsupportedMemorySink);
+            app.manage(Arc::new(window_lifecycle::WindowLifecycleManager::new(
+                memory_sink,
+            )));
+
             app.manage(ViewMenuState::default());
 
             // Transport-neutral terminal event fan-out: desktop events remain
@@ -2421,6 +2439,7 @@ pub fn run() {
             commands::terminal_get_git_status,
             commands::terminal_get_exit_code,
             commands::terminal_set_visibility,
+            window_lifecycle::window_set_lifecycle_state,
             // Agent registry (ADR-004.6: identity/discovery, opt-in, read-only)
             commands::agent_registry_fetch,
             // Filesystem scope restore (re-grant persisted project roots)

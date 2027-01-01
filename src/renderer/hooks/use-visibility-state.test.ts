@@ -8,6 +8,8 @@ const {
   mockTruncateHiddenTerminalBuffers,
   mockIsMinimized,
   mockOnFocusChanged,
+  mockReportLifecycle,
+  mockFocusHandlers,
   mockCleanupTauriListener,
   mockIsTauriContext,
   mockHiddenBufferTruncationDelay
@@ -16,7 +18,12 @@ const {
   mockSetAppHidden: vi.fn(),
   mockTruncateHiddenTerminalBuffers: vi.fn(),
   mockIsMinimized: vi.fn(() => Promise.resolve(false)),
-  mockOnFocusChanged: vi.fn(() => Promise.resolve(vi.fn())),
+  mockFocusHandlers: [] as Array<(event: { payload: boolean }) => void>,
+  mockOnFocusChanged: vi.fn((cb: (event: { payload: boolean }) => void) => {
+    mockFocusHandlers.push(cb)
+    return Promise.resolve(vi.fn())
+  }),
+  mockReportLifecycle: vi.fn(() => Promise.resolve({ success: true })),
   mockCleanupTauriListener: vi.fn(),
   mockIsTauriContext: vi.fn(() => false),
   mockHiddenBufferTruncationDelay: 1000
@@ -26,6 +33,10 @@ vi.mock('@/lib/visibility-api', () => ({
   visibilityApi: {
     setVisibilityState: mockSetVisibilityState
   }
+}))
+
+vi.mock('@/lib/window-lifecycle-api', () => ({
+  reportWindowLifecycleState: mockReportLifecycle
 }))
 
 vi.mock('@/stores/terminal-store', () => ({
@@ -53,7 +64,10 @@ vi.mock('@tauri-apps/api/window', () => ({
 describe('useVisibilityState', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockFocusHandlers.length = 0
     mockIsTauriContext.mockReturnValue(false)
+    mockIsMinimized.mockResolvedValue(false)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
       value: 'visible'
@@ -62,6 +76,7 @@ describe('useVisibilityState', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.restoreAllMocks()
   })
 
   it('broadcasts initial visible state and marks app as visible', async () => {
@@ -184,5 +199,61 @@ describe('useVisibilityState', () => {
     } finally {
       hasFocus.mockRestore()
     }
+  })
+
+  it('tracks four states and reports each transition to the desktop lifecycle host', async () => {
+    mockIsTauriContext.mockReturnValue(true)
+    const view = renderHook(() => useVisibilityState())
+
+    await waitFor(() => {
+      expect(mockReportLifecycle).toHaveBeenLastCalledWith('focused')
+    })
+    expect(document.documentElement.dataset.windowState).toBe('focused')
+
+    window.dispatchEvent(new Event('blur'))
+    await waitFor(() => expect(mockReportLifecycle).toHaveBeenLastCalledWith('blurred'))
+    expect(document.documentElement.dataset.windowState).toBe('blurred')
+    // blurred is still terminal-visible
+    expect(mockSetVisibilityState).not.toHaveBeenCalledWith(false)
+
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(mockReportLifecycle).toHaveBeenLastCalledWith('focused'))
+
+    // Tauri real minimized state: hidden document + isMinimized true
+    mockIsMinimized.mockResolvedValue(true)
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden'
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() => expect(mockReportLifecycle).toHaveBeenLastCalledWith('minimized'))
+    expect(document.documentElement.dataset.windowState).toBe('minimized')
+    expect(mockSetVisibilityState).toHaveBeenLastCalledWith(false)
+
+    // Restoring immediately reports focused (Normal target on the host)
+    mockIsMinimized.mockResolvedValue(false)
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible'
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() => expect(mockReportLifecycle).toHaveBeenLastCalledWith('focused'))
+    expect(mockSetVisibilityState).toHaveBeenLastCalledWith(true)
+    view.unmount()
+  })
+
+  it('uses Tauri onFocusChanged as the focus source for focused/blurred', async () => {
+    mockIsTauriContext.mockReturnValue(true)
+    const view = renderHook(() => useVisibilityState())
+    await waitFor(() => expect(mockReportLifecycle).toHaveBeenLastCalledWith('focused'))
+    await waitFor(() => expect(mockFocusHandlers.length).toBeGreaterThan(0))
+
+    mockFocusHandlers.at(-1)?.({ payload: false })
+    await waitFor(() => expect(mockReportLifecycle).toHaveBeenLastCalledWith('blurred'))
+    expect(document.documentElement.dataset.windowState).toBe('blurred')
+
+    mockFocusHandlers.at(-1)?.({ payload: true })
+    await waitFor(() => expect(mockReportLifecycle).toHaveBeenLastCalledWith('focused'))
+    view.unmount()
   })
 })

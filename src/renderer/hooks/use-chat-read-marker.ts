@@ -1,21 +1,7 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect } from 'react'
 import { markChatRead } from '@/lib/chat-read-sync'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
-
-function subscribeAttention(onChange: () => void): () => void {
-  document.addEventListener('visibilitychange', onChange)
-  window.addEventListener('focus', onChange)
-  window.addEventListener('blur', onChange)
-  return () => {
-    document.removeEventListener('visibilitychange', onChange)
-    window.removeEventListener('focus', onChange)
-    window.removeEventListener('blur', onChange)
-  }
-}
-
-function pageAttended(): boolean {
-  return document.visibilityState === 'visible' && document.hasFocus()
-}
+import { useWindowLifecycleState } from './use-visibility-state'
 
 /**
  * Reports every shown chat the host calls unread as read up to its newest turn
@@ -23,10 +9,12 @@ function pageAttended(): boolean {
  * unfocused page (a backgrounded phone tab, a desktop window behind another
  * app) reads nothing, so a surface left on a chat does not clear the dot the
  * user is watching elsewhere. `activeSessionIds` is the chats this renderer
- * shows (`activeChatSessionIds`).
+ * shows (`activeChatSessionIds`). Window attendance comes from the shared
+ * `use-visibility-state.ts` lifecycle (`focused` only), not local listeners.
  */
 export function useChatReadMarker(activeSessionIds: readonly string[]): void {
-  const attended = useSyncExternalStore(subscribeAttention, pageAttended)
+  const windowState = useWindowLifecycleState()
+  const attended = windowState === 'focused'
   const sessions = useChatActivityStore((state) => state.sessions)
 
   useEffect(() => {

@@ -1,7 +1,8 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useVisibilityState } from '@/hooks/use-visibility-state'
 import type * as connectionStatusStoreModule from '@/stores/connection-status-store'
 import WorkspaceLayout from './WorkspaceLayout'
 
@@ -26,10 +27,12 @@ const {
   mockListen,
   mockWireConnectionStatusTracking,
   mockReportAgentPresence,
+  mockSetVisibilityState,
   mockVisibleSessionId
 } = vi.hoisted(() => ({
   mockWireConnectionStatusTracking: vi.fn(),
   mockReportAgentPresence: vi.fn(async () => undefined),
+  mockSetVisibilityState: vi.fn(async () => ({ success: true })),
   mockVisibleSessionId: { current: null as string | null },
   activeProject: {
     id: 'project-1',
@@ -66,7 +69,9 @@ const {
     terminals: [],
     activeTerminalId: '',
     selectTerminal: vi.fn(),
-    setTerminalPtyId: vi.fn()
+    setTerminalPtyId: vi.fn(),
+    setAppHidden: vi.fn(),
+    truncateHiddenTerminalBuffers: vi.fn()
   },
   mockWorkspaceStoreState: {
     activePaneId: 'pane-root',
@@ -148,6 +153,7 @@ vi.mock('@/stores/terminal-store', () => {
     selector ? selector(mockTerminalStoreState) : mockTerminalStoreState
   useTerminalStore.getState = () => mockTerminalStoreState
   return {
+    HIDDEN_BUFFER_TRUNCATION_DELAY: 15 * 60 * 1000,
     useTerminalStore,
     useTerminals: () => [],
     useActiveTerminal: () => null,
@@ -420,6 +426,17 @@ vi.mock('@/lib/acp-api', () => ({
   }
 }))
 
+vi.mock('@/lib/visibility-api', () => ({
+  visibilityApi: {
+    setVisibilityState: mockSetVisibilityState
+  }
+}))
+
+function VisibilityDriver(): null {
+  useVisibilityState()
+  return null
+}
+
 function renderLayout() {
   return render(
     <TooltipProvider>
@@ -439,6 +456,11 @@ describe('WorkspaceLayout agent presence reporting', () => {
       configurable: true,
       value: 'visible'
     })
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   it('reports focused session + visible app and marks real user input', async () => {
@@ -525,5 +547,122 @@ describe('WorkspaceLayout agent presence reporting', () => {
         userActive: false
       })
     })
+  })
+
+  it('shares one window listener set with useVisibilityState and drives presence + terminal contracts', async () => {
+    const registrations: Array<{ target: string; type: string; stack: string }> = []
+    const originalDocAdd = document.addEventListener.bind(document)
+    const originalWinAdd = window.addEventListener.bind(window)
+    vi.spyOn(document, 'addEventListener').mockImplementation(((
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions
+    ) => {
+      registrations.push({
+        target: 'document',
+        type,
+        stack: new Error().stack ?? ''
+      })
+      return originalDocAdd(type, listener, options)
+    }) as typeof document.addEventListener)
+    vi.spyOn(window, 'addEventListener').mockImplementation(((
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions
+    ) => {
+      registrations.push({ target: 'window', type, stack: new Error().stack ?? '' })
+      return originalWinAdd(type, listener, options)
+    }) as typeof window.addEventListener)
+
+    const view = render(
+      <TooltipProvider>
+        <MemoryRouter>
+          <VisibilityDriver />
+          <WorkspaceLayout />
+        </MemoryRouter>
+      </TooltipProvider>
+    )
+
+    await waitFor(() => {
+      expect(mockReportAgentPresence).toHaveBeenCalledWith({
+        focusedSessionId: 'session-1',
+        appVisible: true,
+        userActive: false
+      })
+      expect(mockSetVisibilityState).toHaveBeenLastCalledWith(true)
+    })
+
+    // WorkspaceLayout.tsx must not register its own window focus/blur/
+    // visibilitychange listeners: the single lifecycle monitor owns them.
+    const windowLifecycleRegs = registrations.filter(
+      (reg) =>
+        (reg.type === 'visibilitychange' || reg.type === 'focus' || reg.type === 'blur') &&
+        reg.stack.includes('use-visibility-state.ts')
+    )
+    expect(windowLifecycleRegs.map((reg) => `${reg.target}:${reg.type}`).sort()).toEqual([
+      'document:visibilitychange',
+      'window:blur',
+      'window:focus'
+    ])
+    const workspaceLayoutRegs = registrations.filter(
+      (reg) =>
+        (reg.type === 'visibilitychange' || reg.type === 'focus' || reg.type === 'blur') &&
+        reg.stack.includes('WorkspaceLayout.tsx')
+    )
+    expect(workspaceLayoutRegs).toEqual([])
+
+    fireEvent.blur(window)
+    await waitFor(() => {
+      expect(mockReportAgentPresence).toHaveBeenLastCalledWith({
+        focusedSessionId: 'session-1',
+        appVisible: false,
+        userActive: false
+      })
+    })
+    expect(document.documentElement.dataset.windowState).toBe('blurred')
+    expect(mockSetVisibilityState).not.toHaveBeenCalledWith(false)
+
+    fireEvent.focus(window)
+    await waitFor(() => {
+      expect(mockReportAgentPresence).toHaveBeenLastCalledWith({
+        focusedSessionId: 'session-1',
+        appVisible: true,
+        userActive: false
+      })
+    })
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden'
+    })
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(mockReportAgentPresence).toHaveBeenLastCalledWith({
+        focusedSessionId: 'session-1',
+        appVisible: false,
+        userActive: false
+      })
+      expect(mockSetVisibilityState).toHaveBeenLastCalledWith(false)
+    })
+    expect(document.documentElement.dataset.windowState).toBe('hidden')
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible'
+    })
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(mockReportAgentPresence).toHaveBeenLastCalledWith({
+        focusedSessionId: 'session-1',
+        appVisible: true,
+        userActive: false
+      })
+      expect(mockSetVisibilityState).toHaveBeenLastCalledWith(true)
+    })
+    view.unmount()
   })
 })

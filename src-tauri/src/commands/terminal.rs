@@ -578,6 +578,22 @@ pub async fn terminal_get_exit_code(
     Ok(IpcResult::success(exit_code))
 }
 
+/// Apply visibility to every terminal-adjacent subsystem in one place so the
+/// command and its contract test share the exact behavior.
+pub(crate) async fn apply_terminal_visibility(
+    is_visible: bool,
+    pty_manager: &PtyManager,
+    cwd_tracker: &CwdTracker,
+    git_tracker: Arc<GitTracker>,
+) -> Result<(), String> {
+    pty_manager.set_hidden(!is_visible);
+    cwd_tracker.set_visibility(is_visible);
+    tokio::task::spawn_blocking(move || git_tracker.set_visibility(is_visible))
+        .await
+        .map_err(|e| format!("git tracker visibility update failed: {e}"))?;
+    Ok(())
+}
+
 /// Set visibility state (affects polling behavior and PTY kill deferral)
 #[tauri::command]
 pub async fn terminal_set_visibility(
@@ -586,12 +602,12 @@ pub async fn terminal_set_visibility(
     cwd_tracker: State<'_, Arc<CwdTracker>>,
     git_tracker: State<'_, Arc<GitTracker>>,
 ) -> Result<IpcResult<()>, String> {
-    pty_manager.set_hidden(!request.is_visible);
-    cwd_tracker.set_visibility(request.is_visible);
-    let git_tracker = Arc::clone(&git_tracker);
-    let is_visible = request.is_visible;
-    tokio::task::spawn_blocking(move || git_tracker.set_visibility(is_visible))
-        .await
-        .map_err(|e| format!("git tracker visibility update failed: {e}"))?;
+    apply_terminal_visibility(
+        request.is_visible,
+        pty_manager.inner(),
+        cwd_tracker.inner(),
+        Arc::clone(git_tracker.inner()),
+    )
+    .await?;
     Ok(IpcResult::success(()))
 }

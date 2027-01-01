@@ -2526,14 +2526,24 @@ html[data-translucent-rail] [data-shell-frame] [data-rail-surface] {
   }
 }
 
-/* Inactive window (hidden, minimized or blurred, see useVisibilityState):
-   pause every CSS animation so WebView2 does not keep compositor frames
-   alive for a chat or launcher that is not on screen. Kept last so its
-   attribute-qualified universal selector does not precede lower-specificity
-   rules (noDescendingSpecificity). */
+/* Inactive window (blurred / minimized / hidden: the four-state lifecycle
+   from use-visibility-state.ts mirrors the active state into both
+   data-window-state and data-app-inactive): pause every CSS animation so
+   WebView2 does not keep compositor frames alive for a chat or launcher that
+   is not on screen. Kept last so its attribute-qualified universal selector
+   does not precede lower-specificity rules (noDescendingSpecificity). */
 html[data-app-inactive="true"] *,
 html[data-app-inactive="true"] *::before,
-html[data-app-inactive="true"] *::after {
+html[data-app-inactive="true"] *::after,
+html[data-window-state="blurred"] *,
+html[data-window-state="blurred"] *::before,
+html[data-window-state="blurred"] *::after,
+html[data-window-state="minimized"] *,
+html[data-window-state="minimized"] *::before,
+html[data-window-state="minimized"] *::after,
+html[data-window-state="hidden"] *,
+html[data-window-state="hidden"] *::before,
+html[data-window-state="hidden"] *::after {
   /* biome-ignore lint/complexity/noImportantStyles: must override inline animation-play-state values while inactive */
   animation-play-state: paused !important;
 }
