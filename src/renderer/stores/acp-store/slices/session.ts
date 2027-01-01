@@ -32,6 +32,7 @@ import {
 } from '@/lib/acp-history-persistence'
 import { selectMcpServersForAgent } from '@/lib/acp-mcp-persistence'
 import { decideResume, resumeMissesSession } from '@/lib/acp-resume-policy'
+import { isAcpSessionProtected } from '@/lib/acp-session-protection'
 import { getAcpTransport, isTransientAcpTransportError } from '@/lib/acp-transport'
 import { classifySetupError } from '@/lib/agents/acp-spawn-errors'
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
@@ -374,6 +375,11 @@ type InFlightDiscoveredOpen = {
   promise: Promise<void>
 }
 
+/** In-flight cold-chat history hydrations (Item #269), deduped by session. */
+const inFlightColdHydrations = new Map<SessionId, Promise<void>>()
+
+const MAX_COLD_SESSION_SNAPSHOTS = 64
+
 /** In-flight discovered-session reopens keyed by ACP session id. */
 const inFlightDiscoveredOpens = new Map<SessionId, InFlightDiscoveredOpen>()
 
@@ -469,6 +475,7 @@ export function _resetInFlightHistoryOpensForTesting(): void {
   }
   inFlightHistoryOpens.clear()
   inFlightDiscoveredOpens.clear()
+  inFlightColdHydrations.clear()
   restorePreloadTokens.clear()
 }
 
@@ -1691,9 +1698,12 @@ type SessionSliceState = Pick<
   | 'discoveredSessions'
   | 'discoveringKeys'
   | 'discoveredReopenContexts'
+  | 'coldSessionSnapshots'
   | 'createSession'
   | 'closeSession'
   | 'setActiveSession'
+  | 'suspendColdSession'
+  | 'hydrateColdSession'
   | 'loadSessionIndex'
   | 'applySessionIndexSnapshot'
   | 'openHistorySession'
@@ -1807,6 +1817,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
   discoveredReopenContexts: {},
   sessions: {},
   activeSessionId: null,
+  coldSessionSnapshots: {},
   sessionUsage: {},
 
   createSession: async (agentId, cwd, mcpServers, projectId, opts) => {
@@ -2061,6 +2072,173 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
 
   setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
 
+  suspendColdSession: (sessionId, memory) => {
+    const initialState = get()
+    const initial = initialState.sessions[sessionId]
+    if (!initial) return false
+    if (isAcpSessionProtected(initialState, sessionId)) return false
+    const hasDurableHistory =
+      initialState.sessionIndex.some((entry) => entry.id === sessionId) ||
+      initial.status === 'closed' ||
+      initial.deferredWake === true
+    if (!hasDurableHistory) return false
+    if (initial.transcriptReleased === true && !(sessionId in initialState.messages)) {
+      if (memory) {
+        set((s) => {
+          const previous = s.coldSessionSnapshots?.[sessionId]
+          if (!previous) return {}
+          return {
+            coldSessionSnapshots: {
+              ...s.coldSessionSnapshots,
+              [sessionId]: {
+                ...previous,
+                scrollTop: memory.scrollTop,
+                atBottom: memory.atBottom
+              }
+            }
+          }
+        })
+      }
+      return true
+    }
+    // Flush any coalesced streaming state first so the durable projection is
+    // complete before the heavy in-memory maps are dropped.
+    flushCoalescedSync()
+    const latest = get()
+    const session = latest.sessions[sessionId]
+    if (!session) return false
+    if (isAcpSessionProtected(latest, sessionId)) return false
+    persistSession(latest, sessionId, (entries) => set({ sessionIndex: entries }))
+    const previousSnapshot = latest.coldSessionSnapshots?.[sessionId]
+    const snapshot = {
+      scrollTop: memory?.scrollTop ?? previousSnapshot?.scrollTop ?? 0,
+      atBottom: memory?.atBottom ?? previousSnapshot?.atBottom ?? true,
+      capturedAt: Date.now()
+    }
+    let released = false
+    set((s) => {
+      const current = s.sessions[sessionId]
+      if (!current || isAcpSessionProtected(s, sessionId)) return {}
+      released = true
+      const dropped = dropSessionTranscriptState(s, sessionId, { keepLiveSwitchLinks: true })
+      const coldSessionSnapshots = { ...(s.coldSessionSnapshots ?? {}), [sessionId]: snapshot }
+      const entries = Object.entries(coldSessionSnapshots)
+      if (entries.length > MAX_COLD_SESSION_SNAPSHOTS) {
+        entries.sort((a, b) => a[1].capturedAt - b[1].capturedAt)
+        for (const [key] of entries.slice(0, entries.length - MAX_COLD_SESSION_SNAPSHOTS)) {
+          delete coldSessionSnapshots[key]
+        }
+      }
+      return {
+        ...dropped,
+        sessions: {
+          ...s.sessions,
+          [sessionId]: { ...current, transcriptReleased: true }
+        },
+        coldSessionSnapshots
+      }
+    })
+    return released
+  },
+
+  hydrateColdSession: async (sessionId) => {
+    const session = get().sessions[sessionId]
+    if (!session?.transcriptReleased) return
+    const inFlight = inFlightColdHydrations.get(sessionId)
+    if (inFlight) return inFlight
+    const task = (async () => {
+      set((s) => {
+        const current = s.sessions[sessionId]
+        if (!current?.transcriptReleased) return {}
+        return { restoringChatIds: { ...s.restoringChatIds, [sessionId]: true } }
+      })
+      try {
+        let loaded = await loadSessionPayloadTail(sessionId).catch((err) => {
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp.hydrateColdSession.tailFetch',
+            message: `Tail fetch failed for cold session ${sessionId}, falling back to full load: ${String(err)}`
+          })
+          return null
+        })
+        let headAnchored = false
+        if (loaded) {
+          headAnchored = loaded.messages.length < HISTORY_TAIL_MESSAGE_LIMIT
+        } else {
+          loaded = await loadSessionPayload(sessionId)
+          headAnchored = true
+        }
+        if (!get().sessions[sessionId]) return
+        if (!loaded) {
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp.hydrateColdSession',
+            message: `No persisted history to restore cold session ${sessionId}`
+          })
+          set((s) => {
+            const current = s.sessions[sessionId]
+            if (!current?.transcriptReleased) return {}
+            const { transcriptReleased: _released, ...rest } = current
+            return {
+              sessions: { ...s.sessions, [sessionId]: rest },
+              restoringChatIds: dropRecordKey(s.restoringChatIds, sessionId)
+            }
+          })
+          return
+        }
+        const payload = loaded
+        const installed = installableTranscript(sessionId, payload, { headAnchored })
+        const restoredPlan = (() => {
+          if (Array.isArray(payload.plan)) {
+            if (payload.plan.length === 0) return null
+            return settleRunningPlan(payload.plan) ?? payload.plan
+          }
+          const fromFence = scanPlanFenceFromMessages(installed.messages)
+          if (fromFence && fromFence.length > 0) return settleRunningPlan(fromFence) ?? fromFence
+          const fromTools = replayDurablePlan(installed.toolCalls)
+          if (fromTools && fromTools.length > 0) return settleRunningPlan(fromTools) ?? fromTools
+          return null
+        })()
+        set((s) => {
+          const current = s.sessions[sessionId]
+          if (!current?.transcriptReleased) return {}
+          const { transcriptReleased: _released, ...rest } = current
+          return {
+            messages: { ...s.messages, [sessionId]: trimLiveWindow(installed.messages, sessionId) },
+            toolCalls: { ...s.toolCalls, [sessionId]: trimLiveToolCalls(installed.toolCalls) },
+            agentSwitches: { ...s.agentSwitches, [sessionId]: installed.switches },
+            ...(restoredPlan && !s.plans[sessionId]
+              ? { plans: { ...s.plans, [sessionId]: restoredPlan } }
+              : {}),
+            sessions: { ...s.sessions, [sessionId]: rest },
+            restoringChatIds: dropRecordKey(s.restoringChatIds, sessionId),
+            ...(Array.isArray(payload.commands)
+              ? withCommands(
+                  s,
+                  sessionId,
+                  payload.commands,
+                  payload.commandsSeq === undefined
+                    ? undefined
+                    : { logEpoch: payload.metadata.logEpoch ?? null, seq: payload.commandsSeq }
+                )
+              : {})
+          }
+        })
+      } catch (err) {
+        void logFrontendError({
+          level: 'warn',
+          source: 'acp.hydrateColdSession',
+          message: `Failed to hydrate cold session ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
+        })
+        set((s) => ({ restoringChatIds: dropRecordKey(s.restoringChatIds, sessionId) }))
+      }
+    })().finally(() => {
+      inFlightColdHydrations.delete(sessionId)
+    })
+    inFlightColdHydrations.set(sessionId, task)
+    return task
+  },
+
   loadSessionIndex: async () => {
     // Bump the monotonic generation so a stale response that resolves after a
     // local session/title mutation is discarded rather than overwriting the
@@ -2096,7 +2274,10 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     // dispatches to the dead agent (`AcpTransportError: unknown agent`).
     // A live chat is already usable: show it at once. A preload here unmounted
     // the whole panel (scroll position, composer) just to remount it.
-    if (cached && cached.status !== 'closed' && cached.status !== 'error') return
+    if (cached && cached.status !== 'closed' && cached.status !== 'error') {
+      if (cached.transcriptReleased) await get().hydrateColdSession(id)
+      return
+    }
 
     // Coalesce only with the current session incarnation. Delete/recreate bumps
     // the generation and detaches the old task so a replacement can start.
@@ -2473,6 +2654,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       forgetHostReports(id)
       inFlightHistoryOpens.delete(id)
       inFlightDiscoveredOpens.delete(id)
+      inFlightColdHydrations.delete(id)
       invalidateRestorePreload(set, id)
       // Launch cancellation tombstone: deleting a chat whose launch/retry is
       // still in flight (startChat unresolved) revokes that launch —
@@ -2529,6 +2711,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
             preparedSessions: dropPreparedSlots(s.preparedSessions, (sid) => sid === id),
             openingHistoryIds: dropRecordKey(s.openingHistoryIds, id),
             discoveredReopenContexts: dropRecordKey(s.discoveredReopenContexts, id),
+            coldSessionSnapshots: dropRecordKey(s.coldSessionSnapshots, id),
             ...dropSessionTranscriptState(s, id)
           }
         })

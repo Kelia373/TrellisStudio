@@ -148,6 +148,11 @@ interface AgentChatPanelProps {
    * restored tab must not cold-spawn an agent in the background).
    */
   isVisible?: boolean
+  /**
+   * Stable tab identity (Item #269): lets the message list remember/restore
+   * reading position across cold unmounts even when the session id remaps.
+   */
+  memoryKey?: string
 }
 
 /**
@@ -156,9 +161,26 @@ interface AgentChatPanelProps {
  */
 export function AgentChatPanel({
   sessionId,
-  isVisible = true
+  isVisible = true,
+  memoryKey
 }: AgentChatPanelProps): React.JSX.Element {
   const session = useAcpSession(sessionId)
+  // Cold chat panels unmount their heavy DOM and release the in-memory
+  // transcript snapshot (Item #269). When the tab returns hot, lazily reload
+  // the durable history once; nothing runs while hidden/warm.
+  const transcriptReleased = useAcpStore(
+    (s) => s.sessions?.[sessionId]?.transcriptReleased === true
+  )
+  useEffect(() => {
+    if (!isVisible || !transcriptReleased) return
+    const state = typeof useAcpStore.getState === 'function' ? useAcpStore.getState() : null
+    const hydrate = state?.hydrateColdSession
+    if (typeof hydrate !== 'function') return
+    void hydrate(sessionId).catch(() => {
+      // `hydrateColdSession` logs its own boundary failure; the panel falls
+      // back to the persisted/empty state without crashing.
+    })
+  }, [isVisible, transcriptReleased, sessionId])
   // The transcript (messages, tool calls, switch markers) is read by the
   // sections in `chat-live-sections.tsx`, not here: a stream flush re-renders
   // the message list and status rail, never this panel and its composer.
@@ -402,7 +424,7 @@ export function AgentChatPanel({
   })
 
   const restoringPreload =
-    isRestoringChat &&
+    (isRestoringChat || transcriptReleased) &&
     !(session != null && (autoResumeActive || adoptedLaunch || hasLoadedMessages))
   const showComuConsentCard =
     pendingComuConsent != null &&
@@ -1380,6 +1402,7 @@ export function AgentChatPanel({
           <ChatTimelineView
             sessionId={session.id}
             isVisible={isVisible}
+            memoryKey={memoryKey}
             worktreeProgressId={session.worktreeProgressId}
             showRunningIndicator={showRunningIndicator}
             filePathContext={filePathContext}

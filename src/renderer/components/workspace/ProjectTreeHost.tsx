@@ -1,7 +1,14 @@
 import { motion } from 'framer-motion'
 import { memo, useMemo, useRef } from 'react'
-import { useShallow } from 'zustand/shallow'
+import {
+  useProtectedAcpSessionSignature,
+  useProtectedEditorSignature,
+  useProtectedTerminalSignature
+} from '@/hooks/use-panel-protection'
+import { parseSessionSignature } from '@/lib/acp-session-protection'
 import { OVERFLOW_CLIP } from '@/lib/overflow-clip'
+import { collectProtectedProjectIds, parseProtectionSignature } from '@/lib/panel-protection'
+import { selectMountedProjectIds } from '@/lib/panel-tiers'
 import { findPaneById, useWorkspaceStore, type WorkspaceTab } from '@/stores/workspace-store'
 import { ProjectPaneContext, selectProjectTree } from '@/stores/workspace-store/pane-context'
 import type { LeafNode } from '@/types/workspace.types'
@@ -10,7 +17,7 @@ import { PaneRenderer } from './PaneRenderer'
 export interface ProjectTreeHostProps {
   /** Project whose tree this host renders ('' = the pre-first-commit active tree). */
   projectId: string
-  /** True for the one visible tree; every other host stays mounted but hidden. */
+  /** True for the one visible tree; every warm/pinned host stays mounted hidden. */
   isActiveProject: boolean
   /** Mobile shell only: render this leaf instead of the whole tree (active host only). */
   leafOverride?: LeafNode | null
@@ -22,34 +29,68 @@ export interface ProjectTreeHostProps {
 }
 
 /**
- * Hidden hosts keep layout (xterm needs a non-zero size to fit) but are
+ * Hidden warm hosts keep layout (xterm needs a non-zero size to fit) but are
  * invisible, unclickable and out of the tab order / accessibility tree.
  */
 const HIDDEN_HOST_CLASS = 'absolute inset-0 invisible pointer-events-none'
 const HIDDEN_HOST_ATTRS = { 'aria-hidden': true, inert: '' } as const
 
 /**
- * Ids of the projects whose trees stay mounted: the active one plus every
- * parked one, ordered by first visit. The order never reshuffles on a switch
- * (a keyed DOM move would reload iframes/webviews inside a tree); a project
- * whose tree was dropped simply leaves the list.
+ * Project ids whose trees stay mounted (Item #269):
+ * - hot: the active project (fully rendered, visible);
+ * - warm: the most recently left projects (`WARM_PROJECT_LIMIT`), plus any
+ *   parked project pinned by protected work (live terminal, unsaved editor,
+ *   running task / approval / question / subagent, launch handoff / prewarm);
+ * - cold: every other parked tree has no host at all (its store tree stays the
+ *   single source of truth and remounts lazily when activated).
+ *
+ * Mount order is stable across switches (existing hosts never reshuffle, which
+ * would reload iframes/webviews inside a tree); a newly warm/cold-returning
+ * host is appended. A dropped or cold-unmounted project leaves the list.
  */
 export function useMountedProjectIds(): string[] {
   const activeProjectId = useWorkspaceStore((state) => state.activeProjectId)
-  const parkedIds = useWorkspaceStore(useShallow((state) => Object.keys(state.parkedTrees)))
+  const root = useWorkspaceStore((state) => state.root)
+  const parkedTrees = useWorkspaceStore((state) => state.parkedTrees)
+  const recentProjectIds = useWorkspaceStore((state) => state.recentProjectIds)
+  const terminalSignature = useProtectedTerminalSignature()
+  const editorSignature = useProtectedEditorSignature()
+  const acpSignature = useProtectedAcpSessionSignature()
+  const mounted = useMemo(() => {
+    const protectedProjectIds = collectProtectedProjectIds(
+      { activeProjectId, root, parkedTrees: parkedTrees ?? {} },
+      parseProtectionSignature(terminalSignature),
+      parseProtectionSignature(editorSignature),
+      parseSessionSignature(acpSignature)
+    )
+    return selectMountedProjectIds({
+      activeProjectId,
+      parkedIds: Object.keys(parkedTrees ?? {}),
+      recentProjectIds: recentProjectIds ?? [],
+      protectedProjectIds
+    })
+  }, [
+    activeProjectId,
+    root,
+    parkedTrees,
+    recentProjectIds,
+    terminalSignature,
+    editorSignature,
+    acpSignature
+  ])
   const orderRef = useRef<string[]>([])
-  const live = [activeProjectId, ...parkedIds]
-  const ordered = orderRef.current.filter((id) => live.includes(id))
-  for (const id of live) if (!ordered.includes(id)) ordered.push(id)
+  const ordered = orderRef.current.filter((id) => mounted.includes(id))
+  for (const id of mounted) if (!ordered.includes(id)) ordered.push(id)
   orderRef.current = ordered
   return ordered
 }
 
 /**
- * One project's pane tree, kept mounted across project switches (AD-13): the
- * panels inside keep their xterm instances, chat state and webviews while the
- * project is hidden. Every tree component reads this project's tree through
- * `ProjectPaneContext`, and a hidden host's panels render with `isVisible=false`.
+ * One project's pane tree, kept mounted across project switches (AD-13):
+ * hot/warm panels inside keep their xterm instances, chat state and webviews
+ * while the project is hidden. Every tree component reads this project's tree
+ * through `ProjectPaneContext`, and a hidden host's panels render with
+ * `isVisible=false`. Cold trees are not rendered by this host at all.
  */
 function ProjectTreeHostView({
   projectId,
@@ -73,6 +114,7 @@ function ProjectTreeHostView({
       <div
         data-project-tree={projectId}
         data-project-tree-state={isActiveProject ? 'active' : 'hidden'}
+        data-project-tree-tier={isActiveProject ? 'hot' : 'warm'}
         className={isActiveProject ? 'h-full w-full' : HIDDEN_HOST_CLASS}
         {...(isActiveProject ? {} : HIDDEN_HOST_ATTRS)}
       >
@@ -96,7 +138,7 @@ function ProjectTreeHostView({
 
 /**
  * Notify gate: while a host is hidden, parent re-renders (callback identity,
- * layout state) are ignored — it re-renders only when its own tree changes
+ * layout state) are ignored - it re-renders only when its own tree changes
  * through the store, and takes the fresh props the moment it becomes active.
  */
 export const ProjectTreeHost = memo(

@@ -32,6 +32,7 @@ export const FRESH = {
   mcpServers: [],
   sessions: {},
   activeSessionId: null,
+  coldSessionSnapshots: {},
   sessionUsage: {},
   messages: {},
   toolCalls: {},

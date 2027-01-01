@@ -125,6 +125,13 @@ export interface WorkspaceState extends ProjectWorkspace {
   /** Trees of visited, non-active projects, keyed by project id. */
   parkedTrees: Record<string, ProjectWorkspace>
   /**
+   * Most-recently-active project ids, newest first, capped to active + warm
+   * window (Item #269). Only the recency order lives here; all parked trees
+   * stay in `parkedTrees` as the single source of truth. Older parked trees
+   * are cold (unmounted DOM, lazy restore on return) without losing their tree.
+   */
+  recentProjectIds: string[]
+  /**
    * Make `projectId` the active project: park the current flat fields under
    * the previous active project (same object references), then load
    * `parkedTrees[projectId] ?? tree ?? a fresh single-leaf workspace`.
