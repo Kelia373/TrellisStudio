@@ -377,8 +377,8 @@ function VirtualizedTimeline({
   }, [memoryKey, viewportEl])
 
   // `followOnAppend` follows only when the count grows. A coalesced flush can
-  // append rows and trim the same number from the head of the live window
-  // (`trimLiveWindow`), so the count stays and the new tail would stay below
+  // append rows and byte-budget eviction can release old rows from the head of
+  // the live window, so the count stays and the new tail would stay below
   // the fold. Follow that case too, but only for a reader at the live edge;
   // history browsing keeps its place. A session switch is the effect above.
   const lastItemKey = groupedItems[groupedItems.length - 1]?.key

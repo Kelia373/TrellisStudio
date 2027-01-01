@@ -112,7 +112,6 @@ import {
   SWITCH_SPLICE_ID_PREFIX,
   selectAgentIdentity,
   selectConfigWarmState,
-  trimLiveToolCalls,
   withCommands,
   writeOptionsCacheFromSession
 } from './helpers'
@@ -141,7 +140,13 @@ import {
   recoverNotedLaunchChats
 } from './slices/session'
 import { applyStrictHotSwitchTarget, createSwitchSlice } from './slices/switch'
-import { appendBlocks, createTranscriptSlice, flushCoalescedSync } from './slices/transcript'
+import {
+  appendBlocks,
+  createTranscriptSlice,
+  enforceTranscriptMemoryBudget,
+  flushCoalescedSync,
+  noteTranscriptStateChange
+} from './slices/transcript'
 import { subagentChunkText, withSubagentIngest, withSubagentText } from './subagent-transcript'
 import type {
   AcpSession,
@@ -191,7 +196,9 @@ export {
   _pendingEventQueueSizesForTesting,
   _resetBackfillForTesting,
   _resetCoalesceForTesting,
-  _resetLoadingOlderForTesting
+  _resetLoadingOlderForTesting,
+  _resetTranscriptBudgetForTesting,
+  enforceTranscriptByteBudgetNow
 } from './slices/transcript'
 export * from './types'
 export { applyStrictHotSwitchTarget }
@@ -210,6 +217,38 @@ export const useAcpStore = create<AcpState>()((...a) => ({
   ...createMiscSlice(...a),
   ...createImportSlice(...a)
 }))
+
+// --- Global chat-history byte budget (Item #270) -----------------------------
+// Every transcript mutation commits once; this guard then enforces the global
+// byte budget by evicting cold persisted sessions or trimming oldest persisted
+// segments. Re-entrancy is guarded so the enforcement patch itself does not
+// trigger another pass.
+let enforcingTranscriptBudget = false
+useAcpStore.subscribe((state, prev) => {
+  if (enforcingTranscriptBudget) return
+  const transcriptChanged =
+    state.messages !== prev.messages ||
+    state.toolCalls !== prev.toolCalls ||
+    state.agentSwitches !== prev.agentSwitches ||
+    state.plans !== prev.plans ||
+    state.commands !== prev.commands
+  if (transcriptChanged) noteTranscriptStateChange(state, prev)
+  if (
+    !transcriptChanged &&
+    state.sessions === prev.sessions &&
+    state.activeSessionId === prev.activeSessionId
+  ) {
+    return
+  }
+  const patch = enforceTranscriptMemoryBudget(state)
+  if (!patch) return
+  enforcingTranscriptBudget = true
+  try {
+    useAcpStore.setState(patch)
+  } finally {
+    enforcingTranscriptBudget = false
+  }
+})
 
 setLiveLaunchSessionLookup((sessionId) => {
   const state = useAcpStore.getState()
@@ -650,10 +689,10 @@ async function installTransportRecovery(
       toolCalls: replacing
         ? {
             ...current.toolCalls,
-            [recovery.sessionId]: trimLiveToolCalls([
+            [recovery.sessionId]: [
               ...splicedToolCalls,
               ...dropHiddenToolCalls(recoveredToolCalls, installedMessages, hidden)
-            ])
+            ]
           }
         : current.toolCalls,
       ...(recoveredCommands

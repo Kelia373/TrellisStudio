@@ -14,6 +14,11 @@ import type {
 import { acpHistoryApi } from '@/lib/acp-history-api'
 import { getAcpTransport } from '@/lib/acp-transport'
 import { persistenceApi } from '@/lib/api'
+import {
+  estimatePayloadBytes,
+  PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET,
+  payloadCacheByteBudget
+} from '@/lib/chat-history-budget'
 import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-context'
 import { replaceToolTokensWithLabels } from '@/lib/composer/tool-tokens'
 import { logFrontendError } from '@/lib/log-api'
@@ -23,20 +28,13 @@ import type { ChatMessage, SessionStatus } from '@/stores/acp-store'
 
 export const SESSION_INDEX_KEY = 'acp/sessions/index'
 export const WIPE_MIGRATION_KEY = 'acp/sessions/migrated-v2'
-export const INACTIVE_PAYLOAD_CACHE_BUDGET = 3
 
 /**
- * Maximum simultaneously pinned full-payload cache entries (pin cap).
- * Beyond it the oldest pin is evicted: its cache entry drops back to the
- * inactive budget (`INACTIVE_PAYLOAD_CACHE_BUDGET`) and scroll-up lazily
- * refetches it from the host. Pins protect trimmed live sessions' scroll-up
- * payload; the cap stops pins from accumulating without bound.
+ * Default tail message count for lazy-load chat history open: only the recent
+ * transcript is needed to render the chat immediately; older pages load on
+ * scroll-up from the host. This is a fetch-window size, not a retention cap —
+ * the full transcript is retained in the byte-budgeted live window.
  */
-export const MAX_PINNED_PAYLOADS = 8
-
-/** Default tail message count for lazy-load chat history open. Smaller than
- * `MAX_LIVE_WINDOW_MESSAGES` (300) — only the recent transcript is needed
- * for the user to read + chat; the full payload loads on scroll-up. */
 export const HISTORY_TAIL_MESSAGE_LIMIT = 50
 
 export function sessionPayloadKey(id: string): string {
@@ -216,14 +214,6 @@ export interface AgentSwitchRecord {
  */
 export const PERSISTED_TOOL_CALL_BYTE_BUDGET = 32 * 1024
 
-/**
- * Maximum number of tool calls persisted per session. Tool calls are never
- * trimmed in the live window (messages have `MAX_LIVE_WINDOW_MESSAGES`), so the
- * durable mirror keeps only the most recent calls — the same recency window a
- * reader browses — bounding payload growth on very long sessions.
- */
-export const PERSISTED_TOOL_CALLS_LIMIT = 500
-
 /** Agent-controlled titles are bounded so the degraded subset stays bounded. */
 const PERSISTED_TOOL_CALL_TITLE_LIMIT = 200
 
@@ -270,14 +260,21 @@ export function sanitizeToolCallsForPersistence(
   const degraded: string[] = []
   const dropped: string[] = []
   const sanitized: ToolCall[] = []
-  for (const toolCall of toolCalls.slice(-PERSISTED_TOOL_CALLS_LIMIT)) {
+  let omittedForBytes = 0
+  let retainedBytes = 0
+  // Walk newest → oldest and keep calls until the session's total byte budget
+  // is spent. A low-volume session keeps every call (no count cap), while a
+  // huge session releases its oldest calls instead of keeping an arbitrary 500.
+  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+    const toolCall = toolCalls[index]
     const candidate = structuralToolCall(toolCall)
     if (toolCall.rawInput !== undefined) candidate.rawInput = toolCall.rawInput
     if (toolCall.content !== undefined) candidate.content = toolCall.content
     let persisted: ToolCall | undefined
+    let persistedBytes = 0
     try {
-      const bytes = persistedTextEncoder.encode(JSON.stringify(candidate)).byteLength
-      if (bytes <= PERSISTED_TOOL_CALL_BYTE_BUDGET) persisted = candidate
+      persistedBytes = persistedTextEncoder.encode(JSON.stringify(candidate)).byteLength
+      if (persistedBytes <= PERSISTED_TOOL_CALL_BYTE_BUDGET) persisted = candidate
     } catch {
       // Non-serializable fields: fall through to the structural subset.
     }
@@ -291,19 +288,30 @@ export function sanitizeToolCallsForPersistence(
       if (structuralBytes <= PERSISTED_TOOL_CALL_BYTE_BUDGET) {
         degraded.push(toolCall.toolCallId)
         persisted = structural
+        persistedBytes = structuralBytes
       } else {
         dropped.push(toolCall.toolCallId)
       }
     }
-    if (persisted) sanitized.push(persisted)
+    if (!persisted) continue
+    if (retainedBytes + persistedBytes > PERSISTED_TOOL_CALLS_TOTAL_BYTE_BUDGET) {
+      omittedForBytes += 1
+      continue
+    }
+    sanitized.push(persisted)
+    retainedBytes += persistedBytes
   }
-  if (degraded.length > 0 || dropped.length > 0) {
+  sanitized.reverse()
+  if (degraded.length > 0 || dropped.length > 0 || omittedForBytes > 0) {
     const parts: string[] = []
     if (degraded.length > 0) {
       parts.push(`degraded ${degraded.length}: ${degraded.slice(0, 3).join(', ')}`)
     }
     if (dropped.length > 0) {
       parts.push(`dropped ${dropped.length} over-size: ${dropped.slice(0, 3).join(', ')}`)
+    }
+    if (omittedForBytes > 0) {
+      parts.push(`omitted ${omittedForBytes} past total byte budget`)
     }
     void logFrontendError({
       level: 'warn',
@@ -797,8 +805,7 @@ export function queueSessionPayloadSave(id: string, payload: SessionPayload): Pr
 /** Delete is ordered with writes and supersedes every stale pending save for the session. */
 export function queueSessionPayloadDelete(id: string): Promise<void> {
   deletedSessionIds.add(id)
-  payloadCache.delete(id)
-  pinnedPayloads.delete(id)
+  removeCachedPayload(id)
   planFences.delete(id)
   return new Promise<void>((resolve, reject) => {
     const existing = pendingHistoryOperations.get(id)
@@ -845,48 +852,81 @@ export async function saveSessionIndex(_entries: SessionIndexEntry[]): Promise<v
 }
 
 const payloadCache = new Map<string, SessionPayload>()
+const payloadCacheBytes = new Map<string, number>()
 const pinnedPayloads = new Set<string>()
+let oversizedPayloadBudgetLogged = false
 
-function touchPayload(id: string, payload: SessionPayload): void {
+function removeCachedPayload(id: string): void {
   payloadCache.delete(id)
-  payloadCache.set(id, payload)
-  evictInactivePayloads()
-}
-
-function evictInactivePayloads(): void {
-  let inactive = [...payloadCache.keys()].filter((id) => !pinnedPayloads.has(id)).length
-  if (inactive <= INACTIVE_PAYLOAD_CACHE_BUDGET) return
-  for (const id of payloadCache.keys()) {
-    if (pinnedPayloads.has(id)) continue
-    payloadCache.delete(id)
-    inactive -= 1
-    if (inactive <= INACTIVE_PAYLOAD_CACHE_BUDGET) return
-  }
+  payloadCacheBytes.delete(id)
+  pinnedPayloads.delete(id)
 }
 
 /**
- * Pin a session's cached full payload. `pinnedPayloads` insertion order is
- * the pin age: when the cap (`MAX_PINNED_PAYLOADS`) is exceeded, the OLDEST
- * pin is evicted via {@link unpinSessionPayload} semantics (drop from the
- * pin set + evict-if-needed), so its cache entry falls back under the
- * inactive-budget rule instead of being pinned forever. No-op for an
- * already-pinned id (re-pinning does not refresh its age).
+ * Enforce the global payload-cache byte budget: evict least-recently-used
+ * unpinned entries first, then least-recently-used pinned entries when the
+ * pinned set alone exceeds the budget. The most recently touched entry is
+ * retained even if it is alone above budget — it is the active session's
+ * scroll-back source and evicting it immediately would only force a host
+ * re-read loop. Disk/host history is untouched, so every eviction is lossless.
+ */
+function evictPayloadCacheToBudget(keepId?: string): void {
+  let total = 0
+  for (const bytes of payloadCacheBytes.values()) total += bytes
+  const budget = payloadCacheByteBudget()
+  if (total <= budget) return
+  let evictedPinned = false
+  for (const pinnedPass of [false, true]) {
+    if (total <= budget) break
+    for (const id of [...payloadCache.keys()]) {
+      if (total <= budget) break
+      if (payloadCache.size <= 1) break
+      if (id === keepId) continue
+      if (pinnedPayloads.has(id) !== pinnedPass) continue
+      const bytes = payloadCacheBytes.get(id) ?? 0
+      if (pinnedPass) evictedPinned = true
+      removeCachedPayload(id)
+      total -= bytes
+    }
+  }
+  if (evictedPinned) {
+    // Boundary log: session id excluded — no payload content logged.
+    void logFrontendError({
+      level: 'warn',
+      source: 'acp.historyPersistence',
+      message: 'Pinned payload cache exceeded the global byte budget — evicted oldest pins'
+    })
+  }
+  if (total > budget && !oversizedPayloadBudgetLogged && payloadCache.size <= 1) {
+    oversizedPayloadBudgetLogged = true
+    void logFrontendError({
+      level: 'warn',
+      source: 'acp.historyPersistence',
+      message:
+        'One cached session payload alone exceeds the payload-cache byte budget; kept as the active scroll-back source'
+    })
+  }
+}
+
+function touchPayload(id: string, payload: SessionPayload): void {
+  payloadCache.delete(id)
+  payloadCacheBytes.delete(id)
+  payloadCache.set(id, payload)
+  payloadCacheBytes.set(id, estimatePayloadBytes(payload))
+  evictPayloadCacheToBudget(id)
+}
+
+/**
+ * Pin a session's cached full payload so ordinary inactive-cache pressure
+ * evicts it last. Pins no longer have a fixed count cap: the global byte
+ * budget bounds the cache, and the oldest pin is released only when the
+ * pinned entries themselves exceed that budget (lossless host reload).
+ * No-op for an already-pinned id (re-pinning does not refresh its age).
  */
 export function markSessionPayloadPinned(id: string): void {
   if (pinnedPayloads.has(id)) return
   pinnedPayloads.add(id)
-  if (pinnedPayloads.size > MAX_PINNED_PAYLOADS) {
-    const oldest = pinnedPayloads.values().next().value
-    if (oldest !== undefined) {
-      unpinSessionPayload(oldest)
-      // Boundary log: session id excluded — no payload content logged.
-      void logFrontendError({
-        level: 'warn',
-        source: 'acp.historyPersistence',
-        message: `Pinned payload cache exceeded ${MAX_PINNED_PAYLOADS} — evicted oldest pin`
-      })
-    }
-  }
+  evictPayloadCacheToBudget()
 }
 
 /** Session ids whose cached payload is pinned right now. */
@@ -896,7 +936,7 @@ export function getPinnedSessionPayloadIds(): string[] {
 
 export function unpinSessionPayload(id: string): void {
   pinnedPayloads.delete(id)
-  evictInactivePayloads()
+  evictPayloadCacheToBudget()
 }
 
 /**
@@ -906,10 +946,21 @@ export function unpinSessionPayload(id: string): void {
  * auxiliary map for that session.
  */
 export function releaseSessionPayloadCache(id: string): void {
-  payloadCache.delete(id)
-  pinnedPayloads.delete(id)
+  removeCachedPayload(id)
   planFences.delete(id)
-  evictInactivePayloads()
+  evictPayloadCacheToBudget()
+}
+
+/** Test-only: measured bytes currently retained by the full-payload cache. */
+export function getPayloadCacheBytesForTesting(): number {
+  let total = 0
+  for (const bytes of payloadCacheBytes.values()) total += bytes
+  return total
+}
+
+/** Test-only: cached payload ids in least-recently-used order. */
+export function getCachedSessionPayloadIdsForTesting(): string[] {
+  return [...payloadCache.keys()]
 }
 
 export function getCachedSessionPayload(id: string): SessionPayload | undefined {
@@ -1046,8 +1097,7 @@ export async function loadSessionPayloadTail(
  */
 function takeCachedPayload(id: string): SessionPayload | undefined {
   const cached = payloadCache.get(id)
-  payloadCache.delete(id)
-  pinnedPayloads.delete(id)
+  removeCachedPayload(id)
   if (cached) rememberPlanFences(id, cached)
   return cached
 }
@@ -1111,8 +1161,7 @@ export async function saveSessionPayload(id: string, payload: SessionPayload): P
 }
 
 export async function deleteSessionPayload(id: string): Promise<void> {
-  payloadCache.delete(id)
-  pinnedPayloads.delete(id)
+  removeCachedPayload(id)
   planFences.delete(id)
   const mode = historyMode()
   // CAP-11: server mode deletes through the WS transport (`delete_session`) —
@@ -1186,8 +1235,10 @@ export async function flushSessionHistory(): Promise<void> {
 
 export function _clearPayloadCacheForTesting(): void {
   payloadCache.clear()
+  payloadCacheBytes.clear()
   pinnedPayloads.clear()
   planFences.clear()
+  oversizedPayloadBudgetLogged = false
 }
 
 export async function runHistoryWipeMigration(): Promise<void> {

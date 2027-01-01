@@ -157,6 +157,11 @@ import {
   type AcpTransport,
   AcpTransportError
 } from '@/lib/acp-transport'
+import {
+  _resetChatHistoryBudgetForTesting,
+  _setTranscriptByteBudgetForTesting,
+  estimateTranscriptBytes
+} from '@/lib/chat-history-budget'
 import { logFrontendError } from '@/lib/log-api'
 import { mockAcpSession } from '@/lib/test-utils/acp'
 import { unconfirmedPromptStager } from '@/lib/unconfirmed-prompt-staging'
@@ -176,7 +181,7 @@ import {
   _resetLiveSwitchSourcesForTesting,
   _resetSessionIndexLoadGenerationForTesting,
   agentReuseKey,
-  MAX_LIVE_WINDOW_MESSAGES,
+  enforceTranscriptByteBudgetNow,
   prepareChatKey,
   useAcpStore
 } from '@/stores/acp-store'
@@ -199,6 +204,9 @@ import {
   seedSession
 } from './testkit'
 import type { ChatMessage } from './types'
+
+/** Large fixture band size (no longer a retention cap; history stays complete). */
+const LIVE_BAND_MESSAGES = 300
 
 // --- Story 3 (spec-in-chat-agent-switch): switchAgent orchestration --------
 
@@ -1748,7 +1756,7 @@ describe('switchAgent (story 3)', () => {
     ])
   })
 
-  it('LIVE_TRIM: the merged transcript still respects the live window once durable history is cached', async () => {
+  it('LIVE_BUDGET: a low-volume merged transcript is not count-trimmed', async () => {
     _clearPayloadCacheForTesting()
     mockHappyPathInvoke()
     // 305 pre-switch messages → the merged list exceeds the live window.
@@ -1789,11 +1797,10 @@ describe('switchAgent (story 3)', () => {
 
     const state = useAcpStore.getState()
     const merged = state.messages['s-new'] ?? []
-    // The splice trimmed the merged band to the live window (300 of the 305
-    // spliced records retained), then the turn appended its draft bubble.
-    expect(merged.length).toBeLessThanOrEqual(MAX_LIVE_WINDOW_MESSAGES + 1)
-    // The spliced band's head fell out — the oldest records are gone.
-    expect(merged[0]?.id).toBe('switch-splice:s-old:m5')
+    // All 305 small spliced records + the turn's draft bubble survive: the
+    // old 300-message count cap is gone and the global byte budget is ample.
+    expect(merged).toHaveLength(306)
+    expect(merged[0]?.id).toBe('switch-splice:s-old:m0')
     // The newest records survive: the draft bubble is the tail.
     expect(merged[merged.length - 1]?.id).toMatch(/^turn:/)
     // The separator lives on `agentSwitches` — outside the message window,
@@ -2667,6 +2674,40 @@ describe('switchAgent (story 3)', () => {
         (m) => m.blocks.find((b) => b.type === 'text')?.text
       )
 
+    /** Drive the byte-budget trim so a long merged chain starts at its newest band. */
+    function trimSessionToKeptBand(id: string, kept: Row[]): void {
+      const state = useAcpStore.getState()
+      const currentMessages = state.messages[id] ?? []
+      const toolCalls = state.toolCalls[id]
+      const agentSwitches = state.agentSwitches[id]
+      const plans = state.plans[id]
+      const commands = state.commands[id]
+      // Isolate the target session's transcript for a deterministic trim, then
+      // set the budget to exactly the retained newest band.
+      useAcpStore.setState({
+        activeSessionId: id,
+        messages: { [id]: currentMessages },
+        toolCalls: toolCalls ? { [id]: toolCalls } : {},
+        agentSwitches: agentSwitches ? { [id]: agentSwitches } : {},
+        plans: plans ? { [id]: plans } : {},
+        commands: commands ? { [id]: commands } : {},
+        commandsSeq: {},
+        sessionUsage: {},
+        turnTelemetry: {}
+      })
+      _setTranscriptByteBudgetForTesting(
+        estimateTranscriptBytes({
+          messages: currentMessages.slice(-kept.length),
+          toolCalls,
+          agentSwitches,
+          plans,
+          commands
+        })
+      )
+      enforceTranscriptByteBudgetNow()
+      _resetChatHistoryBudgetForTesting()
+    }
+
     async function liveSwitch(
       from: string,
       toConfigId: string,
@@ -2733,6 +2774,7 @@ describe('switchAgent (story 3)', () => {
     beforeEach(() => {
       _clearPayloadCacheForTesting()
       _resetBackfillForTesting()
+      _resetChatHistoryBudgetForTesting()
     })
 
     it('MULTI_HOP_RESPLICE: reinstalling C of a live A→B→C chain restores both earlier bands in order', async () => {
@@ -2796,7 +2838,7 @@ describe('switchAgent (story 3)', () => {
         }))
       const aRows = band('a', 'A', 60)
       const bRows = band('b', 'B', 60)
-      const cRows = band('c', 'C', MAX_LIVE_WINDOW_MESSAGES)
+      const cRows = band('c', 'C', LIVE_BAND_MESSAGES)
       useAcpStore.setState({ messages: { 's-old': rows(aRows) } })
       await liveSwitch('s-old', 'cfg-new', 'agent-new', 's-new')
       useAcpStore.setState((s) => ({
@@ -2833,6 +2875,7 @@ describe('switchAgent (story 3)', () => {
         messages: { ...s.messages, 's-3': [...(s.messages['s-3'] ?? []), ...rows(cRows)] }
       }))
       useAcpStore.getState().clearSessionBackfill('s-3')
+      trimSessionToKeptBand('s-3', cRows)
       expect(texts('s-3')[0]).toBe('C 1')
 
       for (let page = 0; page < 10; page++) {
@@ -2844,7 +2887,7 @@ describe('switchAgent (story 3)', () => {
       expect(texts('s-3')).toEqual([
         ...label('A', 60),
         ...label('B', 60),
-        ...label('C', MAX_LIVE_WINDOW_MESSAGES)
+        ...label('C', LIVE_BAND_MESSAGES)
       ])
       const window = useAcpStore.getState().messages['s-3'] ?? []
       expect(new Set(window.map((m) => m.id)).size).toBe(window.length)
@@ -2888,6 +2931,7 @@ describe('switchAgent (story 3)', () => {
       await useAcpStore.getState().openHistorySession('s-a')
       await flushTurnEnd()
       expect(liveSwitchSources.size).toBe(0)
+      trimSessionToKeptBand('s-c', cRows)
       expect(texts('s-c')[0]).toBe(cRows[0].text)
       for (let page = 0; page < 10; page++) {
         await useAcpStore.getState().loadOlderMessages('s-c', 50)
@@ -2895,14 +2939,14 @@ describe('switchAgent (story 3)', () => {
     }
 
     it('SCROLL_BACK_REOPENED_CHAIN: a reopened A→B→C chain pages both earlier agents back without live switch links', async () => {
-      await reopenChainAndScrollBack(band('a', 'A', 60), band('c', 'C', MAX_LIVE_WINDOW_MESSAGES))
+      await reopenChainAndScrollBack(band('a', 'A', 60), band('c', 'C', LIVE_BAND_MESSAGES))
 
       const label = (name: string, count: number): string[] =>
         Array.from({ length: count }, (_, i) => `${name} ${i + 1}`)
       expect(texts('s-c')).toEqual([
         ...label('A', 60),
         ...label('B', 60),
-        ...label('C', MAX_LIVE_WINDOW_MESSAGES)
+        ...label('C', LIVE_BAND_MESSAGES)
       ])
       const window = useAcpStore.getState().messages['s-c'] ?? []
       expect(window.slice(0, 2).map((m) => m.id)).toEqual([
@@ -2915,13 +2959,13 @@ describe('switchAgent (story 3)', () => {
 
     it('SCROLL_BACK_REPEATED_PROMPT: a prompt of an earlier agent equal to one in the window still pages back', async () => {
       const aRows = band('a', 'A', 60).map((r) => (r.id === 'a1' ? { ...r, text: 'continue' } : r))
-      const cRows = band('c', 'C', MAX_LIVE_WINDOW_MESSAGES).map((r) =>
+      const cRows = band('c', 'C', LIVE_BAND_MESSAGES).map((r) =>
         r.id === 'c299' ? { ...r, text: 'continue' } : r
       )
 
       await reopenChainAndScrollBack(aRows, cRows)
 
-      expect(texts('s-c')).toHaveLength(60 + 60 + MAX_LIVE_WINDOW_MESSAGES)
+      expect(texts('s-c')).toHaveLength(60 + 60 + LIVE_BAND_MESSAGES)
       expect(texts('s-c').slice(0, 2)).toEqual(['continue', 'A 2'])
     })
 
@@ -2930,13 +2974,9 @@ describe('switchAgent (story 3)', () => {
         r.id === 'b3' || r.id === 'b29' ? { ...r, text: 'continue' } : r
       )
 
-      await reopenChainAndScrollBack(
-        band('a', 'A', 60),
-        band('c', 'C', MAX_LIVE_WINDOW_MESSAGES),
-        bRows
-      )
+      await reopenChainAndScrollBack(band('a', 'A', 60), band('c', 'C', LIVE_BAND_MESSAGES), bRows)
 
-      expect(texts('s-c')).toHaveLength(60 + 60 + MAX_LIVE_WINDOW_MESSAGES)
+      expect(texts('s-c')).toHaveLength(60 + 60 + LIVE_BAND_MESSAGES)
       expect(texts('s-c').slice(60, 64)).toEqual(['B 1', 'B 2', 'continue', 'B 4'])
     })
 

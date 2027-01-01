@@ -223,7 +223,8 @@ fn resolve_executable_from_path(command: &str) -> Option<String> {
 pub use acp::{
     configured_install_root, AcpCatalogService, AcpInstallService, AcpManager,
     AntigravityAgentService, ChatHistoryStore, ClaudeAgentService, ClaudeAuthMode,
-    ClaudeAuthStatus, CodexAgentService, SessionPersistence,
+    ClaudeAuthStatus, CodexAgentService, PersistedEventRecord, SessionPersistence,
+    SessionRegistration,
 };
 // Host-injected `plan` MCP tool: the `--internal-mcp-plan-server`
 // subcommand branch in `main.rs` + `server_main.rs` reaches `host_mcp::CHILD_ARG`
