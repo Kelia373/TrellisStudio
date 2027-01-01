@@ -1597,30 +1597,47 @@ describe('Parity Checklist Automation', () => {
       expect(content).toMatch(/logFrontendError/)
     })
 
-    it('TauriApp.tsx wraps root in GlobalContextMenu + mounts the devtools blocker + native-context-menu defense', () => {
+    it('TauriApp.tsx mounts the shared shell + the desktop-only devtools blocker', () => {
       expect(existsSync(TauriApp), 'TauriApp.tsx should exist').toBe(true)
       const content = readFileSync(TauriApp, 'utf-8')
-      expect(content).toMatch(/GlobalContextMenu/)
       expect(content).toMatch(/usePreventDevToolsShortcuts/)
+      expect(content).toMatch(/<AppShell/)
+      // Shared shell owns GlobalContextMenu + native-context-menu defense.
+      const shell = [
+        join(LIB_DIR, '..', 'shell', 'AppShell.tsx'),
+        join(LIB_DIR, '..', 'shell', 'use-shared-app-effects.ts')
+      ]
+        .map((path) => readFileSync(path, 'utf-8'))
+        .join('\n')
+      expect(shell).toMatch(/GlobalContextMenu/)
       // P4: the native-context-menu preventDefault hook is re-added as
       // defense-in-depth (usePreventNativeContextMenu) alongside
       // <GlobalContextMenu> so portaled overlays don't show the native menu.
-      expect(content).toMatch(/usePreventNativeContextMenu/)
+      expect(shell).toMatch(/usePreventNativeContextMenu/)
       // The old hook name must be gone (renamed).
       expect(content).not.toMatch(/usePreventDefaultContextMenu/)
+      expect(shell).not.toMatch(/usePreventDefaultContextMenu/)
     })
 
-    it('App.tsx wraps root in GlobalContextMenu + mounts native-context-menu defense (no devtools blocker)', () => {
+    it('App.tsx uses the shared shell + native-context-menu defense without the devtools blocker', () => {
       expect(existsSync(WebApp), 'App.tsx should exist').toBe(true)
       const content = readFileSync(WebApp, 'utf-8')
-      expect(content).toMatch(/GlobalContextMenu/)
+      expect(content).toMatch(/<AppShell/)
+      const shell = [
+        join(LIB_DIR, '..', 'shell', 'AppShell.tsx'),
+        join(LIB_DIR, '..', 'shell', 'use-shared-app-effects.ts'),
+        join(LIB_DIR, '..', 'App.tsx')
+      ]
+        .map((path) => readFileSync(path, 'utf-8'))
+        .join('\n')
+      expect(shell).toMatch(/GlobalContextMenu/)
       // P4: web also mounts the native-context-menu defense (portal regression).
-      expect(content).toMatch(/usePreventNativeContextMenu/)
+      expect(shell).toMatch(/usePreventNativeContextMenu/)
       // Web parity: NO devtools blocker (browser cannot block its own devtools).
       // Assert no import of the hook (the dashed import path), not the camelCase
-      // name — App.tsx's comment mentions the hook by name for documentation.
-      expect(content).not.toMatch(/from\s+['"]@\/hooks\/use-prevent-devtools-shortcuts['"]/)
-      expect(content).not.toMatch(/usePreventDevToolsShortcuts\(\)/)
+      // name — comments may mention the hook by name for documentation.
+      expect(shell).not.toMatch(/from\s+['"]@\/hooks\/use-prevent-devtools-shortcuts['"]/)
+      expect(shell).not.toMatch(/usePreventDevToolsShortcuts\(\)/)
     })
 
     it('commands module cfg-gates browser_tab_open_devtools (debug real, release Err stub)', () => {
@@ -2096,11 +2113,13 @@ describe('Worktree branch rename parity (shell revamp story 16)', () => {
     expect(bridge).toMatch(/publish_worktree_branch_renamed/)
   })
 
-  it('both renderer roots mount useWorktreeBranchRenamed next to useAcpHistory', () => {
+  it('both renderer roots mount useWorktreeBranchRenamed through the shared shell effects', () => {
     for (const root of ['TauriApp.tsx', 'App.tsx']) {
       const content = readFileSync(join(LIB_DIR, '..', root), 'utf-8')
-      expect(content, root).toMatch(/useWorktreeBranchRenamed\(\)/)
+      expect(content, root).toMatch(/<AppShell/)
     }
+    const shared = readFileSync(join(LIB_DIR, '..', 'shell', 'use-shared-app-effects.ts'), 'utf-8')
+    expect(shared).toMatch(/useWorktreeBranchRenamed\(\)/)
   })
 })
 
@@ -2108,12 +2127,14 @@ describe('Worktree branch rename parity (shell revamp story 16)', () => {
 // minted at boot on BOTH renderer roots, and every WS client builds its
 // handshake through the one shared payload builder.
 describe('Client identity boot parity (AD-4)', () => {
-  it('both renderer roots call ensureClientIdentity() at boot', () => {
+  it('both renderer roots call ensureClientIdentity() at boot through shared effects', () => {
     for (const root of ['TauriApp.tsx', 'App.tsx']) {
       const content = readFileSync(join(LIB_DIR, '..', root), 'utf-8')
-      expect(content, root).toMatch(/from '@\/lib\/web-client-identity'/)
-      expect(content, root).toMatch(/ensureClientIdentity\(\)/)
+      expect(content, root).toMatch(/<AppShell/)
     }
+    const shared = readFileSync(join(LIB_DIR, '..', 'shell', 'use-shared-app-effects.ts'), 'utf-8')
+    expect(shared).toMatch(/from '@\/lib\/web-client-identity'/)
+    expect(shared).toMatch(/ensureClientIdentity\(\)/)
   })
 
   it('all three WS clients build the handshake via buildAuthenticatePayload()', () => {
@@ -3677,16 +3698,23 @@ describe('Web server setup plumbing parity (gh-1105)', () => {
     expect(desktop).not.toMatch(/ServerSetupGate|web-setup/)
   })
 
-  it('App.tsx strips the #token= fragment BEFORE createHashRouter claims it as a route', () => {
+  it('App.tsx strips the #token= fragment BEFORE createAppRouter claims it as a route', () => {
     // The setup/reconfigure restart lands on `/#token=…` — if the hash router
     // evaluates first it routes `/token=…` to the 404 page. The module-scope
-    // `getWebAuthToken()` call must precede `createHashRouter(` in App.tsx.
+    // `getWebAuthToken()` call must precede `createAppRouter(` in App.tsx.
     const web = readFileSync(WebApp, 'utf-8')
     const strip = web.indexOf('getWebAuthToken()')
-    const router = web.indexOf('createHashRouter(')
+    const router = web.indexOf('createAppRouter(')
     expect(strip, 'App.tsx should resolve the #token= fragment at module scope').toBeGreaterThan(-1)
-    expect(router, 'App.tsx should create the hash router at module scope').toBeGreaterThan(-1)
+    expect(router, 'App.tsx should create the router at module scope').toBeGreaterThan(-1)
     expect(strip).toBeLessThan(router)
+    // The shared router table owns the single createHashRouter call.
+    const sharedRouter = readFileSync(join(LIB_DIR, '..', 'shell', 'app-router.tsx'), 'utf-8')
+    expect(sharedRouter).toMatch(/createHashRouter\(/)
+    expect(web).not.toMatch(/createHashRouter\(/)
+    expect(readFileSync(join(LIB_DIR, '..', 'TauriApp.tsx'), 'utf-8')).not.toMatch(
+      /createHashRouter\(/
+    )
   })
 
   it('slice test files exist', () => {
@@ -4042,13 +4070,12 @@ describe('Trellis Comu parity (desktop, web, shared-live, standalone server)', (
     expect(roster).toContain('publishComuPolicyChange')
   })
 
-  it('mounts ComuConsentCardHost in both renderer roots and keeps standalone server headless', () => {
-    expect(readFileSync(join(LIB_DIR, '..', 'TauriApp.tsx'), 'utf-8')).toContain(
+  it('mounts ComuConsentCardHost in the shared shell used by both renderer roots and keeps standalone server headless', () => {
+    expect(readFileSync(join(LIB_DIR, '..', 'shell', 'AppShell.tsx'), 'utf-8')).toContain(
       '<ComuConsentCardHost />'
     )
-    expect(readFileSync(join(LIB_DIR, '..', 'App.tsx'), 'utf-8')).toContain(
-      '<ComuConsentCardHost />'
-    )
+    expect(readFileSync(join(LIB_DIR, '..', 'TauriApp.tsx'), 'utf-8')).toContain('<AppShell')
+    expect(readFileSync(join(LIB_DIR, '..', 'App.tsx'), 'utf-8')).toContain('<AppShell')
     expect(readFileSync(LibRust, 'utf-8')).toContain('comu::set_comu_host(')
     expect(readFileSync(ServerMainRust, 'utf-8')).not.toContain('comu::set_comu_host(')
     expect(readFileSync(PolicyFacade, 'utf-8')).toContain("from './log-api'")

@@ -1,4 +1,5 @@
-import { renderHook, waitFor } from '@testing-library/react'
+import { render, renderHook, waitFor } from '@testing-library/react'
+import { createElement, StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useVisibilityState } from './use-visibility-state'
 
@@ -255,5 +256,46 @@ describe('useVisibilityState', () => {
     mockFocusHandlers.at(-1)?.({ payload: true })
     await waitFor(() => expect(mockReportLifecycle).toHaveBeenLastCalledWith('focused'))
     view.unmount()
+  })
+
+  it('registers shared DOM/window listeners once across consumers and StrictMode, and cleans them up', async () => {
+    mockIsTauriContext.mockReturnValue(true)
+    const addDoc = vi.spyOn(document, 'addEventListener')
+    const removeDoc = vi.spyOn(document, 'removeEventListener')
+    const addWin = vi.spyOn(window, 'addEventListener')
+    const removeWin = vi.spyOn(window, 'removeEventListener')
+
+    function TwoConsumers(): null {
+      useVisibilityState()
+      useVisibilityState()
+      return null
+    }
+
+    const active = (
+      add: ReturnType<typeof vi.spyOn>,
+      remove: ReturnType<typeof vi.spyOn>,
+      type: string
+    ): number =>
+      add.mock.calls.filter((call) => call[0] === type).length -
+      remove.mock.calls.filter((call) => call[0] === type).length
+
+    const view = render(createElement(StrictMode, null, createElement(TwoConsumers)))
+    await waitFor(() => expect(mockSetVisibilityState).toHaveBeenCalled())
+
+    expect(active(addDoc, removeDoc, 'visibilitychange')).toBe(1)
+    expect(active(addWin, removeWin, 'focus')).toBe(1)
+    expect(active(addWin, removeWin, 'blur')).toBe(1)
+
+    const cleanupsBeforeUnmount = mockCleanupTauriListener.mock.calls.length
+    view.unmount()
+
+    expect(active(addDoc, removeDoc, 'visibilitychange')).toBe(0)
+    expect(active(addWin, removeWin, 'focus')).toBe(0)
+    expect(active(addWin, removeWin, 'blur')).toBe(0)
+    expect(mockCleanupTauriListener.mock.calls.length).toBeGreaterThan(cleanupsBeforeUnmount)
+    addDoc.mockRestore()
+    removeDoc.mockRestore()
+    addWin.mockRestore()
+    removeWin.mockRestore()
   })
 })
