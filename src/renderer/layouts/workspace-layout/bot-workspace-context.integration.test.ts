@@ -142,6 +142,7 @@ beforeEach(() => {
     rootPath: null,
     scopeRoot: null,
     worktreeRoot: null,
+    explorerScopeByWorkspace: {},
     rootLoadError: null,
     directoryContents: new Map(),
     expandedDirs: new Set(),
@@ -199,11 +200,12 @@ describe('Bot workspace context through real store tab activation (#106 follow-u
       branch: 'feat/a'
     })
 
-    // Whole-repo History tab (project root cwd) must still keep the chat's worktree.
+    // History opened from the chat worktree uses that worktree's cwd and still
+    // keeps the chat's project/worktree context.
     act(() => result.current.openers.handleAddGitHistoryTab())
     expect(useWorkspaceStore.getState().getActiveTab()).toMatchObject({
       type: 'git-history',
-      cwd: ROOT
+      cwd: WT
     })
     await flush()
     expect(result.current.context).toMatchObject({
@@ -338,5 +340,133 @@ describe('Bot workspace context through real store tab activation (#106 follow-u
       directory: BOT_FOLDER
     })
     expect(explorer().rootPath).toBe(BOT_FOLDER)
+  })
+
+  it('follows a Bot session into another worktree, opens History at that cwd, and does not interrupt a manually pinned Bot-files Explorer', async () => {
+    const WT_B = `${ROOT}/.termul/worktrees/b`
+    useProjectStore.setState({
+      projects: [
+        { ...PROJECT, worktrees: [worktree('wa', WT, 'feat/a'), worktree('wb', WT_B, 'feat/b')] }
+      ],
+      activeProjectId: 'p1'
+    })
+    useAcpStore.setState({
+      sessions: {
+        s1: botSession(),
+        s2: botSession({ id: 's2', cwd: WT_B, worktreePath: WT_B, worktreeBranch: 'feat/b' })
+      },
+      sessionIndex: []
+    })
+    const { result } = mountBot()
+    await flush()
+    expect(explorer()).toMatchObject({ rootPath: WT, worktreeRoot: WT })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(WT)
+
+    // A running session switches to a newly listed worktree: Explorer follows.
+    act(() => useWorkspaceStore.getState().addAgentChatTab('s2', 'pane-bot'))
+    await flush()
+    expect(result.current.context).toMatchObject({
+      state: 'resolved',
+      projectId: 'p1',
+      directory: WT_B,
+      branch: 'feat/b'
+    })
+    expect(explorer()).toMatchObject({ scopeRoot: ROOT, rootPath: WT_B, worktreeRoot: WT_B })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(WT_B)
+    expect(fs.unwatchDirectory).toHaveBeenCalledWith(WT)
+
+    act(() => result.current.openers.handleAddGitHistoryTab())
+    expect(useWorkspaceStore.getState().getActiveTab()).toMatchObject({
+      type: 'git-history',
+      cwd: WT_B
+    })
+    await flush()
+
+    // The user pins Explorer to the Bot's own files (SOUL etc.).
+    fs.watchDirectory.mockClear()
+    fs.unwatchDirectory.mockClear()
+    act(() => useFileExplorerStore.getState().setExplorerScope('bot:dev', 'bot'))
+    await flush()
+    expect(explorer()).toMatchObject({
+      rootPath: BOT_FOLDER,
+      scopeRoot: BOT_FOLDER,
+      worktreeRoot: null
+    })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(BOT_FOLDER)
+    expect(fs.unwatchDirectory).toHaveBeenCalledWith(WT_B)
+    expect(result.current.context).toMatchObject({ directory: WT_B, branch: 'feat/b' })
+
+    // Switching the active chat back to another worktree updates the job/Git
+    // context in the background but never re-roots the pinned Explorer.
+    fs.watchDirectory.mockClear()
+    act(() => useWorkspaceStore.getState().addAgentChatTab('s1', 'pane-bot'))
+    await flush()
+    expect(result.current.context).toMatchObject({
+      state: 'resolved',
+      directory: WT,
+      branch: 'feat/a'
+    })
+    expect(result.current.column.cwd).toBe(WT)
+    expect(explorer().rootPath).toBe(BOT_FOLDER)
+    expect(fs.watchDirectory).not.toHaveBeenCalled()
+    act(() => result.current.openers.handleAddGitHistoryTab())
+    expect(useWorkspaceStore.getState().getActiveTab()).toMatchObject({
+      type: 'git-history',
+      cwd: WT
+    })
+    await flush()
+
+    // Switching back to Workspace restores the Explorer root and watch to the
+    // current job worktree.
+    act(() => useFileExplorerStore.getState().setExplorerScope('bot:dev', 'workspace'))
+    await flush()
+    expect(explorer()).toMatchObject({ rootPath: WT, scopeRoot: ROOT, worktreeRoot: WT })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(WT)
+    expect(fs.unwatchDirectory).toHaveBeenCalledWith(BOT_FOLDER)
+    expect(result.current.context).toMatchObject({ directory: WT, branch: 'feat/a' })
+  })
+
+  it('falls back to the owning main project with a notice state and releases the removed worktree watch', async () => {
+    const { result } = mountBot()
+    await flush()
+    expect(explorer()).toMatchObject({ rootPath: WT, worktreeRoot: WT })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(WT)
+
+    // Reconcile/list no longer names the worktree: it was cleaned up.
+    act(() =>
+      useProjectStore.setState({
+        projects: [{ ...PROJECT, worktrees: [] }],
+        activeProjectId: 'p1'
+      })
+    )
+    await flush()
+
+    expect(result.current.context).toMatchObject({
+      state: 'resolved',
+      source: 'bot-session',
+      projectId: 'p1',
+      directory: ROOT,
+      branch: 'main',
+      worktreeFallback: true,
+      fallbackWorktreePath: WT,
+      canViewChanges: true
+    })
+    expect(result.current.column.cwd).toBe(ROOT)
+    expect(explorer()).toMatchObject({
+      rootPath: ROOT,
+      scopeRoot: ROOT,
+      worktreeRoot: null,
+      rootLoadError: null
+    })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(ROOT)
+    expect(fs.unwatchDirectory).toHaveBeenCalledWith(WT)
+    expect(toastError).not.toHaveBeenCalled()
+    expect(reconcile).toHaveBeenCalledWith('p1')
+
+    act(() => result.current.openers.handleAddGitHistoryTab())
+    expect(useWorkspaceStore.getState().getActiveTab()).toMatchObject({
+      type: 'git-history',
+      cwd: ROOT
+    })
   })
 })

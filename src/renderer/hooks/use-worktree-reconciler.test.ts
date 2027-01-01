@@ -1,5 +1,9 @@
 import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockAcpSession } from '@/lib/test-utils/acp'
+import { useAcpStore } from '@/stores/acp-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 import { useWorktreeReconciler } from './use-worktree-reconciler'
 
 const mocks = vi.hoisted(() => ({
@@ -27,7 +31,8 @@ vi.mock('@/lib/worktree-api', () => ({
   worktreeApi: { ensureSymlinks: mocks.ensureSymlinks }
 }))
 
-vi.mock('@/lib/tauri-runtime', () => ({
+vi.mock('@/lib/tauri-runtime', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   serverAdmitsRemoteWrites: () => mocks.admitsWrites.value
 }))
 
@@ -113,5 +118,46 @@ describe('useWorktreeReconciler', () => {
     renderHook(() => useWorktreeReconciler('proj-1'))
     await vi.advanceTimersByTimeAsync(0)
     expect(mocks.ensureSymlinks).toHaveBeenCalledTimes(2)
+  })
+
+  it('reconciles the associated project for a Bot workspace session worktree', async () => {
+    const worktreePath = '/test/project/.termul/worktrees/a'
+    useBotWorkspaceStore.setState({
+      bots: [{ slug: 'dev', name: 'Dev', folderPath: '/bots/dev' } as never]
+    })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: worktreePath,
+          worktreePath,
+          worktreeBranch: 'a'
+        })
+      },
+      sessionIndex: []
+    })
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:dev',
+      root: {
+        type: 'leaf',
+        id: 'pane-bot',
+        tabs: [{ type: 'agent-chat', id: 'chat-s1', sessionId: 's1' }],
+        activeTabId: 'chat-s1'
+      },
+      activePaneId: 'pane-bot'
+    })
+    renderHook(() => useWorktreeReconciler('bot:dev'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.reconcile).toHaveBeenCalledWith('proj-1')
+
+    useBotWorkspaceStore.setState({ bots: [] })
+    useAcpStore.setState({ sessions: {}, sessionIndex: [] })
+    useWorkspaceStore.setState({
+      activeProjectId: '',
+      root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null },
+      activePaneId: 'pane-1'
+    })
   })
 })

@@ -5,6 +5,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
 import {
+  useExplorerBrowseSwitch,
   useExplorerGitDecorationsAllowed,
   useExplorerRootPath
 } from '@/hooks/use-explorer-root-path'
@@ -331,6 +332,7 @@ export function FileExplorer(): React.JSX.Element {
   // Root menu reads the live workspace context, never the Explorer store's
   // possibly stale root or another project as fallback.
   const rootActionPath = useExplorerRootPath()
+  const browseSwitch = useExplorerBrowseSwitch()
 
   const panel = (
     <div
@@ -344,6 +346,9 @@ export function FileExplorer(): React.JSX.Element {
         onNewFolder={() => void flows.startHeaderCreate('folder')}
         onCollapseAll={collapseAll}
         onRefresh={() => void refreshTree()}
+        scopeSwitch={
+          browseSwitch.available ? { mode: browseSwitch.mode, onSelect: browseSwitch.select } : null
+        }
       />
 
       <ExplorerSearchField value={search.query} onChange={search.setQuery} onClear={search.clear} />

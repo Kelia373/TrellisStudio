@@ -1,7 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { reportUnresolvedWorkingCopy } from '@/lib/active-working-copy'
 import { filesystemApi } from '@/lib/api'
 import { ROOT_DIRECTORY_WATCH_OWNER, withDirectoryWatchOwner } from '@/lib/desktop-watch-owner'
+import { normalizePath } from '@/lib/working-copy'
+import { resolveExplorerRoot } from '@/lib/workspace-context'
 import { useWorkspaceContext } from '@/lib/workspace-context-store'
 import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
@@ -24,6 +26,30 @@ function unwatchRootDirectory(dirPath: string) {
   )
 }
 
+type ExplorerScopeStore = {
+  getState?: () => { explorerScopeByWorkspace?: Record<string, 'workspace' | 'bot'> } | undefined
+  subscribe?: (listener: () => void) => () => void
+}
+
+function explorerScopeStore(): ExplorerScopeStore {
+  return useFileExplorerStore as unknown as ExplorerScopeStore
+}
+
+function subscribeExplorerScope(listener: () => void): () => void {
+  const store = explorerScopeStore()
+  return typeof store.subscribe === 'function' ? store.subscribe(listener) : () => undefined
+}
+
+function getExplorerBrowseMode(workspaceId: string): 'workspace' | 'bot' {
+  try {
+    return explorerScopeStore().getState?.()?.explorerScopeByWorkspace?.[workspaceId] === 'bot'
+      ? 'bot'
+      : 'workspace'
+  } catch {
+    return 'workspace'
+  }
+}
+
 /**
  * The single owner of the Explorer root and its file watch (AD-1, #106). The
  * context resolver decides what the Explorer is allowed to show: an ordinary
@@ -32,6 +58,9 @@ function unwatchRootDirectory(dirPath: string) {
  * project-less Bot's own asset folder. Invalid/ambiguous/unresolved contexts
  * clear the root instead of falling back to another project.
  *
+ * The Explorer-only Bot-root scope can point the root and watch at the Bot's
+ * asset folder without touching the workspace context (job cwd / Git/History).
+ * A removed session worktree falls back to the owning project's main folder.
  * The scope root is the real project folder (or a Bot's asset folder); a
  * resolved worktree is applied through the `setWorktreeRoot` override. A watch
  * completion from an older switch is ignored and unwatched.
@@ -42,22 +71,17 @@ export function useProjectRootWatch({
 }: UseProjectRootWatchOptions): void {
   const target = parseWorkspaceTarget(activeProjectId)
   const context = useWorkspaceContext(target, activeProject ?? null)
+  const browseMode = useSyncExternalStore(
+    subscribeExplorerScope,
+    (): 'workspace' | 'bot' =>
+      target.kind === 'bot' ? getExplorerBrowseMode(activeProjectId) : 'workspace',
+    (): 'workspace' | 'bot' => 'workspace'
+  )
+  const plan = resolveExplorerRoot(context, browseMode)
   const unresolved = context.state === 'unresolved'
-  const projectPath =
-    context.state === 'resolved'
-      ? context.project?.path || context.directory
-      : context.state === 'bot-assets'
-        ? context.directory
-        : context.state === 'unresolved' && target.kind === 'project'
-          ? context.projectDirectory
-          : null
-  const worktreePath =
-    context.state === 'resolved' &&
-    context.project?.path &&
-    context.directory &&
-    context.directory !== context.project.path
-      ? context.directory
-      : null
+  const projectPath = plan.scopeRoot
+  const worktreePath = plan.worktreeRoot
+  const explorerRoot = plan.root
   const wcState = context.workingCopy?.state
   const wcKey = context.workingCopy?.key
   const wcKind = context.workingCopy?.state === 'resolved' ? context.workingCopy.kind : null
@@ -75,10 +99,25 @@ export function useProjectRootWatch({
     if (unresolved && context.projectId) {
       reportUnresolvedWorkingCopy(context.projectId, context.workingCopy)
     }
+    if (context.worktreeFallback && context.projectId && context.fallbackWorktreePath) {
+      // The session names a worktree the project no longer lists: reconcile
+      // once so the pruned entry disappears, while the Explorer stays on the
+      // owning project's main folder.
+      reportUnresolvedWorkingCopy(context.projectId, {
+        state: 'unresolved',
+        key: normalizePath(context.fallbackWorktreePath),
+        path: context.fallbackWorktreePath
+      })
+    }
 
     const explorer = useFileExplorerStore.getState()
 
-    if (typeof projectPath !== 'string' || projectPath === '') {
+    if (
+      typeof explorerRoot !== 'string' ||
+      explorerRoot === '' ||
+      typeof projectPath !== 'string' ||
+      projectPath === ''
+    ) {
       // No permitted root (none/invalid/ambiguous, or a bot/group unresolved
       // worktree): clear the explorer root and unwatch without any fallback.
       requestIdRef.current += 1
@@ -103,7 +142,7 @@ export function useProjectRootWatch({
 
     // Unresolved on a project switch roots at the project folder (read-only).
     const approvedWorktreePath = unresolved ? null : worktreePath
-    const watchPath = approvedWorktreePath ?? projectPath
+    const watchPath = explorerRoot
 
     if (
       !projectChanged &&
@@ -185,9 +224,12 @@ export function useProjectRootWatch({
     activeProjectId,
     projectPath,
     worktreePath,
+    explorerRoot,
     unresolved,
     target.kind,
     context.projectId,
+    context.worktreeFallback,
+    context.fallbackWorktreePath,
     wcState,
     wcKey,
     wcKind,

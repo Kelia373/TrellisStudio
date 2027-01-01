@@ -74,12 +74,17 @@ interface PendingDirectoryCollapse {
 /** Worktree root override - when set, explorer roots at worktree path instead of project root */
 export type WorktreeRootOverride = string | null
 
+/** Explorer-only browse source: the workspace's job directory or the Bot's asset folder. */
+export type ExplorerBrowseScope = 'workspace' | 'bot'
+
 export interface FileExplorerState {
   rootPath: string | null
   /** Trusted project boundary for search IPC validation */
   scopeRoot: string | null
   /** Active worktree root override */
   worktreeRoot: string | null
+  /** Per-workspace Explorer browse scope; only changes Explorer root/watch, never job cwd/Git. */
+  explorerScopeByWorkspace: Record<string, ExplorerBrowseScope>
   expandedDirs: Set<string>
   directoryContents: Map<string, DirectoryEntry[]>
   selectedPaths: Set<string>
@@ -113,6 +118,8 @@ export interface FileExplorerState {
 
   setRootPath: (path: string | null) => void
   setWorktreeRoot: (path: string | null) => void
+  setExplorerScope: (workspaceId: string, scope: ExplorerBrowseScope) => void
+  clearExplorerScope: (workspaceId: string) => void
   toggleDirectory: (path: string) => Promise<void>
   finalizeDirectoryCollapse: (path: string, token?: number) => void
   refreshDirectory: (path: string) => Promise<void>
@@ -306,6 +313,7 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
   rootPath: null,
   scopeRoot: null,
   worktreeRoot: null,
+  explorerScopeByWorkspace: {},
   expandedDirs: new Set<string>(),
   directoryContents: new Map<string, DirectoryEntry[]>(),
   selectedPaths: new Set<string>(),
@@ -416,6 +424,30 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
       pendingCollapses: new Map<string, PendingDirectoryCollapse>(),
       suppressTreeAnimations: false
     })
+  },
+
+  setExplorerScope: (workspaceId: string, scope: ExplorerBrowseScope): void => {
+    if (!workspaceId || workspaceId === '__proto__') return
+    if (scope !== 'workspace' && scope !== 'bot') return
+    const current = get().explorerScopeByWorkspace
+    if (scope === 'workspace') {
+      if (!(workspaceId in current)) return
+      const next = { ...current }
+      delete next[workspaceId]
+      set({ explorerScopeByWorkspace: next })
+      return
+    }
+    if (current[workspaceId] === 'bot') return
+    set({ explorerScopeByWorkspace: { ...current, [workspaceId]: 'bot' } })
+  },
+
+  clearExplorerScope: (workspaceId: string): void => {
+    if (!workspaceId || workspaceId === '__proto__') return
+    const current = get().explorerScopeByWorkspace
+    if (!(workspaceId in current)) return
+    const next = { ...current }
+    delete next[workspaceId]
+    set({ explorerScopeByWorkspace: next })
   },
 
   toggleDirectory: async (path: string): Promise<void> => {

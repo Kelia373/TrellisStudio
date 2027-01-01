@@ -51,6 +51,7 @@ import { agentReuseKey, parseReuseKey } from '@/stores/acp-reuse-keys'
 import { botSlugFromPreparedKey, useAcpStore } from '@/stores/acp-store'
 import { normalizeCwd } from '@/stores/acp-store/helpers'
 import { useBotSettingsDraftStore } from '@/stores/bot-settings-draft-store'
+import { useFileExplorerStore } from '@/stores/file-explorer-store'
 import { sessionBindingNow } from '@/stores/session-bindings-store'
 import { agentChatTabId, findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
 import type { PaneNode } from '@/types/workspace.types'
@@ -434,6 +435,7 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     const workspace = useWorkspaceStore.getState()
     if (workspace.activeProjectId === workspaceId) leaveBotWorkspace()
     useWorkspaceStore.getState().dropProjectTree(workspaceId)
+    useFileExplorerStore.getState().clearExplorerScope(workspaceId)
     useBotHomeTxnStore.getState().clearDraftTxn(slug)
     useBotSettingsDraftStore.getState().dropScope(workspaceId)
     releaseBotPreparedSessions(slug)

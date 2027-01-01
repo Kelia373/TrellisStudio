@@ -146,6 +146,28 @@ describe('ShellToolStrip', () => {
     ).toEqual(['New terminal', 'New browser tab', 'Remote terminal access'])
   })
 
+  it('hides Changes for a non-Git project without a status refresh and reveals it for a Git tree', () => {
+    const nonGit = {
+      ...project,
+      id: 'plain',
+      name: 'Plain',
+      path: '/plain',
+      isGitRepo: false
+    } as Project
+    useProjectStore.setState({ projects: [nonGit], activeProjectId: 'plain' })
+    refreshWorkingCopy.mockClear()
+    renderStrip({ activeProject: nonGit })
+    expect(within(strip()).queryByRole('button', { name: 'Changes' })).toBeNull()
+    expect(refreshWorkingCopy).not.toHaveBeenCalled()
+    cleanup()
+
+    const gitProject = { ...nonGit, isGitRepo: true } as Project
+    useProjectStore.setState({ projects: [gitProject], activeProjectId: 'plain' })
+    renderStrip({ activeProject: gitProject })
+    expect(button('Changes')).toBeEnabled()
+    expect(refreshWorkingCopy).toHaveBeenCalledWith('/plain')
+  })
+
   it('shows the Bot views in order, hides Git and GitHub, and remembers the bot view', () => {
     const botProject = {
       id: 'bot:arch',
@@ -501,6 +523,73 @@ describe('ShellToolStrip', () => {
       expect(within(strip()).queryByRole('button', { name: 'Changes' })).toBeNull()
       expect(refreshWorkingCopy).not.toHaveBeenCalledWith(WT)
       expect(refreshWorkingCopy).not.toHaveBeenCalledWith('/repo')
+    })
+
+    it('hides Changes for a Bot session on a non-Git project and never probes Git', () => {
+      useProjectStore.setState({
+        projects: [{ ...project, id: 'p1', path: '/plain', isGitRepo: false }],
+        activeProjectId: 'p1'
+      })
+      useBotWorkspaceStore.setState({
+        bots: [{ slug: 'dev', name: 'Dev', folderPath: 'C:/data/bots/dev' } as never]
+      })
+      useAcpStore.setState({
+        sessions: {
+          s1: mockAcpSession({ id: 's1', botSlug: 'dev', projectId: '', cwd: '/plain' })
+        },
+        sessionIndex: []
+      })
+      useWorkspaceStore.setState({
+        activeProjectId: 'bot:dev',
+        root: {
+          type: 'leaf',
+          id: 'pane-bot',
+          tabs: [{ type: 'agent-chat', id: 'chat-s1', sessionId: 's1' }],
+          activeTabId: 'chat-s1'
+        },
+        activePaneId: 'pane-bot'
+      })
+      refreshWorkingCopy.mockClear()
+      renderStrip({ activeProject: botProject })
+      expect(within(strip()).queryByRole('button', { name: 'Changes' })).toBeNull()
+      expect(refreshWorkingCopy).not.toHaveBeenCalled()
+      cleanup()
+    })
+
+    it('falls back Changes to the owning main project when a Bot session worktree was removed', () => {
+      const gone = '/repo/.termul/worktrees/gone'
+      useProjectStore.setState({ projects: [project], activeProjectId: 'p1' })
+      useBotWorkspaceStore.setState({
+        bots: [{ slug: 'dev', name: 'Dev', folderPath: 'C:/data/bots/dev' } as never]
+      })
+      useAcpStore.setState({
+        sessions: {
+          s1: mockAcpSession({
+            id: 's1',
+            botSlug: 'dev',
+            projectId: '',
+            cwd: `${gone}/src`,
+            worktreePath: gone,
+            worktreeBranch: 'feat/gone'
+          })
+        },
+        sessionIndex: []
+      })
+      useWorkspaceStore.setState({
+        activeProjectId: 'bot:dev',
+        root: {
+          type: 'leaf',
+          id: 'pane-bot',
+          tabs: [{ type: 'agent-chat', id: 'chat-s1', sessionId: 's1' }],
+          activeTabId: 'chat-s1'
+        },
+        activePaneId: 'pane-bot'
+      })
+      refreshWorkingCopy.mockClear()
+      renderStrip({ activeProject: botProject })
+      expect(button('Changes')).toBeEnabled()
+      expect(refreshWorkingCopy).toHaveBeenCalledWith('/repo')
+      expect(refreshWorkingCopy).not.toHaveBeenCalledWith(gone)
     })
 
     it('shows Changes for a group only with an explicitly selected mounted project', () => {

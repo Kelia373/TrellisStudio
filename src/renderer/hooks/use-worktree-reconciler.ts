@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { serverAdmitsRemoteWrites } from '@/lib/tauri-runtime'
 import { worktreeApi } from '@/lib/worktree-api'
+import { workspaceContextProjectId } from '@/lib/worktree-context'
 import { reconcileProjectWorktrees } from '@/lib/worktree-reconciler'
 import { useProjectStore } from '@/stores/project-store'
 
@@ -17,12 +18,15 @@ const RECONCILE_INTERVAL_MS = 60_000
 /**
  * Hook that keeps the stored worktrees of a project in sync with git.
  *
- * @param projectId - The project to reconcile
+ * @param workspaceId - The active workspace id (project, or a Bot/group
+ * virtual workspace whose resolved context names the associated project).
  */
-export function useWorktreeReconciler(projectId: string) {
+export function useWorktreeReconciler(workspaceId: string) {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const reconcile = useCallback(async () => {
+    const projectId = workspaceContextProjectId(workspaceId)
+    if (!projectId) return
     try {
       await reconcileProjectWorktrees(projectId)
 
@@ -40,7 +44,7 @@ export function useWorktreeReconciler(projectId: string) {
     } catch {
       // Reconciliation is best-effort
     }
-  }, [projectId])
+  }, [workspaceId])
 
   // Run on mount and on interval
   useEffect(() => {

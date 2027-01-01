@@ -94,7 +94,12 @@ beforeEach(() => {
   useBotGroupsStore.setState({ groups: [], homesByGroup: {}, selectedProjectByGroup: {} })
   setActiveTab(null)
   useWorkspaceStore.setState({ activeProjectId: '' })
-  useFileExplorerStore.setState({ rootPath: null, scopeRoot: null, worktreeRoot: null })
+  useFileExplorerStore.setState({
+    rootPath: null,
+    scopeRoot: null,
+    worktreeRoot: null,
+    explorerScopeByWorkspace: {}
+  })
   seed([proj('a', ROOT_A, [wt('wa', WT_A)]), proj('b', ROOT_B, [wt('wb', WT_B)])], 'a')
 })
 
@@ -530,6 +535,38 @@ describe('useProjectRootWatch — associated project contexts (#106)', () => {
       await Promise.resolve()
     })
     expect(explorer().rootPath).toBe(ROOT_B)
+    expect(fs.unwatchDirectory).toHaveBeenCalledWith(WT_A)
+  })
+
+  it('falls back a Bot worktree that disappears to its owning main project and releases the old watch', async () => {
+    useBotWorkspaceStore.setState({ bots: [BOT_DEV] })
+    useAcpStore.setState({
+      sessions: {
+        s1: mockAcpSession({
+          id: 's1',
+          botSlug: 'dev',
+          projectId: '',
+          cwd: `${WT_A}/src`,
+          worktreePath: WT_A,
+          worktreeBranch: 'b-wa'
+        })
+      }
+    })
+    setBotTree('s1')
+    mountBot()
+    await flush()
+    expect(explorer()).toMatchObject({ scopeRoot: ROOT_A, worktreeRoot: WT_A, rootPath: WT_A })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(WT_A)
+
+    act(() => seed([proj('a', ROOT_A, []), proj('b', ROOT_B, [wt('wb', WT_B)])], 'a'))
+    await flush()
+    expect(explorer()).toMatchObject({
+      scopeRoot: ROOT_A,
+      worktreeRoot: null,
+      rootPath: ROOT_A,
+      rootLoadError: null
+    })
+    expect(fs.watchDirectory).toHaveBeenLastCalledWith(ROOT_A)
     expect(fs.unwatchDirectory).toHaveBeenCalledWith(WT_A)
   })
 })

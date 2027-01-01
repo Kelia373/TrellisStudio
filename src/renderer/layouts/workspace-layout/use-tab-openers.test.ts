@@ -236,14 +236,24 @@ describe('useTabOpeners working-copy cwd', () => {
     expect(reconcile).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the project root for git history', () => {
+  it('opens git history at the active worktree cwd instead of the project root', () => {
     const project = seed()
     setChatCwd(`${WT}/src`)
     const addGitHistoryTab = vi.fn()
     useWorkspaceStore.setState({ addGitHistoryTab })
     const { result } = mount(project)
     act(() => result.current.handleAddGitHistoryTab())
-    expect(addGitHistoryTab).toHaveBeenCalledWith(ROOT, 'pane-1')
+    expect(addGitHistoryTab).toHaveBeenCalledWith(WT, 'pane-1')
+  })
+
+  it('refuses git history when the project is explicitly non-Git', () => {
+    const project = { ...seed(), isGitRepo: false } as Project
+    useProjectStore.setState({ projects: [project], activeProjectId: 'p1' })
+    const addGitHistoryTab = vi.fn()
+    useWorkspaceStore.setState({ addGitHistoryTab })
+    const { result } = mount(project)
+    act(() => result.current.handleAddGitHistoryTab())
+    expect(addGitHistoryTab).not.toHaveBeenCalled()
   })
 })
 
@@ -425,7 +435,7 @@ describe('useTabOpeners associated-project Git tabs (#106)', () => {
     expect(addGitTab).toHaveBeenCalledWith(WT, 'pane-1')
     expect(addGitTab).not.toHaveBeenCalledWith('bot:dev', expect.anything())
     act(() => result.current.handleAddGitHistoryTab())
-    expect(addGitHistoryTab).toHaveBeenCalledWith(ROOT, 'pane-1')
+    expect(addGitHistoryTab).toHaveBeenCalledWith(WT, 'pane-1')
   })
 
   it('switches the Git tab cwd when the active bot session switches project/worktree', () => {
@@ -491,7 +501,7 @@ describe('useTabOpeners associated-project Git tabs (#106)', () => {
     expect(addGitHistoryTab).not.toHaveBeenCalled()
   })
 
-  it('refuses virtual workspace Git History while the owned session worktree is unresolved', () => {
+  it('opens bot History at the owning main project when the session worktree was removed', () => {
     seed()
     useBotWorkspaceStore.setState({ bots: [BOT] })
     useAcpStore.setState({
@@ -510,12 +520,8 @@ describe('useTabOpeners associated-project Git tabs (#106)', () => {
     useWorkspaceStore.setState({ addGitHistoryTab })
     const { result } = mount(BOT_PROJECT)
     act(() => result.current.handleAddGitHistoryTab())
-    expect(addGitHistoryTab).not.toHaveBeenCalled()
-    expect(toastError).toHaveBeenCalledWith(
-      'This worktree is no longer available',
-      expect.objectContaining({ description: expect.stringContaining('History') })
-    )
-    expect(reconcile).toHaveBeenCalledTimes(1)
+    expect(addGitHistoryTab).toHaveBeenCalledWith(ROOT, 'pane-1')
+    expect(toastError).not.toHaveBeenCalled()
   })
 
   it('keeps whole-repo History on the project root when the project worktree is unresolved', () => {
@@ -634,7 +640,7 @@ describe('useTabOpeners associated-project Git tabs (#106)', () => {
     expect(addGitTab).toHaveBeenCalledWith(WT_B, 'pane-1')
     expect(addGitTab).not.toHaveBeenCalledWith('group:g1', expect.anything())
     act(() => result.current.handleAddGitHistoryTab())
-    expect(addGitHistoryTab).toHaveBeenLastCalledWith(ROOT_B, 'pane-1')
+    expect(addGitHistoryTab).toHaveBeenLastCalledWith(WT_B, 'pane-1')
 
     act(() =>
       useBotGroupsStore.setState((state) => ({

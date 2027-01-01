@@ -1,6 +1,8 @@
 import { activeWorktreeOf } from '@/lib/active-worktree'
 import { worktreeApi } from '@/lib/api'
 import { serverAdmitsRemoteWrites } from '@/lib/tauri-runtime'
+import { getWorkspaceContext } from '@/lib/workspace-context-store'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { useProjectStore } from '@/stores/project-store'
 import { useShellLayoutStore } from '@/stores/shell-layout-store'
 
@@ -20,6 +22,17 @@ export function getProjectRootPath(projectId: string): string {
 export function getDefaultCwdForProject(projectId: string): string {
   const project = useProjectStore.getState().projects.find((p) => p.id === projectId)
   return project?.path ?? ''
+}
+
+/**
+ * Real project id whose worktrees should reconcile for `workspaceId`: the
+ * project itself, or a Bot/group workspace's resolved associated project.
+ * Never returns a virtual workspace id.
+ */
+export function workspaceContextProjectId(workspaceId: string): string | null {
+  const target = parseWorkspaceTarget(workspaceId)
+  if (target.kind === 'project') return target.projectId || null
+  return getWorkspaceContext(target).projectId
 }
 
 /** The Workspace-switcher pick for a project, read from the shell-layout store. */

@@ -168,6 +168,15 @@ export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.
       data-view={effectiveSelected}
       onContextMenu={suppressSidebarContextMenu}
     >
+      {context.worktreeFallback ? (
+        <div
+          role="status"
+          data-testid="worktree-fallback-notice"
+          className="flex shrink-0 items-center gap-1.5 border-b-[0.5px] border-border bg-background px-3 py-1.5 text-2xs text-muted-foreground"
+        >
+          Worktree removed · showing main project
+        </div>
+      ) : null}
       {effectiveSelected === 'explorer' && (
         <div className="flex h-full min-h-0 w-full flex-col">
           {showContextEmpty ? (

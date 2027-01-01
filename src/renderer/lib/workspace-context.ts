@@ -15,8 +15,11 @@
  * session's directory maps unambiguously to a real project/worktree. A group
  * uses ONLY the explicitly selected mounted project (never its first project).
  * A Bot without an associated project keeps browsing its own asset folder.
- * Invalid/ambiguous/unresolved contexts return no directory and never fall
- * back to another project or to a virtual workspace id.
+ * When a Bot session's listed worktree was removed, it falls back to that
+ * Bot session's owning project's main folder (never another project or a
+ * guessed removed-worktree branch). Invalid/ambiguous/unresolved contexts
+ * return no directory and never fall back to another project or to a virtual
+ * workspace id.
  */
 
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
@@ -106,9 +109,15 @@ export interface WorkspaceContext {
   branch: string | null
   /** Real project folder, kept for a project target's unresolved-worktree read-only root. */
   projectDirectory: string | null
+  /** Bot's own asset folder for the Explorer's Bot-root scope; null for non-bot targets. */
+  botDirectory: string | null
   worktreeId: string | null
   canViewChanges: boolean
   isBotAssets: boolean
+  /** An unlisted/removed session worktree fell back to the owning project's main folder. */
+  worktreeFallback: boolean
+  /** The removed/unlisted worktree path behind `worktreeFallback`, else null. */
+  fallbackWorktreePath: string | null
   reason: string | null
 }
 
@@ -159,9 +168,12 @@ function result(
     directory: null,
     branch: null,
     projectDirectory: null,
+    botDirectory: null,
     worktreeId: null,
     canViewChanges: false,
     isBotAssets: false,
+    worktreeFallback: false,
+    fallbackWorktreePath: null,
     reason: null,
     ...partial,
     state: partial.state ?? 'none',
@@ -174,7 +186,8 @@ function resolvedContext(
   source: WorkspaceContextSource,
   project: Project,
   workingCopy: WorkingCopy,
-  sessionBranch?: string
+  sessionBranch?: string,
+  extras?: { worktreeFallback?: boolean; fallbackWorktreePath?: string | null }
 ): WorkspaceContext {
   const directory = workingCopy.state === 'resolved' ? workingCopy.path : null
   const worktreeId = workingCopy.state === 'resolved' ? workingCopy.worktreeId : null
@@ -188,8 +201,29 @@ function resolvedContext(
     branch: workingCopy.state === 'resolved' ? branchOf(project, workingCopy, sessionBranch) : null,
     projectDirectory: clean(project.path) || null,
     worktreeId,
-    canViewChanges: Boolean(project.id && directory),
-    isBotAssets: false
+    canViewChanges: Boolean(project.id && directory && project.isGitRepo !== false),
+    isBotAssets: false,
+    worktreeFallback: extras?.worktreeFallback === true,
+    fallbackWorktreePath: extras?.fallbackWorktreePath ?? null
+  })
+}
+
+/**
+ * A session's listed working copy is gone (worktree cleaned up while the chat
+ * still names it): fall back to the owning project's main folder, never to
+ * another worktree and never carrying the removed worktree branch as a guess.
+ */
+function fallbackToProjectContext(
+  target: WorkspaceTarget,
+  source: WorkspaceContextSource,
+  project: Project,
+  worktreePath: string
+): WorkspaceContext | null {
+  const projectFolder = pickedWorkingCopy(project, null)
+  if (!projectFolder || projectFolder.state !== 'resolved') return null
+  return resolvedContext(target, source, project, projectFolder, undefined, {
+    worktreeFallback: true,
+    fallbackWorktreePath: clean(worktreePath) || projectFolder.key
   })
 }
 
@@ -275,7 +309,10 @@ function sessionWorkingCopy(
     if (!workingCopy) return noneContext(target, 'none', 'project-no-path')
   }
   if (workingCopy.state === 'unresolved') {
-    return unresolvedContext(target, source, project, workingCopy)
+    return (
+      fallbackToProjectContext(target, source, project, workingCopy.path) ??
+      unresolvedContext(target, source, project, workingCopy)
+    )
   }
   return resolvedContext(target, source, project, workingCopy, session.worktreeBranch)
 }
@@ -335,7 +372,10 @@ function resolveBotSession(
       }
     }
     if (match.workingCopy.state === 'unresolved') {
-      return unresolvedContext(target, 'bot-session', match.project, match.workingCopy)
+      return (
+        fallbackToProjectContext(target, 'bot-session', match.project, match.workingCopy.path) ??
+        unresolvedContext(target, 'bot-session', match.project, match.workingCopy)
+      )
     }
     return resolvedContext(
       target,
@@ -361,7 +401,10 @@ function resolveBotSession(
   }
   const match = matches[0]
   if (match.workingCopy.state === 'unresolved') {
-    return unresolvedContext(target, 'bot-session', match.project, match.workingCopy)
+    return (
+      fallbackToProjectContext(target, 'bot-session', match.project, match.workingCopy.path) ??
+      unresolvedContext(target, 'bot-session', match.project, match.workingCopy)
+    )
   }
   return resolvedContext(
     target,
@@ -396,6 +439,14 @@ function botTabMatchesSource(
   const project = source.project
   const sourceCopy = source.workingCopy
   if (!project || !sourceCopy || sourceCopy.state !== 'resolved' || !source.directory) return false
+  if (source.worktreeFallback && source.fallbackWorktreePath) {
+    // A tracked tab that was opened inside the removed worktree follows the
+    // same fallback to the owning project as the chat session.
+    const tabKey = normalizePath(tabPath)
+    const removedKey = normalizePath(source.fallbackWorktreePath)
+    const prefix = removedKey.endsWith('/') ? removedKey : `${removedKey}/`
+    if (tabKey === removedKey || tabKey.startsWith(prefix)) return true
+  }
   const tabCopy = workingCopyOf(tabPath, project)
   if (tab.type === 'git-history' || tab.type === 'commit-diff' || tab.type === 'github-item') {
     // Whole-repo tabs sit at the project root but belong to the same chat's
@@ -458,29 +509,31 @@ function resolveBot(
     input.virtualProject && input.virtualProject.id === id ? input.virtualProject : null
   const botFolderRaw = clean(bot?.folderPath) || clean(virtual?.path)
   const botFolder = botFolderRaw || null
+  const withBotDirectory = (context: WorkspaceContext): WorkspaceContext =>
+    context.botDirectory === botFolder ? context : { ...context, botDirectory: botFolder }
   if (!bot && !botFolder) {
-    return noneContext(target, 'invalid', 'bot-missing')
+    return withBotDirectory(noneContext(target, 'invalid', 'bot-missing'))
   }
 
   const activeTab = input.activeTab ?? null
-  if (!activeTab) return botAssetsContext(target, botFolder, null)
+  if (!activeTab) return withBotDirectory(botAssetsContext(target, botFolder, null))
   if (activeTab.type !== 'agent-chat') {
-    return resolveBotNonChatInheritance(target, botFolder, activeTab, input)
+    return withBotDirectory(resolveBotNonChatInheritance(target, botFolder, activeTab, input))
   }
 
   const session = input.activeSession ?? null
   if (!session) {
-    return botAssetsContext(target, botFolder, null)
+    return withBotDirectory(botAssetsContext(target, botFolder, null))
   }
   if (session.id && session.id !== activeTab.sessionId) {
-    return noneContext(target, 'invalid', 'session-tab-mismatch')
+    return withBotDirectory(noneContext(target, 'invalid', 'session-tab-mismatch'))
   }
   // Ownership is mandatory: a session with no botSlug or another bot's slug
   // never resolves a project for this Bot.
   if (session.botSlug !== target.slug) {
-    return noneContext(target, 'invalid', 'session-not-owned')
+    return withBotDirectory(noneContext(target, 'invalid', 'session-not-owned'))
   }
-  return resolveBotSession(target, botFolder, session, input)
+  return withBotDirectory(resolveBotSession(target, botFolder, session, input))
 }
 
 function resolveGroup(
@@ -553,6 +606,87 @@ export function resolveWorkspaceContext(input: ResolveWorkspaceContextInput): Wo
   if (input.target.kind === 'group') return resolveGroup(input.target, input)
   if (input.target.kind === 'bot') return resolveBot(input.target, input)
   return resolveProject(input.target, input)
+}
+
+export type ExplorerBrowseMode = 'workspace' | 'bot'
+
+export interface ExplorerRootPlan {
+  /** Live Explorer root and file-watch target; null when no root is permitted. */
+  root: string | null
+  /** Trusted project boundary stored as the Explorer's scope root. */
+  scopeRoot: string | null
+  /** Worktree override applied through `setWorktreeRoot`; null for project/bot roots. */
+  worktreeRoot: string | null
+  /** The Explorer is currently browsing the Bot's own asset folder. */
+  isBotRoot: boolean
+  /** The workspace offers both its job directory and the Bot asset folder. */
+  canSwitchToBotRoot: boolean
+}
+
+/**
+ * Explorer-only root plan. The workspace context always keeps the job
+ * directory for Git/Changes/tab plumbing; choosing the Bot root narrows only
+ * what the Explorer shows and watches.
+ */
+export function resolveExplorerRoot(
+  context: WorkspaceContext,
+  mode: ExplorerBrowseMode = 'workspace'
+): ExplorerRootPlan {
+  if (context.state === 'resolved' && context.directory) {
+    const jobRoot = context.directory
+    const projectRoot = clean(context.project?.path) || jobRoot
+    const worktreeRoot = normalizePath(jobRoot) !== normalizePath(projectRoot) ? jobRoot : null
+    const botDir = clean(context.botDirectory)
+    const canSwitchToBotRoot =
+      context.target.kind === 'bot' &&
+      botDir !== '' &&
+      normalizePath(botDir) !== normalizePath(jobRoot)
+    if (canSwitchToBotRoot && mode === 'bot') {
+      return {
+        root: botDir,
+        scopeRoot: botDir,
+        worktreeRoot: null,
+        isBotRoot: true,
+        canSwitchToBotRoot: true
+      }
+    }
+    return {
+      root: jobRoot,
+      scopeRoot: projectRoot,
+      worktreeRoot,
+      isBotRoot: false,
+      canSwitchToBotRoot
+    }
+  }
+  if (context.state === 'bot-assets' && context.directory) {
+    return {
+      root: context.directory,
+      scopeRoot: context.directory,
+      worktreeRoot: null,
+      isBotRoot: true,
+      canSwitchToBotRoot: false
+    }
+  }
+  if (
+    context.state === 'unresolved' &&
+    context.target.kind === 'project' &&
+    context.projectDirectory
+  ) {
+    return {
+      root: context.projectDirectory,
+      scopeRoot: context.projectDirectory,
+      worktreeRoot: null,
+      isBotRoot: false,
+      canSwitchToBotRoot: false
+    }
+  }
+  return {
+    root: null,
+    scopeRoot: null,
+    worktreeRoot: null,
+    isBotRoot: false,
+    canSwitchToBotRoot: false
+  }
 }
 
 /** Stable identity of a resolved workspace context for snapshot/close guards. */
