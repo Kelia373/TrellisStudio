@@ -1,5 +1,6 @@
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react'
 import { activeWorktreeOf } from '@/lib/active-worktree'
+import { normalizePath } from '@/lib/working-copy'
 import type { Project } from '@/types/project'
 import type { LaunchIsolationMode } from './prepare-launch-worktree'
 
@@ -24,9 +25,19 @@ export interface LaunchWorkspace {
  */
 export function useLaunchWorkspace(
   project: Pick<Project, 'path' | 'worktrees'> | null | undefined,
-  pick: string | null | undefined
+  pick: string | null | undefined,
+  options?: { verifiedSessionWorktreeId?: string | null }
 ): LaunchWorkspace {
-  const picked = activeWorktreeOf(project, pick)
+  const verifiedSessionWorktreeId = options?.verifiedSessionWorktreeId ?? null
+  const verifiedSessionWorktree = verifiedSessionWorktreeId
+    ? (project?.worktrees ?? []).find((w) => w.id === verifiedSessionWorktreeId)
+    : undefined
+  const picked =
+    verifiedSessionWorktree &&
+    pick &&
+    normalizePath(verifiedSessionWorktree.path) === normalizePath(pick)
+      ? verifiedSessionWorktree
+      : activeWorktreeOf(project, pick)
   const pickedId = picked?.id ?? null
   const [isolationMode, setMode] = useState<LaunchIsolationMode>(pickedId ? 'existing' : 'current')
   const [existingWorktreeId, setExistingId] = useState<string | null>(pickedId)
@@ -72,7 +83,11 @@ export function useLaunchWorkspace(
   }, [projectKey, pickedId])
 
   // Keep the Existing selection valid: default it, drop it when it vanishes.
-  const selectable = (project?.worktrees ?? []).filter((w) => w.outsideProjectRoot !== true)
+  // A session-verified external worktree is the one outside-root exception;
+  // every new pick still excludes outsideProjectRoot rows.
+  const selectable = (project?.worktrees ?? []).filter(
+    (w) => w.outsideProjectRoot !== true || w.id === verifiedSessionWorktreeId
+  )
   const selectableKey = selectable.map((w) => w.id).join('\n')
   // biome-ignore lint/correctness/useExhaustiveDependencies: `selectableKey` stands for `selectable`
   useEffect(() => {

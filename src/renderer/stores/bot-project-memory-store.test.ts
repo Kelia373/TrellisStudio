@@ -218,6 +218,66 @@ describe('useBotProjectMemoryStore', () => {
     expect(write.mock.calls[0]?.[1]).toEqual({ lastProjectByBot: {} })
   })
 
+  it('never overwrites other Bots when the first read fails with READ_ERROR', async () => {
+    read.mockResolvedValueOnce({ success: false, code: 'READ_ERROR', error: 'disk offline' })
+    forgetBotProject('a')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(write).not.toHaveBeenCalled()
+    expect(useBotProjectMemoryStore.getState().hydrated).toBe(false)
+    expect(lastProjectForBot('a')).toBeUndefined()
+
+    read.mockResolvedValueOnce({
+      success: true,
+      data: {
+        lastProjectByBot: {
+          a: { projectId: 'pa', path: '/work/a' },
+          b: { projectId: 'pb', path: '/work/b' }
+        }
+      }
+    })
+    await loadBotProjectMemory()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(useBotProjectMemoryStore.getState().hydrated).toBe(true)
+    expect(lastProjectForBot('a')).toBeUndefined()
+    expect(lastProjectForBot('b')).toEqual({ projectId: 'pb', path: '/work/b' })
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.calls[0]?.[1]).toEqual({
+      lastProjectByBot: { b: { projectId: 'pb', path: '/work/b' } }
+    })
+  })
+
+  it('keeps a thrown first read failure retryable instead of treating it as empty', async () => {
+    read.mockRejectedValueOnce(new Error('transport closed'))
+    forgetBotProject('a')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(write).not.toHaveBeenCalled()
+    expect(useBotProjectMemoryStore.getState().hydrated).toBe(false)
+
+    read.mockResolvedValueOnce({
+      success: true,
+      data: {
+        lastProjectByBot: {
+          a: { projectId: 'pa', path: '/work/a' },
+          b: { projectId: 'pb', path: '/work/b' }
+        }
+      }
+    })
+    await loadBotProjectMemory()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(useBotProjectMemoryStore.getState().hydrated).toBe(true)
+    expect(lastProjectForBot('b')).toEqual({ projectId: 'pb', path: '/work/b' })
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.calls[0]?.[1]).toEqual({
+      lastProjectByBot: { b: { projectId: 'pb', path: '/work/b' } }
+    })
+  })
+
   it('serializes writes so overlapping settles never reorder snapshots', async () => {
     await loadBotProjectMemory()
     const resolvers: Array<() => void> = []

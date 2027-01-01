@@ -71,17 +71,88 @@ const ALWAYS_IGNORE = [
 const _SEARCH_MAX_FILES_WITH_MATCHES = 100
 const _SEARCH_MAX_MATCHES_PER_FILE = 30
 
-// Only an explicit "does not exist" makes a path missing. Permission errors
-// and other transient stat failures stay retryable instead of silently moving
-// the caller to another directory.
+// Only an explicit "does not exist" makes a path missing. Network/unreachable
+// errors (Windows 53/67, whose English text also says "not found"), permission
+// errors and other transient stat failures stay retryable instead of silently
+// moving the caller to another directory.
+const STAT_NETWORK_RE =
+  /\bos error (?:53|67|1231)\b|error_bad_netpath|error_bad_net_name|error_netname_deleted|network path was not found|network name cannot be found|network path.*not available|找不到网络路径|网络名.*找不到|网络路径.*找不到/i
 const STAT_MISSING_RE =
-  /no such file|cannot find the (?:file|path)|the system cannot find|not found|os error 2\b|enoent/i
+  /no such file or directory|cannot find the (?:file|path)(?: specified)?|the system cannot find the (?:file|path) specified|系统找不到指定的(?:文件|路径)|系統找不到指定的(?:檔案|路徑)|\benoent\b|\bos error (?:2|3)\b/i
 const STAT_FORBIDDEN_RE =
-  /permission denied|access is denied|operation not permitted|forbidden path|not allowed|not permitted|os error (?:5|13)\b|eacces|eperm/i
+  /permission denied|access is denied|operation not permitted|forbidden path|not allowed|not permitted|\bos error (?:5|13)\b|\beacces\b|\beperm\b|拒绝访问|访问被拒绝|存取被拒|拒絕存取|权限不足|權限不足/i
+
+type StatErrorCode = 'NOT_FOUND' | 'FORBIDDEN' | 'STAT_ERROR'
+
+function classifyOsErrorCode(code: number): StatErrorCode | null {
+  switch (code) {
+    case 53:
+    case 67:
+    case 1231:
+      return 'STAT_ERROR'
+    case 2:
+    case 3:
+      return 'NOT_FOUND'
+    case 5:
+    case 13:
+      return 'FORBIDDEN'
+    default:
+      return null
+  }
+}
+
+/** Prefer a structured OS / backend error code over localized message text. */
+function structuredStatErrorCode(error: unknown): StatErrorCode | null {
+  if (!error || typeof error !== 'object') return null
+  const record = error as Record<string, unknown>
+  const code = typeof record.code === 'string' ? record.code.trim().toUpperCase() : ''
+  if (code === 'ENOENT' || code === 'ERROR_FILE_NOT_FOUND' || code === 'ERROR_PATH_NOT_FOUND') {
+    return 'NOT_FOUND'
+  }
+  if (code === 'EACCES' || code === 'EPERM') return 'FORBIDDEN'
+  if (
+    code === 'ENETUNREACH' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ENETDOWN' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ERROR_BAD_NETPATH' ||
+    code === 'ERROR_BAD_NET_NAME' ||
+    code === 'ERROR_NETNAME_DELETED'
+  ) {
+    return 'STAT_ERROR'
+  }
+  if (code === 'NOT_FOUND' || code === 'FORBIDDEN' || code === 'STAT_ERROR') return code
+  for (const key of ['rawOsError', 'osError', 'errno']) {
+    const value = record[key]
+    if (typeof value === 'number' && Number.isInteger(value)) {
+      const classified = classifyOsErrorCode(value)
+      if (classified) return classified
+    }
+  }
+  if (error instanceof Error && error.cause) return structuredStatErrorCode(error.cause)
+  return null
+}
+
+function statErrorText(error: unknown): string {
+  if (error instanceof Error) {
+    const cause = error.cause ? ` ${statErrorText(error.cause)}` : ''
+    return `${error.name}: ${error.message}${cause}`
+  }
+  if (typeof error === 'string') return error
+  if (error && typeof error === 'object' && 'message' in error) {
+    const message = (error as { message?: unknown }).message
+    if (typeof message === 'string') return message
+  }
+  return String(error ?? '')
+}
 
 /** Classify a stat failure into a stable IPC code. */
-export function classifyStatError(error: unknown): 'NOT_FOUND' | 'FORBIDDEN' | 'STAT_ERROR' {
-  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? '')
+export function classifyStatError(error: unknown): StatErrorCode {
+  const structured = structuredStatErrorCode(error)
+  if (structured) return structured
+  const text = statErrorText(error)
+  if (STAT_NETWORK_RE.test(text)) return 'STAT_ERROR'
   if (STAT_MISSING_RE.test(text)) return 'NOT_FOUND'
   if (STAT_FORBIDDEN_RE.test(text)) return 'FORBIDDEN'
   return 'STAT_ERROR'
@@ -489,9 +560,16 @@ export function createTauriFilesystemApi(): FilesystemApi {
       // Web/remote mode: route through the same-origin server (`GET /fs/info`).
       if (!isTauriContext()) {
         const result = await webServerFilesystem.getFileInfo(filePath)
-        if (!result.success && (result.code === 'STAT_ERROR' || !result.code)) {
-          const code = classifyStatError(result.error)
-          if (code !== 'STAT_ERROR') return { ...result, code }
+        if (!result.success) {
+          if (result.code === 'NOT_FOUND' || result.code === 'FORBIDDEN') return result
+          if (result.code === 'ENOENT') return { ...result, code: 'NOT_FOUND' }
+          if (result.code === 'EACCES' || result.code === 'EPERM') {
+            return { ...result, code: 'FORBIDDEN' }
+          }
+          if (result.code === 'STAT_ERROR' || !result.code) {
+            const code = classifyStatError(result.error)
+            if (code !== 'STAT_ERROR') return { ...result, code }
+          }
         }
         return result
       }
@@ -527,8 +605,7 @@ export function createTauriFilesystemApi(): FilesystemApi {
           }
         }
       } catch (err) {
-        const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
-        return { success: false, error: String(err), code: classifyStatError(detail) }
+        return { success: false, error: String(err), code: classifyStatError(err) }
       }
     },
 

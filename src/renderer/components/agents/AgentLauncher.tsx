@@ -534,7 +534,16 @@ export function AgentLauncher({
   // or a project's workspace pick); a plain pane keeps its workspace pick.
   const worktreePick = useWorktreePick(activeProjectId ?? '')
   const launchPick = place.bot ? (place.botPlacement?.worktreePath ?? null) : worktreePick
-  const workspace = useLaunchWorkspace(activeProject, launchPick)
+  // A Bot session already verified by resolveBotSessionAssociation may live in
+  // a registered external worktree; keep that result as the launch cwd source
+  // instead of re-filtering it as a new placement pick.
+  const verifiedSessionWorktreeId =
+    place.bot && place.botPlacement?.source === 'session' && place.botPlacement.kind === 'worktree'
+      ? (place.botPlacement.worktreeId ?? null)
+      : null
+  const workspace = useLaunchWorkspace(activeProject, launchPick, {
+    verifiedSessionWorktreeId
+  })
   const { isolationMode, setIsolationMode, existingWorktreeId } = workspace
   const [baseBranch, setBaseBranch] = useState<string | null>(null)
   const handleBotProjectSelect = useCallback(
@@ -1803,7 +1812,8 @@ export function AgentLauncher({
             isolationMode,
             projectRoot: projectRootSnapshot,
             projectId: projectIdSnapshot,
-            existingWorktreeId
+            existingWorktreeId,
+            verifiedSessionWorktreeId
           })
         )
       } catch (err) {
@@ -2044,6 +2054,7 @@ export function AgentLauncher({
     canUseWorktree,
     baseBranch,
     existingWorktreeId,
+    verifiedSessionWorktreeId,
     botSlug,
     place.bot
   ])

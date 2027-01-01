@@ -122,19 +122,27 @@ export const useBotProjectMemoryStore = create<BotProjectMemoryState>((set, get)
       const result = await persistenceApi.read<unknown>(PersistenceKeys.botLastProjects)
       if (result.success) {
         loaded = parseBotProjectMemory(result.data)
-      } else if (result.code !== 'KEY_NOT_FOUND') {
+      } else if (result.code === 'KEY_NOT_FOUND') {
+        // Only an explicit missing key/file may initialize as an empty table.
+        loaded = {}
+      } else {
+        // A failed read (READ_ERROR, timeout, ...) is NOT an empty table.
+        // Keep hydrated false and leave queued mutations pending so a later
+        // retry re-reads disk before any write can overwrite other Bots' data.
         void logFrontendError({
           level: 'warn',
           source: SOURCE,
-          message: `Could not read Bot last-project memory (${result.code ?? 'UNKNOWN'}); starting empty`
+          message: `Could not read Bot last-project memory (${result.code ?? 'UNKNOWN'}); keeping queued edits for retry`
         })
+        return
       }
     } catch (error) {
       void logFrontendError({
         level: 'warn',
         source: SOURCE,
-        message: `Could not read Bot last-project memory: ${error instanceof Error ? error.message : String(error)}`
+        message: `Could not read Bot last-project memory: ${error instanceof Error ? error.message : String(error)}; keeping queued edits for retry`
       })
+      return
     }
     // Merge queued edits on top of the disk record so a pre-hydration forget
     // removes a stale on-disk entry and the first write never overwrites other

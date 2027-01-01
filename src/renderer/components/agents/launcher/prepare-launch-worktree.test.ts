@@ -79,14 +79,31 @@ describe('prepareLaunchWorktree: existing', () => {
   })
 
   it.each([
-    ['an id that is not listed', 'missing'],
-    ['an outside-root worktree', 'ext'],
-    ['no selection', null]
-  ])('throws for %s', async (_name, id) => {
-    await expect(prepareLaunchWorktree(input(id))).rejects.toThrow(
-      'That worktree is no longer available.'
-    )
+    ['an id that is not listed', 'missing', null],
+    ['an outside-root worktree', 'ext', null],
+    ['an outside-root worktree verified for another id', 'ext', 'a'],
+    ['no selection', null, null]
+  ])('throws for %s', async (_name, id, verifiedId) => {
+    await expect(
+      prepareLaunchWorktree({ ...input(id), verifiedSessionWorktreeId: verifiedId })
+    ).rejects.toThrow('That worktree is no longer available.')
     expect(mocks.create).not.toHaveBeenCalled()
+  })
+
+  it('allows the verified existing session external worktree and returns its path', async () => {
+    await expect(
+      prepareLaunchWorktree({
+        ...input('ext'),
+        verifiedSessionWorktreeId: 'ext'
+      })
+    ).resolves.toEqual({
+      launchCwd: '/work/.termul/worktrees/ext',
+      worktreePath: '/work/.termul/worktrees/ext',
+      worktreeBranch: 'feat/ext'
+    })
+    expect(mocks.create).not.toHaveBeenCalled()
+    expect(mocks.reconcile).not.toHaveBeenCalled()
+    expect(setPick).not.toHaveBeenCalled()
   })
 })
 
