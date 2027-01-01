@@ -1463,6 +1463,17 @@ export function prepareChatKey(
   return `${configId}\0${cwd.trim()}\0${mcpKey}${botSuffix}`
 }
 
+const BOT_KEY_MARKER = '::bot:'
+
+/** The bot slug encoded in a prepared-chat key's MCP segment, or null. */
+export function botSlugFromPreparedKey(key: string): string | null {
+  const mcpKey = key.split('\0')[2] ?? ''
+  const at = mcpKey.lastIndexOf(BOT_KEY_MARKER)
+  if (at < 0) return null
+  const slug = mcpKey.slice(at + BOT_KEY_MARKER.length)
+  return slug.length > 0 ? slug : null
+}
+
 /**
  * Identity fingerprint for options-cache invalidation: cmd / args / env /
  * allowTerminal (path and install identity are reflected in `command` + `args`).
@@ -2116,9 +2127,16 @@ export async function reapOrphanPreparedSession(
     })
     return
   }
-  // createSession may have set activeSessionId as a side effect; that must not
-  // block reaping a session that never became a published preparedSessions entry.
-  set((s) => (s.activeSessionId === sessionId ? { activeSessionId: null } : s))
+  // A session the user is already viewing is a real/promoted chat, never an
+  // orphaned warm seed: dropping its prepared slot must not tear it down.
+  if (get().activeSessionId === sessionId) {
+    void logFrontendError({
+      level: 'warn',
+      source: 'acp.reapOrphanPreparedSession',
+      message: `Skipped teardown of active session ${sessionId}; orphan reap must not close the open chat`
+    })
+    return
+  }
   const currentSession = get().sessions[sessionId]
   const agentId = currentSession?.agentId
   const quickDraft = currentSession?.kind === 'quick' || isQuickDraftMarkedInMemory(sessionId)
@@ -2166,7 +2184,8 @@ export async function reapOrphanPreparedSession(
     // sessionless process behind.
     await reclaimAgentIfUnused(get, set, agentId, {
       reason: 'orphan prepared session reaped',
-      dropPreparedWarm: true
+      dropPreparedWarm: true,
+      onlyDropPreparedSessionId: sessionId
     })
   }
 }

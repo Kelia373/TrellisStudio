@@ -126,6 +126,42 @@ export function useKnownCatalogs(
 export const AUTO_LOAD_SETTLE_MS = 300
 
 /**
+ * One temporary model-catalog probe at a time across the app. A probe is a
+ * throwaway prepared session whose only job is to make the agent advertise its
+ * model list; starting a newer one releases the previous probe so a burst of
+ * tab/agent switches cannot accumulate warm processes beyond budget.
+ */
+let activeCatalogProbeKey: string | null = null
+
+function storeHasActiveProbe(key: string): boolean {
+  const state = useAcpStore.getState() as {
+    preparedSessions?: Record<string, string>
+    preparingChatKeys?: Record<string, boolean>
+    prepareChatErrors?: Record<string, unknown>
+  }
+  return Boolean(
+    state.preparedSessions?.[key] ||
+      state.preparingChatKeys?.[key] ||
+      key in (state.prepareChatErrors ?? {})
+  )
+}
+
+function releaseCatalogProbe(key: string): void {
+  const store = useAcpStore.getState() as {
+    cancelPreparedChat?: (key: string) => void
+  }
+  if (typeof store.cancelPreparedChat === 'function' && storeHasActiveProbe(key)) {
+    store.cancelPreparedChat(key)
+  }
+  if (activeCatalogProbeKey === key) activeCatalogProbeKey = null
+}
+
+/** Test seam: forget the active catalog probe between tests. */
+export function resetModelCatalogProbesForTests(): void {
+  activeCatalogProbeKey = null
+}
+
+/**
  * The model list for one other agent's tab. Uses memory, then the saved list.
  * When neither has a list and `autoLoad` is set, starts that agent silently
  * (`prepareChat`, the same warm prepare that arming a switch runs) once, after
@@ -150,20 +186,54 @@ export function useOtherAgentCatalog(
   const key = configId && cwd ? prepareChatKey(configId, cwd, undefined) : null
   const loading = useAcpStore((s) => Boolean(key && s.preparingChatKeys?.[key]))
   const error = useAcpStore((s) => (key ? (s.prepareChatErrors?.[key] ?? null) : null))
+  const probeReady = useAcpStore((s) => Boolean(key && s.preparedSessions?.[key]))
   const requested = useRef(new Set<string>())
+  const ownedProbe = useRef<string | null>(null)
 
   const prepare = useCallback(() => {
-    if (!configId || !cwd) return
+    if (!configId || !cwd || !key) return
+    const store = useAcpStore.getState()
+    const hadExistingSlot = Boolean(store.preparedSessions?.[key] || store.preparingChatKeys?.[key])
+    if (activeCatalogProbeKey && activeCatalogProbeKey !== key) {
+      releaseCatalogProbe(activeCatalogProbeKey)
+    }
+    const previousOwned = ownedProbe.current
+    if (previousOwned && previousOwned !== key) releaseCatalogProbe(previousOwned)
+    ownedProbe.current = hadExistingSlot ? null : key
+    if (!hadExistingSlot) activeCatalogProbeKey = key
     void logFrontendError({
       level: 'info',
       source: 'composer.selector.loadModels',
       message: `Starting ${configId} silently in ${cwd} to read its models`
     })
-    useAcpStore.getState().prepareChat(configId, cwd, undefined, quick ? '' : projectId, {
+    store.prepareChat(configId, cwd, undefined, quick ? '' : projectId, {
       silent: true,
       quick
     })
-  }, [configId, cwd, projectId, quick])
+  }, [configId, cwd, key, projectId, quick])
+
+  const releaseOwnedProbe = useCallback((expected?: string | null) => {
+    const owned = ownedProbe.current
+    if (!owned || (expected !== undefined && owned !== expected)) return
+    ownedProbe.current = null
+    releaseCatalogProbe(owned)
+  }, [])
+
+  // The probe published its models: release the temporary host session (the
+  // options cache already holds the list) instead of leaving an empty warm
+  // slot behind.
+  useEffect(() => {
+    if (!key || !probeReady || ownedProbe.current !== key) return
+    releaseOwnedProbe(key)
+  }, [key, probeReady, releaseOwnedProbe])
+
+  // Leaving the tab / switching its agent before the probe landed releases the
+  // temporary probe too.
+  useEffect(() => {
+    return () => {
+      releaseOwnedProbe(key)
+    }
+  }, [key, releaseOwnedProbe])
 
   useEffect(() => {
     // Re-read the saved catalog when an API account changes its models.

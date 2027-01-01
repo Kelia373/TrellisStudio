@@ -257,6 +257,10 @@ export function launchChat(request: ChatLaunchRequest): ChatLaunch {
       }
       throw err
     }
+    // `finalizeChatLaunch` hands every launch identity field (including
+    // account/route/bot home/permission bias) to `startChat`, which reuses a
+    // prepared warm session only when that identity still matches and
+    // releases any mismatched slot through the unified reap path.
     return useAcpStore.getState().finalizeChatLaunch({
       placeholderId,
       configId,

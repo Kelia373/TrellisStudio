@@ -212452,46 +212452,46 @@
     "ids": [],
     "effects": [
      {
+      "kind": "log",
+      "level": "info",
+      "source": "acp.preparedSlot.stale",
+      "message": "Dropped warm session w1: it does not match the requested launch identity (project, bot home, account, permission or route)"
+     },
+     {
+      "kind": "disposeEphemeralSession",
+      "agentId": "agent-1",
+      "sessionId": "w1"
+     },
+     {
       "kind": "actionResolved",
       "value": null
+     },
+     {
+      "kind": "deleteSessionPayload",
+      "sessionId": "w1"
+     },
+     {
+      "kind": "closeChatTab",
+      "sessionId": "w1"
+     },
+     {
+      "kind": "deleteSessionTempFiles",
+      "sessionId": "w1"
+     },
+     {
+      "kind": "log",
+      "level": "info",
+      "source": "acp-store.reclaimAgent",
+      "message": "Stopping unused agent agent-1 (orphan prepared session reaped)"
+     },
+     {
+      "kind": "killAgent",
+      "agentId": "agent-1"
      }
     ],
     "state": {
-     "sessions": {
-      "w1": {
-       "id": "w1",
-       "agentId": "agent-1",
-       "cwd": "/work",
-       "projectId": "p1",
-       "status": "active",
-       "title": null,
-       "activeTurn": false,
-       "agentWorking": false,
-       "mcpServerCount": 0,
-       "openTurnId": null,
-       "modes": null,
-       "models": {
-        "currentModelId": "m1",
-        "availableModels": [
-         {
-          "modelId": "m1",
-          "name": "M1"
-         }
-        ]
-       },
-       "configOptions": [],
-       "creationOptionDefaults": {
-        "modelId": "m1",
-        "configValues": {}
-       },
-       "lastError": null,
-       "createdAt": 1700000001000,
-       "replaying": null
-      }
-     },
-     "messages": {
-      "w1": []
-     },
+     "sessions": {},
+     "messages": {},
      "toolCalls": {},
      "plans": {},
      "commands": {},
@@ -212502,9 +212502,7 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
@@ -212524,21 +212522,11 @@
        "updatedAt": 1700000001000
       }
      },
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
-     "preparedSessions": {
-      "gemini\u0000/work\u0000": "w1"
-     },
+     "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {},
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},
@@ -212574,41 +212562,8 @@
      }
     ],
     "state": {
-     "sessions": {
-      "w1": {
-       "id": "w1",
-       "agentId": "agent-1",
-       "cwd": "/work",
-       "projectId": "p1",
-       "status": "active",
-       "title": null,
-       "activeTurn": false,
-       "agentWorking": false,
-       "mcpServerCount": 0,
-       "openTurnId": null,
-       "modes": null,
-       "models": {
-        "currentModelId": "m1",
-        "availableModels": [
-         {
-          "modelId": "m1",
-          "name": "M1"
-         }
-        ]
-       },
-       "configOptions": [],
-       "creationOptionDefaults": {
-        "modelId": "m1",
-        "configValues": {}
-       },
-       "lastError": null,
-       "createdAt": 1700000001000,
-       "replaying": null
-      }
-     },
-     "messages": {
-      "w1": []
-     },
+     "sessions": {},
+     "messages": {},
      "toolCalls": {},
      "plans": {},
      "commands": {},
@@ -212619,9 +212574,7 @@
      "pendingQuestions": {},
      "pendingElicitations": {},
      "pendingBrowserConsents": {},
-     "agentStatus": {
-      "agent-1": "connected"
-     },
+     "agentStatus": {},
      "turnEndNotices": {},
      "promptQueues": {},
      "suppressQueueFlush": {},
@@ -212641,21 +212594,11 @@
        "updatedAt": 1700000001000
       }
      },
-     "configToLiveAgent": {
-      "gemini\u0000/work\u0000project\u0000p1": "agent-1"
-     },
+     "configToLiveAgent": {},
      "activeSessionId": null,
-     "preparedSessions": {
-      "gemini\u0000/work\u0000": "w1"
-     },
+     "preparedSessions": {},
      "agentSwitches": {},
-     "agents": {
-      "agent-1": {
-       "id": "agent-1",
-       "capabilities": {},
-       "authMethods": []
-      }
-     },
+     "agents": {},
      "pendingSignIn": {},
      "autoOpenBrowserUrl": {},
      "launchingSessionIds": {},

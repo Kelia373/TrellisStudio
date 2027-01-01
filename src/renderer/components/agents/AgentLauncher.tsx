@@ -1476,12 +1476,17 @@ export function AgentLauncher({
     if (place.quick) {
       store.prepareChat(activeConfigId, prepareCwd, undefined, '', { quick: true })
     } else if (place.bot) {
+      const explicitBias =
+        place.bot.permissionBias && place.bot.permissionBias !== 'same-as-chat'
+          ? place.bot.permissionBias
+          : undefined
       store.prepareChat(activeConfigId, prepareCwd, undefined, '', {
         botSlug: place.bot.slug,
         botHome: place.bot.home,
         ...(place.bot.homeTxn ? { botHomeTxn: place.bot.homeTxn } : {}),
         ...(routeWarm?.accountKey ? { accountKey: routeWarm.accountKey } : {}),
-        ...(routeWarm?.initialRoute ? { initialRoute: routeWarm.initialRoute } : {})
+        ...(routeWarm?.initialRoute ? { initialRoute: routeWarm.initialRoute } : {}),
+        ...(explicitBias ? { botPermissionBias: explicitBias } : {})
       })
     } else {
       store.prepareChat(activeConfigId, prepareCwd, undefined, activeProjectId)

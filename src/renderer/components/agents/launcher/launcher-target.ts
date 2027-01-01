@@ -167,15 +167,21 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
         warm: (configId, route) => {
           // A bot chat runs as the bot in its own managed folder with its own
           // warm-pool key (`::bot:<slug>`), so a prepared session can never be
-          // claimed by another bot or a plain project chat.
+          // claimed by another bot or a plain project chat. The bot's explicit
+          // permission policy is part of the prepared launch identity.
           const store = useAcpStore.getState()
+          const explicitBias =
+            botPermissionBias && botPermissionBias !== 'same-as-chat'
+              ? botPermissionBias
+              : undefined
           store.prepareChat(configId, botFolderPath, undefined, '', {
             silent: true,
             botSlug,
             botHome: botHome === true,
             ...(botHomeTxn ? { botHomeTxn } : {}),
             ...(route?.accountKey ? { accountKey: route.accountKey } : {}),
-            ...(route?.initialRoute ? { initialRoute: route.initialRoute } : {})
+            ...(route?.initialRoute ? { initialRoute: route.initialRoute } : {}),
+            ...(explicitBias ? { botPermissionBias: explicitBias } : {})
           })
         }
       }

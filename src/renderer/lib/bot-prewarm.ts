@@ -1,9 +1,13 @@
 /**
  * Silent background prewarm for a bot's ACP agent process.
  *
- * Reuses the existing warm pool (`prewarmAgent`, then `prepareChat` fallback):
- * called at startup for the most recent bot and immediately after a new bot is
- * created. It never blocks UI or toasts; failures only produce a warn log.
+ * Uses the unified process-warm entry (`prewarmAgent`, deduped by reuse key
+ * and released by the owning bot lifecycle) for the bot's derived config
+ * (extra launch flags included). It never creates a session: the bot launcher
+ * and `prepareChat` own the prepared-session warm pool, so no entry leaves an
+ * orphan empty session behind. Called at startup for the most recent bot and
+ * immediately after a new bot is created. Never blocks UI or toasts; failures
+ * only produce a warn log.
  */
 
 import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
@@ -39,16 +43,6 @@ export function prewarmBotSilently(
           extraArgs: bot.extraArgs
         })
       ).catch(report)
-      return
-    }
-    if (typeof state.prepareChat === 'function') {
-      try {
-        void Promise.resolve(
-          state.prepareChat(configId, cwd, undefined, '', { silent: true })
-        ).catch(report)
-      } catch (error) {
-        report(error)
-      }
     }
   } catch (error) {
     report(error)

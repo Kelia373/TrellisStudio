@@ -1345,6 +1345,8 @@ export async function acpNewSession(
     ephemeral?: boolean
     /** Story 8: ephemeral session promotable to durable via `acpPromoteSession`. */
     promotable?: boolean
+    /** One-shot model-query temporary session released right after use. */
+    oneShotQuery?: boolean
     projectId?: string
     /** Worktree path + branch (CAP-3) — persisted for the indicator + fallback. */
     worktreePath?: string
@@ -1375,6 +1377,7 @@ export async function acpNewSession(
     options?.projectId ?? '',
     options?.ephemeral ? 'e' : '',
     options?.promotable ? 'p' : '',
+    options?.oneShotQuery ? 'o' : '',
     options?.worktreePath ?? '',
     options?.worktreeBranch ?? '',
     options?.kind === 'quick' ? `quick:${randomUUID()}` : '',

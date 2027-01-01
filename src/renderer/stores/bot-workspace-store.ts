@@ -31,7 +31,7 @@ import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
 import { filesystemApi } from '@/lib/api'
 import { agentForBot } from '@/lib/bot-agent'
 import { chatsOfBot } from '@/lib/bot-chats'
-import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
+import { isBotDerivedConfigId, pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import { effectiveBotChatEntries, useBotHomeTxnStore } from '@/lib/bot-home-txn'
 import { prewarmBotSilently } from '@/lib/bot-prewarm'
 import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
@@ -48,8 +48,9 @@ import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { navigateToChatSession, navigateToWorkspaceRoot } from '@/lib/router-navigate'
 import { randomUUID } from '@/lib/uuid'
 import { botWorkspaceId, parseWorkspaceTarget, workspaceTargetId } from '@/lib/workspace-target'
-import { agentReuseKey } from '@/stores/acp-reuse-keys'
-import { useAcpStore } from '@/stores/acp-store'
+import { agentReuseKey, parseReuseKey } from '@/stores/acp-reuse-keys'
+import { botSlugFromPreparedKey, useAcpStore } from '@/stores/acp-store'
+import { normalizeCwd } from '@/stores/acp-store/helpers'
 import { useBotSettingsDraftStore } from '@/stores/bot-settings-draft-store'
 import { sessionBindingNow } from '@/stores/session-bindings-store'
 import { agentChatTabId, findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
@@ -222,6 +223,58 @@ function botChatsOfCurrent(slug: string): ReturnType<typeof chatsOfBot> {
   return chatsOfBot(effectiveBotChatEntries(useAcpStore.getState().sessionIndex), slug)
 }
 
+/** Release every prepared/in-flight warm slot that belongs to a deleted bot. */
+function releaseBotPreparedSessions(slug: string): void {
+  const state = useAcpStore.getState()
+  const keys = new Set<string>([
+    ...Object.keys(state.preparedSessions ?? {}),
+    ...Object.keys(state.preparingChatKeys ?? {}),
+    ...Object.keys(state.prepareChatErrors ?? {})
+  ])
+  for (const key of keys) {
+    if (botSlugFromPreparedKey(key) !== slug) continue
+    state.cancelPreparedChat(key)
+  }
+}
+
+/**
+ * Release process-only warm agents spawned for a deleted bot's derived config.
+ * An agent still serving a live chat/session is left alone (protected).
+ */
+function releaseBotWarmProcesses(slug: string, folderPath?: string): void {
+  const state = useAcpStore.getState()
+  const agentIds = new Set<string>()
+  const normalizedFolder = folderPath ? normalizeCwd(folderPath) : ''
+  for (const [reuseKey, agentId] of Object.entries(state.configToLiveAgent ?? {})) {
+    const parsed = parseReuseKey(reuseKey)
+    const configId = parsed.configId
+    const matchesBot =
+      isBotDerivedConfigId(configId, slug) ||
+      (normalizedFolder !== '' && normalizeCwd(parsed.cwd) === normalizedFolder)
+    if (!matchesBot) continue
+    if (agentId) agentIds.add(agentId)
+  }
+  for (const agentId of agentIds) {
+    const hasLiveSession = Object.values(state.sessions ?? {}).some(
+      (session) =>
+        session.status !== 'closed' &&
+        (session.agentId === agentId || (!session.agentId && session.botSlug === slug))
+    )
+    if (hasLiveSession) continue
+    try {
+      void Promise.resolve(state.killAgent(agentId)).catch((error: unknown) => {
+        void logFrontendError({
+          level: 'warn',
+          source: 'BotWorkspaceStore.removeBotWarmProcess',
+          message: `Could not stop bot warm process ${agentId}: ${error instanceof Error ? error.message : String(error)}`
+        })
+      })
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
+}
+
 interface BotWorkspaceState {
   bots: BotView[]
   loaded: boolean
@@ -373,6 +426,7 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
 
   removeBotWorkspace: (slug) => {
     const workspaceId = botWorkspaceId(slug)
+    const removedBot = get().bots.find((bot) => bot.slug === slug)
     set((state) => {
       const draftHomeByBot = { ...state.draftHomeByBot }
       delete draftHomeByBot[slug]
@@ -386,6 +440,8 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     useWorkspaceStore.getState().dropProjectTree(workspaceId)
     useBotHomeTxnStore.getState().clearDraftTxn(slug)
     useBotSettingsDraftStore.getState().dropScope(workspaceId)
+    releaseBotPreparedSessions(slug)
+    releaseBotWarmProcesses(slug, removedBot?.folderPath)
     pruneBotDerivedConfigs(slug)
     // Unbind the deleted bot from local history so no ghost chat keeps a
     // `botSlug` pointing at a bot that no longer exists.
