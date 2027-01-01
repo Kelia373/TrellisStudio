@@ -87,7 +87,11 @@ const {
   mockUseRemoteProjects,
   mockUseWhatsNew,
   mockUsePersistenceErrorToasts,
-  mockInitNotificationPermissions
+  mockInitNotificationPermissions,
+  mockUsePreventAltMenu,
+  mockUseRuneFallbackNotice,
+  mockUsePreventDevToolsShortcuts,
+  mockUseNotificationClickRouter
 } = vi.hoisted(() => ({
   mockUseAcpUpdateChecks: vi.fn(() => undefined),
   mockUsePersistenceErrorToasts: vi.fn(() => undefined),
@@ -103,7 +107,11 @@ const {
     htmlUrl: null,
     close: vi.fn()
   })),
-  mockInitNotificationPermissions: vi.fn(() => Promise.resolve())
+  mockInitNotificationPermissions: vi.fn(() => Promise.resolve()),
+  mockUsePreventAltMenu: vi.fn(() => undefined),
+  mockUseRuneFallbackNotice: vi.fn(() => undefined),
+  mockUsePreventDevToolsShortcuts: vi.fn(() => undefined),
+  mockUseNotificationClickRouter: vi.fn(() => undefined)
 }))
 
 vi.mock('./hooks/use-acp-update-checks', () => ({
@@ -132,6 +140,23 @@ vi.mock('./hooks/use-agent-chat-notification', () => ({
 
 vi.mock('./hooks/use-remote-projects', () => ({
   useRemoteProjects: mockUseRemoteProjects
+}))
+
+vi.mock('./hooks/use-prevent-alt-menu', () => ({
+  usePreventAltMenu: mockUsePreventAltMenu
+}))
+
+vi.mock('./pages/app-preferences/rune-fallback-notice', () => ({
+  useRuneFallbackNotice: mockUseRuneFallbackNotice
+}))
+
+// Desktop-only host effects: mocked to assert the web root never mounts them.
+vi.mock('./hooks/use-prevent-devtools-shortcuts', () => ({
+  usePreventDevToolsShortcuts: mockUsePreventDevToolsShortcuts
+}))
+
+vi.mock('./hooks/use-notification-click-router', () => ({
+  useNotificationClickRouter: mockUseNotificationClickRouter
 }))
 
 vi.mock('./hooks/use-whats-new', () => ({
@@ -413,6 +438,21 @@ describe('App CAP-3 resilience wiring (web entry)', () => {
     render(<App />)
 
     expect(mockUseSmoothWheelScroll).toHaveBeenCalledTimes(1)
+  })
+
+  it('injects only web host effects (alt-menu guard + Rune fallback notice)', () => {
+    render(<App />)
+
+    expect(mockUsePreventAltMenu).toHaveBeenCalledTimes(1)
+    expect(mockUseRuneFallbackNotice).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not mount desktop-only host effects on web', () => {
+    render(<App />)
+
+    expect(mockUsePreventDevToolsShortcuts).not.toHaveBeenCalled()
+    expect(mockUseNotificationClickRouter).not.toHaveBeenCalled()
+    expect(mockInitNotificationPermissions).not.toHaveBeenCalled()
   })
 
   it('does not request notification permission at web load (#843)', async () => {

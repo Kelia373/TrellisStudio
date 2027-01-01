@@ -2,13 +2,27 @@ import { render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TauriApp from './TauriApp'
 
-const { mockPersistenceRead, mockUseWindowState, mockGetCurrentWindow, mockLogFrontendError } =
-  vi.hoisted(() => ({
-    mockPersistenceRead: vi.fn(),
-    mockUseWindowState: vi.fn(() => true),
-    mockGetCurrentWindow: { show: vi.fn(async () => {}) },
-    mockLogFrontendError: vi.fn(async () => {})
-  }))
+const {
+  mockPersistenceRead,
+  mockUseWindowState,
+  mockGetCurrentWindow,
+  mockLogFrontendError,
+  mockUseNotificationClickRouter,
+  mockUsePreventDevToolsShortcuts,
+  mockInitNotificationPermissions,
+  mockUsePreventAltMenu,
+  mockUseRuneFallbackNotice
+} = vi.hoisted(() => ({
+  mockPersistenceRead: vi.fn(),
+  mockUseWindowState: vi.fn(() => true),
+  mockGetCurrentWindow: { show: vi.fn(async () => {}) },
+  mockLogFrontendError: vi.fn(async () => {}),
+  mockUseNotificationClickRouter: vi.fn(() => undefined),
+  mockUsePreventDevToolsShortcuts: vi.fn(() => undefined),
+  mockInitNotificationPermissions: vi.fn(() => Promise.resolve()),
+  mockUsePreventAltMenu: vi.fn(() => undefined),
+  mockUseRuneFallbackNotice: vi.fn(() => undefined)
+}))
 
 vi.mock('@/lib/api', () => ({
   persistenceApi: {
@@ -185,7 +199,7 @@ vi.mock('./hooks/use-project-git-branch', () => ({ useProjectGitBranch: () => un
 vi.mock('./hooks/use-project-icon', () => ({ useProjectIcon: () => undefined }))
 vi.mock('./hooks/use-rename-notice', () => ({ useRenameNotice: () => undefined }))
 vi.mock('./hooks/use-notification-click-router', () => ({
-  useNotificationClickRouter: () => undefined
+  useNotificationClickRouter: mockUseNotificationClickRouter
 }))
 vi.mock('./hooks/use-remote-projects', () => ({ useRemoteProjects: () => undefined }))
 vi.mock('./hooks/use-worktree-branch-renamed', () => ({
@@ -203,7 +217,7 @@ vi.mock('./hooks/use-prevent-native-context-menu', () => ({
   usePreventNativeContextMenu: () => undefined
 }))
 vi.mock('./hooks/use-prevent-devtools-shortcuts', () => ({
-  usePreventDevToolsShortcuts: () => undefined
+  usePreventDevToolsShortcuts: mockUsePreventDevToolsShortcuts
 }))
 vi.mock('./hooks/use-automation-proposals', () => ({
   useAutomationProposals: () => undefined
@@ -236,8 +250,17 @@ vi.mock('./hooks/use-agent-chat-notification', () => ({
 }))
 
 vi.mock('@/lib/tauri-notification-api', () => ({
-  initNotificationPermissions: () => Promise.resolve(),
+  initNotificationPermissions: mockInitNotificationPermissions,
   sendDesktopNotification: () => Promise.resolve()
+}))
+
+// Web-only host effects: mocked to assert the desktop root never mounts them.
+vi.mock('./hooks/use-prevent-alt-menu', () => ({
+  usePreventAltMenu: mockUsePreventAltMenu
+}))
+
+vi.mock('./pages/app-preferences/rune-fallback-notice', () => ({
+  useRuneFallbackNotice: mockUseRuneFallbackNotice
 }))
 
 beforeEach(() => {
@@ -279,6 +302,8 @@ describe('TauriApp', () => {
     render(<TauriApp />)
     expect(mockUsePersistenceErrorToasts).not.toHaveBeenCalled()
     expect(mockGetCurrentWindow.show).not.toHaveBeenCalled()
+    expect(mockUseNotificationClickRouter).not.toHaveBeenCalled()
+    expect(mockUsePreventDevToolsShortcuts).not.toHaveBeenCalled()
 
     mockUseWindowState.mockReturnValue(true)
     let releaseShow: () => void = () => {}
@@ -292,8 +317,23 @@ describe('TauriApp', () => {
     rerender(<TauriApp />)
     await waitFor(() => expect(mockGetCurrentWindow.show).toHaveBeenCalled())
     expect(mockUsePersistenceErrorToasts).not.toHaveBeenCalled()
+    expect(mockUseNotificationClickRouter).not.toHaveBeenCalled()
     releaseShow()
     await waitFor(() => expect(mockUsePersistenceErrorToasts).toHaveBeenCalledTimes(1))
+    expect(mockUseNotificationClickRouter).toHaveBeenCalledTimes(1)
+    expect(mockUsePreventDevToolsShortcuts).toHaveBeenCalledTimes(1)
+    expect(mockInitNotificationPermissions).toHaveBeenCalledTimes(1)
+  })
+
+  it('injects only desktop host effects and never the web-only ones', async () => {
+    render(<TauriApp />)
+    await waitFor(() => expect(mockUsePersistenceErrorToasts).toHaveBeenCalledTimes(1))
+
+    expect(mockUseNotificationClickRouter).toHaveBeenCalledTimes(1)
+    expect(mockUsePreventDevToolsShortcuts).toHaveBeenCalledTimes(1)
+    expect(mockInitNotificationPermissions).toHaveBeenCalledTimes(1)
+    expect(mockUsePreventAltMenu).not.toHaveBeenCalled()
+    expect(mockUseRuneFallbackNotice).not.toHaveBeenCalled()
   })
 
   it('logs a show() failure through logFrontendError and still mounts AppEffects', async () => {

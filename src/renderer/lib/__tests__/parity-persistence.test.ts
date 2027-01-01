@@ -70,13 +70,16 @@ describe('shell-layout persistence parity', () => {
     expect(sshSection).toContain('setSshSectionHeight')
   })
 
-  it('mounts the hydration hook on both renderer roots', () => {
+  it('mounts the hydration hook on both renderer roots via the shared shell effects', () => {
     for (const root of ['App.tsx', 'TauriApp.tsx']) {
       const source = read(join(RENDERER_DIR, root))
-      expect(source, `${root} imports the hook`).toContain(
-        "from './hooks/use-shell-layout-hydration'"
-      )
-      expect(source, `${root} mounts the hook`).toContain('useShellLayoutHydration()')
+      expect(source, `${root} uses the shared shell`).toContain("from './shell/AppShell'")
+      expect(source, `${root} mounts the shared shell`).toContain('<AppShell')
     }
+    const shared = read(join(RENDERER_DIR, 'shell', 'use-shared-app-effects.ts'))
+    expect(shared, 'shared effects import the hook').toContain(
+      "from '@/hooks/use-shell-layout-hydration'"
+    )
+    expect(shared, 'shared effects mount the hook').toContain('useShellLayoutHydration()')
   })
 })
