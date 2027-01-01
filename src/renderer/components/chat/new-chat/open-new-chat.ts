@@ -161,7 +161,19 @@ export async function discardAndStartNewChat(
   if (botSlug) {
     const bot = useBotWorkspaceStore.getState().bots.find((item) => item.slug === botSlug)
     if (bot) {
-      useBotWorkspaceStore.getState().openBotDraft(bot, paneId ?? undefined)
+      const realProjectId =
+        parseWorkspaceTarget(session?.projectId ?? entry?.projectId ?? '').kind === 'project'
+          ? (session?.projectId ?? entry?.projectId)
+          : undefined
+      const seed = {
+        ...(realProjectId ? { projectId: realProjectId } : {}),
+        ...(session?.cwd ? { cwd: session.cwd } : {}),
+        ...(session?.worktreePath ? { worktreePath: session.worktreePath } : {}),
+        ...(session?.worktreeBranch ? { worktreeBranch: session.worktreeBranch } : {})
+      }
+      useBotWorkspaceStore
+        .getState()
+        .openBotDraft(bot, paneId ?? undefined, Object.keys(seed).length > 0 ? { seed } : undefined)
       return
     }
   }
@@ -252,8 +264,18 @@ export function openNewQuickChat(reason: NewChatReason): OpenNewChatResult {
  */
 const PROJECT_SWITCH_WAIT_MS = 8_000
 
+function draftSeedFromProjectId(
+  projectId: string | null | undefined
+): { projectId: string } | undefined {
+  const raw = projectId?.trim()
+  if (!raw) return undefined
+  const target = parseWorkspaceTarget(raw)
+  return target.kind === 'project' && target.projectId ? { projectId: target.projectId } : undefined
+}
+
 export async function openNewChat(request: OpenNewChatRequest): Promise<OpenNewChatResult> {
   const { reason } = request
+  const explicitSeed = draftSeedFromProjectId(request.projectId)
   // A Bot session's New chat always targets its own Bot workspace, even when
   // the session record carries the unassigned project sentinel (restored Bot
   // chats) or the pane/project snapshot is stale.
@@ -266,7 +288,13 @@ export async function openNewChat(request: OpenNewChatRequest): Promise<OpenNewC
         useBotWorkspaceStore.getState().restartMainChat(bot)
         log('info', `New chat (reason=${reason}) restarted the bot main chat for ${bot.slug}`)
       } else {
-        useBotWorkspaceStore.getState().openBotDraft(bot, request.paneId ?? undefined)
+        useBotWorkspaceStore
+          .getState()
+          .openBotDraft(
+            bot,
+            request.paneId ?? undefined,
+            explicitSeed ? { seed: explicitSeed } : undefined
+          )
         log('info', `New chat (reason=${reason}) opened the bot draft in bot:${bot.slug}`)
       }
       return { kind: 'launcher' }
@@ -287,7 +315,13 @@ export async function openNewChat(request: OpenNewChatRequest): Promise<OpenNewC
     const bot = useBotWorkspaceStore.getState().bots.find((item) => item.slug === target.slug)
     if (bot) {
       leaveQuickChatView(SOURCE)
-      useBotWorkspaceStore.getState().openBotDraft(bot, request.paneId ?? undefined)
+      useBotWorkspaceStore
+        .getState()
+        .openBotDraft(
+          bot,
+          request.paneId ?? undefined,
+          explicitSeed ? { seed: explicitSeed } : undefined
+        )
       log('info', `New chat (reason=${reason}) opened the bot draft in ${targetWorkspaceId}`)
       return { kind: 'launcher' }
     }

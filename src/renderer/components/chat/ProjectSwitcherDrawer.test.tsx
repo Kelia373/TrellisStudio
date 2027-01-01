@@ -8,11 +8,27 @@ import {
 } from '@/lib/sheet-focus-return'
 import { ProjectSwitcherDrawer } from './ProjectSwitcherDrawer'
 
-const { mockSwitchTo, toastError, toastSuccess, mockSetDefaultProject } = vi.hoisted(() => ({
+const {
+  mockSwitchTo,
+  toastError,
+  toastSuccess,
+  mockSetDefaultProject,
+  activeBotSlug,
+  mockRememberBotProject
+} = vi.hoisted(() => ({
   mockSwitchTo: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
-  mockSetDefaultProject: vi.fn()
+  mockSetDefaultProject: vi.fn(),
+  activeBotSlug: { current: null as string | null },
+  mockRememberBotProject: vi.fn()
+}))
+
+vi.mock('@/stores/bot-workspace-store', () => ({
+  activeBotSlugNow: () => activeBotSlug.current
+}))
+vi.mock('@/stores/bot-project-memory-store', () => ({
+  rememberBotProject: mockRememberBotProject
 }))
 
 // Switching is client-only; the hook's own behavior is covered by
@@ -84,6 +100,7 @@ const state = {
 describe('ProjectSwitcherDrawer', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    activeBotSlug.current = null
     mockSwitchTo.mockReturnValue('selected')
   })
 
@@ -121,6 +138,24 @@ describe('ProjectSwitcherDrawer', () => {
 
     expect(mockSwitchTo).toHaveBeenCalledWith('p3')
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('remembers a chosen project for the Bot workspace that is on screen', async () => {
+    activeBotSlug.current = 'dev'
+    render(<ProjectSwitcherDrawer open onOpenChange={vi.fn()} />)
+
+    fireEvent.click(await screen.findByText('Gamma'))
+
+    expect(mockSwitchTo).toHaveBeenCalledWith('p3')
+    expect(mockRememberBotProject).toHaveBeenCalledWith('dev', { id: 'p3', path: '/g' })
+  })
+
+  it('does not record Bot project memory for a plain project switch', async () => {
+    render(<ProjectSwitcherDrawer open onOpenChange={vi.fn()} />)
+
+    fireEvent.click(await screen.findByText('Gamma'))
+
+    expect(mockRememberBotProject).not.toHaveBeenCalled()
   })
 
   it('keeps the sheet open when the switch is ignored', async () => {

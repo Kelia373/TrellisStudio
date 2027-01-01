@@ -196,7 +196,12 @@ export interface BotMeta {
   extraArgs: string[]
   /** Built-in template this bot was created from, when any. */
   templateId?: string | null
-  /** Where a chat starts when no workspace is named. */
+  /**
+   * The Bot's default project folder (single persisted source for both the
+   * configured default project and the launcher's default placement): a
+   * registered project's root path, or null for no default. New chats fall back
+   * from it to the Bot's last used project and then to the Bot's own folder.
+   */
   defaultWorkingDir?: string | null
 }
 

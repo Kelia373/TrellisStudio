@@ -30,7 +30,7 @@ import {
   useBotSettingsDraftStore
 } from '@/stores/bot-settings-draft-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
-import { useActiveProject } from '@/stores/project-store'
+import { useActiveProject, useProjects } from '@/stores/project-store'
 import { useQuotaStore } from '@/stores/quota-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { botSettingsCategories, botSettingsSearchIndex } from './categories'
@@ -50,7 +50,8 @@ function draftFromBot(bot: BotView): ManifestDraft {
     mcpMode: bot.mcpMode,
     mcpServerIds: bot.mcpServerIds,
     skillMode: bot.skillMode,
-    skillNames: bot.skillNames
+    skillNames: bot.skillNames,
+    defaultWorkingDir: bot.defaultWorkingDir?.trim() || null
   }
 }
 
@@ -65,7 +66,8 @@ function saveInputFromDraft(bot: BotView, draft: ManifestDraft): SaveBotInput {
     skillMode: draft.skillMode,
     skillNames: draft.skillNames,
     permissionBias: draft.permissionBias,
-    enabled: draft.enabled
+    enabled: draft.enabled,
+    defaultWorkingDir: draft.defaultWorkingDir?.trim() || null
   })
 }
 
@@ -113,6 +115,7 @@ export function useBotSettings(options?: UseBotSettingsOptions) {
   const removeBotWorkspace = useBotWorkspaceStore((state) => state.removeBotWorkspace)
   const mcpServers = useAcpStore((state) => state.mcpServers)
   const activeProject = useActiveProject()
+  const projects = useProjects()
   const projectRoot = activeProject?.path
   const { skills: sharedSkills, loading: sharedSkillsLoading } = useAgentSkills(projectRoot)
 
@@ -733,6 +736,7 @@ export function useBotSettings(options?: UseBotSettingsOptions) {
       patchActiveScope((current) => ({ ...current, deleteConfirmOpen: open }))
     },
     mcpServers,
+    projects,
     sharedSkills,
     sharedSkillsLoading,
     soul: scope?.soul ?? '',

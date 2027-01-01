@@ -153,10 +153,42 @@ describe('BotWorkspaceWelcome', () => {
       slug: 'arch',
       name: '架构Bot',
       folderPath: 'C:/data/bots/arch',
+      defaultWorkingDir: null,
       home: true,
       binding: BOT.engineBinding,
       permissionBias: 'same-as-chat'
     })
+  })
+
+  it('passes the Bot default project into the launcher target', async () => {
+    useBotWorkspaceStore.setState({
+      bots: [{ ...BOT, defaultWorkingDir: 'C:/work/notes' }],
+      loaded: true,
+      busySlug: null,
+      draftHomeByBot: {}
+    })
+    render(<BotWorkspaceWelcome botSlug="arch" paneId="pane-1" />)
+    expect(await screen.findByTestId('agent-launcher')).toBeInTheDocument()
+    const props = h.launcher as { target: Record<string, unknown> }
+    expect(props.target.defaultWorkingDir).toBe('C:/work/notes')
+  })
+
+  it('forwards a draft session seed and clears it when the draft is left', async () => {
+    const seed = { projectId: 'p1', cwd: '/work/one' }
+    useBotWorkspaceStore.setState({
+      bots: [BOT],
+      loaded: true,
+      busySlug: null,
+      draftHomeByBot: {},
+      draftSeedByBot: { arch: seed }
+    })
+    render(<BotWorkspaceWelcome botSlug="arch" paneId="pane-1" />)
+    expect(await screen.findByTestId('agent-launcher')).toBeInTheDocument()
+    const props = h.launcher as { target: Record<string, unknown> }
+    expect(props.target.seedSession).toEqual({ ...seed, botSlug: 'arch' })
+
+    cleanup()
+    expect(useBotWorkspaceStore.getState().draftSeedByBot.arch).toBeUndefined()
   })
 
   it('does not mark the first send as home when the bot already has a home chat', async () => {

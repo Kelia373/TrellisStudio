@@ -144,7 +144,11 @@ export const PersistenceKeys = {
   // Shell-revamp layout record (versioned): rail/side-panel/SSH/graph sizes and
   // visibility plus per-project last column tab and worktree pick. Owned by
   // `stores/shell-layout-store.ts`; written on both desktop and web.
-  shellLayout: 'shell-layout'
+  shellLayout: 'shell-layout',
+  // Per-Bot last used project (device scope): `{ lastProjectByBot: { [slug]:
+  // { projectId, path } } }`. Owned by `stores/bot-project-memory-store.ts`; a
+  // launch placement fallback only, never the Bot's configured default project.
+  botLastProjects: 'bots/last-projects'
 } as const
 
 /**

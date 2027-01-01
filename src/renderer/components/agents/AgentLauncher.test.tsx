@@ -78,6 +78,11 @@ import { agentReuseKey } from '@/stores/acp-reuse-keys'
 import type { AcpSession } from '@/stores/acp-store'
 import { hydrateOptionsCacheFromCatalog } from '@/stores/acp-store/model-catalog'
 import { useBotConnectorsStore } from '@/stores/bot-connectors-store'
+import {
+  _resetBotProjectMemoryForTests,
+  rememberBotProject,
+  useBotProjectMemoryStore
+} from '@/stores/bot-project-memory-store'
 import { useLoginTerminalSignInStore } from '@/stores/login-terminal-sign-in-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
@@ -936,6 +941,7 @@ beforeEach(() => {
   mockTerminalGetExitCode.mockResolvedValue({ success: true, data: null })
   mockTerminalKill.mockResolvedValue({ success: true, data: undefined })
   mockProjectOverride.current = null
+  _resetBotProjectMemoryForTests()
   mockSetMcpServerEnabled.mockResolvedValue(undefined)
   mockPersistRead.mockResolvedValue({ success: true, data: undefined })
   mockPersistWrite.mockResolvedValue({ success: true })
@@ -4249,6 +4255,7 @@ describe('AgentLauncher bot binding first frame', () => {
     overrides: {
       slug?: string
       name?: string
+      defaultWorkingDir?: string | null
       binding?: {
         kind: 'acp' | 'opencode-api'
         agentId: string | null
@@ -4263,6 +4270,7 @@ describe('AgentLauncher bot binding first frame', () => {
     slug: overrides.slug ?? 'arch',
     name: overrides.name ?? 'Arch Bot',
     folderPath: '/bots/arch',
+    defaultWorkingDir: overrides.defaultWorkingDir ?? null,
     home: true,
     binding: overrides.binding ?? {
       kind: 'acp' as const,
@@ -4284,6 +4292,31 @@ describe('AgentLauncher bot binding first frame', () => {
     )
   }
 
+  function withSecondProject(run: () => Promise<void> | void): Promise<void> {
+    const projectState = useProjectStore.getState() as {
+      projects: Array<Record<string, unknown>>
+    }
+    const added = !projectState.projects.some((p) => p.id === 'p2')
+    if (added) {
+      projectState.projects.push({
+        id: 'p2',
+        name: 'Second',
+        path: '/work-two',
+        defaultShell: undefined,
+        worktrees: []
+      })
+    }
+    return Promise.resolve()
+      .then(run)
+      .finally(() => {
+        if (!added) return
+        const index = projectState.projects.findIndex(
+          (project) => project.id === 'p2' && project.path === '/work-two'
+        )
+        if (index >= 0) projectState.projects.splice(index, 1)
+      })
+  }
+
   it('silently warms the bot through its bot-scoped warm pool', async () => {
     acpStateRef.current.agentConfigs = [ACP_CONFIG]
     acpStateRef.current.agentOptionsCache = {}
@@ -4297,6 +4330,135 @@ describe('AgentLauncher bot binding first frame', () => {
         botHome: true
       })
     )
+  })
+
+  it('auto-lands in the Bot default project, warms there and launches with its project id and cwd', () =>
+    withSecondProject(async () => {
+      acpStateRef.current.agentConfigs = [ACP_CONFIG]
+      acpStateRef.current.agentOptionsCache = {}
+      mockPrepareChat.mockClear()
+      renderBot(botTarget({ defaultWorkingDir: '/work-two' }))
+
+      await waitFor(() =>
+        expect(mockPrepareChat).toHaveBeenCalledWith(
+          ACP_CONFIG.id,
+          '/work-two',
+          undefined,
+          'p2',
+          expect.objectContaining({ silent: true, botSlug: 'arch', botHome: true })
+        )
+      )
+      expect((screen.getByLabelText('Project') as HTMLSelectElement).value).toBe('p2')
+
+      await screen.findByLabelText('Agent prompt')
+      setComposerValue('work in the default project')
+      fireEvent.click(screen.getByLabelText('Start agent chat'))
+
+      await waitFor(() =>
+        expect(mockFinalizeChatLaunch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            projectId: 'p2',
+            cwd: '/work-two',
+            botSlug: 'arch',
+            botHome: true
+          })
+        )
+      )
+      expect(mockCreateLaunchPlaceholder).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: 'p2', cwd: '/work-two' })
+      )
+    }))
+
+  it('switches project and back to the Bot root in place, with the explicit pick winning over memory', () =>
+    withSecondProject(async () => {
+      acpStateRef.current.agentConfigs = [ACP_CONFIG]
+      acpStateRef.current.agentOptionsCache = {}
+      mockPrepareChat.mockClear()
+      renderBot(botTarget({ defaultWorkingDir: '/work-two' }))
+
+      const projectSelect = (await screen.findByLabelText('Project')) as HTMLSelectElement
+      expect(projectSelect.value).toBe('p2')
+      await waitFor(() =>
+        expect(mockPrepareChat).toHaveBeenCalledWith(
+          ACP_CONFIG.id,
+          '/work-two',
+          undefined,
+          'p2',
+          expect.anything()
+        )
+      )
+
+      fireEvent.change(projectSelect, { target: { value: 'p1' } })
+      expect(useBotProjectMemoryStore.getState().lastProjectByBot.arch).toEqual({
+        projectId: 'p1',
+        path: '/work'
+      })
+      await waitFor(() =>
+        expect(mockPrepareChat).toHaveBeenCalledWith(
+          ACP_CONFIG.id,
+          '/work',
+          undefined,
+          'p1',
+          expect.anything()
+        )
+      )
+
+      fireEvent.change(projectSelect, { target: { value: '__bot_root__' } })
+      expect(useBotProjectMemoryStore.getState().lastProjectByBot.arch).toBeUndefined()
+      await waitFor(() =>
+        expect(mockPrepareChat).toHaveBeenCalledWith(
+          ACP_CONFIG.id,
+          '/bots/arch',
+          undefined,
+          '',
+          expect.anything()
+        )
+      )
+
+      await screen.findByLabelText('Agent prompt')
+      setComposerValue('start at the bot root')
+      fireEvent.click(screen.getByLabelText('Start agent chat'))
+      await waitFor(() =>
+        expect(mockFinalizeChatLaunch).toHaveBeenCalledWith(
+          expect.objectContaining({ projectId: '', cwd: '/bots/arch', botSlug: 'arch' })
+        )
+      )
+    }))
+
+  it('shows the project switch for a plain folder and the worktree controls only for a Git project', async () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG]
+    acpStateRef.current.agentOptionsCache = {}
+    mockProjectOverride.current = { isGitRepo: false }
+    const { rerender } = renderBot(botTarget({ defaultWorkingDir: '/work' }))
+
+    expect(await screen.findByLabelText('Project')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Workspace')).not.toBeInTheDocument()
+    expect(screen.queryByText('Local')).not.toBeInTheDocument()
+
+    mockStoredWorktrees.length = 0
+    mockStoredWorktrees.push({
+      id: 'wt-bot-1',
+      name: 'feat',
+      branch: 'chat/feat',
+      path: '/work/.termul/worktrees/feat'
+    })
+    mockProjectOverride.current = { isGitRepo: true, gitBranch: 'feat/x' }
+    try {
+      rerender(
+        <TooltipProvider>
+          <MemoryRouter>
+            <AgentLauncher target={botTarget({ defaultWorkingDir: '/work' })} />
+          </MemoryRouter>
+        </TooltipProvider>
+      )
+      const workspace = (await screen.findByLabelText('Workspace')) as HTMLSelectElement
+      fireEvent.change(workspace, { target: { value: 'existing' } })
+      expect((await screen.findByLabelText('Worktree')) as HTMLSelectElement).toHaveValue(
+        'wt-bot-1'
+      )
+    } finally {
+      mockStoredWorktrees.length = 0
+    }
   })
 
   it('sends a home draft as a botHome session carrying the launch transaction (host owns demotion)', async () => {

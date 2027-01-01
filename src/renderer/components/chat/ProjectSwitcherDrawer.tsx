@@ -15,6 +15,8 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { useProjectSwitch } from '@/hooks/use-project-switch'
 import { projectRegistryApi } from '@/lib/project-registry-api'
+import { rememberBotProject } from '@/stores/bot-project-memory-store'
+import { activeBotSlugNow } from '@/stores/bot-workspace-store'
 import { useProjectStore } from '@/stores/project-store'
 import type { Project } from '@/types/project'
 
@@ -77,7 +79,14 @@ export function ProjectSwitcherDrawer({
   const [defaultingId, setDefaultingId] = useState<string | null>(null)
 
   function handleSwitch(project: Project): void {
-    if (switchTo(project.id) === 'selected') onOpenChange(false)
+    if (switchTo(project.id) !== 'selected') return
+    // Choosing a project while a Bot workspace is on screen is a real project
+    // choice for that Bot; remember it for its next new chat.
+    const botSlug = activeBotSlugNow()
+    if (botSlug && project.path?.trim()) {
+      rememberBotProject(botSlug, { id: project.id, path: project.path.trim() })
+    }
+    onOpenChange(false)
   }
 
   // Explicit host-default change (Epic 7). Distinct from the client-only

@@ -21,6 +21,12 @@ export interface ManifestDraft {
   mcpServerIds: string[]
   skillMode: SkillMode
   skillNames: string[]
+  /**
+   * The Bot's default project folder path (the single persisted
+   * `BotMeta.defaultWorkingDir` field; null means no default). Chosen from
+   * the registered projects, ordinary folders and Git projects alike.
+   */
+  defaultWorkingDir: string | null
 }
 
 export type BotSettingsFilesStatus = 'idle' | 'loading' | 'ready'

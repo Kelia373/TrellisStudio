@@ -63,6 +63,7 @@ export function BotWorkspaceWelcome({
 }: BotWorkspaceWelcomeProps): React.JSX.Element {
   const bot = useBotWorkspaceStore((state) => state.bots.find((item) => item.slug === botSlug))
   const draftHome = useBotWorkspaceStore((state) => state.draftHomeByBot[botSlug] === true)
+  const draftSeed = useBotWorkspaceStore((state) => state.draftSeedByBot[botSlug])
   const homeTxn = useBotHomeTxnStore((state) => state.draftTxnByBot[botSlug])
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const pendingReset = useBotHomeTxnStore((state) => state.pendingReset[botSlug]?.txnId)
@@ -97,6 +98,15 @@ export function BotWorkspaceWelcome({
     }
   }, [draftHome, botSlug])
 
+  // A draft opened from a real session keeps that working-copy seed until the
+  // launcher is launched or abandoned; a later draft never inherits it.
+  useEffect(() => {
+    if (!draftSeed) return
+    return () => {
+      useBotWorkspaceStore.getState().clearBotDraftSeed(botSlug, draftSeed)
+    }
+  }, [draftSeed, botSlug])
+
   if (!bot) {
     return (
       <div className="flex h-full flex-col items-center justify-center bg-background px-6 text-center">
@@ -119,6 +129,8 @@ export function BotWorkspaceWelcome({
           slug: bot.slug,
           name: bot.name,
           folderPath: bot.folderPath,
+          defaultWorkingDir: bot.defaultWorkingDir ?? null,
+          ...(draftSeed ? { seedSession: { ...draftSeed, botSlug: bot.slug } } : {}),
           home,
           ...(home && homeTxn ? { homeTxn } : {}),
           binding: bot.engineBinding,
