@@ -2,7 +2,7 @@
   "stores": {
     "acp": {
       "sources": {
-        "src/renderer/stores/acp-store/slices/transcript.ts": "6f5113c019238fba408cf610b0f8767106bb13d6",
+        "src/renderer/stores/acp-store/slices/transcript.ts": "e7e1b24280112febb448168fb5061f90acb937c5",
         "src/renderer/stores/acp-store/helpers.ts": "3c63b6e21f3f780168c30af209c5abe5b633c520",
         "src/renderer/stores/acp-store/shared-state.ts": "4d256a8bf069e128601e6b51c01d6bd7726c33d0",
         "src/renderer/stores/acp-store/rate-limit.ts": "29fce98761782e12f4d2ac499bb3788453d50124",

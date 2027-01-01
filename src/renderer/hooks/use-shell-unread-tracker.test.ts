@@ -1,4 +1,4 @@
-import { cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
 import { type QuickChatView, useQuickChatStore } from '@/stores/quick-chat-store'
@@ -107,10 +107,22 @@ describe('useShellUnreadTracker viewing', () => {
 
   afterEach(() => {
     cleanup()
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible'
+    })
     useWorkspaceStore.setState(initialWorkspace, true)
     useQuickChatStore.setState({ view: { mode: 'closed' } })
     useChatActivityStore.getState().setViewing([])
   })
+
+  function setDocumentHidden(hidden: boolean): void {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: hidden ? 'hidden' : 'visible'
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
 
   function viewingWith(view: QuickChatView): readonly string[] {
     useWorkspaceStore.setState({
@@ -133,5 +145,25 @@ describe('useShellUnreadTracker viewing', () => {
 
   it('views no chat while the quick chat launcher covers the panes', () => {
     expect(viewingWith({ mode: 'launcher', id: 1 })).toEqual([])
+  })
+
+  it('views no chat while the shared window lifecycle is hidden and restores on show', () => {
+    useWorkspaceStore.setState({
+      root: split('s', [chatLeaf('a', 'sa'), chatLeaf('b', 'sb')]),
+      activePaneId: 'a',
+      fullscreenPaneId: null
+    })
+    useQuickChatStore.setState({ view: { mode: 'closed' } })
+    renderHook(() => useShellUnreadTracker())
+    expect(useChatActivityStore.getState().viewing).toEqual(['sa', 'sb'])
+
+    try {
+      act(() => setDocumentHidden(true))
+      expect(useChatActivityStore.getState().viewing).toEqual([])
+      act(() => setDocumentHidden(false))
+      expect(useChatActivityStore.getState().viewing).toEqual(['sa', 'sb'])
+    } finally {
+      act(() => setDocumentHidden(false))
+    }
   })
 })

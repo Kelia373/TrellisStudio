@@ -11,6 +11,7 @@ import { resolveReportedCacheUsage } from '@/components/chat/context-usage-estim
 import { stripHandoffPreamble } from '@/components/chat/handoff-summary'
 import { applyTerminalStream, type TerminalStreamFields } from '@/components/chat/terminal-output'
 import { isTerminalToolStatus, type TurnTelemetrySnapshot } from '@/components/chat/turn-telemetry'
+import { getWindowLifecycleSnapshot, subscribeWindowLifecycle } from '@/hooks/use-visibility-state'
 import type {
   ContentBlock,
   MessageChunkEvent,
@@ -862,29 +863,31 @@ function hasPendingChunkBatch(tier: FlushTier): boolean {
 
 /**
  * Tiered flush clock (see `transcript-flush-clock.ts`): the watched session
- * flushes on rAF at most every ~30 ms, background sessions on a ~100 ms timer,
- * and a 250 ms timer backstop drains everything when rAF is suspended
- * (WebView2 keeps the callback armed but never fires it while the window is
- * occluded/minimized — without the backstop a hidden-but-streaming session
- * buffers chunk updates unboundedly: F-1, the #133 memory-growth class).
+ * flushes on rAF at most every ~30 ms, background sessions on a 500–1000 ms
+ * timer, and the 250 ms backstop protects suspended rAF plus the
+ * minimized/hidden bounded-receive path (shared `use-visibility-state`
+ * lifecycle). Window restore flushes every buffered session synchronously.
  */
 const coalesceClock = createFlushClock({
   isWatched: (sessionId) => isWatchedSession(sessionId),
   flush: (tier) => flushCoalescedTier(tier),
   hasPending: (tier) =>
     hasPendingChunkBatch(tier) ||
-    coalescedBuffer.some((update) => tierMatches(tier, update.sessionId))
+    coalescedBuffer.some((update) => tierMatches(tier, update.sessionId)),
+  isWindowVisible: () => getWindowLifecycleSnapshot().terminalVisible
 })
 
 /**
  * The chats on screen: every chat a visible pane (or the quick-chat view)
- * shows, as `useShellUnreadTracker` publishes it on each tab switch. Before the
- * shell has published anything (tests, the first frame) the store's
+ * shows, as `useShellUnreadTracker` publishes it on each tab switch. The shared
+ * window lifecycle gates watching: a minimized/hidden window watches nothing.
+ * Before the shell has published anything (tests, the first frame) the store's
  * `activeSessionId` stands in. `activeSessionId` alone is not enough: it is set
  * once when a chat is created and never follows a tab switch, so the chat the
- * reader is looking at would stream on the 100 ms background clock.
+ * reader is looking at would stream on the background clock.
  */
 export function isWatchedSession(sessionId: SessionId): boolean {
+  if (!getWindowLifecycleSnapshot().terminalVisible) return false
   const viewing = useChatActivityStore.getState().viewing
   if (viewing.length > 0) return viewing.includes(sessionId)
   return useAcpStore.getState().activeSessionId === sessionId
@@ -896,14 +899,49 @@ function tierMatches(tier: FlushTier, sessionId: SessionId): boolean {
   return tier === 'watched' ? watched : !watched
 }
 
+// The shared window lifecycle is the sole window-state source for streaming
+// scheduling. Subscribe lazily while updates are pending (so plain store tests
+// do not install bare listeners at import time) and drop it once drained.
+let stopWindowLifecycleWatch: (() => void) | null = null
+let watchedWindowVisible = true
+
+function handleWindowLifecycleChange(): void {
+  const visible = getWindowLifecycleSnapshot().terminalVisible
+  if (visible === watchedWindowVisible) return
+  const becameVisible = visible
+  watchedWindowVisible = visible
+  if (becameVisible) {
+    // Returning user: land every buffered session now, in arrival order, so
+    // the panels waking up read one complete snapshot with no duplicates.
+    if (coalescedBuffer.length > 0 || pendingChunkBatches.length > 0) {
+      flushCoalescedSync()
+      return
+    }
+  }
+  coalesceClock.refresh()
+}
+
+function ensureWindowLifecycleWatch(): void {
+  if (stopWindowLifecycleWatch) return
+  stopWindowLifecycleWatch = subscribeWindowLifecycle(handleWindowLifecycleChange)
+  // startMonitor() (inside the first subscribe) refreshes the snapshot
+  // synchronously from the current DOM state; read it AFTER subscribing.
+  watchedWindowVisible = getWindowLifecycleSnapshot().terminalVisible
+}
+
+function releaseWindowLifecycleWatchIfIdle(): void {
+  if (!stopWindowLifecycleWatch) return
+  if (coalescedBuffer.length > 0 || pendingChunkBatches.length > 0) return
+  stopWindowLifecycleWatch()
+  stopWindowLifecycleWatch = null
+}
+
 // A chat switched to may hold updates armed on the background timer: re-arm
 // them on the frame clock so the newly shown chat catches up on the next frame.
+// A chat switched away from re-tiers the other way (watched rAF -> background).
 useChatActivityStore.subscribe((state, prev) => {
-  if (
-    state.viewing === prev.viewing ||
-    (coalescedBuffer.length === 0 && pendingChunkBatches.length === 0)
-  )
-    return
+  if (state.viewing === prev.viewing) return
+  if (coalescedBuffer.length === 0 && pendingChunkBatches.length === 0) return
   const noted = new Set<SessionId>()
   for (const { sessionId } of coalescedBuffer) {
     if (noted.has(sessionId) || !state.viewing.includes(sessionId)) continue
@@ -915,6 +953,7 @@ useChatActivityStore.subscribe((state, prev) => {
     noted.add(sessionId)
     coalesceClock.note(sessionId)
   }
+  coalesceClock.refresh()
 })
 
 /** Each session's in-flight `loadOlderMessages` (one load at a time; a second call shares it). */
@@ -940,11 +979,11 @@ export function _resetBackfillForTesting(): void {
  * one apply per merged batch, in arrival order. The caller flushes immediately
  * afterwards (clock tick or boundary flush), so each merged run commits once.
  */
-function materializePendingChunkBatches(tier: FlushTier): void {
+function materializePendingChunkBatchesWhere(matches: (sessionId: SessionId) => boolean): void {
   if (pendingChunkBatches.length === 0) return
   const remaining: PendingChunkBatch[] = []
   for (const batch of pendingChunkBatches) {
-    if (!tierMatches(tier, batch.sessionId)) {
+    if (!matches(batch.sessionId)) {
       remaining.push(batch)
       continue
     }
@@ -954,6 +993,10 @@ function materializePendingChunkBatches(tier: FlushTier): void {
     })
   }
   pendingChunkBatches = remaining
+}
+
+function materializePendingChunkBatches(tier: FlushTier): void {
+  materializePendingChunkBatchesWhere((sessionId) => tierMatches(tier, sessionId))
 }
 
 /**
@@ -970,6 +1013,7 @@ function bufferTextChunk(
   const key = pendingChunkKey(e)
   const last = pendingChunkBatches[pendingChunkBatches.length - 1]
   if (last && last.key === key) {
+    ensureWindowLifecycleWatch()
     const previousText = last.event.content.text ?? ''
     const nextText = e.content.text ?? ''
     last.event = {
@@ -989,6 +1033,7 @@ function bufferTextChunk(
     eventSeq,
     wakeAgent
   })
+  ensureWindowLifecycleWatch()
   coalesceClock.note(e.sessionId)
 }
 
@@ -999,15 +1044,7 @@ function bufferTextChunk(
  * trimmed for affected sessions after all updates are merged; buffered text
  * deltas are sealed into their blocks BEFORE the `set()` returns its patch.
  */
-function flushCoalescedTier(tier: FlushTier): void {
-  materializePendingChunkBatches(tier)
-  const updates: CoalescedUpdate[] = []
-  const remaining: CoalescedUpdate[] = []
-  for (const update of coalescedBuffer) {
-    if (tierMatches(tier, update.sessionId)) updates.push(update)
-    else remaining.push(update)
-  }
-  coalescedBuffer = remaining
+function applyCoalescedUpdates(updates: CoalescedUpdate[]): void {
   if (updates.length === 0) return
   useAcpStore.setState((s) => {
     // One shallow copy for the whole batch, patched in place: spreading the
@@ -1050,9 +1087,47 @@ function flushCoalescedTier(tier: FlushTier): void {
   })
 }
 
+function settleCoalesceScheduling(): void {
+  if (coalescedBuffer.length > 0 || pendingChunkBatches.length > 0) return
+  coalesceClock.cancel()
+  releaseWindowLifecycleWatchIfIdle()
+}
+
+function flushCoalescedTier(tier: FlushTier): void {
+  materializePendingChunkBatches(tier)
+  const updates: CoalescedUpdate[] = []
+  const remaining: CoalescedUpdate[] = []
+  for (const update of coalescedBuffer) {
+    if (tierMatches(tier, update.sessionId)) updates.push(update)
+    else remaining.push(update)
+  }
+  coalescedBuffer = remaining
+  applyCoalescedUpdates(updates)
+  settleCoalesceScheduling()
+}
+
+/**
+ * Land one session's buffered text + queued tool updates synchronously, in
+ * arrival order, WITHOUT touching other (background) sessions. Ordinary tool
+ * events use this ordering boundary instead of a global flush.
+ */
+function flushCoalescedSessionSync(sessionId: SessionId): void {
+  materializePendingChunkBatchesWhere((candidate) => candidate === sessionId)
+  const updates: CoalescedUpdate[] = []
+  const remaining: CoalescedUpdate[] = []
+  for (const update of coalescedBuffer) {
+    if (update.sessionId === sessionId) updates.push(update)
+    else remaining.push(update)
+  }
+  coalescedBuffer = remaining
+  applyCoalescedUpdates(updates)
+  coalesceClock.refresh()
+  settleCoalesceScheduling()
+}
+
 /**
  * Cancel any pending schedule and flush every session synchronously
- * (turn-complete / disconnect / approval / question / visibilitychange).
+ * (turn-complete / disconnect / approval / question / error / window restore).
  */
 export function flushCoalescedSync(): void {
   coalesceClock.cancel()
@@ -1061,6 +1136,7 @@ export function flushCoalescedSync(): void {
   // the setState updater), but never leave buffered deltas dangling if an
   // updater threw before reaching the seal.
   textDeltaParts.clear()
+  settleCoalesceScheduling()
 }
 
 /** Test-only: drain the coalesced buffer synchronously. */
@@ -1074,6 +1150,7 @@ export function _resetCoalesceForTesting(): void {
   coalescedBuffer = []
   pendingChunkBatches = []
   textDeltaParts.clear()
+  releaseWindowLifecycleWatchIfIdle()
 }
 
 /** Test-only: check whether a coalesce flush is pending. */
@@ -1105,6 +1182,7 @@ function coalesceSet(sessionId: SessionId, apply: (s: AcpState) => Partial<AcpSt
   // rather than letting an unusual producer grow the WebView heap unbounded.
   if (coalescedBuffer.length >= MAX_COALESCED_UPDATES) flushCoalescedSync()
   coalescedBuffer.push({ sessionId, apply })
+  ensureWindowLifecycleWatch()
   coalesceClock.note(sessionId)
 }
 
@@ -1123,11 +1201,8 @@ function publishTurnTelemetry(
   else set(apply)
 }
 
-// Everything buffered flushes the moment the page is shown or hidden: a hidden
-// page's frames/timers throttle, and a returning user must see current text.
-if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', flushCoalescedSync)
-}
+// Window visibility/focus/minimize transitions arrive through the shared
+// `use-visibility-state` subscription above — never a second DOM/Tauri listener.
 
 type TranscriptSliceState = Pick<
   AcpState,
@@ -1730,8 +1805,8 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
         return appendSubagentChunk(s, { ...e, parentToolCallId }, replaySeq)
       }
       if (useCoalesce) {
-        // Keep arrival order: buffered main-agent text went first.
-        materializePendingChunkBatches('all')
+        // Keep arrival order: buffered main-agent text of this session went first.
+        materializePendingChunkBatchesWhere((sessionId) => sessionId === e.sessionId)
         coalesceSet(e.sessionId, applyChild)
       } else set(applyChild)
       return
@@ -1761,8 +1836,9 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
   },
 
   _onToolCall: (e, eventSeq) => {
-    // Ordering boundary: land buffered text before the tool card is applied.
-    flushCoalescedSync()
+    // Ordering boundary: land this session's buffered text before the tool
+    // card; unrelated background sessions keep their own coalesce clocks.
+    flushCoalescedSessionSync(e.sessionId)
     const hadCommit = commitMessageCollectors.has(e.sessionId)
     const hadAssist = terminalAssistCollectors.has(e.sessionId)
     const hadBugReport = bugReportCollectors.has(e.sessionId)
@@ -1865,8 +1941,9 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
   },
 
   _onToolCallUpdate: (e, eventSeq) => {
-    // Ordering boundary: land buffered text before the update is applied.
-    flushCoalescedSync()
+    // Ordering boundary: land this session's buffered text/tool call before
+    // the update; unrelated background sessions stay buffered.
+    flushCoalescedSessionSync(e.sessionId)
     // CAP-3 replay contract: drop events the installed payload already covers
     // (the restored card already reflects the persisted update), unless the
     // open turn's attach replay re-delivers them in full.

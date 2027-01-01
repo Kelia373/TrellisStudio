@@ -11,6 +11,7 @@ import { usePaneTopRow } from '@/components/shell/top-row-context'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { usePaneDnd } from '@/hooks/use-pane-dnd'
+import { useWindowLifecycleState, windowStateAllowsRender } from '@/hooks/use-visibility-state'
 import { OVERFLOW_CLIP } from '@/lib/overflow-clip'
 import { cn } from '@/lib/utils'
 import { parseWorkspaceTarget } from '@/lib/workspace-target'
@@ -137,12 +138,18 @@ export function PaneContent({
   const isFullscreenPane = fullscreenPaneId === pane.id
   const isActivePane = activePaneId === pane.id
   const activeTab = pane.tabs.find((t) => t.id === pane.activeTabId)
+  // The shared window lifecycle is the sole visibility source: a minimized or
+  // hidden window pauses heavy panel rendering (isVisible=false) while the
+  // transcript clock keeps receiving into its bounded buffer.
+  const windowState = useWindowLifecycleState()
+  const windowAllowsRender = windowStateAllowsRender(windowState)
   // Only the visible project has a visible tab: a hidden tree's panels stay
   // mounted but see `isVisible=false` (no focus, fit, stream renders or webview).
   const launcherCoversPane = agentLauncherPaneId === pane.id
   // The new-chat overlay covers the pane's old tab: it is no longer visible
   // (no focus, fit, stream visibility or read marker) while the overlay is up.
-  const visibleTabId = isActiveProject && !launcherCoversPane ? activeTab?.id : undefined
+  const visibleTabId =
+    isActiveProject && !launcherCoversPane && windowAllowsRender ? activeTab?.id : undefined
   const visibleBrowserTabId = visibleTabId
   // File drags from Explorer onto a chat surface belong to the composer drop
   // zone (attach as resource_link), not the pane-split editor drop overlay.

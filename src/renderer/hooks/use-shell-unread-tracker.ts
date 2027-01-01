@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { useShallow } from 'zustand/shallow'
 import { useChatReadMarker } from '@/hooks/use-chat-read-marker'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
+import { useWindowLifecycleState, windowStateAllowsRender } from '@/hooks/use-visibility-state'
 import { startChatActivitySync } from '@/lib/chat-activity-sync'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
 import { type QuickChatView, useQuickChatStore } from '@/stores/quick-chat-store'
@@ -42,6 +43,11 @@ function viewingSessionIds(quickView: QuickChatView, paneSessionIds: string[]): 
  * chat is the only one shown, its launcher shows none), and reports
  * those chats read so the dot clears on every surface. Called from
  * `WorkspaceLayout`, which serves both `TauriApp.tsx` and `App.tsx`.
+ *
+ * The watched set is gated by the shared window lifecycle (`use-visibility-state`):
+ * a minimized/hidden window watches nothing, which lets the transcript flush
+ * clock drop every session to its bounded hidden-window path instead of
+ * streaming frames to a window nobody sees.
  */
 export function useShellUnreadTracker(): void {
   const mobile = useMobileWebShell()
@@ -49,9 +55,11 @@ export function useShellUnreadTracker(): void {
     useShallow((state) => selectVisibleChatSessionIds(state, mobile))
   )
   const quickView = useQuickChatStore((state) => state.view)
+  const windowState = useWindowLifecycleState()
+  const windowVisible = windowStateAllowsRender(windowState)
   const activeSessionIds = useMemo(
-    () => viewingSessionIds(quickView, paneSessionIds),
-    [quickView, paneSessionIds]
+    () => (windowVisible ? viewingSessionIds(quickView, paneSessionIds) : []),
+    [quickView, paneSessionIds, windowVisible]
   )
   useEffect(() => startChatActivitySync(), [])
   const activeKey = activeSessionIds.join('\u0000')

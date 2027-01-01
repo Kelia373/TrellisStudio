@@ -91,7 +91,11 @@ import {
   useAcpStore
 } from '@/stores/acp-store'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
-import { BACKGROUND_FLUSH_MS, WATCHED_FLUSH_MS } from './slices/transcript-flush-clock'
+import {
+  BACKGROUND_FLUSH_MS,
+  FLUSH_BACKSTOP_MS,
+  WATCHED_FLUSH_MS
+} from './slices/transcript-flush-clock'
 import { FRESH, seedSession } from './testkit'
 
 function chunk(sessionId: string, text: string): void {
@@ -120,25 +124,41 @@ function seedTwo(): void {
   }))
 }
 
+function setDocumentHidden(hidden: boolean): void {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: hidden ? 'hidden' : 'visible'
+  })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
 describe('transcript render clocks (store integration)', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible'
+    })
     _resetCoalesceForTesting()
     useAcpStore.setState(FRESH)
     seedTwo()
   })
   afterEach(() => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible'
+    })
     _resetCoalesceForTesting()
     vi.useRealTimers()
   })
 
-  it('the watched session paints within ~30 ms while a background session waits for its 100 ms clock', () => {
+  it('the watched session paints within ~30 ms while a background session waits for its 500–1000 ms clock', () => {
     chunk('watched', 'hello')
     chunk('background', 'quiet')
     vi.advanceTimersByTime(WATCHED_FLUSH_MS + 20)
     expect(text('watched')).toBe('hello')
     expect(text('background')).toBe('')
-    vi.advanceTimersByTime(BACKGROUND_FLUSH_MS)
+    vi.advanceTimersByTime(BACKGROUND_FLUSH_MS - (WATCHED_FLUSH_MS + 20))
     expect(text('background')).toBe('quiet')
   })
 
@@ -171,10 +191,105 @@ describe('transcript render clocks (store integration)', () => {
     expect(text('watched')).toBe('asking')
   })
 
-  it('visibilitychange flushes every session at once', () => {
+  it('a tool call flushes only its own session, never unrelated background buffers', () => {
+    chunk('watched', 'before tool')
+    chunk('background', 'background stays buffered')
+    useAcpStore.getState()._onToolCall({
+      agentId: 'agent-1',
+      sessionId: 'watched',
+      toolCall: { toolCallId: 'tc-1', title: 'Read', status: 'pending' }
+    })
+    expect(text('watched')).toBe('before tool')
+    expect(text('background')).toBe('')
+    expect(_isCoalescePendingForTesting()).toBe(true)
+
+    const messageSeq = useAcpStore.getState().messages.watched?.[0]?.seq ?? -1
+    vi.advanceTimersByTime(WATCHED_FLUSH_MS + 20)
+    const tool = useAcpStore
+      .getState()
+      .toolCalls.watched?.find((call) => call.toolCallId === 'tc-1')
+    expect(tool).toBeDefined()
+    expect(tool?.seq).toBeGreaterThan(messageSeq)
+    expect(text('background')).toBe('')
+    expect(_isCoalescePendingForTesting()).toBe(true)
+
+    vi.advanceTimersByTime(BACKGROUND_FLUSH_MS - (WATCHED_FLUSH_MS + 20))
+    expect(text('background')).toBe('background stays buffered')
+  })
+
+  it('a tool update flushes only its own session and preserves tool order', () => {
+    chunk('background', 'bg buffered')
+    useAcpStore.getState()._onToolCall({
+      agentId: 'agent-1',
+      sessionId: 'watched',
+      toolCall: { toolCallId: 'tc-2', title: 'Read', status: 'in_progress' }
+    })
+    useAcpStore.getState()._onToolCallUpdate({
+      agentId: 'agent-1',
+      sessionId: 'watched',
+      update: { toolCallId: 'tc-2', title: 'Read', status: 'completed' }
+    })
+    // The boundary before the update landed the buffered tool_call itself,
+    // while the background session's text was not touched by either event.
+    const callsNow = useAcpStore.getState().toolCalls.watched ?? []
+    expect(callsNow.find((call) => call.toolCallId === 'tc-2')?.status).toBe('in_progress')
+    expect(text('background')).toBe('')
+
+    vi.advanceTimersByTime(WATCHED_FLUSH_MS + 20)
+    const callsAfter = useAcpStore.getState().toolCalls.watched ?? []
+    expect(callsAfter.find((call) => call.toolCallId === 'tc-2')?.status).toBe('completed')
+    expect(text('background')).toBe('')
+
+    vi.advanceTimersByTime(BACKGROUND_FLUSH_MS - (WATCHED_FLUSH_MS + 20))
+    expect(text('background')).toBe('bg buffered')
+    expect(useAcpStore.getState().toolCalls.watched?.map((call) => call.toolCallId)).toEqual([
+      'tc-2'
+    ])
+  })
+
+  it('window hide pauses frames, drains via the 250 ms backstop, and restore lands buffered updates once in order', () => {
+    setDocumentHidden(true)
+    try {
+      chunk('watched', 'hidden-watched')
+      chunk('background', 'hidden-background')
+      vi.advanceTimersByTime(FLUSH_BACKSTOP_MS - 1)
+      expect(text('watched')).toBe('')
+      expect(text('background')).toBe('')
+      vi.advanceTimersByTime(1)
+      expect(text('watched')).toBe('hidden-watched')
+      expect(text('background')).toBe('hidden-background')
+
+      // Bounded receive while still hidden: next buffer drains on the next
+      // backstop interval instead of growing unboundedly.
+      chunk('watched', ' hidden-tail')
+      vi.advanceTimersByTime(100)
+      expect(text('watched')).toBe('hidden-watched')
+      vi.advanceTimersByTime(FLUSH_BACKSTOP_MS - 100)
+      expect(text('watched')).toBe('hidden-watched hidden-tail')
+
+      // Buffer one more chunk while hidden, then restore: it lands immediately
+      // (no clock wait) and never duplicates.
+      chunk('watched', '-restored')
+      vi.advanceTimersByTime(50)
+      expect(text('watched')).toBe('hidden-watched hidden-tail')
+      setDocumentHidden(false)
+      expect(text('watched')).toBe('hidden-watched hidden-tail-restored')
+      expect(_isCoalescePendingForTesting()).toBe(false)
+      vi.advanceTimersByTime(BACKGROUND_FLUSH_MS * 2)
+      expect(text('watched')).toBe('hidden-watched hidden-tail-restored')
+      expect(text('background')).toBe('hidden-background')
+    } finally {
+      setDocumentHidden(false)
+    }
+  })
+
+  it('visibilitychange restores and flushes every session at once', () => {
     chunk('watched', 'w')
     chunk('background', 'b')
-    document.dispatchEvent(new Event('visibilitychange'))
+    setDocumentHidden(true)
+    expect(text('watched')).toBe('')
+    expect(text('background')).toBe('')
+    setDocumentHidden(false)
     expect(text('watched')).toBe('w')
     expect(text('background')).toBe('b')
     expect(_isCoalescePendingForTesting()).toBe(false)
@@ -199,7 +314,7 @@ describe('transcript render clocks (store integration)', () => {
       vi.advanceTimersByTime(WATCHED_FLUSH_MS + 20)
       expect(text('background')).toBe('on screen')
       expect(text('watched')).toBe('')
-      vi.advanceTimersByTime(BACKGROUND_FLUSH_MS)
+      vi.advanceTimersByTime(BACKGROUND_FLUSH_MS - (WATCHED_FLUSH_MS + 20))
       expect(text('watched')).toBe('off screen')
     } finally {
       useChatActivityStore.getState().setViewing([])
@@ -215,6 +330,20 @@ describe('transcript render clocks (store integration)', () => {
       useChatActivityStore.getState().setViewing(['background'])
       vi.advanceTimersByTime(WATCHED_FLUSH_MS + 20)
       expect(text('background')).toBe('waiting on the slow clock')
+    } finally {
+      useChatActivityStore.getState().setViewing([])
+    }
+  })
+
+  it('switching away from a watched session does not flush it on the old frame clock', () => {
+    useChatActivityStore.getState().setViewing(['watched'])
+    try {
+      chunk('watched', 'leave me buffered')
+      useChatActivityStore.getState().setViewing(['background'])
+      vi.advanceTimersByTime(WATCHED_FLUSH_MS + 20)
+      expect(text('watched')).toBe('')
+      vi.advanceTimersByTime(BACKGROUND_FLUSH_MS - (WATCHED_FLUSH_MS + 20))
+      expect(text('watched')).toBe('leave me buffered')
     } finally {
       useChatActivityStore.getState().setViewing([])
     }

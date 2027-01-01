@@ -113,7 +113,8 @@ vi.mock('@/lib/agent-chat-close', () => ({
 }))
 
 vi.mock('@/lib/tauri-runtime', () => ({
-  isTauriContext: () => true
+  isTauriContext: () => true,
+  cleanupTauriListener: vi.fn()
 }))
 
 vi.mock('@/lib/log-api', () => ({
