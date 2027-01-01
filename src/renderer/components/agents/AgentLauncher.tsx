@@ -38,7 +38,8 @@ import {
   overlayPendingLauncherOptions,
   type PendingLauncherOptions,
   pendingWithModel,
-  restoredLauncherOptions
+  restoredLauncherOptions,
+  restoredPermissionSelection
 } from '@/components/agents/pending-launcher-options'
 import { AttachmentPreviewGroup } from '@/components/chat/AttachmentPreviewGroup'
 import { AsciiGlow } from '@/components/chat/ascii-glow/AsciiGlow'
@@ -119,6 +120,11 @@ import {
   readLastSelectedAgentId,
   rememberLastSelectedAgent
 } from '@/lib/agents/last-selected-agent'
+import {
+  hostPermissionModeId,
+  type PermissionTierId,
+  resolvePermissionSelection
+} from '@/lib/agents/permission-tiers'
 import {
   entryServesConfigId,
   findEntryForSavedId,
@@ -239,6 +245,7 @@ function routeManagedLaunchPending(
   )
   return {
     ...(pending.modeId ? { modeId: pending.modeId } : {}),
+    ...(pending.permissionTier ? { permissionTier: pending.permissionTier } : {}),
     configValues
   }
 }
@@ -321,9 +328,14 @@ export function AgentLauncher({
     // A cached last pick paints the first frame without waiting for storage.
     const saved = peekComposerOptions(selectedConfigId)
     if (!saved) return emptyPendingLauncherOptions()
+    const restoredMode = restoredPermissionSelection({
+      savedModeId: saved.modeId,
+      modes: null
+    })
     return {
       ...(saved.modelId ? { modelId: saved.modelId } : {}),
-      ...(saved.modeId ? { modeId: saved.modeId } : {}),
+      ...(restoredMode.modeId ? { modeId: restoredMode.modeId } : {}),
+      ...(restoredMode.permissionTier ? { permissionTier: restoredMode.permissionTier } : {}),
       configValues: { ...(saved.configValues ?? {}) }
     }
   })
@@ -525,8 +537,9 @@ export function AgentLauncher({
   const [worktreeCreating, setWorktreeCreating] = useState(false)
 
   const botLauncherSlug = botLauncher?.slug
+  const quickLauncher = place.quick
   useEffect(() => {
-    if (botLauncherSlug) {
+    if (botLauncherSlug || quickLauncher) {
       setBots([])
       setBotSlug('')
       return
@@ -538,7 +551,7 @@ export function AgentLauncher({
     return () => {
       alive = false
     }
-  }, [botLauncherSlug])
+  }, [botLauncherSlug, quickLauncher])
   // New chat inside the exit window restores this exiting instance. When its
   // last launch already handed off to a chat tab, that launch can still hold
   // the in-flight flag (a claimed warm session holds it until the first turn
@@ -559,7 +572,7 @@ export function AgentLauncher({
   // excluded from worktree symlinks, so resolve against the main project root
   // — not the worktree CWD which has no .agents/skills/.
   const skillsRoot = place.skillsRoot
-  const launcherBotSlug = place.bot?.slug ?? (botSlug || undefined)
+  const launcherBotSlug = place.quick ? undefined : (place.bot?.slug ?? (botSlug || undefined))
   const launcherSkillsRoot = place.bot ? undefined : skillsRoot
   const connectors = useComposerConnectors(launcherBotSlug ?? null)
   const { skills } = useAgentSkills(launcherSkillsRoot, launcherBotSlug)
@@ -703,6 +716,12 @@ export function AgentLauncher({
     () => botBindingPending ?? pendingOptions,
     [botBindingPending, pendingOptions]
   )
+  // The displayed permission tier: a pending pick wins over the live/cached
+  // session state; a pending plan/native mode pick clears the host override.
+  const effectiveHostPermissionTier: PermissionTierId | undefined =
+    effectivePendingOptions.permissionTier ??
+    (effectivePendingOptions.modeId ? undefined : draftSession?.hostPermissionTier)
+  const effectiveHostFullAccess = effectiveHostPermissionTier === 'full-access'
   const optimisticThoughtLevel =
     (!botOptionsPicked && effectiveBotBinding
       ? effectiveBotBinding.thoughtLevel?.trim()
@@ -782,7 +801,19 @@ export function AgentLauncher({
   const showModelLoading =
     !prepareError && isPreparing && !draftSession && !hasCachedModels && !modelOption
   const modePreviewSession = useMemo((): AcpSession | null => {
-    if (draftSession) return draftSession
+    const permission = {
+      hostPermissionTier: effectiveHostPermissionTier,
+      hostFullAccess: effectiveHostFullAccess
+    }
+    if (draftSession) {
+      return {
+        ...draftSession,
+        modes: effectiveModes ?? draftSession.modes,
+        models: effectiveModels,
+        configOptions: effectiveConfigOptions,
+        ...permission
+      }
+    }
     if (!effectiveModes) return null
     return {
       id: 'options-cache-preview',
@@ -797,7 +828,8 @@ export function AgentLauncher({
       models: effectiveModels,
       configOptions: effectiveConfigOptions,
       lastError: null,
-      createdAt: cachedOptions?.updatedAt ?? 0
+      createdAt: cachedOptions?.updatedAt ?? 0,
+      ...permission
     }
   }, [
     draftSession,
@@ -806,7 +838,9 @@ export function AgentLauncher({
     activeProjectId,
     effectiveModels,
     effectiveConfigOptions,
-    cachedOptions?.updatedAt
+    cachedOptions?.updatedAt,
+    effectiveHostPermissionTier,
+    effectiveHostFullAccess
   ])
   // Persist the in-progress launch prompt per project (same lifecycle as the
   // chat composer's session draft, ChatInputBar): hydrate on mount/project
@@ -1023,9 +1057,23 @@ export function AgentLauncher({
     async (modeId: string) => {
       if (!preparedSessionId) {
         if (botLauncher) botUserPickedOptionsForRef.current = botLauncher.slug
-        setPendingOptions({ ...effectivePendingOptions, modeId })
+        const selection = resolvePermissionSelection(effectiveModes?.availableModes ?? [], modeId)
+        const permissionTier = selection?.kind === 'tier' ? selection.tier : undefined
+        const nativeModeId =
+          selection?.kind === 'tier'
+            ? undefined
+            : selection?.kind === 'plan'
+              ? selection.rawModeId
+              : modeId
+        setPendingOptions({
+          ...effectivePendingOptions,
+          permissionTier,
+          modeId: nativeModeId
+        })
         if (activeConfigId && !botLauncher) {
-          persistComposerOptions(activeConfigId, { modeId })
+          persistComposerOptions(activeConfigId, {
+            modeId: permissionTier ? hostPermissionModeId(permissionTier) : nativeModeId
+          })
         }
         return
       }
@@ -1036,7 +1084,7 @@ export function AgentLauncher({
         throw err
       }
     },
-    [preparedSessionId, activeConfigId, effectivePendingOptions, botLauncher]
+    [preparedSessionId, activeConfigId, effectivePendingOptions, effectiveModes, botLauncher]
   )
 
   // Mention-menu wiring (was in `useComposerTextarea`, now inlined — the
@@ -1638,7 +1686,9 @@ export function AgentLauncher({
     const pendingSnapshot = optionsToPending({
       models: modelsSnapshot,
       modes: modesSnapshot,
-      configOptions: configOptionsSnapshot
+      configOptions: configOptionsSnapshot,
+      hostPermissionTier: effectiveHostPermissionTier,
+      hostFullAccess: effectiveHostFullAccess
     })
     // The model the shown options came from, before launcher picks paint over them.
     const baseModelId = optionsToPending({
@@ -1740,7 +1790,9 @@ export function AgentLauncher({
         // masking any future agent-side default change.
         persistComposerOptions(configSnapshot.id, {
           modelId: effectivePendingOptions.modelId,
-          modeId: effectivePendingOptions.modeId,
+          modeId: effectivePendingOptions.permissionTier
+            ? hostPermissionModeId(effectivePendingOptions.permissionTier)
+            : effectivePendingOptions.modeId,
           configValues:
             Object.keys(effectivePendingOptions.configValues).length > 0
               ? effectivePendingOptions.configValues
@@ -1788,7 +1840,7 @@ export function AgentLauncher({
 
     // Open the chat immediately; worktree prepare + ACP spawn/session/send
     // continue in the chat view.
-    const launchBotSlug = place.bot?.slug ?? (botSlug || undefined)
+    const launchBotSlug = place.quick ? undefined : (place.bot?.slug ?? (botSlug || undefined))
     const claimedId =
       !place.quick && !launchBotSlug && preparedKeySnapshot != null && isolationMode === 'current'
         ? useAcpStore.getState().claimPreparedChat(preparedKeySnapshot, projectIdSnapshot)
@@ -1913,6 +1965,8 @@ export function AgentLauncher({
     holdComposer,
     resetMentions,
     effectivePendingOptions,
+    effectiveHostPermissionTier,
+    effectiveHostFullAccess,
     preparedKey,
     effectiveModels,
     effectiveModes,
@@ -2321,7 +2375,7 @@ export function AgentLauncher({
                   start={
                     <>
                       {contextStrip('pl-0 pt-0')}
-                      {!place.bot && bots.length > 0 ? (
+                      {!place.bot && !place.quick && bots.length > 0 ? (
                         <Select
                           value={botSlug || NO_BOT}
                           onValueChange={(value) => setBotSlug(value === NO_BOT ? '' : value)}

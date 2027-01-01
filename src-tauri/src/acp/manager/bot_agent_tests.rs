@@ -444,6 +444,54 @@ fn forgetting_an_agent_drops_its_overlay_entry() {
 }
 
 #[tokio::test]
+async fn a_quick_chat_never_starts_on_a_bot_process() {
+    let manager = crate::acp::AcpManager::new(vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let provider = crate::acp::api_providers::ApiProviderConfig {
+        id: "apip-1".into(),
+        name: "Relay".into(),
+        kind: crate::acp::api_providers::ApiProviderKind::OpenAiCompatible,
+        base_url: "https://api.example.com/v1".into(),
+        models: vec!["gpt-5".into()],
+        default_model: None,
+        enabled: true,
+        agent_id: None,
+    };
+    let overlay = crate::acp::opencode_overlay::OpenCodeOverlay::create(
+        dir.path(),
+        None,
+        &provider,
+        "sk-test",
+        Default::default(),
+    )
+    .unwrap();
+    let agent = crate::acp::AgentId("uuid-bot".to_string());
+    manager.bot_overlays.lock().insert(
+        agent.clone(),
+        super::BotEntry {
+            slug: "dev".into(),
+            key: "bot:apip-1:dev:mcp-on".into(),
+            account_key: None,
+            _overlay: super::BotOverlayGuard::OpenCode(overlay),
+        },
+    );
+
+    let error = manager
+        .new_session_with_context(
+            &agent,
+            "/quick".into(),
+            Vec::new(),
+            crate::acp::manager::SessionCreationContext {
+                quick_chat_id: Some("qc-1".into()),
+                ..crate::acp::manager::SessionCreationContext::default()
+            },
+        )
+        .await
+        .expect_err("quick chat must not reuse a bot overlay process");
+    assert!(error.contains("bot process"), "{error}");
+}
+
+#[tokio::test]
 async fn stopping_a_bot_runtime_drops_only_that_bots_overlays() {
     let manager = crate::acp::AcpManager::new(vec![]);
     let dir = tempfile::tempdir().unwrap();

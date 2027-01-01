@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  HOST_ACCEPT_EDITS_MODE_ID,
+  HOST_ASK_MODE_ID,
+  HOST_FULL_ACCESS_MODE_ID
+} from '@/lib/agents/permission-tiers'
+import {
   emptyPendingLauncherOptions,
   hasPendingLauncherOptions,
   launchPending,
@@ -8,7 +13,8 @@ import {
   optionsToPending,
   overlayPendingLauncherOptions,
   pendingWithModel,
-  restoredLauncherOptions
+  restoredLauncherOptions,
+  restoredPermissionSelection
 } from './pending-launcher-options'
 
 describe('optimisticLauncherDisplay', () => {
@@ -255,6 +261,47 @@ describe('pending-launcher-options', () => {
       expect(pending.configValues).toEqual({ thought_level: 'high' })
     })
 
+    it('carries the displayed unified permission tier instead of a native mode alias', () => {
+      const pending = optionsToPending({
+        models: null,
+        modes: {
+          currentModeId: 'build',
+          availableModes: [
+            { id: 'build', name: 'Build' },
+            { id: 'plan', name: 'Plan' }
+          ]
+        },
+        configOptions: []
+      })
+      expect(pending.permissionTier).toBe('ask')
+      expect(pending.modeId).toBeUndefined()
+    })
+
+    it('carries a host-managed permission tier even when the native mode stays build', () => {
+      const full = optionsToPending({
+        models: null,
+        modes: {
+          currentModeId: 'build',
+          availableModes: [
+            { id: 'build', name: 'Build' },
+            { id: 'plan', name: 'Plan' }
+          ]
+        },
+        configOptions: [],
+        hostPermissionTier: 'full-access'
+      })
+      expect(full.permissionTier).toBe('full-access')
+      expect(full.modeId).toBeUndefined()
+      expect(
+        optionsToPending({
+          models: null,
+          modes: null,
+          configOptions: [],
+          hostFullAccess: true
+        }).permissionTier
+      ).toBe('full-access')
+    })
+
     it('treats an empty availableModes list as no mode API (mode option stays displayed)', () => {
       const pending = optionsToPending({
         models: null,
@@ -344,6 +391,18 @@ describe('pending-launcher-options', () => {
       expect(overlaid.configOptions[0]?.currentValue).toBe('m1')
     })
 
+    it('paints pending.permissionTier as a host permission selection', () => {
+      const overlaid = overlayPendingLauncherOptions({
+        models: null,
+        modes: { currentModeId: 'build', availableModes: [{ id: 'build', name: 'Build' }] },
+        configOptions: [],
+        pending: { permissionTier: 'full-access', configValues: {} }
+      })
+      expect(overlaid.hostPermissionTier).toBe('full-access')
+      expect(overlaid.hostFullAccess).toBe(true)
+      expect(overlaid.modes?.currentModeId).toBe('build')
+    })
+
     it('paints pending.modelId onto a model inside a grouped select option', () => {
       const overlaid = overlayPendingLauncherOptions({
         models: null,
@@ -406,6 +465,124 @@ describe('restoring the launcher from a saved record', () => {
     })
     return { pending, dropped }
   }
+
+  it('restores host permission tiers separately from every native mode capability', () => {
+    const engines: Array<{
+      name: string
+      modes: Parameters<typeof restoredPermissionSelection>[0]['modes']
+    }> = [
+      {
+        name: 'OpenCode',
+        modes: {
+          currentModeId: 'build',
+          availableModes: [
+            { id: 'build', name: 'Build' },
+            { id: 'plan', name: 'Plan' }
+          ]
+        }
+      },
+      {
+        name: 'Codex',
+        modes: {
+          currentModeId: 'read-only',
+          availableModes: [
+            { id: 'read-only', name: 'Read only' },
+            { id: 'workspace-write', name: 'Workspace' },
+            { id: 'agent', name: 'Agent' },
+            { id: 'agent-full-access', name: 'Full access' }
+          ]
+        }
+      },
+      {
+        name: 'Antigravity',
+        modes: {
+          currentModeId: 'default',
+          availableModes: [
+            { id: 'default', name: 'Default' },
+            { id: 'plan', name: 'Plan' },
+            { id: 'acceptEdits', name: 'Accept edits' }
+          ]
+        }
+      },
+      {
+        name: 'Claude Code',
+        modes: {
+          currentModeId: 'default',
+          availableModes: [
+            { id: 'default', name: 'Default' },
+            { id: 'acceptEdits', name: 'Accept edits' },
+            { id: 'plan', name: 'Plan' },
+            { id: 'bypassPermissions', name: 'Bypass' }
+          ]
+        }
+      },
+      {
+        name: 'Command Code',
+        modes: {
+          currentModeId: 'standard',
+          availableModes: [
+            { id: 'standard', name: 'Standard' },
+            { id: 'plan', name: 'Plan' },
+            { id: 'acceptEdits', name: 'Accept edits' },
+            { id: 'dontAsk', name: "Don't ask" },
+            { id: 'bypassPermissions', name: 'Bypass' }
+          ]
+        }
+      },
+      { name: 'no native modes', modes: null }
+    ]
+    for (const engine of engines) {
+      for (const [savedModeId, expected] of [
+        [HOST_ASK_MODE_ID, 'ask'],
+        [HOST_ACCEPT_EDITS_MODE_ID, 'accept-edits'],
+        [HOST_FULL_ACCESS_MODE_ID, 'full-access']
+      ] as const) {
+        const restored = restoredPermissionSelection({
+          savedModeId,
+          modes: engine.modes
+        })
+        expect(restored.dropped, `${engine.name} ${savedModeId}`).toBe(false)
+        expect(restored.permissionTier, `${engine.name} ${savedModeId}`).toBe(expected)
+        expect(restored.modeId, `${engine.name} ${savedModeId}`).toBeUndefined()
+      }
+    }
+  })
+
+  it('normalizes saved native tier ids to permissionTier and keeps plan/unknown native modes separate', () => {
+    const claude = {
+      currentModeId: 'default',
+      availableModes: [
+        { id: 'default', name: 'Default' },
+        { id: 'acceptEdits', name: 'Accept edits' },
+        { id: 'plan', name: 'Plan' },
+        { id: 'bypassPermissions', name: 'Bypass' }
+      ]
+    }
+    expect(
+      restoredPermissionSelection({ savedModeId: 'acceptEdits', modes: claude })
+    ).toMatchObject({ permissionTier: 'accept-edits', dropped: false })
+    expect(
+      restoredPermissionSelection({ savedModeId: 'bypassPermissions', modes: claude })
+    ).toMatchObject({ permissionTier: 'full-access', dropped: false })
+    expect(restoredPermissionSelection({ savedModeId: 'plan', modes: claude })).toMatchObject({
+      modeId: 'plan',
+      dropped: false
+    })
+    expect(
+      restoredPermissionSelection({ savedModeId: 'retired-mode', modes: claude })
+    ).toMatchObject({ dropped: true })
+  })
+
+  it('restores a saved host permission tier for a cold start with no mode list', () => {
+    const restored = restore({
+      saved: { modelId: 'opus', modeId: HOST_FULL_ACCESS_MODE_ID, configValues: {} },
+      modes: null,
+      configOptions: []
+    })
+    expect(restored.pending.permissionTier).toBe('full-access')
+    expect(restored.pending.modeId).toBeUndefined()
+    expect(restored.dropped).toEqual([])
+  })
 
   it("brings back the saved model with that model's own values and the agent-wide mode", () => {
     expect(restore({}).pending).toEqual({

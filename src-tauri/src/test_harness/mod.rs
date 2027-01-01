@@ -939,6 +939,10 @@ mod item238_tests;
 mod journey_tests;
 
 #[cfg(test)]
+#[path = "item256_tests.rs"]
+mod item256_tests;
+
+#[cfg(test)]
 #[path = "account_availability_tests.rs"]
 mod account_availability_tests;
 
@@ -959,6 +963,9 @@ mod item246_tests;
 
 #[path = "item249_tests.rs"]
 mod item249_tests;
+
+#[path = "item260_tests.rs"]
+mod item260_tests;
 
 #[path = "item264_tests.rs"]
 mod item264_tests;

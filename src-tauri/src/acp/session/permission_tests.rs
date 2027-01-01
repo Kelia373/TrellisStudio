@@ -129,6 +129,51 @@ fn dto_serializes_camel_case_tiers_and_scope() {
 }
 
 #[test]
+fn unified_native_mode_selection_matches_renderer_tiers_for_every_engine() {
+    // OpenCode: native ask only; accept-edits and full-access are host-managed.
+    let opencode = modes(&["plan", "build"]);
+    assert_eq!(
+        native_mode_for_tier(&opencode, PermissionTier::Ask),
+        Some("build")
+    );
+    assert_eq!(
+        native_mode_for_tier(&opencode, PermissionTier::AcceptEdits),
+        None
+    );
+    assert_eq!(
+        native_mode_for_tier(&opencode, PermissionTier::FullAccess),
+        None
+    );
+    // Claude: all three tiers exist natively, full access prefers bypass.
+    let claude = modes(&["plan", "default", "bypassPermissions", "acceptEdits"]);
+    assert_eq!(
+        native_mode_for_tier(&claude, PermissionTier::Ask),
+        Some("default")
+    );
+    assert_eq!(
+        native_mode_for_tier(&claude, PermissionTier::AcceptEdits),
+        Some("acceptEdits")
+    );
+    assert_eq!(
+        native_mode_for_tier(&claude, PermissionTier::FullAccess),
+        Some("bypassPermissions")
+    );
+    // Antigravity: no native full access -> host-managed tier.
+    let antigravity = modes(&["plan", "default", "acceptEdits"]);
+    assert_eq!(
+        native_mode_for_tier(&antigravity, PermissionTier::FullAccess),
+        None
+    );
+    // Unknown/unverified aliases never become full access.
+    let aliases = modes(&["turbo", "auto", "plan"]);
+    assert_eq!(
+        native_mode_for_tier(&aliases, PermissionTier::FullAccess),
+        None
+    );
+    assert_eq!(native_mode_for_tier(&aliases, PermissionTier::Ask), None);
+}
+
+#[test]
 fn conservative_native_fallback_is_deterministic_and_rejects_full_modes() {
     let forward = modes(&["turbo", "bypassPermissions", "standard", "default", "plan"]);
     let reversed: Vec<String> = forward.iter().rev().cloned().collect();

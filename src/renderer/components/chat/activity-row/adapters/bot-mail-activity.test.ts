@@ -310,11 +310,8 @@ describe('bot-mail-activity adapter', () => {
 })
 
 describe('bot_send tool-call recognition', () => {
-  it('recognizes bot_send by title or by its schema-shaped input', () => {
+  it('recognizes real bot_send by title or by its canonical schema-shaped input', () => {
     expect(isBotSendToolCall(botSendCall())).toBe(true)
-    expect(
-      isBotSendToolCall(botSendCall({ title: 'mcp__troupe__bot_send', rawInput: undefined }))
-    ).toBe(true)
     expect(
       isBotSendToolCall({
         ...botSendCall(),
@@ -342,6 +339,48 @@ describe('bot_send tool-call recognition', () => {
     expect(
       isBotSendToolCall(botSendCall({ title: 'Read file', rawInput: { path: '/tmp/a.ts' } }))
     ).toBe(false)
+  })
+
+  it('never treats an ordinary tool call or a target-less bot_send as a dispatch', () => {
+    // A plain tool whose loose `to`/`type`/`body` arguments resemble peer
+    // mail must stay a normal tool card, not "已交给 目标 Bot · 派发任务".
+    const ordinary = botSendCall({
+      title: 'send_message',
+      rawInput: { to: 'team', type: 'status', body: 'Greeting complete' }
+    })
+    expect(isBotSendToolCall(ordinary)).toBe(false)
+
+    // A malformed bot_send without a real target bot must not invent one.
+    expect(
+      isBotSendToolCall(botSendCall({ title: 'mcp__troupe__bot_send', rawInput: undefined }))
+    ).toBe(false)
+    expect(
+      isBotSendToolCall(
+        botSendCall({
+          title: 'mcp__troupe__bot_send',
+          rawInput: { to_bot_slug: 'Not A Slug', msg_type: 'handoff', subject: 'x', body: 'y' }
+        })
+      )
+    ).toBe(false)
+    expect(
+      isBotSendToolCall(botSendCall({ title: 'bot_send', rawInput: { to_bot_slug: '' } }))
+    ).toBe(false)
+  })
+
+  it('renders an ordinary quick-chat tool call as a normal card, not a dispatch row', () => {
+    const { container } = render(
+      createElement(ToolCallCard, {
+        toolCall: botSendCall({
+          toolCallId: 'tool-ordinary',
+          title: 'send_message',
+          rawInput: { to: 'team', type: 'status', body: 'Greeting complete' }
+        })
+      })
+    )
+    expect(container.querySelector('[data-activity-row]')).toBeNull()
+    expect(container).not.toHaveTextContent('已交给')
+    expect(container).not.toHaveTextContent('目标 Bot')
+    expect(container).not.toHaveTextContent('派发任务')
   })
 
   it('extracts bot_send input and result from raw output or content text', () => {
@@ -471,9 +510,11 @@ describe('bot_send tool-call recognition', () => {
     for (const title of [
       'mcp__troupe__bot_send',
       'mcp__trellis__bot_send',
+      'mcp__troupe_bot_ab12cd34__bot_send',
       'troupe:bot_send',
       'bot_send',
-      'troupe_bot_send'
+      'troupe_bot_send',
+      'troupe_bot_ab12cd34_bot_send'
     ]) {
       const call = botSendCall({
         title,

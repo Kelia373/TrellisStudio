@@ -62,6 +62,27 @@ export interface BotSendResult {
 
 const UUID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
 const BOT_SEND_MESSAGE_TYPES = new Set(['handoff', 'question', 'status'])
+const BOT_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const BOT_SLUG_MAX_LENGTH = 64
+
+/** A recipient slug must be a real bot slug (lowercase letters, digits, single dashes). */
+export function isValidBotSendTarget(toBotSlug: string | undefined): toBotSlug is string {
+  return Boolean(
+    toBotSlug && toBotSlug.length <= BOT_SLUG_MAX_LENGTH && BOT_SLUG_PATTERN.test(toBotSlug)
+  )
+}
+
+function hasCanonicalBotSendShape(record: Record<string, unknown> | null): boolean {
+  if (!record) return false
+  const toBotSlug = pickString(record, ['to_bot_slug', 'toBotSlug'])
+  const msgType = pickString(record, ['msg_type', 'msgType'])
+  const hasSubjectOrBody = Boolean(pickString(record, ['subject', 'body']))
+  return (
+    isValidBotSendTarget(toBotSlug) &&
+    Boolean(msgType && BOT_SEND_MESSAGE_TYPES.has(msgType.toLowerCase())) &&
+    hasSubjectOrBody
+  )
+}
 
 function normalizeActivityStatus(raw: string | undefined): BotMailActivityStatus | undefined {
   const status = raw?.trim().toLowerCase()
@@ -110,21 +131,22 @@ export function extractBotSendInput(toolCall: ToolCall): BotSendInput | null {
 }
 
 /**
- * True when the tool call is the host `bot_send` tool, recognized across all
- * engine envelopes by its normalized name or by its schema-shaped input.
+ * True when the tool call is a real host `bot_send` call with a valid target
+ * bot and message type, recognized across all engine envelopes by its
+ * normalized name or by its canonical schema-shaped input. A call to another
+ * tool whose loose `to`/`type`/`body` arguments happen to resemble peer mail
+ * is not a bot dispatch, and a malformed `bot_send` call with no real target
+ * bot is left as an ordinary tool card.
  */
 export function isBotSendToolCall(toolCall: ToolCall): boolean {
-  if (unwrapMcpToolCall(toolCall).toolName === 'bot_send') return true
+  const unwrapped = unwrapMcpToolCall(toolCall)
   const title = toolCall.title?.trim().toLowerCase() ?? ''
-  if (title.includes('bot_send')) return true
+  const named = unwrapped.toolName === 'bot_send' || title.includes('bot_send')
   const input = extractBotSendInput(toolCall)
-  if (!input) return false
-  return Boolean(
-    input.toBotSlug &&
-      input.msgType &&
-      BOT_SEND_MESSAGE_TYPES.has(input.msgType.toLowerCase()) &&
-      (input.subject || input.body)
-  )
+  if (!isValidBotSendTarget(input?.toBotSlug)) return false
+  if (!input?.msgType || !BOT_SEND_MESSAGE_TYPES.has(input.msgType.toLowerCase())) return false
+  if (named) return true
+  return hasCanonicalBotSendShape(unwrapped.input)
 }
 
 /** Extract the durable result payload returned by `bot_send`. */
@@ -245,7 +267,7 @@ function timeMeta(mail: BotMailActivitySource): string | undefined {
 
 function subjectName(mail: BotMailActivitySource, bots: readonly BotView[]): string {
   const matched = bots.find((bot) => bot.slug === mail.toBotSlug)
-  return matched?.name?.trim() || mail.toBotSlug || '目标 Bot'
+  return matched?.name?.trim() || mail.toBotSlug
 }
 
 /**
@@ -264,8 +286,12 @@ export function botMailToActivityRow(
   const status = mapStatus(mail)
   const verb = mapVerb(mail, status)
   const subject = subjectName(mail, bots)
+  const taskType = taskTypeOf(mail)
   const summary =
-    sanitizeSummary(mail.subject, mail) || sanitizeSummary(firstLine(mail.body), mail) || '派发任务'
+    sanitizeSummary(mail.subject, mail) ||
+    sanitizeSummary(firstLine(mail.body), mail) ||
+    taskType?.label ||
+    ''
 
   const metaLines: string[] = []
   if (mail.id) metaLines.push(`Mail ID: ${mail.id}`)
@@ -294,7 +320,6 @@ export function botMailToActivityRow(
         }
       : undefined
 
-  const taskType = taskTypeOf(mail)
   const glyph = taskGlyphOf(mail)
   return {
     id: mail.id,

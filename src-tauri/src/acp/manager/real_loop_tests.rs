@@ -244,14 +244,20 @@ for line in sys.stdin:
                     "sessionUpdate": "tool_call", "toolCallId": "ed-1", "status": "pending",
                     "title": "Edit README", "kind": "edit",
                     "rawInput": {"path": "README.md"}}}})
+            allow_always_only = os.environ.get("MOCK_ALLOW_ALWAYS_ONLY") == "1"
             send({"jsonrpc": "2.0", "id": 903, "method": "session/request_permission",
                   "params": {"sessionId": "mock-1",
                              "toolCall": {"toolCallId": "ed-1", "title": "Edit README",
                                           "kind": "edit"},
-                             "options": [{"optionId": "allow", "name": "Allow",
-                                          "kind": "allow_once"},
-                                         {"optionId": "deny", "name": "Deny",
-                                          "kind": "reject_once"}]}})
+                             "options": ([{"optionId": "always", "name": "Allow always",
+                                           "kind": "allow_always"},
+                                          {"optionId": "deny", "name": "Deny",
+                                           "kind": "reject_once"}]
+                                         if allow_always_only else
+                                         [{"optionId": "allow", "name": "Allow",
+                                           "kind": "allow_once"},
+                                          {"optionId": "deny", "name": "Deny",
+                                           "kind": "reject_once"}])}})
         elif text.endswith("ask-tool"):
             hung = rid  # answered by the client's permission response (rid 902)
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -259,13 +265,19 @@ for line in sys.stdin:
                     "sessionUpdate": "tool_call", "toolCallId": "bt-1", "status": "pending",
                     "title": "Call bot_reply tool", "kind": "other",
                     "rawInput": {"mail_id": "m-1", "body": "hi"}}}})
+            allow_always_only = os.environ.get("MOCK_ALLOW_ALWAYS_ONLY") == "1"
             send({"jsonrpc": "2.0", "id": 902, "method": "session/request_permission",
                   "params": {"sessionId": "mock-1",
                              "toolCall": {"toolCallId": "bt-1", "title": "Call bot_reply tool"},
-                             "options": [{"optionId": "allow", "name": "Allow",
-                                          "kind": "allow_once"},
-                                         {"optionId": "deny", "name": "Deny",
-                                          "kind": "reject_once"}]}})
+                             "options": ([{"optionId": "always", "name": "Allow always",
+                                           "kind": "allow_always"},
+                                          {"optionId": "deny", "name": "Deny",
+                                           "kind": "reject_once"}]
+                                         if allow_always_only else
+                                         [{"optionId": "allow", "name": "Allow",
+                                           "kind": "allow_once"},
+                                          {"optionId": "deny", "name": "Deny",
+                                           "kind": "reject_once"}])}})
         elif text == "ask":
             hung = rid  # a permission request first, then answered by cancel
             send({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission",
@@ -484,6 +496,14 @@ impl Harness {
     /// collaboration tools are auto-approved by the host).
     async fn start_bot(bot: crate::bots::SessionPackage) -> Option<Self> {
         Self::start_inner(false, None, Some(bot), &[]).await
+    }
+
+    /// Bot harness whose scripted mock agent gets extra per-spawn env vars.
+    async fn start_bot_with_env(
+        bot: crate::bots::SessionPackage,
+        env: &[(&str, &str)],
+    ) -> Option<Self> {
+        Self::start_inner(false, None, Some(bot), env).await
     }
 
     /// Harness whose scripted mock agent is launched with extra environment
@@ -1886,6 +1906,217 @@ async fn full_access_bot_session_auto_approves_shell_and_edit_without_cards() {
         !kinds(&events).contains(&"permission_request"),
         "full-access bot must never fan out a permission card: {events:?}"
     );
+    h.finish().await;
+}
+
+/// A single-call host policy (accept-edits) must never widen a request that
+/// offers only allow_always into a persistent allow_always decision: the
+/// request surfaces as an explicit human approval card instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_accept_edits_missing_allow_once_is_not_escalated_to_allow_always() {
+    let Some(mut h) = Harness::start_with_env(&[
+        ("MOCK_MODES", "opencode"),
+        ("MOCK_ALLOW_ALWAYS_ONLY", "1"),
+    ])
+    .await
+    else {
+        return;
+    };
+    h.acp
+        .apply_session_permission_tier(
+            &h.agent_id,
+            h.session_id.clone(),
+            crate::acp::session::PermissionTier::AcceptEdits,
+        )
+        .await
+        .expect("apply accept-edits tier");
+    let dto = h.acp.session_permission(&h.session_id).await;
+    assert_eq!(
+        dto.effective_tier,
+        crate::acp::session::PermissionTier::AcceptEdits
+    );
+    assert!(dto.confirmed);
+
+    let waiter = spawn_turn(&h, "ask-edit", "t-no-allow-once").await;
+    wait_for_activity(&h, |a| a.pending_permissions == 1).await;
+    h.acp
+        .cancel_prompt(&h.agent_id, h.session_id.clone())
+        .await
+        .expect("cancel");
+    let _ = tokio::time::timeout(RUN_TIMEOUT, waiter).await;
+    let events = h.events_through_terminator().await;
+    assert!(
+        events.iter().any(|(kind, _)| kind == "permission_request"),
+        "single-call approval without allow_once must ask the user: {events:?}"
+    );
+    h.finish().await;
+}
+
+/// A bot host collaboration tool is also a single-call host policy: a request
+/// offering only allow_always goes to the human card, never auto-escalated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_host_tool_missing_allow_once_is_not_escalated_to_allow_always() {
+    let Some(mut h) = Harness::start_bot_with_env(
+        bot_package(),
+        &[("MOCK_ALLOW_ALWAYS_ONLY", "1")],
+    )
+    .await
+    else {
+        return;
+    };
+    let waiter = spawn_turn(&h, "ask-tool", "t-bot-no-allow-once").await;
+    wait_for_activity(&h, |a| a.pending_permissions == 1).await;
+    h.acp
+        .cancel_prompt(&h.agent_id, h.session_id.clone())
+        .await
+        .expect("cancel");
+    let _ = tokio::time::timeout(RUN_TIMEOUT, waiter).await;
+    let events = h.events_through_terminator().await;
+    assert!(
+        events.iter().any(|(kind, _)| kind == "permission_request"),
+        "bot host tool without allow_once must ask the user: {events:?}"
+    );
+    h.finish().await;
+}
+
+/// Explicit host full access is the one tier allowed to fall back to
+/// allow_always when the agent offers no allow_once option.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_full_access_may_fall_back_to_allow_always_explicitly() {
+    let Some(mut h) = Harness::start_with_env(&[
+        ("MOCK_MODES", "opencode"),
+        ("MOCK_ALLOW_ALWAYS_ONLY", "1"),
+    ])
+    .await
+    else {
+        return;
+    };
+    h.acp
+        .apply_session_permission_tier(
+            &h.agent_id,
+            h.session_id.clone(),
+            crate::acp::session::PermissionTier::FullAccess,
+        )
+        .await
+        .expect("apply full-access tier");
+    assert_eq!(
+        h.run("ask-edit", "t-full-allow-always").await.unwrap(),
+        StopReason::EndTurn
+    );
+    let events = h.events_through_terminator().await;
+    assert!(
+        !events.iter().any(|(kind, _)| kind == "permission_request"),
+        "full access answers in the host without a card: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|(_, payload)| payload.to_string().contains("perm=always")),
+        "full access documents its allow_always fallback: {events:?}"
+    );
+    h.finish().await;
+}
+
+/// One unified tier application path confirms Ask / Accept-edits / Full-access
+/// on a no-native-mode engine and yields the same real ACP approval outcome:
+/// Ask parks the card, accept-edits auto-approves the edit, full access
+/// auto-approves the shell request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unified_permission_tiers_apply_and_confirm_on_opencode() {
+    let Some(mut h) = Harness::start_with_env(&[("MOCK_MODES", "opencode")]).await else {
+        return;
+    };
+    h.acp
+        .apply_session_permission_tier(
+            &h.agent_id,
+            h.session_id.clone(),
+            crate::acp::session::PermissionTier::Ask,
+        )
+        .await
+        .expect("apply ask tier");
+    assert_eq!(
+        h.acp.session_permission(&h.session_id).await.effective_tier,
+        crate::acp::session::PermissionTier::Ask
+    );
+    let waiter = spawn_turn(&h, "ask-edit", "t-ask").await;
+    wait_for_activity(&h, |a| a.pending_permissions == 1).await;
+    h.acp
+        .cancel_prompt(&h.agent_id, h.session_id.clone())
+        .await
+        .expect("cancel ask");
+    let _ = tokio::time::timeout(RUN_TIMEOUT, waiter).await;
+    let ask_events = h.events_through_terminator().await;
+    assert!(ask_events
+        .iter()
+        .any(|(kind, _)| kind == "permission_request"));
+
+    h.acp
+        .apply_session_permission_tier(
+            &h.agent_id,
+            h.session_id.clone(),
+            crate::acp::session::PermissionTier::AcceptEdits,
+        )
+        .await
+        .expect("apply accept-edits tier");
+    let accept = h.acp.session_permission(&h.session_id).await;
+    assert_eq!(
+        accept.effective_tier,
+        crate::acp::session::PermissionTier::AcceptEdits
+    );
+    assert!(accept.confirmed);
+    assert_eq!(
+        h.run("ask-edit", "t-accept").await.unwrap(),
+        StopReason::EndTurn
+    );
+    let accept_events = h.events_through_terminator().await;
+    assert!(!accept_events
+        .iter()
+        .any(|(kind, _)| kind == "permission_request"));
+
+    h.acp
+        .apply_session_permission_tier(
+            &h.agent_id,
+            h.session_id.clone(),
+            crate::acp::session::PermissionTier::FullAccess,
+        )
+        .await
+        .expect("apply full-access tier");
+    let full = h.acp.session_permission(&h.session_id).await;
+    assert_eq!(
+        full.effective_tier,
+        crate::acp::session::PermissionTier::FullAccess
+    );
+    assert!(full.confirmed);
+    assert_eq!(
+        h.run("ask-shell", "t-full").await.unwrap(),
+        StopReason::EndTurn
+    );
+    let full_events = h.events_through_terminator().await;
+    assert!(!full_events
+        .iter()
+        .any(|(kind, _)| kind == "permission_request"));
+    h.finish().await;
+}
+
+/// An explicit bot permission bias is installed in DriverState at session
+/// creation before any frontend round-trip.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_session_creation_applies_its_explicit_permission_tier() {
+    let mut bot = bot_package();
+    bot.permission_bias = crate::bots::PermissionBias::AcceptEdits;
+    let Some(h) = Harness::start_bot(bot).await else {
+        return;
+    };
+    let dto = h.acp.session_permission(&h.session_id).await;
+    assert_eq!(
+        dto.effective_tier,
+        crate::acp::session::PermissionTier::AcceptEdits
+    );
+    assert_eq!(
+        dto.host_override,
+        Some(crate::acp::session::PermissionTier::AcceptEdits)
+    );
+    assert!(dto.confirmed);
     h.finish().await;
 }
 

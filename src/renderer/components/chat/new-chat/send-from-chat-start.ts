@@ -104,7 +104,9 @@ function shownOptions(
   const shown = {
     models: session.models ?? null,
     modes: session.modes ?? null,
-    configOptions: session.configOptions
+    configOptions: session.configOptions,
+    ...(session.hostPermissionTier ? { hostPermissionTier: session.hostPermissionTier } : {}),
+    hostFullAccess: Boolean(session.hostFullAccess)
   }
   return { shown, pending: optionsToPending(shown) }
 }

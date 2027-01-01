@@ -212,4 +212,46 @@ describe('launchChat', () => {
     expect(seams.remapAgentChatSession).not.toHaveBeenCalled()
     setRouterNavigate(null)
   })
+
+  it('strips every bot launch field from a quick chat surface', async () => {
+    seams.finalizeChatLaunch.mockResolvedValue('sess-q')
+    const { started } = launchChat({
+      configId: 'claude',
+      projectId: '__unassigned__',
+      surface: { kind: 'quick' },
+      checkout: { launchCwd: '' },
+      botSlug: 'arch',
+      botHome: true,
+      botHomeTxn: 'txn-1',
+      botThoughtLevel: 'high',
+      botPermissionBias: 'full-access',
+      botAccountKey: 'claude:work',
+      botInitialRoute: {
+        poolId: 'auto',
+        slotId: null,
+        accountKey: 'claude:work',
+        agentId: 'claude',
+        providerId: null,
+        modelId: null,
+        thinkingLevel: null
+      }
+    })
+
+    await expect(started).resolves.toBe('sess-q')
+    const placeholder = seams.createLaunchPlaceholder.mock.calls[0]?.[0]
+    const finalize = seams.finalizeChatLaunch.mock.calls[0]?.[0]
+    for (const key of [
+      'botSlug',
+      'botHome',
+      'botHomeTxn',
+      'botThoughtLevel',
+      'botPermissionBias',
+      'botInitialRoute'
+    ]) {
+      expect(placeholder).not.toHaveProperty(key)
+      expect(finalize).not.toHaveProperty(key)
+    }
+    expect(finalize).not.toHaveProperty('accountKey')
+    expect(placeholder.kind).toBe('quick')
+  })
 })

@@ -669,7 +669,7 @@ impl State {
 
     /// No new session: the old chat stays as it was, with the reason on its
     /// banner. An agent spawned for the switch alone is stopped first.
-    fn roll_back_switch(&mut self, id: SwitchId, message: String, fx: &mut Vec<Effect>) {
+    pub(crate) fn roll_back_switch(&mut self, id: SwitchId, message: String, fx: &mut Vec<Effect>) {
         let Some(run) = self.switch_run(id).cloned() else {
             return;
         };

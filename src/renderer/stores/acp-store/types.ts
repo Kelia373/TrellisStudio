@@ -386,6 +386,7 @@ export interface AcpSession {
   pendingLauncherOptions?: {
     modelId?: string
     modeId?: string
+    permissionTier?: PermissionTierId
     configValues: Record<string, string>
   } | null
   /**
@@ -983,6 +984,7 @@ export interface AcpState {
     pending?: {
       modelId?: string
       modeId?: string
+      permissionTier?: PermissionTierId
       configValues: Record<string, string>
     } | null
     initialText?: string | null
@@ -1017,6 +1019,7 @@ export interface AcpState {
       | {
           modelId?: string
           modeId?: string
+          permissionTier?: PermissionTierId
           configValues: Record<string, string>
         }
       | null
@@ -1250,7 +1253,12 @@ export interface AcpState {
    */
   setSwitchPendingOption: (
     sessionId: SessionId,
-    patch: { modelId?: string; modeId?: string; configValues?: Record<string, string> }
+    patch: {
+      modelId?: string
+      modeId?: string
+      permissionTier?: PermissionTierId
+      configValues?: Record<string, string>
+    }
   ) => Promise<void>
   /**
    * Execute the switch: busy gate → handoff summary → `ensureLiveAgent`

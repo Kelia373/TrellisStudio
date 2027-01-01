@@ -835,24 +835,40 @@ pub(super) async fn drive_connection(
                     } else {
                         "host bot tool"
                     };
-                    let outcome = crate::acp::session::auto_allow_outcome(&options)
-                        .unwrap_or(RequestPermissionOutcome::Cancelled);
+                    // Only the explicit host full-access tier may fall back to
+                    // allow_always. Single-call policies must not widen a
+                    // one-shot approval into a persistent grant: without an
+                    // allow_once option they fall through to the explicit
+                    // human approval card below.
+                    let outcome = match crate::acp::session::auto_allow_outcome(&options, full_access)
                     {
-                        let mut state = perm_state.lock();
-                        state.signal_idle(&session_string);
-                    }
-                    log::info!(
-                        "[acp] {perm_agent_id} session {}: tool call {} {} ({reason})",
-                        crate::logging::redact_session_id(&session_string),
-                        tool_call.tool_call_id.0,
-                        if matches!(outcome, RequestPermissionOutcome::Selected(_)) {
-                            "allowed"
-                        } else {
-                            "cancelled (no allow option)"
+                        Some(outcome) => Some(outcome),
+                        None if full_access => Some(RequestPermissionOutcome::Cancelled),
+                        None => None,
+                    };
+                    if let Some(outcome) = outcome {
+                        {
+                            let mut state = perm_state.lock();
+                            state.signal_idle(&session_string);
                         }
+                        log::info!(
+                            "[acp] {perm_agent_id} session {}: tool call {} {} ({reason})",
+                            crate::logging::redact_session_id(&session_string),
+                            tool_call.tool_call_id.0,
+                            if matches!(outcome, RequestPermissionOutcome::Selected(_)) {
+                                "allowed"
+                            } else {
+                                "cancelled (no allow option)"
+                            }
+                        );
+                        let _ = responder.respond(RequestPermissionResponse::new(outcome));
+                        return Ok(());
+                    }
+                    log::warn!(
+                        "[acp] {perm_agent_id} session {}: tool call {} has no allow_once option under {reason}; asking the user instead of escalating to allow_always",
+                        crate::logging::redact_session_id(&session_string),
+                        tool_call.tool_call_id.0
                     );
-                    let _ = responder.respond(RequestPermissionResponse::new(outcome));
-                    return Ok(());
                 }
                 if perm_state.lock().is_ephemeral(&session_string) {
                     let decision =

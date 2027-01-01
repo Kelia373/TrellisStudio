@@ -290,9 +290,11 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
         patch.modelId === undefined
           ? prev?.configValues
           : agentWideValues(prev?.configValues ?? {}, targetOptions)
+      const modePicked = patch.modeId !== undefined
       const pendingOptions: PendingLauncherOptions = {
         modelId: patch.modelId ?? prev?.modelId,
-        modeId: patch.modeId ?? prev?.modeId,
+        modeId: modePicked ? patch.modeId : patch.permissionTier ? undefined : prev?.modeId,
+        permissionTier: patch.permissionTier ?? (modePicked ? undefined : prev?.permissionTier),
         configValues: { ...kept, ...patch.configValues }
       }
       return {
@@ -308,6 +310,7 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
     const hasPick =
       patch.modelId !== undefined ||
       patch.modeId !== undefined ||
+      patch.permissionTier !== undefined ||
       Object.keys(patch.configValues ?? {}).length > 0
     if (!hasPick) return
     void logFrontendError({

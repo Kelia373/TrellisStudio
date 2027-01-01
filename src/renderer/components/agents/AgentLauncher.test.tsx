@@ -39,6 +39,15 @@ vi.mock('@/components/chat/agent-model-selector/use-activated-agents', () => ({
   filterActivatedAgentEntries: (entries: readonly unknown[]) => [...entries]
 }))
 
+const { mockListBots } = vi.hoisted(() => ({
+  mockListBots: vi.fn(async () => ({ ok: true as const, data: [] as unknown[] }))
+}))
+
+vi.mock('@/lib/bots-api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/bots-api')>()
+  return { ...actual, listBots: mockListBots }
+})
+
 import {
   createFavoritesStore,
   FavoritesStoreContext,
@@ -1100,7 +1109,8 @@ describe('AgentLauncher ACP new thread', () => {
     await waitFor(() => expect(mockSendPrompt).toHaveBeenCalled())
     expect(mockApplyPendingLauncherOptions).toHaveBeenCalledWith('prepared-1', {
       modelId: 'm1',
-      modeId: 'agent',
+      modeId: undefined,
+      permissionTier: 'accept-edits',
       configValues: { model: 'm1', thinking: 'medium' }
     })
     expect(mockApplyPendingLauncherOptions.mock.invocationCallOrder[0]).toBeLessThan(
@@ -5210,6 +5220,20 @@ describe('AgentLauncher for a new quick chat', () => {
       screen.getByRole('heading', { level: 1, name: 'What should we do?' })
     ).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Workspace' })).not.toBeInTheDocument()
+  })
+
+  it('never offers a Run as bot picker in the quick chat launcher', async () => {
+    mockListBots.mockResolvedValueOnce({
+      ok: true as const,
+      data: [{ slug: 'writer', name: 'Writer' } as never]
+    })
+    renderQuickLauncher()
+    await screen.findByLabelText('Agent prompt')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(screen.queryByLabelText('Run as bot')).not.toBeInTheDocument()
+    expect(mockListBots).not.toHaveBeenCalled()
   })
 
   it('prepares the quick chat draft under the quick chat key, never a project session', async () => {

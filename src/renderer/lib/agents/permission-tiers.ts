@@ -120,11 +120,6 @@ export interface PermissionTierOption extends PermissionTierDefinition {
   /** Raw engine mode id sent through `session/set_mode` when the tier is enabled. */
   rawModeId: string | null
   /**
-   * Legacy flag kept for DTO compatibility. Always false: unknown native
-   * modes are never mapped onto full access.
-   */
-  fallback: boolean
-  /**
    * True when the host manages this tier instead of a native engine mode
    * (mode id is then the synthetic `hostPermissionModeId(tier)`).
    */
@@ -212,8 +207,8 @@ const PLAN_MODE_IDS = new Set(['plan', 'planmode', 'planning', 'architect'])
 
 const FULL_ACCESS_PRIORITY = [
   'bypasspermissions',
-  'bypasspermission',
   'bypass',
+  'bypasspermission',
   'yolo',
   'dontask',
   'fullaccess',
@@ -373,7 +368,6 @@ export function resolvePermissionTierOptions(
         ...definition,
         enabled: true,
         rawModeId: direct.id,
-        fallback: false,
         hostManaged: false,
         hostFullAccess: false
       }
@@ -386,7 +380,6 @@ export function resolvePermissionTierOptions(
       ...definition,
       enabled: true,
       rawModeId: null,
-      fallback: false,
       hostManaged: true,
       hostFullAccess: definition.id === 'full-access'
     }
