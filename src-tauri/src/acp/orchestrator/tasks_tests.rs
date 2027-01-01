@@ -453,3 +453,142 @@ async fn engine_capacity_queues_graph_tasks_and_starts_one_when_a_run_settles() 
     );
     engine.chat_closed("chat-1").await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn engine_single_capacity_slot_never_marks_two_graph_tasks_running() {
+    let Some(harness) = capacity_harness() else {
+        return;
+    };
+    let _serial = crate::acp::manager::real_loop_tests::TIMEOUT_TEST_LOCK
+        .lock()
+        .await;
+    let engine = harness.engine.clone();
+    engine
+        .update_settings(|settings| {
+            settings.max_running = 1;
+        })
+        .expect("settings");
+
+    let root = engine.caller_root(&harness.caller);
+    {
+        let mut graphs = engine.task_graphs.lock();
+        graphs
+            .entry(root.clone())
+            .or_default()
+            .add_tasks(
+                harness.caller.clone(),
+                vec![hanging_spec("a"), hanging_spec("b")],
+            )
+            .expect("graph");
+    }
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (inspect_tx, inspect_rx) = std::sync::mpsc::channel();
+    let holder_engine = engine.clone();
+    let holder_root = root.clone();
+    let holder = std::thread::spawn(move || {
+        let _guard = holder_engine.ledger.lock();
+        locked_tx.send(()).expect("lock signal");
+        inspect_rx.recv().expect("inspect command");
+        holder_engine
+            .task_graphs
+            .lock()
+            .get(&holder_root)
+            .map(TaskGraph::snapshots)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|task| task.state)
+            .collect::<Vec<_>>()
+    });
+    locked_rx.recv().expect("ledger locked");
+
+    let pump_engine = engine.clone();
+    let pump_root = root.clone();
+    let pump = tokio::spawn(async move {
+        pump_engine.pump_task_graph(&pump_root).await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    inspect_tx.send(()).expect("inspect");
+    let during_reservation = holder.join().expect("holder");
+    assert_eq!(
+        during_reservation,
+        vec![TaskState::Queued, TaskState::Queued],
+        "no graph task is published as Running before it holds a capacity slot"
+    );
+
+    pump.await.expect("pump");
+    let states = engine
+        .list_tasks(&harness.caller)
+        .into_iter()
+        .map(|task| task.state)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        vec![TaskState::Running, TaskState::Queued],
+        "the single slot starts one task and leaves the other queued"
+    );
+    engine.chat_closed("chat-1").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn engine_graph_task_start_refusal_settles_failed_instead_of_running() {
+    let Some(harness) = capacity_harness() else {
+        return;
+    };
+    let _serial = crate::acp::manager::real_loop_tests::TIMEOUT_TEST_LOCK
+        .lock()
+        .await;
+    let engine = harness.engine.clone();
+    engine
+        .update_settings(|settings| {
+            settings.max_running = 1;
+        })
+        .expect("settings");
+    let blocker = engine
+        .start(harness.caller.clone(), hanging_start())
+        .await
+        .expect("blocker starts");
+    let created = engine
+        .create_tasks(harness.caller.clone(), vec![hanging_spec("a")])
+        .await
+        .expect("task graph");
+    assert_eq!(created[0].state, TaskState::Queued);
+
+    engine
+        .update_settings(|settings| {
+            settings.enabled = false;
+        })
+        .expect("disable");
+    engine
+        .stop(harness.caller.clone(), blocker.run.clone())
+        .await
+        .expect("blocker stop");
+    let outcome = engine
+        .wait(
+            harness.caller.clone(),
+            blocker.run,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        .expect("blocker wait");
+    assert!(matches!(outcome, WaitOutcome::Settled(_)));
+
+    let mut states = Vec::new();
+    for _ in 0..200 {
+        states = engine
+            .list_tasks(&harness.caller)
+            .into_iter()
+            .map(|task| task.state)
+            .collect::<Vec<_>>();
+        if states == vec![TaskState::Failed] {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        states,
+        vec![TaskState::Failed],
+        "a disabled start refusal settles the task as Failed, not Running or parked"
+    );
+    engine.chat_closed("chat-1").await;
+}
