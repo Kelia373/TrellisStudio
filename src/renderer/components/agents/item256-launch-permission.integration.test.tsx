@@ -28,7 +28,10 @@ import {
   setComposerValue
 } from '@/components/chat/composer/chat-composer-test-helpers'
 import { prepareChatKey, useAcpStore } from '@/stores/acp-store'
-import { _resetComposerSessionsForTesting } from '@/stores/acp-store/composer-options'
+import {
+  _resetComposerSessionsForTesting,
+  composerOptionQueues
+} from '@/stores/acp-store/composer-options'
 import { FRESH } from '@/stores/acp-store/testkit'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useModelPoolsStore } from '@/stores/model-pools-store'
@@ -262,7 +265,13 @@ async function chooseFullAccessFromChip(): Promise<void> {
   )
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  // Let queued composer-options writes from the previous test settle before
+  // clearing the in-memory cache; otherwise a late write re-seeds the next
+  // test's launcher with the prior test's permission pick.
+  while (composerOptionQueues.size > 0) {
+    await Promise.allSettled([...composerOptionQueues.values()])
+  }
   ;(window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> }).__TAURI_INTERNALS__ = {}
   localStorage.clear()
   installHost()

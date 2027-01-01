@@ -55,6 +55,9 @@ pub(crate) enum MemoryTargetLevel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+// `Applied` and `Failed` are constructed by the Windows sink and test fakes;
+// non-Windows builds only ever return `Unsupported`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum TargetApplyOutcome {
     Applied,
     /// The WebView2 runtime predates the API or the platform has no WebView2.
