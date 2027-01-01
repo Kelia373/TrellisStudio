@@ -407,12 +407,16 @@ impl HostPlanServer {
     /// a shared Language Server restarted under another `agent_id`). Every
     /// token bound to the session is re-pointed to `agent_id` so its host
     /// frames route through the latest agent identity.
+    ///
+    /// Also returns the bot package the reused token was minted with, so a
+    /// reopen rebuilds the exact same bot-scoped MCP server name and flags the
+    /// session's live child already has.
     #[must_use]
-    pub fn reuse_session_credentials(
+    pub fn reuse_session_context(
         &self,
         agent_id: &str,
         real_session_id: &str,
-    ) -> Option<(u16, String, String)> {
+    ) -> Option<(u16, String, String, Option<crate::bots::SessionPackage>)> {
         let mut sessions = self.sessions.lock();
         let chosen = sessions
             .iter()
@@ -426,13 +430,32 @@ impl HostPlanServer {
                     !auth.reopen_pending && auth.real_session_id.as_deref() == Some(real_session_id)
                 })
             })
-            .map(|(token, auth)| (token.clone(), auth.provisional_sid.clone()))?;
+            .map(|(token, auth)| {
+                (
+                    token.clone(),
+                    auth.provisional_sid.clone(),
+                    auth.bot.clone(),
+                )
+            })?;
         for auth in sessions.values_mut() {
             if auth.real_session_id.as_deref() == Some(real_session_id) {
                 auth.agent_id = agent_id.to_string();
             }
         }
-        Some((self.port(), chosen.0, chosen.1))
+        Some((self.port(), chosen.0, chosen.1, chosen.2))
+    }
+
+    /// [`Self::reuse_session_context`] without the bot binding, kept for
+    /// tests that only need the wire credentials.
+    #[cfg(test)]
+    #[must_use]
+    pub fn reuse_session_credentials(
+        &self,
+        agent_id: &str,
+        real_session_id: &str,
+    ) -> Option<(u16, String, String)> {
+        self.reuse_session_context(agent_id, real_session_id)
+            .map(|(port, token, provisional_sid, _bot)| (port, token, provisional_sid))
     }
 
     /// Mark an accepted prompt turn as active before the agent can call tools.
@@ -746,6 +769,31 @@ impl HostPlanServer {
         }
         if req.kind == FrameKind::DescribeComu {
             return comu::describe_comu_reply();
+        }
+        if matches!(
+            &req.kind,
+            FrameKind::BotMemory
+                | FrameKind::BotItem
+                | FrameKind::BotMail
+                | FrameKind::BotComposio
+        ) {
+            if auth.bot.is_none() {
+                return FrameReply::err("this session is not bound to a bot");
+            }
+            // A reused older MCP child must never act as its idle bot session
+            // while a different session of the same runtime agent is active:
+            // that is how bot tools would leak into a plain or quick chat.
+            let bound = auth.real_session_id.as_deref();
+            let active = self.active_turns.routable(&auth.agent_id);
+            let bound_is_active = bound.is_some_and(|session_id| active.contains(session_id));
+            if !active.is_empty() && !bound_is_active {
+                log::warn!(
+                    "[host-mcp] rejected a bot tool call from a stale session child (bound session not active)"
+                );
+                return FrameReply::err(
+                    "stale session: this MCP child does not belong to the active session",
+                );
+            }
         }
         if req.kind == FrameKind::BotMemory {
             let Some(bot) = auth.bot.as_ref() else {

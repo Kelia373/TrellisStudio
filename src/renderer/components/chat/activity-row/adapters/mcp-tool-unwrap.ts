@@ -5,7 +5,9 @@
  *
  * - Antigravity: `title` is `call_mcp_tool` and `rawInput` is
  *   `{ ServerName, ToolName, Arguments }`.
- * - Claude Code: `mcp__troupe__bot_send` / `mcp__trellis__bot_send`.
+ * - Claude Code: `mcp__troupe__bot_send` / `mcp__trellis__bot_send`; bot
+ *   sessions may carry a token-scoped server name such as
+ *   `mcp__troupe_bot_ab12cd34__bot_send`.
  * - Codex: `troupe:bot_send` or the bare `bot_send`.
  * - OpenCode: `troupe_bot_send`, sometimes with a JSON-string `rawInput` and a
  *   JSON-string `content` result.

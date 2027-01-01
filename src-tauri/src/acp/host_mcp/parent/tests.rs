@@ -1820,6 +1820,65 @@ fn same_agent_resume_keeps_the_old_token_valid_for_bot_item_add() {
 }
 
 #[test]
+fn stale_bot_mcp_child_is_rejected_while_a_plain_session_is_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app-data");
+    std::fs::create_dir_all(&root).unwrap();
+    let package = crate::bots::Bots::new(&root)
+        .save(crate::bots::SaveBotRequest {
+            slug: None,
+            name: "Arch".to_string(),
+            avatar: None,
+            engine_binding: Default::default(),
+            memory_mode: Default::default(),
+            include_user_md: true,
+            mcp_mode: Default::default(),
+            mcp_server_ids: Vec::new(),
+            skill_mode: Default::default(),
+            skill_names: Vec::new(),
+            permission_bias: Default::default(),
+            extra_args: Vec::new(),
+            template_id: None,
+            default_working_dir: None,
+            enabled: true,
+        })
+        .and_then(|_| crate::bots::Bots::new(&root).session_package("arch"))
+        .unwrap();
+    let server = HostPlanServer::start(vec![], None);
+    server.set_bot_items_root_for_tests(&root);
+    let (_, bot_token, bot_prov) = server.register_session_for("agent-1", Some(package));
+    server.bind_session(&bot_token, "bot-session");
+    // Another session of the same runtime agent is the one actually running.
+    server.begin_turn("agent-1", "quick-session");
+    let frame = serde_json::json!({
+        "token": bot_token,
+        "session_id": bot_prov,
+        "kind": "bot_mail",
+        "bot_tool": "bot_list",
+        "bot_input": {}
+    });
+    let runtime = Runtime::new().unwrap();
+    runtime.block_on(async {
+        let reply = connect_and_send(server.port(), &frame).await;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("stale session"),
+            "{reply}"
+        );
+    });
+    // The bot's own active turn is still accepted.
+    server.end_turn("agent-1", "quick-session");
+    server.begin_turn("agent-1", "bot-session");
+    runtime.block_on(async {
+        let reply = connect_and_send(server.port(), &frame).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+    });
+}
+
+#[test]
 fn successful_reopen_leaves_other_sessions_tokens_alone() {
     let fx = reopen_fixture();
     let (_, other, _) = fx.server.register_session("agent-1");

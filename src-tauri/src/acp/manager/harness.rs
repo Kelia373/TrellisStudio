@@ -15,8 +15,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use agent_client_protocol::schema::v1::{
-    AgentCapabilities, ContentBlock, SessionConfigOptionCategory, SessionConfigSelectOption,
-    StopReason,
+    AgentCapabilities, ContentBlock, McpServer, SessionConfigOptionCategory,
+    SessionConfigSelectOption, StopReason,
 };
 use parking_lot::Mutex;
 
@@ -313,6 +313,49 @@ fn harness_session_options(
     (options, models)
 }
 
+/// One MCP server the host attached to a fake `session/new`, reduced to the
+/// fields tests inspect: the server name and its stdio environment pairs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessSessionMcpServer {
+    pub name: String,
+    pub env: Vec<(String, String)>,
+}
+
+/// One fake `session/new`'s MCP server list, keyed by the created session id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessSessionMcp {
+    pub session_id: String,
+    pub servers: Vec<HarnessSessionMcpServer>,
+}
+
+fn captured_mcp_servers(mcp_servers: &[McpServer]) -> Vec<HarnessSessionMcpServer> {
+    mcp_servers
+        .iter()
+        .map(|server| match server {
+            McpServer::Stdio(stdio) => HarnessSessionMcpServer {
+                name: stdio.name.clone(),
+                env: stdio
+                    .env
+                    .iter()
+                    .map(|pair| (pair.name.clone(), pair.value.clone()))
+                    .collect(),
+            },
+            McpServer::Http(http) => HarnessSessionMcpServer {
+                name: http.name.clone(),
+                env: Vec::new(),
+            },
+            McpServer::Sse(sse) => HarnessSessionMcpServer {
+                name: sse.name.clone(),
+                env: Vec::new(),
+            },
+            _ => HarnessSessionMcpServer {
+                name: String::new(),
+                env: Vec::new(),
+            },
+        })
+        .collect()
+}
+
 /// Observable state of one fake ACP agent process.
 #[derive(Debug, Clone)]
 pub struct HarnessAgent {
@@ -325,6 +368,7 @@ struct HarnessAgentState {
     sessions: HashSet<String>,
     ephemeral: HashSet<String>,
     session_cwds: HashMap<String, PathBuf>,
+    new_session_mcp: Vec<HarnessSessionMcp>,
     prompts: Vec<String>,
     new_session_attempts: usize,
     closed_sessions: Vec<String>,
@@ -383,6 +427,13 @@ impl HarnessAgent {
     #[must_use]
     pub fn new_session_attempts(&self) -> usize {
         self.state.lock().new_session_attempts
+    }
+
+    /// Every accepted fake `session/new`'s attached MCP server list, in call
+    /// order. Failed `session/new` attempts are not recorded.
+    #[must_use]
+    pub fn new_session_mcp_servers(&self) -> Vec<HarnessSessionMcp> {
+        self.state.lock().new_session_mcp.clone()
     }
 
     #[must_use]
@@ -667,9 +718,11 @@ fn spawn_fake_process(
             match command {
                 AcpCommand::NewSession {
                     cwd,
+                    mcp_servers,
                     stable_agent_namespace,
                     runtime_agent_id,
                     project_id,
+                    quick_chat_id,
                     ephemeral,
                     ephemeral_binding,
                     account_key,
@@ -726,6 +779,10 @@ fn spawn_fake_process(
                         inner
                             .session_cwds
                             .insert(session_id.clone(), PathBuf::from(&cwd));
+                        inner.new_session_mcp.push(HarnessSessionMcp {
+                            session_id: session_id.clone(),
+                            servers: captured_mcp_servers(&mcp_servers),
+                        });
                         if ephemeral {
                             inner.ephemeral.insert(session_id.clone());
                             inner.ephemeral_accounts.insert(
@@ -746,7 +803,15 @@ fn spawn_fake_process(
                         if let (Some(persistence), Some(registration)) =
                             (persistence.as_ref(), durable_registration)
                         {
-                            if let Err(error) = persistence.register_session(registration).await {
+                            let registered = match quick_chat_id.clone() {
+                                Some(chat_id) => {
+                                    persistence
+                                        .register_quick_session(registration, chat_id)
+                                        .await
+                                }
+                                None => persistence.register_session(registration).await,
+                            };
+                            if let Err(error) = registered {
                                 let mut inner = task_state.lock();
                                 inner.sessions.remove(&session_id);
                                 inner.ephemeral.remove(&session_id);
@@ -807,7 +872,7 @@ fn spawn_fake_process(
                         modes: None,
                         models,
                         config_options,
-                        cwd: None,
+                        cwd: quick_chat_id.map(|_| cwd),
                         antigravity_tier: None,
                         agent_id: None,
                         session_binding: None,

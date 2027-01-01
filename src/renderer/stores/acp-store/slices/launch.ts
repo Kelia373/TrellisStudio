@@ -1562,18 +1562,19 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             ...((mergedReal.kind ?? baseEntry?.kind ?? placeholderEntry?.kind)
               ? { kind: (mergedReal.kind ?? baseEntry?.kind ?? placeholderEntry?.kind)! }
               : {}),
-            ...((mergedReal.botSlug ?? baseEntry?.botSlug ?? placeholderEntry?.botSlug)
+            ...(!quick && (mergedReal.botSlug ?? baseEntry?.botSlug ?? placeholderEntry?.botSlug)
               ? {
                   botSlug: mergedReal.botSlug ?? baseEntry?.botSlug ?? placeholderEntry?.botSlug
                 }
               : {}),
-            ...((mergedReal.botHome ?? baseEntry?.botHome ?? placeholderEntry?.botHome)
+            ...(!quick && (mergedReal.botHome ?? baseEntry?.botHome ?? placeholderEntry?.botHome)
               ? { botHome: true }
               : {}),
-            ...((mergedReal.botHomeTxn ??
-            baseEntry?.botHomeTxn ??
-            placeholderEntry?.botHomeTxn ??
-            botHomeTxn)
+            ...(!quick &&
+            (mergedReal.botHomeTxn ??
+              baseEntry?.botHomeTxn ??
+              placeholderEntry?.botHomeTxn ??
+              botHomeTxn)
               ? {
                   botHomeTxn:
                     mergedReal.botHomeTxn ??
@@ -1582,9 +1583,10 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
                     botHomeTxn
                 }
               : {}),
-            ...((mergedReal.botSessionKind ??
-            baseEntry?.botSessionKind ??
-            placeholderEntry?.botSessionKind)
+            ...(!quick &&
+            (mergedReal.botSessionKind ??
+              baseEntry?.botSessionKind ??
+              placeholderEntry?.botSessionKind)
               ? {
                   botSessionKind: (mergedReal.botSessionKind ??
                     baseEntry?.botSessionKind ??

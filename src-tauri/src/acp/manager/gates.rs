@@ -426,6 +426,32 @@ async fn oauth_header(
     }
 }
 
+/// The MCP server name the host injects for one session.
+///
+/// Plain sessions keep the historical `troupe` name. A bot-bound session gets
+/// a token-scoped name so an engine that caches MCP children by server name
+/// across sessions (a shared language server, for example) can never reuse a
+/// bot session's child — with its bot-only tools — for a plain or quick chat,
+/// or share one bot session's child with another session. The name is derived
+/// from the session token, which is reused across a reopen of the same
+/// session, so reopening keeps the same server identity.
+#[must_use]
+pub(super) fn internal_mcp_server_name(bot_bound: bool, token: &str) -> String {
+    if !bot_bound {
+        return "troupe".to_string();
+    }
+    let suffix: String = token
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    if suffix.is_empty() {
+        "troupe_bot".to_string()
+    } else {
+        format!("troupe_bot_{suffix}")
+    }
+}
+
 /// Build the internal `troupe` MCP server config (for the `plan` tool; stdio self-spawn) to
 /// prepend into a session's `mcp_servers`. The agent spawns
 /// `current_exe() --internal-mcp-plan-server` as a child; the child reads
@@ -471,7 +497,8 @@ pub(super) fn build_internal_plan_stdio(
             "1",
         ));
     }
-    let stdio = McpServerStdio::new("troupe".to_string(), exe)
+    let server_name = internal_mcp_server_name(bot_memory || bot_items || bot_composio, token);
+    let stdio = McpServerStdio::new(server_name, exe)
         .args(vec![crate::acp::host_mcp::CHILD_ARG.to_string()])
         .env(env);
     vec![McpServer::Stdio(stdio)]

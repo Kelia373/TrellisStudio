@@ -1164,6 +1164,58 @@ describe('ChatMessage three-part layout: fold, exposed bot status rows, reply', 
     expect(again).toHaveTextContent('Release on Fridays')
     expect(again).toHaveTextContent('Restored item title')
   })
+
+  it('keeps an ordinary quick-chat tool call as a normal card while a real bot_send renders a dispatch row', () => {
+    const ordinary: TimelineItem = {
+      kind: 'tool',
+      key: 'tool-ordinary',
+      tool: botTool({
+        toolCallId: 'tool-ordinary',
+        title: 'send_message',
+        rawInput: { to: 'team', type: 'status', body: 'Greeting complete' }
+      })
+    }
+    const first = render(
+      <ChatMessageList
+        items={[userItem, ordinary, finalAgentItem]}
+        sessionId="session-1"
+        showRunningIndicator={false}
+      />
+    )
+    expect(document.querySelector('[data-bot-activity-rows]')).toBeNull()
+    expect(screen.queryByText('已交给')).toBeNull()
+    expect(screen.queryByText('目标 Bot')).toBeNull()
+    expect(screen.queryByText('派发任务')).toBeNull()
+    first.unmount()
+
+    const real: TimelineItem = {
+      kind: 'tool',
+      key: 'tool-real-send',
+      tool: botTool({
+        toolCallId: 'tool-real-send',
+        title: 'mcp__troupe__bot_send',
+        rawInput: {
+          to_bot_slug: 'writer',
+          msg_type: 'handoff',
+          subject: 'Check the build',
+          body: 'Please check'
+        },
+        rawOutput: { mail_id: 'mail-1', thread_id: 'thread-1', status: 'replied' }
+      })
+    }
+    render(
+      <ChatMessageList
+        items={[userItem, real, finalAgentItem]}
+        sessionId="session-1"
+        showRunningIndicator={false}
+      />
+    )
+    const section = document.querySelector('[data-bot-activity-rows]') as HTMLElement
+    expect(section).toBeInTheDocument()
+    expect(section.querySelectorAll('[data-activity-row]')).toHaveLength(1)
+    expect(section).toHaveTextContent('writer')
+    expect(section).toHaveTextContent('Check the build')
+  })
 })
 
 describe('ChatMessageList item wake capsule', () => {

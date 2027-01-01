@@ -2174,6 +2174,20 @@ impl AcpManager {
         mcp_servers: Vec<McpServer>,
         mut context: SessionCreationContext,
     ) -> Result<NewSessionOutcome, String> {
+        if context.quick_chat_id.is_some() && context.bot.is_some() {
+            return Err("a quick chat cannot be bound to a bot".to_string());
+        }
+        if context.quick_chat_id.is_some() {
+            let bot_overlay = self
+                .bot_overlays
+                .lock()
+                .get(agent_id)
+                .is_some_and(|entry| !entry.slug.is_empty());
+            let provider_bot = self.provider_agents.lock().contains_key(agent_id);
+            if bot_overlay || provider_bot {
+                return Err("a quick chat cannot run on a bot process".to_string());
+            }
+        }
         if let Some(raw) = context
             .account_key
             .as_deref()
@@ -2779,20 +2793,41 @@ impl AcpManager {
         // A token from an earlier create or reload on another agent stays
         // valid here: that agent's child can still hold it, and the reopen can
         // fail. `settle_reopen_plan_token` drops it once the reopen succeeds.
-        let (port, token, provisional_sid, new_token) = match self
+        // A bot-bound token stays authoritative for its session even when the
+        // reopen caller passed no bot package (a live bot chat reopened as a
+        // plain session), so its server name and flags stay identical; a plain
+        // token is never reused for a bot-bound reopen.
+        let (port, token, provisional_sid, new_token, effective_bot) = match self
             .host_plan_server
-            .reuse_session_credentials(&agent_id.0, session_id)
+            .reuse_session_context(&agent_id.0, session_id)
         {
-            Some((port, token, provisional_sid)) => (port, token, provisional_sid, None),
-            None => {
+            Some((port, token, provisional_sid, existing_bot))
+                if existing_bot.is_some() || bot.is_none() =>
+            {
+                (
+                    port,
+                    token,
+                    provisional_sid,
+                    None,
+                    existing_bot.or_else(|| bot.cloned()),
+                )
+            }
+            _ => {
                 let (port, token, provisional_sid) = self
                     .host_plan_server
                     .register_session_for(&agent_id.0, bot.cloned());
                 self.host_plan_server
                     .bind_reopen_session(&token, session_id);
-                (port, token.clone(), provisional_sid, Some(token))
+                (
+                    port,
+                    token.clone(),
+                    provisional_sid,
+                    Some(token),
+                    bot.cloned(),
+                )
             }
         };
+        let bot = effective_bot.as_ref();
         let bot_memory = bot.is_some_and(crate::acp::host_mcp::bot_tools::memory_enabled);
         let bot_items = bot.is_some();
         let bot_composio =
