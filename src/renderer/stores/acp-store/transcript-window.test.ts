@@ -394,6 +394,32 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     )
   }
 
+  /**
+   * A window head with an older host page before it: the interval scroll-up
+   * can backfill is `[older.seq, head.seq)`, so tool cards in that range are
+   * genuinely recoverable. The live window holds only the head (the older row
+   * was already trimmed from memory and stays in the cached payload).
+   */
+  function backfillWindow(sid: string, headSeq = 1000) {
+    const older: ChatMessage = {
+      id: 'm-older',
+      role: 'user',
+      blocks: [{ type: 'text', text: 'older page row' }],
+      streaming: false,
+      timestamp: 0,
+      seq: 0
+    }
+    const head: ChatMessage = {
+      id: 'm-head',
+      role: 'agent',
+      blocks: [{ type: 'text', text: 'current head' }],
+      streaming: false,
+      timestamp: 1,
+      seq: headSeq
+    }
+    return { older, head, payloadMessages: [older, head], liveMessages: [head] }
+  }
+
   /** Minimal metadata entry for a cached payload. */
   function fakeMetadata(sid: string, count: number) {
     return {
@@ -1418,6 +1444,7 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const sid = 's-tools-budget'
     seedSession(sid, 'agent-1', false)
     _setTranscriptByteBudgetForTesting(5000)
+    const window = backfillWindow(sid)
     const finished = Array.from(
       { length: 30 },
       (_, i): ToolCall => ({
@@ -1430,12 +1457,13 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     )
     const inFlight: ToolCall = { toolCallId: 'live-1', status: 'in_progress', seq: 600 }
     setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 1),
-      messages: buildMessages(1),
+      metadata: fakeMetadata(sid, 2),
+      messages: window.payloadMessages,
       toolCalls: [...finished, inFlight]
     })
     useAcpStore.setState({
       activeSessionId: sid,
+      messages: { [sid]: window.liveMessages },
       toolCalls: { [sid]: [...finished, inFlight] }
     })
     useAcpStore.getState()._onToolCallUpdate({
@@ -1455,6 +1483,7 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const sid = 's-late-update'
     seedSession(sid, 'agent-1', false)
     _setTranscriptByteBudgetForTesting(5000)
+    const window = backfillWindow(sid)
     const finished = Array.from(
       { length: 30 },
       (_, i): ToolCall => ({
@@ -1465,11 +1494,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       })
     )
     setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 1),
-      messages: buildMessages(1),
+      metadata: fakeMetadata(sid, 2),
+      messages: window.payloadMessages,
       toolCalls: finished
     })
-    useAcpStore.setState({ activeSessionId: sid, toolCalls: { [sid]: finished } })
+    useAcpStore.setState({
+      activeSessionId: sid,
+      messages: { [sid]: window.liveMessages },
+      toolCalls: { [sid]: finished }
+    })
     const afterTrim = useAcpStore.getState().toolCalls[sid]
     expect(afterTrim.length).toBeLessThan(30)
     expect(afterTrim.some((c) => c.toolCallId === 'fin-0')).toBe(false)
@@ -1490,6 +1523,7 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const sid = 's-subagent-budget'
     seedSession(sid, 'agent-1', false)
     _setTranscriptByteBudgetForTesting(5000)
+    const window = backfillWindow(sid)
     const dispatch = subagentToolCall(
       { state: { activity: 'idle', end: { reason: 'completed' } } },
       { toolCallId: 'dispatch-1', status: 'completed', seq: 0 }
@@ -1505,11 +1539,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       })
     )
     setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 1),
-      messages: buildMessages(1),
+      metadata: fakeMetadata(sid, 2),
+      messages: window.payloadMessages,
       toolCalls: [dispatch, ...children]
     })
-    useAcpStore.setState({ activeSessionId: sid, toolCalls: { [sid]: [dispatch, ...children] } })
+    useAcpStore.setState({
+      activeSessionId: sid,
+      messages: { [sid]: window.liveMessages },
+      toolCalls: { [sid]: [dispatch, ...children] }
+    })
     useAcpStore.getState()._onToolCall({
       agentId: 'agent-1',
       sessionId: sid,
@@ -1527,6 +1565,7 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const sid = 's-edit-summary'
     seedSession(sid, 'agent-1', false)
     _setTranscriptByteBudgetForTesting(2500)
+    const window = backfillWindow(sid)
     const edit: ToolCall = {
       toolCallId: 'edit-0',
       title: 'Edit a.ts',
@@ -1549,11 +1588,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     )
     const all = [edit, ...reads]
     setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 1),
-      messages: buildMessages(1),
+      metadata: fakeMetadata(sid, 2),
+      messages: window.payloadMessages,
       toolCalls: all
     })
-    useAcpStore.setState({ activeSessionId: sid, toolCalls: { [sid]: all } })
+    useAcpStore.setState({
+      activeSessionId: sid,
+      messages: { [sid]: window.liveMessages },
+      toolCalls: { [sid]: all }
+    })
     const calls = useAcpStore.getState().toolCalls[sid]
     expect(calls.length).toBeLessThan(all.length)
     expect(calls[0]).toEqual({
@@ -1572,6 +1615,7 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const sid = 's-move-summary'
     seedSession(sid, 'agent-1', false)
     _setTranscriptByteBudgetForTesting(2500)
+    const window = backfillWindow(sid)
     const move: ToolCall = {
       toolCallId: 'move-0',
       kind: 'move',
@@ -1592,11 +1636,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     )
     const all = [move, ...reads]
     setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 1),
-      messages: buildMessages(1),
+      metadata: fakeMetadata(sid, 2),
+      messages: window.payloadMessages,
       toolCalls: all
     })
-    useAcpStore.setState({ activeSessionId: sid, toolCalls: { [sid]: all } })
+    useAcpStore.setState({
+      activeSessionId: sid,
+      messages: { [sid]: window.liveMessages },
+      toolCalls: { [sid]: all }
+    })
     const summary = useAcpStore.getState().toolCalls[sid][0]
     expect(summary?.restoredSummary).toBe(true)
     expect(summary?.locations).toEqual([{ path: 'src/old.ts' }, { path: 'src/new.ts' }])
@@ -1606,6 +1654,7 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const sid = 's-multi-edit-summary'
     seedSession(sid, 'agent-1', false)
     _setTranscriptByteBudgetForTesting(2500)
+    const window = backfillWindow(sid)
     const edit: ToolCall = {
       toolCallId: 'multi-0',
       kind: 'edit',
@@ -1629,11 +1678,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     )
     const all = [edit, ...reads]
     setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 1),
-      messages: buildMessages(1),
+      metadata: fakeMetadata(sid, 2),
+      messages: window.payloadMessages,
       toolCalls: all
     })
-    useAcpStore.setState({ activeSessionId: sid, toolCalls: { [sid]: all } })
+    useAcpStore.setState({
+      activeSessionId: sid,
+      messages: { [sid]: window.liveMessages },
+      toolCalls: { [sid]: all }
+    })
     const summary = useAcpStore.getState().toolCalls[sid][0]
     expect(summary?.restoredSummary).toBe(true)
     expect(summary?.locations).toEqual([{ path: 'src/a.ts' }, { path: 'src/b.ts' }])

@@ -1032,6 +1032,85 @@ async fn deleted_session_event_is_skipped_without_failing_the_relay() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// P0-1: a durable relay event whose writer rejects it (unhealthy / stopped)
+/// must not allocate or advance the relay's seq, must not be fanned out with a
+/// seq that looks durable, and must not move the durable frontier. Only a
+/// record actually accepted for persistence may carry a session seq.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_durable_write_does_not_advance_or_broadcast_a_seq() {
+    let root = temp_dir("rejected-write");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let persistence = SessionPersistence::open(root.join("sessions"))
+        .await
+        .unwrap();
+    persistence
+        .register_session(SessionRegistration {
+            session_id: "sess-fail".to_string(),
+            cwd,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let relay = Arc::new(WsRelaySink::with_persistence(8, persistence.clone()));
+    let (_client, mut rx, _replay, _head) = relay
+        .subscribe("sess-fail", None, None, &CancellationToken::new())
+        .await;
+
+    // Inject a durable write failure: the writer rejects the record.
+    persistence.reject_next_enqueue_for_test();
+
+    let event = relay.record_user_prompt(
+        "sess-fail",
+        json!({"sessionId": "sess-fail", "turnId": "turn-1", "content": []}),
+    );
+    assert_eq!(event.seq, 0, "no seq may be allocated for a failed write");
+    persistence.reject_next_enqueue_for_test();
+    relay.emit(&AcpEvent {
+        sid: Some("sess-fail".to_string()),
+        type_: "acp:message_chunk",
+        payload: json!({"agentId": "a-1", "sessionId": "sess-fail", "message": "lost"}),
+    });
+    assert!(
+        drain_rx(&mut rx).is_empty(),
+        "nothing may be broadcast as a durable session seq"
+    );
+    assert_eq!(
+        relay.session_watermark("sess-fail"),
+        0,
+        "the relay frontier does not advance for a rejected write"
+    );
+    assert_eq!(
+        persistence.last_seq("sess-fail").unwrap(),
+        0,
+        "the durable frontier stays at zero"
+    );
+    assert!(
+        persistence.replay_after("sess-fail", 0).unwrap().is_empty(),
+        "the JSONL stays empty"
+    );
+
+    // The refusal is fail-closed, not poisoning: the next accepted record
+    // takes seq 1 and reaches the durable log with no discarded hole.
+    let accepted = relay.record_user_prompt(
+        "sess-fail",
+        json!({"sessionId": "sess-fail", "turnId": "turn-2", "content": []}),
+    );
+    assert_eq!(accepted.seq, 1);
+    let delivered = drain_rx(&mut rx);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].seq, 1);
+    persistence.flush_session("sess-fail").await.unwrap();
+    let records = persistence.replay_after("sess-fail", 0).unwrap();
+    assert_eq!(
+        records.iter().map(|record| record.seq).collect::<Vec<_>>(),
+        vec![1]
+    );
+
+    persistence.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Title metadata events (`session_info_update` for agent-supplied titles,
 /// `local_title_generated` for background titles) publish a `chat_history`
 /// delta so connected sidebars refetch the host index and pick up the new

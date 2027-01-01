@@ -479,10 +479,13 @@ impl EventSink for WsRelaySink {
                     }
                 }
                 // Session-scoped: assign seq, persist, append and fan out in
-                // one critical section.
-                self.publish(sid, type_, event.payload.clone(), tier);
-                if let Some(turn_id) = &terminated_turn {
-                    self.turn_watermark.record_completed(sid, turn_id);
+                // one critical section. A fail-closed publish returns seq 0:
+                // the record was neither persisted nor numbered.
+                let published = self.publish(sid, type_, event.payload.clone(), tier);
+                if published.seq > 0 {
+                    if let Some(turn_id) = &terminated_turn {
+                        self.turn_watermark.record_completed(sid, turn_id);
+                    }
                 }
             }
             None => {

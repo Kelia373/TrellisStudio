@@ -19,7 +19,6 @@ import {
   type SessionId
 } from '@/lib/acp-api'
 import type { AgentSwitchRecord } from '@/lib/acp-history-persistence'
-import { noteHostConfirmedEvent } from '@/lib/acp-history-persistence'
 import { persistenceApi } from '@/lib/api'
 import { logFrontendError } from '@/lib/log-api'
 import { canonicalizeRoutingAccountKey } from '@/stores/quota-store'
@@ -982,7 +981,6 @@ export const createSwitchSlice: StateCreator<AcpState, [], [], SwitchSliceState>
     // Ordering boundary: land buffered text before the switch splice runs.
     flushCoalescedSync()
     if (isHistoryCoveredEvent(e.sessionId, eventSeq)) return
-    noteHostConfirmedEvent(e.sessionId, eventSeq)
     set((s) => {
       if (!acceptsSessionTranscriptEvents(s.sessions[e.sessionId])) return {}
       const seq = typeof eventSeq === 'number' && Number.isFinite(eventSeq) ? eventSeq : nextSeq()

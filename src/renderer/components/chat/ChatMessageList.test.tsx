@@ -1135,9 +1135,19 @@ describe('ChatMessage three-part layout: fold, exposed bot status rows, reply', 
         })
       ]
     }
-    // Host-projected durable tool calls keep rawInput/content; the restored
-    // calls must still render after unmounting/remounting the list.
+    // Host-projected durable tool calls keep rawInput/content/rawOutput; the
+    // restored calls must still render after unmounting/remounting the list.
     const restored = restoredToolCalls({ toolCalls: restoredPayload.toolCalls as ToolCall[] })
+    expect(restored.find((tool) => tool.toolCallId === 'restored-send')?.rawOutput).toEqual({
+      mail_id: 'mail-restored',
+      thread_id: 'thread-restored',
+      status: 'replied'
+    })
+    expect(
+      restored.every(
+        (tool) => tool.toolCallId !== 'restored-memory' || tool.rawOutput === undefined
+      )
+    ).toBe(true)
     const items = buildTimeline(restoredPayload.messages, restored)
     const renderList = (): React.JSX.Element => (
       <ChatMessageList items={items} sessionId="session-1" showRunningIndicator={false} />

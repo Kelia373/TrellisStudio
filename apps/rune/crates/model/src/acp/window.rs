@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::diff_stat::content_diff_stat;
 use super::types::Object;
-use super::{Effect, State};
+use super::{Effect, State, js};
 use crate::js_trim;
 
 /// Why the model asked for a session's durable payload.
@@ -25,6 +25,8 @@ pub enum PayloadRead {
     /// The budget's one-shot durability probe for a session with no cached
     /// host payload.
     Trim,
+    /// `hydrateColdSession`: reload a transcript the budget released.
+    Hydrate,
 }
 
 /// Why the model asked the host to read a session's payload again.
@@ -73,13 +75,135 @@ impl State {
             PayloadRead::Walk(open) => self.on_walk_payload(open, outcome.ok().flatten(), fx),
             PayloadRead::OlderBand(band) => self.on_band_payload(*band, outcome.ok().flatten(), fx),
             PayloadRead::Trim => self.on_trim_payload(&session_id, outcome, fx),
+            PayloadRead::Hydrate => self.on_hydrate_payload(&session_id, outcome, fx),
         }
     }
 
-    /// `clearSessionBackfill`: the reader is back at the live edge. Retention
-    /// is enforced by the renderer's global byte budget, not a fixed message
-    /// count, so clearing the scroll-back allowance does not trim by itself.
-    pub(crate) fn clear_session_backfill(&mut self, _session_id: &str, _fx: &mut Vec<Effect>) {
+    /// `hydrateColdSession`: read the released session's durable payload.
+    pub(crate) fn hydrate_cold_session(&mut self, session_id: String, fx: &mut Vec<Effect>) {
+        if !self
+            .sessions
+            .get(&session_id)
+            .is_some_and(|session| session.rest.get("transcriptReleased") == Some(&Value::Bool(true)))
+        {
+            return;
+        }
+        fx.push(Effect::ReadSessionPayload {
+            session_id,
+            read: PayloadRead::Hydrate,
+        });
+    }
+
+    /// `hydrateColdSession`'s payload answer: reinstall the transcript only
+    /// while the session is still released (a close/delete or a newer hydrate
+    /// wins). Mirrors the renderer's `hydrateColdSession`.
+    pub(crate) fn on_hydrate_payload(
+        &mut self,
+        session_id: &str,
+        outcome: PayloadReadOutcome,
+        fx: &mut Vec<Effect>,
+    ) {
+        let loaded = match outcome {
+            Ok(Some(payload)) => payload,
+            Ok(None) => {
+                if !self.sessions.contains_key(session_id) {
+                    return;
+                }
+                fx.push(Effect::warn(
+                    "acp.hydrateColdSession",
+                    format!("No persisted history to restore cold session {session_id}"),
+                ));
+                return;
+            }
+            Err(message) => {
+                fx.push(Effect::warn(
+                    "acp.hydrateColdSession",
+                    format!("Failed to hydrate cold session {session_id}: {message}"),
+                ));
+                return;
+            }
+        };
+        if !self
+            .sessions
+            .get(session_id)
+            .is_some_and(|session| session.rest.get("transcriptReleased") == Some(&Value::Bool(true)))
+        {
+            return;
+        }
+        let Some(projected) = super::history_install::installable_transcript(self, session_id, &loaded)
+        else {
+            return;
+        };
+        let projected_messages = projected.messages.clone();
+        let meta = loaded.get("metadata").cloned().unwrap_or(Value::Null);
+        self.install_projected(session_id, projected, &meta, true);
+        // Restore the plan snapshot (payload plan fold, else the newest fence),
+        // settling a finished turn's in-progress entries.
+        let restored_plan = match loaded.get("plan").and_then(Value::as_array) {
+            Some(entries) if !entries.is_empty() => {
+                let plan: Vec<super::types::PlanEntry> = entries
+                    .iter()
+                    .filter_map(|entry| entry.as_object().cloned())
+                    .map(super::types::PlanEntry)
+                    .collect();
+                super::turn::settle_running_plan(&plan).or(Some(plan))
+            }
+            Some(_) => None,
+            _ => {
+                let from_fence = super::history_install::scan_plan_fence(&projected_messages);
+                from_fence.and_then(|plan| {
+                    let settled = super::turn::settle_running_plan(&plan);
+                    (!plan.is_empty()).then_some(settled.unwrap_or(plan))
+                })
+            }
+        };
+        if let Some(plan) = restored_plan.filter(|plan| !plan.is_empty())
+            && !self.plans.contains_key(session_id)
+        {
+            self.plans.insert(session_id.to_owned(), plan);
+        }
+        if let Some(list) = loaded.get("commands").and_then(Value::as_array) {
+            let point = js::finite(loaded.get("commandsSeq")).map(|seq| super::types::LogPoint {
+                log_epoch: meta
+                    .get("logEpoch")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                seq: seq as u64,
+            });
+            self.install_hydrated_commands(session_id, list.clone(), point);
+        }
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.rest.remove("transcriptReleased");
+        }
+    }
+
+    fn install_hydrated_commands(
+        &mut self,
+        session_id: &str,
+        list: Vec<Value>,
+        point: Option<super::types::LogPoint>,
+    ) {
+        if let (Some(point), Some(held)) = (&point, self.commands_seq.get(session_id))
+            && !point.is_after(held)
+            && point.seq < held.seq
+        {
+            return;
+        }
+        self.commands.insert(session_id.to_owned(), list);
+        match point {
+            Some(point) => {
+                self.commands_seq.insert(session_id.to_owned(), point);
+            }
+            None => {
+                self.commands_seq.remove(session_id);
+            }
+        }
+    }
+
+    /// `clearSessionBackfill`: the reader is back at the live edge; release
+    /// the scroll-back allowance and re-apply the global byte budget.
+    pub(crate) fn clear_session_backfill(&mut self, session_id: &str, _fx: &mut Vec<Effect>) {
+        self.book.backfill_protected_bytes.remove(session_id);
         self.book.force_budget = true;
     }
 }

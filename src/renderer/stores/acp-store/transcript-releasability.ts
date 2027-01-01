@@ -59,20 +59,21 @@ function isMessageConfirmedByHost(coverage: HostConfirmedCoverage, message: Chat
   // A stale `streaming` flag on an old bubble is not proof the bubble is live;
   // protectedTailStartIndex keeps the trailing in-flight streaming tail, while
   // whole-transcript release separately rejects any streaming bubble.
+  //
+  // Only the host envelope seq (proven by a same-epoch host payload read-back
+  // watermark) or a message id the host payload actually carried confirms a
+  // message. The renderer's local `message.seq` counter is never durability
+  // proof and must not release unpersisted replies.
   if (typeof message.hostSeq === 'number' && Number.isFinite(message.hostSeq)) {
-    return message.hostSeq <= coverage.lastSeq
+    return message.hostSeq > 0 && message.hostSeq <= coverage.lastSeq
   }
-  if (coverage.messageIds.has(message.id)) return true
-  return (
-    typeof message.seq === 'number' &&
-    Number.isFinite(message.seq) &&
-    message.seq <= coverage.lastSeq
-  )
+  return coverage.messageIds.has(message.id)
 }
 
 function isToolCallConfirmedByHost(coverage: HostConfirmedCoverage, call: ToolCall): boolean {
-  if (coverage.toolCallIds.has(call.toolCallId)) return true
-  return typeof call.seq === 'number' && Number.isFinite(call.seq) && call.seq <= coverage.lastSeq
+  // Tool-call `seq` can be the renderer's local counter; only a tool-call id
+  // present in the host-projected payload proves the card is restorable.
+  return coverage.toolCallIds.has(call.toolCallId)
 }
 
 /**

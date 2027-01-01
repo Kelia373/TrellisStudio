@@ -207,7 +207,7 @@ fn text_blocks(message: &ChatMessage) -> impl DoubleEndedIterator<Item = &str> {
 }
 
 /// `scanPlanFenceFromMessages`: the newest fence of any agent message.
-fn scan_plan_fence(messages: &[ChatMessage]) -> Option<Vec<PlanEntry>> {
+pub(crate) fn scan_plan_fence(messages: &[ChatMessage]) -> Option<Vec<PlanEntry>> {
     let fenced = messages
         .iter()
         .rev()
@@ -222,7 +222,7 @@ fn scan_plan_fence(messages: &[ChatMessage]) -> Option<Vec<PlanEntry>> {
 
 /// `installableTranscript`: the payload's watermark noted, then its
 /// projection.
-fn installable_transcript(state: &mut State, session_id: &str, payload: &Value) -> Option<Band> {
+pub(crate) fn installable_transcript(state: &mut State, session_id: &str, payload: &Value) -> Option<Band> {
     let history: HistoryPayload = serde_json::from_value(payload.clone()).ok()?;
     state.note_history_watermark(session_id, &history);
     project_transcript(state, payload)
@@ -576,11 +576,28 @@ impl State {
         &mut self,
         session_id: &str,
         payload: &Value,
-        fx: &mut Vec<Effect>,
+        _fx: &mut Vec<Effect>,
     ) {
         let Some(projected) = installable_transcript(self, session_id, payload) else {
             return;
         };
+        self.messages
+            .insert(session_id.to_owned(), projected.messages);
+        self.tool_calls
+            .insert(session_id.to_owned(), projected.tool_calls);
+        self.agent_switches
+            .insert(session_id.to_owned(), projected.switches);
+    }
+
+    /// Put a hydrated projection into the existing chat record without
+    /// rebuilding its session metadata (cold hydration keeps the live record).
+    pub(crate) fn install_projected(
+        &mut self,
+        session_id: &str,
+        projected: Band,
+        _meta: &Value,
+        _head_anchored: bool,
+    ) {
         self.messages
             .insert(session_id.to_owned(), projected.messages);
         self.tool_calls

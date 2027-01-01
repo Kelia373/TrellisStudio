@@ -99,6 +99,7 @@ import {
   getPinnedSessionPayloadIds,
   HISTORY_TAIL_MESSAGE_LIMIT,
   markSessionPayloadPinned,
+  noteHostConfirmedPayload,
   type SessionPayload,
   setCachedSessionPayload
 } from '@/lib/acp-history-persistence'
@@ -361,6 +362,10 @@ describe('acp-store: scroll-up in a long live chat never skips past a stale cach
         _flushCoalescedForTesting()
       }
     }
+    // The host has confirmed the live log up to the current frontier (a real
+    // host read-back), so the byte budget may trim the unviewed prefix while
+    // the cached full payload stays the older stale copy under test.
+    noteHostConfirmedPayload(SESSION, hostPayload(messages, 7100))
     // Simulate the byte-budget window (the fixture keeps exactly the newest
     // 300 messages by setting the budget to their measured size) — the old
     // fixed 300-message count cap is gone.

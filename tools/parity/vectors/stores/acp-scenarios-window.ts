@@ -4,7 +4,7 @@
 // test-only budget override) and use records large enough to actually cross
 // the budget threshold, so trimming/eviction/probe effects are observable.
 import type { Scenario } from '../record'
-import { chunk, ev, idle, S, seeded, toolCall, toolUpdate } from './acp-fixtures'
+import { chunk, ev, idle, message, S, seeded, toolCall, toolUpdate } from './acp-fixtures'
 
 /** `count` completed messages with `chars`-long text, ids m0..mN-1 with seq. */
 function history(count: number, chars = 100, streaming = 0): Record<string, unknown>[] {
@@ -447,6 +447,64 @@ export const windowScenarios: Scenario[] = [
       }),
       ev('releaseHeld'),
       ev('releaseHeld')
+    ]
+  },
+  {
+    name: 'budget_evicts_cold_host_confirmed_session_and_hydrates_it_back',
+    context: {
+      transcriptBudget: 1400,
+      agentReplies: [null],
+      payloads: {
+        s2: {
+          metadata: { id: 's2', lastSeq: 12 },
+          messages: history(6, 120).map((m) => ({ ...m, streaming: false }))
+        }
+      }
+    },
+    initial: {
+      sessions: {
+        s1: {
+          id: 's1',
+          agentId: 'agent-1',
+          cwd: '/work',
+          projectId: 'p1',
+          status: 'active',
+          title: null,
+          activeTurn: false,
+          openTurnId: null,
+          modes: null,
+          models: null,
+          configOptions: [],
+          lastError: null,
+          createdAt: 1
+        },
+        s2: {
+          id: 's2',
+          agentId: 'agent-1',
+          cwd: '/work',
+          projectId: 'p7',
+          status: 'closed',
+          title: null,
+          activeTurn: false,
+          openTurnId: null,
+          modes: null,
+          models: null,
+          configOptions: [],
+          lastError: null,
+          createdAt: 2
+        }
+      },
+      messages: {
+        s1: [message('s1-u', 'user', 'stay', { seq: 1 })],
+        s2: history(6, 120)
+      },
+      activeSessionId: 's1'
+    },
+    steps: [
+      ev('clearSessionBackfill', 's1'),
+      ev('closeSession', 's1'),
+      ev('setActiveSession', 's2'),
+      ev('hydrateColdSession', 's2')
     ]
   }
 ]

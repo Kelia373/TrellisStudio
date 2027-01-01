@@ -17,7 +17,7 @@ use model::shell_layout::{Event as LayoutEvent, ReadOutcome};
 use model::persistence;
 use model::{Effect, Ids, Level, shell_layout};
 use serde_json::{Value, json};
-use troupe_protocol::ws::{WsError, WsRequestType, WsWatchName};
+use troupe_protocol::ws::{HistoryMode, WsError, WsRequestType, WsWatchName};
 
 use crate::{Host, State};
 
@@ -548,6 +548,12 @@ impl State {
                     error.code,
                     error.message
                 );
+            }
+            Output::Authenticated(reply) => {
+                // The host's negotiated history durability: `live_only` means
+                // there is no durable copy to reload, so the model must never
+                // trim/evict a transcript on probe-based budget pressure.
+                self.host_persistence = reply.history_mode != Some(HistoryMode::LiveOnly);
             }
             Output::Reply { call, result } => self.reply(call, result),
             Output::Event(event) => self.chat_event(event),

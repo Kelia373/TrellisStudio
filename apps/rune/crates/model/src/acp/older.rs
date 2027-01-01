@@ -311,6 +311,11 @@ impl State {
             return;
         }
         kept.reverse();
+        // Protect the just-restored page from immediate re-trimming under the
+        // byte budget while the reader is scrolled up; `clearSessionBackfill`
+        // releases the allowance at the live edge.
+        let restored_bytes: f64 = kept.iter().map(super::budget::message_bytes).sum();
+        super::budget::add_backfill_protected(&mut self.book, session_id, restored_bytes);
         let list = self.messages.get_mut(session_id).expect("read above");
         kept.append(list);
         *list = kept;

@@ -350,18 +350,6 @@ impl State {
         env: &mut Env<'_>,
     ) {
         let session_id = event.session_id;
-        let turn_message_id = event
-            .turn_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .map(|id| format!("turn:{id}"));
-        super::budget::record_event_coverage(
-            &mut self.book,
-            &session_id,
-            event_seq,
-            turn_message_id.as_deref(),
-            None,
-        );
         // An echo citing a turn id proves the host accepted that command,
         // even one the installed history already covers.
         if let Some(turn_id) = event.turn_id.as_deref().filter(|id| !id.is_empty()) {
@@ -455,18 +443,6 @@ impl State {
         let agent = event.role == Role::Agent;
         if self.collect_chunk(&event.session_id, agent, &event.content) {
             return;
-        }
-        let live_for_coverage = self.sessions.get(&event.session_id).is_some_and(|session| {
-            session.status != SessionStatus::Closed || session.replaying().is_some()
-        });
-        if live_for_coverage {
-            super::budget::record_event_coverage(
-                &mut self.book,
-                &event.session_id,
-                event_seq,
-                None,
-                None,
-            );
         }
         if event
             .parent_tool_call_id

@@ -27,9 +27,11 @@ pub(crate) struct HostCoverage {
     pub(crate) tool_call_ids: BTreeSet<String>,
 }
 
-/// The tool-call ids of the renderer's cached host payload for a session.
+/// The renderer's cached host payload for a session (its ids and messages,
+/// which decide whether an older page exists to backfill a trimmed card).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CachedPayload {
+    pub(crate) payload: Value,
     pub(crate) tool_call_ids: BTreeSet<String>,
 }
 
@@ -128,7 +130,10 @@ pub(crate) fn record_payload_coverage(
 
 /// The cached-payload tool ids from a host payload read.
 pub(crate) fn cached_payload_from(payload: &Value) -> CachedPayload {
-    let mut cached = CachedPayload::default();
+    let mut cached = CachedPayload {
+        payload: payload.clone(),
+        tool_call_ids: BTreeSet::new(),
+    };
     if let Some(calls) = payload.get("toolCalls").and_then(Value::as_array) {
         for call in calls {
             if let Some(id) = call
@@ -142,30 +147,6 @@ pub(crate) fn cached_payload_from(payload: &Value) -> CachedPayload {
         }
     }
     cached
-}
-
-/// Record a live durable event's envelope seq and any ids it confirms.
-pub(crate) fn record_event_coverage(
-    book: &mut super::Book,
-    session_id: &str,
-    event_seq: Option<f64>,
-    message_id: Option<&str>,
-    tool_call_id: Option<&str>,
-) {
-    let Some(seq) = event_seq.filter(|seq| seq.is_finite() && *seq > 0.0) else {
-        return;
-    };
-    let coverage = book
-        .host_coverage
-        .entry(session_id.to_owned())
-        .or_default();
-    coverage.last_seq = coverage.last_seq.max(seq);
-    if let Some(id) = message_id.filter(|id| !id.is_empty()) {
-        coverage.message_ids.insert(id.to_owned());
-    }
-    if let Some(id) = tool_call_id.filter(|id| !id.is_empty()) {
-        coverage.tool_call_ids.insert(id.to_owned());
-    }
 }
 
 /// `noteHistoryWatermark` coverage side (the same ids/watermark as the raw
@@ -250,6 +231,86 @@ fn measured_json_bytes(value: &Value) -> f64 {
 
 fn value_of<T: serde::Serialize>(value: &T) -> Option<Value> {
     serde_json::to_value(value).ok()
+}
+
+/// UTF-8 JSON bytes of one chat message (the backfill allowance unit).
+pub(crate) fn message_bytes(message: &ChatMessage) -> f64 {
+    value_of(message).map_or(0.0, |value| measured_json_bytes(&value))
+}
+
+/// Add a just-restored older page's bytes to the session's scroll-back
+/// allowance. `clearSessionBackfill` releases it.
+pub(crate) fn add_backfill_protected(book: &mut super::Book, session_id: &str, bytes: f64) {
+    if bytes <= 0.0 {
+        return;
+    }
+    let allowance = book
+        .backfill_protected_bytes
+        .entry(session_id.to_owned())
+        .or_insert(0.0);
+    *allowance += bytes;
+}
+
+/// The host-seq interval of older history a scroll-up can actually backfill
+/// for the current window head (mirrors `hostBackfillIntervalForHead`).
+fn host_backfill_interval_for_head(
+    payload: &Value,
+    head: &ChatMessage,
+) -> Option<(f64, f64)> {
+    let rows = super::history_install::renderable_rows(payload);
+    let head_seq = head.host_seq.or(head.seq).filter(|seq| seq.is_finite());
+    let index = super::older::anchor_index(&rows, &head.id, head_seq)?;
+    if index == 0 {
+        return None;
+    }
+    let end = head
+        .host_seq
+        .or(head.seq)
+        .or_else(|| rows.get(index).and_then(|row| row.host_seq.or(row.seq)))
+        .filter(|seq| seq.is_finite())?;
+    let start = rows[..index]
+        .iter()
+        .filter_map(|row| row.host_seq.or(row.seq).filter(|seq| seq.is_finite()))
+        .fold(None::<f64>, |least, seq| Some(least.map_or(seq, |least| least.min(seq))))?;
+    (start < end).then_some((start, end))
+}
+
+/// Tool-card ids the budget may release: present in the cached host payload
+/// AND with a host seq strictly inside the older page interval before `head`.
+/// A page-head-only chat has no such interval and keeps every card.
+fn recoverable_host_tool_call_ids(
+    payload: Option<&Value>,
+    head: Option<&ChatMessage>,
+) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    let (Some(payload), Some(head)) = (payload, head) else {
+        return ids;
+    };
+    let Some((start, end)) = host_backfill_interval_for_head(payload, head) else {
+        return ids;
+    };
+    let Some(calls) = payload.get("toolCalls").and_then(Value::as_array) else {
+        return ids;
+    };
+    for call in calls {
+        let Some(object) = call.as_object() else {
+            continue;
+        };
+        let Some(id) = object
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let Some(seq) = js::finite(object.get("seq")) else {
+            continue;
+        };
+        if seq >= start && seq < end {
+            ids.insert(id.to_owned());
+        }
+    }
+    ids
 }
 
 fn session_bytes(state: &State, session_id: &str) -> f64 {
@@ -438,27 +499,23 @@ fn message_confirmed(coverage: &HostCoverage, message: &ChatMessage) -> bool {
     if message.streaming {
         return false;
     }
-    if let Some(host_seq) = message.host_seq.filter(|seq| seq.is_finite()) {
+    // Only the host envelope seq (proven by a same-epoch payload read-back
+    // watermark) or a message id the host payload carried confirms a message.
+    // The renderer-local `seq` counter is never durability proof.
+    if let Some(host_seq) = message.host_seq.filter(|seq| seq.is_finite() && *seq > 0.0) {
         return host_seq <= coverage.last_seq;
     }
-    if coverage.message_ids.contains(&message.id) {
-        return true;
-    }
-    message
-        .seq
-        .filter(|seq| seq.is_finite())
-        .is_some_and(|seq| seq <= coverage.last_seq)
+    coverage.message_ids.contains(&message.id)
 }
 
 fn tool_call_confirmed(coverage: &HostCoverage, call: &Object) -> bool {
+    // A tool call's seq may be the local arrival counter; only an id in the
+    // host-projected payload proves the card is restorable.
     let id = call
         .get("toolCallId")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if coverage.tool_call_ids.contains(id) {
-        return true;
-    }
-    js::finite(call.get("seq")).is_some_and(|seq| seq <= coverage.last_seq)
+    coverage.tool_call_ids.contains(id)
 }
 
 fn transcript_covered_by_host(state: &State, session_id: &str) -> bool {
@@ -732,7 +789,16 @@ impl State {
             }
         }
         let current_total = |sizes: &BTreeMap<String, f64>| -> f64 { sizes.values().sum() };
-        if current_total(&sizes) <= budget {
+        let counted_total = |sizes: &BTreeMap<String, f64>,
+                             allowances: &BTreeMap<String, f64>|
+         -> f64 {
+            let mut protected = 0.0;
+            for (id, allowance) in allowances {
+                protected += allowance.min(sizes.get(id).copied().unwrap_or(0.0));
+            }
+            (current_total(sizes) - protected).max(0.0)
+        };
+        if counted_total(&sizes, &self.book.backfill_protected_bytes) <= budget {
             return;
         }
         let mut evicted = Vec::<String>::new();
@@ -746,7 +812,7 @@ impl State {
 
         // Pass 1: whole-session eviction of cold host-confirmed chats.
         for session_id in &candidates {
-            if current_total(&sizes) <= budget {
+            if counted_total(&sizes, &self.book.backfill_protected_bytes) <= budget {
                 break;
             }
             if !sizes.contains_key(session_id) {
@@ -784,7 +850,7 @@ impl State {
         });
         let mut trimmed = Vec::<String>::new();
         for session_id in &trim_candidates {
-            if current_total(&sizes) <= budget {
+            if counted_total(&sizes, &self.book.backfill_protected_bytes) <= budget {
                 break;
             }
             if !sizes.contains_key(session_id) {
@@ -803,6 +869,14 @@ impl State {
                 .sessions
                 .get(session_id)
                 .is_some_and(|session| session.replaying.is_some())
+            {
+                continue;
+            }
+            if self
+                .book
+                .backfill_protected_bytes
+                .get(session_id)
+                .is_some_and(|bytes| *bytes > 0.0)
             {
                 continue;
             }
@@ -827,18 +901,18 @@ impl State {
             let Some(coverage) = self.book.host_coverage.get(session_id).cloned() else {
                 continue;
             };
-            let reduction_needed = current_total(&sizes) - budget;
+            let reduction_needed =
+                counted_total(&sizes, &self.book.backfill_protected_bytes) - budget;
             let confirmed_prefix = messages
                 .iter()
                 .take_while(|message| message_confirmed(&coverage, message))
                 .count();
             let min_keep = structural_min_keep.min(confirmed_prefix);
-            let recoverable_ids = self
+            let cached_payload = self
                 .book
                 .cached_payloads
                 .get(session_id)
-                .map(|cached| cached.tool_call_ids.clone())
-                .unwrap_or_default();
+                .map(|cached| cached.payload.clone());
             let mut kept_start = 0usize;
             let mut saved = 0.0;
             let mut dropped_calls = BTreeMap::<String, Option<Object>>::new();
@@ -863,7 +937,10 @@ impl State {
                 dropped_calls.insert(id, summary);
                 saved
             };
-            let can_trim_call = |call: &Object, cutoff: f64| -> bool {
+            let can_trim_call = |call: &Object,
+                                 cutoff: f64,
+                                 recoverable_ids: &BTreeSet<String>|
+             -> bool {
                 if !droppable_tool_call(call) {
                     return false;
                 }
@@ -890,8 +967,10 @@ impl State {
                     && let Some(cutoff) = local_seq_of(next)
                     && cutoff.is_finite()
                 {
+                    let recoverable =
+                        recoverable_host_tool_call_ids(cached_payload.as_ref(), Some(next));
                     for call in &calls {
-                        if !can_trim_call(call, cutoff) {
+                        if !can_trim_call(call, cutoff, &recoverable) {
                             continue;
                         }
                         let id = call_id(call);
@@ -903,6 +982,9 @@ impl State {
                 }
             }
             if saved < reduction_needed {
+                let final_head = messages.get(kept_start);
+                let recoverable =
+                    recoverable_host_tool_call_ids(cached_payload.as_ref(), final_head);
                 let mut ordered: Vec<&Object> = calls.iter().collect();
                 ordered.sort_by(|a, b| {
                     js::finite(a.get("seq"))
@@ -914,7 +996,7 @@ impl State {
                     if saved >= reduction_needed {
                         break;
                     }
-                    if !can_trim_call(call, active_cutoff) {
+                    if !can_trim_call(call, active_cutoff, &recoverable) {
                         continue;
                     }
                     let id = call_id(call);
