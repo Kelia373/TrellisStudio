@@ -1,5 +1,5 @@
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   type BotPlacement,
   type BotPlacementSession,
@@ -16,6 +16,7 @@ import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotProjectMemoryStore } from '@/stores/bot-project-memory-store'
 import {
+  invalidateAllPathAvailability,
   probePathAvailability,
   usePathAvailabilityStore
 } from '@/stores/project-path-availability-store'
@@ -197,8 +198,70 @@ export function useLauncherPlace(
     pathStatuses
   ])
 
+  // Re-probe every candidate whenever the launcher opens for a (new) pane/bot
+  // so a cached available/missing verdict never hides a folder that was later
+  // deleted, recreated, or whose permission was restored.
+  const launcherOpenKey = `${botSlug ?? ''}\u0000${paneId ?? ''}`
+  useEffect(() => {
+    if (!launcherOpenKey || !botSlug) return
+    invalidateAllPathAvailability()
+  }, [launcherOpenKey, botSlug])
+
+  // A project/worktree directory change invalidates cached verdicts for the
+  // original candidates and lets the resolver re-evaluate the full priority.
+  const candidateSignature = useMemo(() => {
+    const projectParts = projects
+      .map((project) => {
+        const worktrees = (project.worktrees ?? [])
+          .map((worktree) => `${worktree.id}:${worktree.path}`)
+          .join(',')
+        return `${project.id}:${project.path ?? ''}:[${worktrees}]`
+      })
+      .sort()
+      .join('|')
+    const picks = Object.entries(worktreePicks ?? {})
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([projectId, path]) => `${projectId}:${path ?? ''}`)
+      .join(',')
+    return [
+      botDefaultWorkingDir ?? '',
+      lastProject?.projectId ?? '',
+      lastProject?.path ?? '',
+      projectParts,
+      picks
+    ].join('\n')
+  }, [projects, worktreePicks, botDefaultWorkingDir, lastProject])
+  const candidateSignatureRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (candidateSignatureRef.current === null) {
+      candidateSignatureRef.current = candidateSignature
+      return
+    }
+    if (candidateSignatureRef.current === candidateSignature) return
+    candidateSignatureRef.current = candidateSignature
+    invalidateAllPathAvailability()
+  }, [candidateSignature])
+
+  // An explicit project selection always re-checks that folder first.
+  const explicitProjectPath =
+    botChoice?.kind === 'project'
+      ? (projects.find((project) => project.id === botChoice.projectId)?.path?.trim() ?? '')
+      : ''
+  const explicitChoiceRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (botChoice?.kind !== 'project') {
+      explicitChoiceRef.current = null
+      return
+    }
+    const key = `${botChoice.projectId}\u0000${explicitProjectPath}`
+    if (explicitChoiceRef.current === key) return
+    explicitChoiceRef.current = key
+    if (explicitProjectPath) probePathAvailability(explicitProjectPath, { force: true })
+  }, [botChoice, explicitProjectPath])
+
   // Confirm the chosen directory still exists. A missing path is remembered in
-  // the availability store and the resolver re-runs to the next priority.
+  // the availability store and the resolver re-runs to the next priority; a
+  // permission/transient failure stays retryable.
   useEffect(() => {
     if (!botPlacement || !botSlug || !botFolderPath) return
     const botRootKey = normalizePath(botFolderPath)

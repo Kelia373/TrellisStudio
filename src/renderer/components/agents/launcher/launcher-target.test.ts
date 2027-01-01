@@ -1,4 +1,4 @@
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { normalizePath } from '@/lib/working-copy'
 import { useAcpStore } from '@/stores/acp-store'
@@ -8,6 +8,7 @@ import {
 } from '@/stores/bot-project-memory-store'
 import {
   _resetPathAvailabilityForTests,
+  isPathKnownMissing,
   usePathAvailabilityStore
 } from '@/stores/project-path-availability-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -16,16 +17,21 @@ import { useWorkspaceStore } from '@/stores/workspace-store'
 import type { Project } from '@/types/project'
 import { useLauncherPlace } from './launcher-target'
 
+const { getFileInfo } = vi.hoisted(() => ({ getFileInfo: vi.fn() }))
+
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(() => Promise.resolve()) }))
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
-  filesystemApi: {
-    getFileInfo: vi.fn(async (path: string) => ({
-      success: true,
-      data: { path, type: 'directory' }
-    }))
-  }
+  filesystemApi: { getFileInfo }
 }))
+
+beforeEach(() => {
+  getFileInfo.mockReset()
+  getFileInfo.mockImplementation(async (path: string) => ({
+    success: true,
+    data: { path, type: 'directory' }
+  }))
+})
 
 const initialProjects = useProjectStore.getState()
 const initialAcp = useAcpStore.getState()
@@ -290,28 +296,30 @@ describe('useLauncherPlace for a Bot', () => {
     })
   })
 
-  it('degrades from a missing default folder to the remembered project and then to the Bot root', () => {
+  it('degrades from a missing default folder to the remembered project and then to the Bot root', async () => {
     useProjectStore.setState({
       projects: [botProject('p1', '/work/one'), botProject('p2', '/work/two')],
       activeProjectId: ''
     })
-    usePathAvailabilityStore.setState({
-      statusByPath: { [normalizePath('/work/two')]: 'missing' }
-    })
     rememberBotProject('arch', { id: 'p1', path: '/work/one' })
-    const { result } = renderBotLauncher({ defaultWorkingDir: '/work/two' })
+    getFileInfo.mockImplementation(async (path: string) =>
+      path === '/work/two'
+        ? { success: false, code: 'NOT_FOUND', error: 'gone' }
+        : { success: true, data: { path, type: 'directory' } }
+    )
+    const { result, unmount } = renderBotLauncher({ defaultWorkingDir: '/work/two' })
+    await waitFor(() => expect(result.current.botPlacement?.source).toBe('last-used'))
     expect(result.current.projectId).toBe('p1')
     expect(result.current.launchCwd).toBe('/work/one')
-    expect(result.current.botPlacement?.source).toBe('last-used')
+    unmount()
 
-    usePathAvailabilityStore.setState({
-      statusByPath: {
-        [normalizePath('/work/two')]: 'missing',
-        [normalizePath('/work/one')]: 'missing'
-      }
-    })
+    getFileInfo.mockImplementation(async () => ({
+      success: false,
+      code: 'NOT_FOUND',
+      error: 'gone'
+    }))
     const root = renderBotLauncher({ defaultWorkingDir: '/work/two' })
-    expect(root.result.current.projectId).toBe('')
+    await waitFor(() => expect(root.result.current.projectId).toBe(''))
     expect(root.result.current.launchCwd).toBe('/bots/arch')
     expect(root.result.current.botPlacement).toMatchObject({
       kind: 'bot-root',
@@ -341,5 +349,120 @@ describe('useLauncherPlace for a Bot', () => {
     expect(result.current.projectId).toBe('')
     expect(result.current.launchCwd).toBe('/bots/arch')
     expect(result.current.botPlacement).toMatchObject({ kind: 'bot-root', source: 'explicit' })
+  })
+
+  it.each([
+    'FORBIDDEN',
+    'STAT_ERROR'
+  ])('keeps a %s candidate usable (never missing) and re-probes it when the launcher reopens', async (code) => {
+    useProjectStore.setState({
+      projects: [botProject('p1', '/work/one')],
+      activeProjectId: ''
+    })
+    getFileInfo.mockResolvedValue({ success: false, code, error: 'temporarily unavailable' })
+    const first = renderBotLauncher({ defaultWorkingDir: '/work/one' })
+    await waitFor(() => expect(getFileInfo).toHaveBeenCalledWith('/work/one'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(first.result.current.projectId).toBe('p1')
+    expect(first.result.current.launchCwd).toBe('/work/one')
+    expect(isPathKnownMissing('/work/one')).toBe(false)
+    expect(usePathAvailabilityStore.getState().statusByPath[normalizePath('/work/one')]).toBe(
+      'unknown'
+    )
+    first.unmount()
+
+    getFileInfo.mockReset().mockResolvedValue({ success: true, data: { type: 'directory' } })
+    const second = renderBotLauncher({ defaultWorkingDir: '/work/one' })
+    await waitFor(() => expect(getFileInfo).toHaveBeenCalledWith('/work/one'))
+    await waitFor(() =>
+      expect(usePathAvailabilityStore.getState().statusByPath[normalizePath('/work/one')]).toBe(
+        'available'
+      )
+    )
+    expect(second.result.current.projectId).toBe('p1')
+  })
+
+  it('re-probes cached folders on reopen: a deleted folder degrades and a recreated one is picked again', async () => {
+    useProjectStore.setState({
+      projects: [botProject('p1', '/work/one')],
+      activeProjectId: ''
+    })
+    getFileInfo.mockResolvedValue({ success: true, data: { type: 'directory' } })
+    const first = renderBotLauncher({ defaultWorkingDir: '/work/one' })
+    await waitFor(() =>
+      expect(usePathAvailabilityStore.getState().statusByPath[normalizePath('/work/one')]).toBe(
+        'available'
+      )
+    )
+    expect(first.result.current.projectId).toBe('p1')
+    first.unmount()
+
+    // Folder deleted on disk while cached as available.
+    getFileInfo.mockReset()
+    getFileInfo.mockResolvedValue({ success: false, code: 'NOT_FOUND', error: 'deleted' })
+    const deleted = renderBotLauncher({ defaultWorkingDir: '/work/one' })
+    await waitFor(() => expect(deleted.result.current.botPlacement?.kind).toBe('bot-root'))
+    expect(isPathKnownMissing('/work/one')).toBe(true)
+    deleted.unmount()
+
+    // Folder recreated on disk while cached as missing.
+    getFileInfo.mockReset()
+    getFileInfo.mockResolvedValue({ success: true, data: { type: 'directory' } })
+    const recreated = renderBotLauncher({ defaultWorkingDir: '/work/one' })
+    await waitFor(() => expect(recreated.result.current.projectId).toBe('p1'))
+    expect(recreated.result.current.launchCwd).toBe('/work/one')
+  })
+
+  it('force re-probes an explicit project pick after its cached missing verdict', async () => {
+    useProjectStore.setState({
+      projects: [botProject('p1', '/work/one')],
+      activeProjectId: ''
+    })
+    getFileInfo.mockResolvedValue({ success: false, code: 'NOT_FOUND', error: 'gone' })
+    const { result, rerender } = renderHook(
+      ({ choice }: { choice: Parameters<typeof useLauncherPlace>[1] }) =>
+        useLauncherPlace({ ...BOT_TARGET }, choice),
+      { initialProps: { choice: undefined as Parameters<typeof useLauncherPlace>[1] } }
+    )
+    await waitFor(() => expect(result.current.botPlacement?.kind).toBe('bot-root'))
+    act(() =>
+      usePathAvailabilityStore.setState({
+        statusByPath: { [normalizePath('/work/one')]: 'missing' }
+      })
+    )
+    expect(isPathKnownMissing('/work/one')).toBe(true)
+
+    getFileInfo.mockReset().mockResolvedValue({ success: true, data: { type: 'directory' } })
+    rerender({ choice: { kind: 'project', projectId: 'p1' } })
+    await waitFor(() => expect(result.current.projectId).toBe('p1'))
+    expect(result.current.botPlacement?.source).toBe('explicit')
+    expect(result.current.launchCwd).toBe('/work/one')
+  })
+
+  it('re-invalidates cached candidates when a project directory changes', async () => {
+    useProjectStore.setState({
+      projects: [botProject('p1', '/work/old')],
+      activeProjectId: ''
+    })
+    rememberBotProject('arch', { id: 'p1', path: '/work/old' })
+    getFileInfo.mockImplementation(async (path: string) =>
+      path === '/work/old'
+        ? { success: false, code: 'NOT_FOUND', error: 'gone' }
+        : { success: true, data: { path, type: 'directory' } }
+    )
+    const { result } = renderBotLauncher()
+    await waitFor(() => expect(result.current.botPlacement?.kind).toBe('bot-root'))
+
+    act(() =>
+      useProjectStore.setState({
+        projects: [botProject('p1', '/work/new')],
+        activeProjectId: ''
+      })
+    )
+    await waitFor(() => expect(result.current.launchCwd).toBe('/work/new'))
+    expect(result.current.projectId).toBe('p1')
+    expect(result.current.botPlacement?.source).toBe('last-used')
   })
 })

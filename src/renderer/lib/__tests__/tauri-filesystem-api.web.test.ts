@@ -236,12 +236,25 @@ describe('tauriFilesystemApi (web branch)', () => {
     }
   })
 
-  it('getFileInfo propagates a missing-path failure (STAT_ERROR) on web', async () => {
+  it('getFileInfo classifies an explicit missing-path failure as NOT_FOUND on web', async () => {
     mockFetch.mockResolvedValueOnce(
       jsonResponse({ success: false, error: 'not found', code: 'STAT_ERROR' })
     )
 
     const result = await tauriFilesystemApi.getFileInfo('/web/missing')
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.code).toBe('NOT_FOUND')
+    }
+  })
+
+  it('getFileInfo keeps a generic STAT_ERROR retryable on web', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ success: false, error: 'I/O failure', code: 'STAT_ERROR' })
+    )
+
+    const result = await tauriFilesystemApi.getFileInfo('/web/busy')
 
     expect(result.success).toBe(false)
     if (!result.success) {

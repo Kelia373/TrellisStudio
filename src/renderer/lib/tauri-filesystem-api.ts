@@ -71,6 +71,22 @@ const ALWAYS_IGNORE = [
 const _SEARCH_MAX_FILES_WITH_MATCHES = 100
 const _SEARCH_MAX_MATCHES_PER_FILE = 30
 
+// Only an explicit "does not exist" makes a path missing. Permission errors
+// and other transient stat failures stay retryable instead of silently moving
+// the caller to another directory.
+const STAT_MISSING_RE =
+  /no such file|cannot find the (?:file|path)|the system cannot find|not found|os error 2\b|enoent/i
+const STAT_FORBIDDEN_RE =
+  /permission denied|access is denied|operation not permitted|forbidden path|not allowed|not permitted|os error (?:5|13)\b|eacces|eperm/i
+
+/** Classify a stat failure into a stable IPC code. */
+export function classifyStatError(error: unknown): 'NOT_FOUND' | 'FORBIDDEN' | 'STAT_ERROR' {
+  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? '')
+  if (STAT_MISSING_RE.test(text)) return 'NOT_FOUND'
+  if (STAT_FORBIDDEN_RE.test(text)) return 'FORBIDDEN'
+  return 'STAT_ERROR'
+}
+
 async function searchWithRipgrep(
   scopeRoot: string,
   rootPath: string,
@@ -472,7 +488,12 @@ export function createTauriFilesystemApi(): FilesystemApi {
     async getFileInfo(filePath: string): Promise<IpcResult<FileInfo>> {
       // Web/remote mode: route through the same-origin server (`GET /fs/info`).
       if (!isTauriContext()) {
-        return webServerFilesystem.getFileInfo(filePath)
+        const result = await webServerFilesystem.getFileInfo(filePath)
+        if (!result.success && (result.code === 'STAT_ERROR' || !result.code)) {
+          const code = classifyStatError(result.error)
+          if (code !== 'STAT_ERROR') return { ...result, code }
+        }
+        return result
       }
       try {
         const info = await stat(filePath)
@@ -506,7 +527,8 @@ export function createTauriFilesystemApi(): FilesystemApi {
           }
         }
       } catch (err) {
-        return { success: false, error: String(err), code: 'STAT_ERROR' }
+        const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+        return { success: false, error: String(err), code: classifyStatError(detail) }
       }
     },
 

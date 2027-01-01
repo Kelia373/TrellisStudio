@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as appSettingsHooks from '@/hooks/use-app-settings'
 import { mockAcpSession } from '@/lib/test-utils/acp'
 import type { TopRowPlatform, TopRowRoles } from '@/lib/top-row'
 import { useAcpStore } from '@/stores/acp-store'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -75,6 +76,7 @@ const makeProject = (overrides: Partial<Project> = {}): Project =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  useAppSettingsStore.getState().updateSetting('language', 'en')
   resetShellLayoutStoreForTests()
   useShellLayoutStore.setState({ status: 'ready', sidePanelVisible: true })
   vi.spyOn(appSettingsHooks, 'useUpdatePanelVisibility').mockReturnValue(updatePanelVisibility)
@@ -164,6 +166,14 @@ describe('SidePanelColumn', () => {
         })}
       />
     )
+    expect(screen.getByTestId('worktree-fallback-notice')).toHaveTextContent(
+      'Worktree removed · showing main project'
+    )
+    act(() => useAppSettingsStore.getState().updateSetting('language', 'zh-CN'))
+    expect(screen.getByTestId('worktree-fallback-notice')).toHaveTextContent(
+      '原工作区已清理 · 已切回主项目'
+    )
+    act(() => useAppSettingsStore.getState().updateSetting('language', 'en'))
     expect(screen.getByTestId('worktree-fallback-notice')).toHaveTextContent(
       'Worktree removed · showing main project'
     )

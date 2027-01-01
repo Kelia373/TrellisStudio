@@ -209,22 +209,249 @@ function resolvedContext(
 }
 
 /**
- * A session's listed working copy is gone (worktree cleaned up while the chat
- * still names it): fall back to the owning project's main folder, never to
- * another worktree and never carrying the removed worktree branch as a guess.
+ * Pure result of resolving an owned Bot session's associated project/working
+ * copy. Shared by the workspace-context resolver (Explorer / Changes / tabs)
+ * and Bot launcher placement so both read the exact same ownership truth.
  */
-function fallbackToProjectContext(
-  target: WorkspaceTarget,
-  source: WorkspaceContextSource,
+export interface BotSessionAssociation {
+  outcome: 'resolved' | 'bot-assets' | 'unresolved' | 'none' | 'invalid' | 'ambiguous'
+  project: Project | null
+  workingCopy: WorkingCopy | null
+  /** The session's working copy was removed; it fell back to the main project folder. */
+  worktreeFallback: boolean
+  fallbackWorktreePath: string | null
+  reason: string | null
+}
+
+export interface ResolveBotSessionAssociationInput {
+  botSlug: string
+  botFolder?: string | null
+  session: WorkspaceSessionContext
+  projects: readonly Project[]
+}
+
+function sessionAssociation(
+  outcome: BotSessionAssociation['outcome'],
+  reason: string | null,
+  extra: Partial<BotSessionAssociation> = {}
+): BotSessionAssociation {
+  return {
+    outcome,
+    project: null,
+    workingCopy: null,
+    worktreeFallback: false,
+    fallbackWorktreePath: null,
+    reason,
+    ...extra
+  }
+}
+
+function resolvedSessionAssociation(
+  project: Project,
+  workingCopy: WorkingCopy,
+  extras?: { worktreeFallback?: boolean; fallbackWorktreePath?: string | null }
+): BotSessionAssociation {
+  return sessionAssociation('resolved', null, {
+    project,
+    workingCopy,
+    worktreeFallback: extras?.worktreeFallback === true,
+    fallbackWorktreePath: extras?.fallbackWorktreePath ?? null
+  })
+}
+
+function unresolvedSessionAssociation(
+  project: Project,
+  workingCopy: WorkingCopy
+): BotSessionAssociation {
+  return sessionAssociation('unresolved', 'unresolved-worktree', { project, workingCopy })
+}
+
+/**
+ * A session's working copy is gone: fall back to the owning project's main
+ * folder, never to another worktree and never carrying the removed worktree
+ * branch as a guess.
+ */
+function fallbackSessionAssociation(
   project: Project,
   worktreePath: string
-): WorkspaceContext | null {
+): BotSessionAssociation | null {
   const projectFolder = pickedWorkingCopy(project, null)
   if (!projectFolder || projectFolder.state !== 'resolved') return null
-  return resolvedContext(target, source, project, projectFolder, undefined, {
+  return resolvedSessionAssociation(project, projectFolder, {
     worktreeFallback: true,
     fallbackWorktreePath: clean(worktreePath) || projectFolder.key
   })
+}
+
+function sessionWorkingCopyAssociation(
+  project: Project,
+  session: WorkspaceSessionContext
+): BotSessionAssociation {
+  const worktreePath = clean(session.worktreePath)
+  const cwd = clean(session.cwd)
+  let workingCopy: WorkingCopy | null
+  if (worktreePath) {
+    workingCopy = workingCopyOf(worktreePath, project)
+    if (!workingCopy) {
+      // A declared worktree path can be a registered external worktree that
+      // was removed (outside `<project>/.termul/worktrees/`), so `workingCopyOf`
+      // returns null. The session's own project ownership is unique here; fall
+      // back only when the recorded cwd is consistent with that worktree.
+      if (cwd && !keyEndsWith(normalizePath(cwd), normalizePath(worktreePath))) {
+        return sessionAssociation('invalid', 'session-path-mismatch')
+      }
+      return (
+        fallbackSessionAssociation(project, worktreePath) ??
+        sessionAssociation('none', 'project-no-path')
+      )
+    }
+    if (cwd) {
+      const cwdCopy = workingCopyOf(cwd, project)
+      if (!cwdCopy || cwdCopy.state !== workingCopy.state || cwdCopy.key !== workingCopy.key) {
+        return sessionAssociation('invalid', 'session-path-mismatch')
+      }
+    }
+  } else if (cwd) {
+    workingCopy = workingCopyOf(cwd, project)
+    if (!workingCopy) return sessionAssociation('invalid', 'session-path-outside-project')
+  } else {
+    workingCopy = pickedWorkingCopy(project, null)
+    if (!workingCopy) return sessionAssociation('none', 'project-no-path')
+  }
+  if (workingCopy.state === 'unresolved') {
+    return (
+      fallbackSessionAssociation(project, workingCopy.path) ??
+      unresolvedSessionAssociation(project, workingCopy)
+    )
+  }
+  return resolvedSessionAssociation(project, workingCopy)
+}
+
+/**
+ * Resolve an owned Bot session's associated project/working copy using
+ * `workingCopyOf` and the session's host-recorded project id / worktree path
+ * as the single source of truth. Bot launcher placement and workspace-context
+ * consumers both call this so they can never disagree about an external
+ * worktree or a removed worktree fallback.
+ */
+export function resolveBotSessionAssociation(
+  input: ResolveBotSessionAssociationInput
+): BotSessionAssociation {
+  const session = input.session
+  const sessionProjectId = clean(session.projectId)
+  // A bot's own virtual workspace id is not a real project: keep browsing the
+  // bot's own asset folder instead of rejecting the session.
+  if (sessionProjectId === botWorkspaceId(input.botSlug)) {
+    return sessionAssociation('bot-assets', null)
+  }
+  // `__unassigned__` means no external project is mounted (bot home / quick
+  // chat). Treat it as absent and continue with the session's worktree/cwd
+  // resolution, falling back to the bot's own folder.
+  if (sessionProjectId && sessionProjectId !== UNASSIGNED_PROJECT_ID) {
+    if (
+      isBotWorkspaceId(sessionProjectId) ||
+      isGroupWorkspaceId(sessionProjectId) ||
+      sessionProjectId.startsWith('bot:') ||
+      sessionProjectId.startsWith('group:')
+    ) {
+      return sessionAssociation('invalid', 'session-virtual-project-id')
+    }
+    const project = input.projects.find((p) => p.id === sessionProjectId) ?? null
+    if (!project) return sessionAssociation('invalid', 'session-project-missing')
+    return sessionWorkingCopyAssociation(project, session)
+  }
+
+  const worktreePath = clean(session.worktreePath)
+  const cwd = clean(session.cwd)
+  if (worktreePath) {
+    const matches = input.projects
+      .map((project) => ({ project, workingCopy: workingCopyOf(worktreePath, project) }))
+      .filter((match): match is { project: Project; workingCopy: WorkingCopy } =>
+        Boolean(match.workingCopy)
+      )
+    if (matches.length === 0) {
+      return sessionAssociation('invalid', 'worktree-project-missing')
+    }
+    if (matches.length > 1) {
+      return sessionAssociation('ambiguous', 'worktree-matches-multiple-projects')
+    }
+    const match = matches[0]
+    if (cwd) {
+      const cwdCopy = workingCopyOf(cwd, match.project)
+      if (
+        !cwdCopy ||
+        cwdCopy.state !== match.workingCopy.state ||
+        cwdCopy.key !== match.workingCopy.key
+      ) {
+        return sessionAssociation('invalid', 'session-path-mismatch')
+      }
+    }
+    if (match.workingCopy.state === 'unresolved') {
+      return (
+        fallbackSessionAssociation(match.project, match.workingCopy.path) ??
+        unresolvedSessionAssociation(match.project, match.workingCopy)
+      )
+    }
+    return resolvedSessionAssociation(match.project, match.workingCopy)
+  }
+
+  if (!cwd) return sessionAssociation('bot-assets', null)
+  const botFolder = clean(input.botFolder) || null
+  if (botFolder && keyEndsWith(normalizePath(cwd), normalizePath(botFolder))) {
+    return sessionAssociation('bot-assets', null)
+  }
+  const matches = input.projects
+    .map((project) => ({ project, workingCopy: workingCopyOf(cwd, project) }))
+    .filter((match): match is { project: Project; workingCopy: WorkingCopy } =>
+      Boolean(match.workingCopy)
+    )
+  if (matches.length === 0) return sessionAssociation('bot-assets', null)
+  if (matches.length > 1) {
+    return sessionAssociation('ambiguous', 'session-cwd-matches-multiple-projects')
+  }
+  const match = matches[0]
+  if (match.workingCopy.state === 'unresolved') {
+    return (
+      fallbackSessionAssociation(match.project, match.workingCopy.path) ??
+      unresolvedSessionAssociation(match.project, match.workingCopy)
+    )
+  }
+  return resolvedSessionAssociation(match.project, match.workingCopy)
+}
+
+function associationContext(
+  target: WorkspaceTarget,
+  source: WorkspaceContextSource,
+  botFolder: string | null,
+  association: BotSessionAssociation,
+  sessionBranch?: string
+): WorkspaceContext {
+  if (association.outcome === 'resolved') {
+    if (!association.project || !association.workingCopy) {
+      return noneContext(target, 'invalid', 'project-no-path')
+    }
+    return resolvedContext(
+      target,
+      source,
+      association.project,
+      association.workingCopy,
+      association.worktreeFallback ? undefined : sessionBranch,
+      {
+        worktreeFallback: association.worktreeFallback,
+        fallbackWorktreePath: association.fallbackWorktreePath
+      }
+    )
+  }
+  if (association.outcome === 'bot-assets') {
+    return botAssetsContext(target, botFolder, association.reason)
+  }
+  if (association.outcome === 'unresolved') {
+    if (!association.project || !association.workingCopy) {
+      return noneContext(target, 'invalid', 'unresolved-worktree')
+    }
+    return unresolvedContext(target, source, association.project, association.workingCopy)
+  }
+  return noneContext(target, association.outcome, association.reason ?? association.outcome)
 }
 
 function unresolvedContext(
@@ -283,136 +510,19 @@ function noneContext(
   })
 }
 
-function sessionWorkingCopy(
-  target: WorkspaceTarget,
-  source: WorkspaceContextSource,
-  project: Project,
-  session: WorkspaceSessionContext
-): WorkspaceContext {
-  const worktreePath = clean(session.worktreePath)
-  const cwd = clean(session.cwd)
-  let workingCopy: WorkingCopy | null
-  if (worktreePath) {
-    workingCopy = workingCopyOf(worktreePath, project)
-    if (!workingCopy) return noneContext(target, 'invalid', 'session-path-outside-project')
-    if (cwd) {
-      const cwdCopy = workingCopyOf(cwd, project)
-      if (!cwdCopy || cwdCopy.state !== workingCopy.state || cwdCopy.key !== workingCopy.key) {
-        return noneContext(target, 'invalid', 'session-path-mismatch')
-      }
-    }
-  } else if (cwd) {
-    workingCopy = workingCopyOf(cwd, project)
-    if (!workingCopy) return noneContext(target, 'invalid', 'session-path-outside-project')
-  } else {
-    workingCopy = pickedWorkingCopy(project, null)
-    if (!workingCopy) return noneContext(target, 'none', 'project-no-path')
-  }
-  if (workingCopy.state === 'unresolved') {
-    return (
-      fallbackToProjectContext(target, source, project, workingCopy.path) ??
-      unresolvedContext(target, source, project, workingCopy)
-    )
-  }
-  return resolvedContext(target, source, project, workingCopy, session.worktreeBranch)
-}
-
 function resolveBotSession(
   target: Extract<WorkspaceTarget, { kind: 'bot' }>,
   botFolder: string | null,
   session: WorkspaceSessionContext,
   input: ResolveWorkspaceContextInput
 ): WorkspaceContext {
-  const sessionProjectId = clean(session.projectId)
-  // A bot's own virtual workspace id is not a real project: keep browsing the
-  // bot's own asset folder instead of rejecting the session.
-  if (sessionProjectId === botWorkspaceId(target.slug)) {
-    return botAssetsContext(target, botFolder, null)
-  }
-  // `__unassigned__` means no external project is mounted (bot home / quick
-  // chat). Treat it as absent and continue with the session's worktree/cwd
-  // resolution, falling back to the bot's own folder.
-  if (sessionProjectId && sessionProjectId !== UNASSIGNED_PROJECT_ID) {
-    if (
-      isBotWorkspaceId(sessionProjectId) ||
-      isGroupWorkspaceId(sessionProjectId) ||
-      sessionProjectId.startsWith('bot:') ||
-      sessionProjectId.startsWith('group:')
-    ) {
-      return noneContext(target, 'invalid', 'session-virtual-project-id')
-    }
-    const project = input.projects.find((p) => p.id === sessionProjectId) ?? null
-    if (!project) return noneContext(target, 'invalid', 'session-project-missing')
-    return sessionWorkingCopy(target, 'bot-session', project, session)
-  }
-
-  const worktreePath = clean(session.worktreePath)
-  const cwd = clean(session.cwd)
-  if (worktreePath) {
-    const matches = input.projects
-      .map((project) => ({ project, workingCopy: workingCopyOf(worktreePath, project) }))
-      .filter((match): match is { project: Project; workingCopy: WorkingCopy } =>
-        Boolean(match.workingCopy)
-      )
-    if (matches.length === 0) {
-      return noneContext(target, 'invalid', 'worktree-project-missing')
-    }
-    if (matches.length > 1) {
-      return noneContext(target, 'ambiguous', 'worktree-matches-multiple-projects')
-    }
-    const match = matches[0]
-    if (cwd) {
-      const cwdCopy = workingCopyOf(cwd, match.project)
-      if (
-        !cwdCopy ||
-        cwdCopy.state !== match.workingCopy.state ||
-        cwdCopy.key !== match.workingCopy.key
-      ) {
-        return noneContext(target, 'invalid', 'session-path-mismatch')
-      }
-    }
-    if (match.workingCopy.state === 'unresolved') {
-      return (
-        fallbackToProjectContext(target, 'bot-session', match.project, match.workingCopy.path) ??
-        unresolvedContext(target, 'bot-session', match.project, match.workingCopy)
-      )
-    }
-    return resolvedContext(
-      target,
-      'bot-session',
-      match.project,
-      match.workingCopy,
-      session.worktreeBranch
-    )
-  }
-
-  if (!cwd) return botAssetsContext(target, botFolder, null)
-  if (botFolder && keyEndsWith(normalizePath(cwd), normalizePath(botFolder))) {
-    return botAssetsContext(target, botFolder, null)
-  }
-  const matches = input.projects
-    .map((project) => ({ project, workingCopy: workingCopyOf(cwd, project) }))
-    .filter((match): match is { project: Project; workingCopy: WorkingCopy } =>
-      Boolean(match.workingCopy)
-    )
-  if (matches.length === 0) return botAssetsContext(target, botFolder, null)
-  if (matches.length > 1) {
-    return noneContext(target, 'ambiguous', 'session-cwd-matches-multiple-projects')
-  }
-  const match = matches[0]
-  if (match.workingCopy.state === 'unresolved') {
-    return (
-      fallbackToProjectContext(target, 'bot-session', match.project, match.workingCopy.path) ??
-      unresolvedContext(target, 'bot-session', match.project, match.workingCopy)
-    )
-  }
-  return resolvedContext(
-    target,
-    'bot-session',
-    match.project,
-    match.workingCopy,
-    session.worktreeBranch
-  )
+  const association = resolveBotSessionAssociation({
+    botSlug: target.slug,
+    botFolder,
+    session,
+    projects: input.projects
+  })
+  return associationContext(target, 'bot-session', botFolder, association, session.worktreeBranch)
 }
 
 /** Path a non-chat tab carries for Bot project-source matching, or null if unrelated. */
@@ -480,7 +590,6 @@ function resolveBotNonChatInheritance(
     const candidate = resolveBotSession(target, botFolder, session, input)
     if (
       candidate.state !== 'resolved' ||
-      !candidate.canViewChanges ||
       !candidate.directory ||
       !candidate.project ||
       !candidate.workingCopy ||

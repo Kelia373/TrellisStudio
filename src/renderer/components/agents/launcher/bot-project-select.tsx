@@ -6,6 +6,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
+import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { normalizePath } from '@/lib/working-copy'
 import type { Project } from '@/types/project'
@@ -41,6 +42,7 @@ export function BotProjectSelect({
   busy = false,
   onSelect
 }: BotProjectSelectProps): React.JSX.Element {
+  const t = useT()
   const selectable = projects.filter(
     (project) => project.isArchived !== true && Boolean(project.path?.trim())
   )
@@ -51,7 +53,7 @@ export function BotProjectSelect({
       onValueChange={(value) => onSelect(value === BOT_ROOT_PROJECT_VALUE ? null : value)}
     >
       <SelectTrigger
-        aria-label="Project"
+        aria-label={t('Project')}
         title={projectId ? undefined : botFolderPath}
         className={cn(ROW_TRIGGER_CLASS, 'min-w-0 max-w-40 shrink')}
         disabled={busy}
@@ -61,7 +63,7 @@ export function BotProjectSelect({
       </SelectTrigger>
       <SelectContent>
         <SelectItem value={BOT_ROOT_PROJECT_VALUE} className={STRIP_MENU_ITEM_CLASS}>
-          Bot root
+          {t('Bot root')}
         </SelectItem>
         {selectable.map((project) => (
           <SelectItem
@@ -71,7 +73,9 @@ export function BotProjectSelect({
             title={project.path}
           >
             {project.name}
-            {defaultKey && normalizePath(project.path ?? '') === defaultKey ? ' (default)' : ''}
+            {defaultKey && normalizePath(project.path ?? '') === defaultKey
+              ? ` ${t('(default)')}`
+              : ''}
           </SelectItem>
         ))}
       </SelectContent>

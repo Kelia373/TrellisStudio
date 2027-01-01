@@ -762,4 +762,116 @@ describe('resolveWorkspaceContext', () => {
     expect(workspaceContextKey(a)).not.toBe(workspaceContextKey(stop))
     expect(workspaceContextKey(a)).toContain(normalizePath(WT_A))
   })
+
+  describe('registered external worktrees and non-Git file inheritance', () => {
+    const EXT = 'D:/wt'
+
+    it('resolves an owned Bot session on a registered external worktree', () => {
+      const project = proj('p1', ROOT_A, [
+        { ...wt('ext', EXT, 'chat/ext'), outsideProjectRoot: true }
+      ])
+      const ctx = resolveWorkspaceContext(
+        baseInput({
+          target: { kind: 'bot', slug: 'dev' },
+          bot: BOT,
+          projects: [project],
+          activeTab: CHAT_TAB,
+          activeSession: {
+            id: 's1',
+            botSlug: 'dev',
+            projectId: 'p1',
+            cwd: `${EXT}/src`,
+            worktreePath: EXT,
+            worktreeBranch: 'chat/ext'
+          }
+        })
+      )
+      expect(ctx).toMatchObject({
+        state: 'resolved',
+        source: 'bot-session',
+        projectId: 'p1',
+        directory: EXT,
+        branch: 'chat/ext',
+        canViewChanges: true,
+        worktreeFallback: false
+      })
+      expect(ctx.workingCopy).toMatchObject({ kind: 'worktree', worktreeId: 'ext' })
+    })
+
+    it('falls back a removed external worktree to the uniquely owned main project', () => {
+      const ctx = resolveWorkspaceContext(
+        baseInput({
+          target: { kind: 'bot', slug: 'dev' },
+          bot: BOT,
+          projects: [proj('p1', ROOT_A, [])],
+          activeTab: CHAT_TAB,
+          activeSession: {
+            id: 's1',
+            botSlug: 'dev',
+            projectId: 'p1',
+            cwd: `${EXT}/src`,
+            worktreePath: EXT,
+            worktreeBranch: 'chat/ext'
+          }
+        })
+      )
+      expect(ctx).toMatchObject({
+        state: 'resolved',
+        source: 'bot-session',
+        projectId: 'p1',
+        directory: ROOT_A,
+        branch: 'main',
+        canViewChanges: true,
+        worktreeFallback: true,
+        fallbackWorktreePath: EXT
+      })
+      expect(ctx.branch).not.toBe('chat/ext')
+    })
+
+    it('does not fall back a removed external worktree without a real project id', () => {
+      const ctx = resolveWorkspaceContext(
+        baseInput({
+          target: { kind: 'bot', slug: 'dev' },
+          bot: BOT,
+          projects: [proj('p1', ROOT_A, [])],
+          activeTab: CHAT_TAB,
+          activeSession: {
+            id: 's1',
+            botSlug: 'dev',
+            projectId: '',
+            cwd: `${EXT}/src`,
+            worktreePath: EXT
+          }
+        })
+      )
+      expect(ctx.state).not.toBe('resolved')
+      expect(ctx.directory).toBeNull()
+    })
+
+    it('keeps a non-Git project file tab owned by the project instead of jumping to the Bot root', () => {
+      const plain = proj('p1', ROOT_A, [], { isGitRepo: false })
+      const ctx = resolveWorkspaceContext(
+        baseInput({
+          target: { kind: 'bot', slug: 'dev' },
+          bot: BOT,
+          projects: [plain],
+          activeTab: {
+            type: 'editor',
+            id: 'ed-1',
+            filePath: `${ROOT_A}/notes.md`
+          },
+          activeSession: null,
+          treeChatSessions: [{ id: 's1', botSlug: 'dev', projectId: 'p1', cwd: ROOT_A }]
+        })
+      )
+      expect(ctx).toMatchObject({
+        state: 'resolved',
+        source: 'bot-session',
+        projectId: 'p1',
+        directory: ROOT_A,
+        canViewChanges: false,
+        isBotAssets: false
+      })
+    })
+  })
 })

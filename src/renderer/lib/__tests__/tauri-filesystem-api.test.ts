@@ -446,6 +446,26 @@ describe('tauriFilesystemApi', () => {
         expect(result.code).toBe('STAT_ERROR')
       }
     })
+
+    it.each([
+      'ENOENT: no such file or directory, stat /test/gone',
+      'No such file or directory (os error 2)',
+      'The system cannot find the file specified. (os error 2)'
+    ])('classifies an explicit missing-path stat error as NOT_FOUND: %s', async (message) => {
+      vi.mocked(stat).mockRejectedValue(new Error(message))
+
+      const result = await tauriFilesystemApi.getFileInfo('/test/gone')
+
+      expect(result).toMatchObject({ success: false, code: 'NOT_FOUND' })
+    })
+
+    it('classifies a permission stat error as FORBIDDEN instead of missing', async () => {
+      vi.mocked(stat).mockRejectedValue(new Error('Permission denied (os error 13)'))
+
+      const result = await tauriFilesystemApi.getFileInfo('/test/locked')
+
+      expect(result).toMatchObject({ success: false, code: 'FORBIDDEN' })
+    })
   })
 
   describe('writeFile', () => {

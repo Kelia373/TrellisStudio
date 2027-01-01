@@ -142,6 +142,7 @@ import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
 import type { BotProjectChoice } from '@/lib/bot-placement'
 import { type BotView, type EngineBinding, listBots } from '@/lib/bots-api'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
+import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import { type InitialRouteDecision, resolveInitialRoute } from '@/lib/model-pools-api'
 import { isAutoPoolId } from '@/lib/routing-model'
@@ -290,6 +291,7 @@ export function AgentLauncher({
   seedText,
   seedNonce
 }: AgentLauncherProps): React.JSX.Element {
+  const t = useT()
   const projects = useProjectStore((s) => s.projects)
   const [botProjectChoice, setBotProjectChoice] = useState<BotProjectChoice | null>(null)
   // Project, folder, pane and chat surface of this launcher, resolved once.
@@ -2150,16 +2152,35 @@ export function AgentLauncher({
   // A quick chat has none: it runs in a folder the host owns. A Bot launcher
   // always carries its project switch (Bot root or any registered project),
   // followed by the Git workspace controls only when the project is a Git repo.
+  const placementNotice = place.botPlacement?.worktreeFallback
+    ? t('Worktree removed · showing main project')
+    : place.botPlacement?.explicitUnavailable
+      ? t('That project folder is unavailable · choose another location')
+      : place.botPlacement?.sessionUnavailable
+        ? t('The previous session folder is unavailable · using the default placement')
+        : null
   const botProjectSelect = place.bot ? (
-    <BotProjectSelect
-      botName={place.bot.name}
-      botFolderPath={place.bot.folderPath}
-      projectId={activeProjectId || null}
-      defaultWorkingDir={place.bot.defaultWorkingDir}
-      projects={projects}
-      busy={worktreeCreating}
-      onSelect={handleBotProjectSelect}
-    />
+    <>
+      <BotProjectSelect
+        botName={place.bot.name}
+        botFolderPath={place.bot.folderPath}
+        projectId={activeProjectId || null}
+        defaultWorkingDir={place.bot.defaultWorkingDir}
+        projects={projects}
+        busy={worktreeCreating}
+        onSelect={handleBotProjectSelect}
+      />
+      {placementNotice ? (
+        <span
+          role="status"
+          data-testid="bot-placement-notice"
+          title={placementNotice}
+          className="min-w-0 max-w-40 truncate text-2xs text-muted-foreground"
+        >
+          {placementNotice}
+        </span>
+      ) : null}
+    </>
   ) : undefined
   const contextStrip = (className?: string): React.JSX.Element | null =>
     place.quick ? null : (

@@ -1,5 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useLauncherPlace } from '@/components/agents/launcher/launcher-target'
 import { useColumnWorkingCopy } from '@/components/shell/use-column-working-copy'
 import type { BotView } from '@/lib/bots-api'
 import { mockAcpSession } from '@/lib/test-utils/acp'
@@ -468,5 +469,146 @@ describe('Bot workspace context through real store tab activation (#106 follow-u
       type: 'git-history',
       cwd: ROOT
     })
+  })
+
+  it('keeps a registered external worktree aligned between sidebar and launcher, then releases it on removal', async () => {
+    const EXT = 'D:/wt'
+    useProjectStore.setState({
+      projects: [
+        {
+          ...PROJECT,
+          worktrees: [{ ...worktree('ext', EXT, 'chat/ext'), outsideProjectRoot: true }]
+        }
+      ],
+      activeProjectId: 'p1'
+    })
+    useAcpStore.setState({
+      sessions: {
+        s1: botSession({
+          projectId: 'p1',
+          cwd: `${EXT}/src`,
+          worktreePath: EXT,
+          worktreeBranch: 'chat/ext'
+        })
+      },
+      sessionIndex: []
+    })
+    const { result } = mountBot()
+    const launcher = renderHook(() =>
+      useLauncherPlace({
+        kind: 'bot',
+        paneId: 'pane-bot',
+        slug: 'dev',
+        name: 'Dev',
+        folderPath: BOT_FOLDER,
+        defaultWorkingDir: ROOT,
+        home: false,
+        binding: { kind: 'acp', agentId: 'claude', providerId: null, model: null },
+        permissionBias: 'same-as-chat'
+      })
+    )
+    await flush()
+    expect(result.current.context).toMatchObject({
+      state: 'resolved',
+      source: 'bot-session',
+      projectId: 'p1',
+      directory: EXT,
+      branch: 'chat/ext',
+      worktreeFallback: false
+    })
+    expect(launcher.result.current.launchCwd).toBe(EXT)
+    expect(launcher.result.current.botPlacement).toMatchObject({
+      kind: 'worktree',
+      worktreeId: 'ext',
+      source: 'session'
+    })
+    expect(result.current.column.cwd).toBe(EXT)
+    expect(explorer()).toMatchObject({ scopeRoot: ROOT, worktreeRoot: EXT, rootPath: EXT })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(EXT)
+
+    act(() =>
+      useProjectStore.setState({
+        projects: [{ ...PROJECT, worktrees: [] }],
+        activeProjectId: 'p1'
+      })
+    )
+    await flush()
+
+    expect(launcher.result.current.launchCwd).toBe(ROOT)
+    expect(launcher.result.current.botPlacement).toMatchObject({
+      kind: 'project',
+      source: 'session',
+      worktreeFallback: true,
+      fallbackWorktreePath: EXT
+    })
+
+    expect(result.current.context).toMatchObject({
+      state: 'resolved',
+      source: 'bot-session',
+      projectId: 'p1',
+      directory: ROOT,
+      branch: 'main',
+      worktreeFallback: true,
+      fallbackWorktreePath: EXT
+    })
+    expect(result.current.column.cwd).toBe(ROOT)
+    expect(explorer()).toMatchObject({
+      rootPath: ROOT,
+      scopeRoot: ROOT,
+      worktreeRoot: null,
+      rootLoadError: null
+    })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(ROOT)
+    expect(fs.unwatchDirectory).toHaveBeenCalledWith(EXT)
+  })
+
+  it('keeps Explorer on a non-Git project folder when an associated project file tab is active', async () => {
+    useProjectStore.setState({
+      projects: [{ ...PROJECT, isGitRepo: false, worktrees: [] }],
+      activeProjectId: 'p1'
+    })
+    useAcpStore.setState({
+      sessions: {
+        s1: botSession({
+          projectId: 'p1',
+          cwd: ROOT,
+          worktreePath: '',
+          worktreeBranch: ''
+        })
+      },
+      sessionIndex: []
+    })
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:dev',
+      parkedTrees: {},
+      root: {
+        type: 'leaf',
+        id: 'pane-bot',
+        tabs: [
+          { type: 'agent-chat', id: 'chat-s1', sessionId: 's1' },
+          { type: 'editor', id: 'ed-1', filePath: `${ROOT}/notes.md` }
+        ],
+        activeTabId: 'ed-1'
+      },
+      activePaneId: 'pane-bot',
+      fullscreenPaneId: null,
+      agentLauncherPaneId: null,
+      agentBrowserPaneId: null
+    })
+    const { result } = mountBot()
+    await flush()
+
+    expect(result.current.context).toMatchObject({
+      state: 'resolved',
+      source: 'bot-session',
+      projectId: 'p1',
+      directory: ROOT,
+      canViewChanges: false,
+      isBotAssets: false
+    })
+    expect(result.current.column.cwd).toBe(ROOT)
+    expect(explorer()).toMatchObject({ scopeRoot: ROOT, rootPath: ROOT, worktreeRoot: null })
+    expect(fs.watchDirectory).toHaveBeenCalledWith(ROOT)
+    expect(fs.watchDirectory).not.toHaveBeenCalledWith(BOT_FOLDER)
   })
 })

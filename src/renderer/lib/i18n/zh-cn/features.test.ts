@@ -10,6 +10,19 @@ const BOT_TERM = new Set(['Bot'])
 const CJK = /[\u4e00-\u9fff]/
 
 describe('Simplified Chinese for the new surfaces', () => {
+  it('translates the Bot default-project, launcher picker and fallback-notice flow', () => {
+    expect(translateZhCn('Default project')).toBe('默认项目')
+    expect(translateZhCn('Not set (last project or Bot root)')).toBe(
+      '未设置（上次项目或 Bot 根目录）'
+    )
+    expect(translateZhCn('Invalid folder (/work/removed)')).toBe('已失效目录（/work/removed）')
+    expect(translateZhCn('Bot root')).toBe('Bot 根目录')
+    expect(translateZhCn('(default)')).toBe('（默认）')
+    expect(translateZhCn('Worktree removed · showing main project')).toBe(
+      '原工作区已清理 · 已切回主项目'
+    )
+  })
+
   it('translates every entry that is meant to be translated', () => {
     for (const [key, value] of Object.entries(ZH_CN_FEATURES)) {
       expect(value.trim(), `empty translation for ${key}`).not.toBe('')

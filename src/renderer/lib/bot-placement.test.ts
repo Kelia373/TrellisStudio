@@ -344,6 +344,101 @@ describe('resolveBotPlacement', () => {
         explicit: { kind: 'project', projectId: 'removed' }
       })
       expect(placement).toMatchObject({ source: 'default', projectId: 'p2' })
+      expect(placement.explicitUnavailable).toBe(true)
+    })
+  })
+
+  describe('registered external worktrees and removed worktree fallback', () => {
+    const EXT = 'D:/wt'
+    const git = project('git', 'C:/work/repo', {
+      isGitRepo: true,
+      worktrees: [
+        {
+          id: 'ext',
+          name: 'ext',
+          branch: 'chat/ext',
+          path: EXT,
+          createdAt: '2026-01-01',
+          outsideProjectRoot: true
+        }
+      ]
+    })
+
+    it('honors an existing session on a registered external worktree instead of dropping to C:/p', () => {
+      const placement = resolve({
+        bot: { ...BOT, defaultWorkingDir: 'C:/work/repo' },
+        projects: [git],
+        session: {
+          botSlug: 'dev',
+          projectId: 'git',
+          cwd: `${EXT}/src`,
+          worktreePath: EXT,
+          worktreeBranch: 'chat/ext'
+        }
+      })
+      expect(placement).toMatchObject({
+        kind: 'worktree',
+        source: 'session',
+        projectId: 'git',
+        projectRoot: 'C:/work/repo',
+        launchCwd: EXT,
+        worktreeId: 'ext',
+        worktreePath: EXT,
+        worktreeBranch: 'chat/ext',
+        worktreeFallback: false
+      })
+    })
+
+    it('still forbids choosing an outside-root worktree as a new placement', () => {
+      const placement = resolve({
+        bot: { ...BOT, defaultWorkingDir: 'C:/work/repo' },
+        projects: [git],
+        worktreePicks: { git: EXT }
+      })
+      expect(placement).toMatchObject({
+        kind: 'project',
+        source: 'default',
+        projectRoot: 'C:/work/repo',
+        launchCwd: 'C:/work/repo',
+        worktreeId: null
+      })
+    })
+
+    it('gracefully falls back to the owning project when the external worktree was removed', () => {
+      const placement = resolve({
+        bot: { ...BOT, defaultWorkingDir: 'C:/work/other' },
+        projects: [project('git', 'C:/work/repo', { isGitRepo: true, worktrees: [] })],
+        session: {
+          botSlug: 'dev',
+          projectId: 'git',
+          cwd: `${EXT}/src`,
+          worktreePath: EXT,
+          worktreeBranch: 'chat/ext'
+        }
+      })
+      expect(placement).toMatchObject({
+        kind: 'project',
+        source: 'session',
+        projectId: 'git',
+        projectRoot: 'C:/work/repo',
+        launchCwd: 'C:/work/repo',
+        worktreeId: null,
+        worktreeFallback: true,
+        fallbackWorktreePath: EXT
+      })
+    })
+
+    it('marks a session whose project vanished as unavailable instead of silently hiding it', () => {
+      const placement = resolve({
+        bot: { ...BOT, defaultWorkingDir: 'C:/work/two' },
+        projects: [project('p2', 'C:/work/two')],
+        session: { botSlug: 'dev', projectId: 'missing', cwd: 'C:/work/one' }
+      })
+      expect(placement).toMatchObject({
+        source: 'default',
+        projectId: 'p2',
+        sessionUnavailable: true
+      })
     })
   })
 })
