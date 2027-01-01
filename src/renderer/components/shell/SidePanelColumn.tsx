@@ -5,6 +5,7 @@ import { BotSettingsPanel } from '@/components/bots/BotSettingsPanel'
 import { GroupHomePanel } from '@/components/bots/GroupHomePanel'
 import { PANEL_FIELD_CLASS } from '@/components/ui/panel-styles'
 import { ShellSkeleton } from '@/layouts/workspace-layout/ShellSkeleton'
+import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { useWorkspaceContext } from '@/lib/workspace-context-store'
 import { parseWorkspaceTarget, resolveWorkspaceCapabilities } from '@/lib/workspace-target'
@@ -60,6 +61,7 @@ function contextEmptyMessage(
  * instead of another project's files or Git.
  */
 export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.JSX.Element {
+  const t = useT()
   // The right panel is off the first screen: commit workspace switches on the
   // urgent main-canvas path first and let this panel's state update in a
   // transition, so switching projects / bots / groups stays responsive.
@@ -174,7 +176,7 @@ export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.
           data-testid="worktree-fallback-notice"
           className="flex shrink-0 items-center gap-1.5 border-b-[0.5px] border-border bg-background px-3 py-1.5 text-2xs text-muted-foreground"
         >
-          Worktree removed · showing main project
+          {t('Worktree removed · showing main project')}
         </div>
       ) : null}
       {effectiveSelected === 'explorer' && (

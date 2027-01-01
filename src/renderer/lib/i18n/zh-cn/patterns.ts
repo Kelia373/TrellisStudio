@@ -63,6 +63,11 @@ function translateActivityLabel(label: string): string | null {
 }
 
 export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
+  // Bot default project stale-folder option
+  {
+    regex: /^Invalid folder \((.+)\)$/,
+    replace: (_, path) => `已失效目录（${path}）`
+  },
   // Computer Use consent card dynamic title and summary
   {
     regex: /^Allow Computer Use in (.+)\?$/,

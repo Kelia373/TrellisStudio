@@ -15,10 +15,16 @@
  * unregistered or unavailable project is skipped and the next priority runs.
  * Ordinary folders and Git projects take the exact same path here.
  *
+ * Session placement reuses the shared `resolveBotSessionAssociation` resolver
+ * (the same `workingCopyOf` + host-recorded ownership truth that the Explorer
+ * and Changes panel read) instead of maintaining a second session degradation
+ * path. An existing session pinned to a registered external worktree keeps
+ * that working copy; `outsideProjectRoot` only forbids choosing it as a NEW
+ * placement from this surface.
+ *
  * Pure and store-free so the launcher hook and tests share the single rule.
  */
 
-import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
 import type { BotView } from '@/lib/bots-api'
 import {
   normalizePath,
@@ -26,7 +32,7 @@ import {
   type WorkingCopy,
   workingCopyOf
 } from '@/lib/working-copy'
-import { botWorkspaceId } from '@/lib/workspace-target'
+import { resolveBotSessionAssociation } from '@/lib/workspace-context'
 import type { Project } from '@/types/project'
 
 /** The per-launcher project choice (a project id, or back to the Bot root). */
@@ -82,6 +88,14 @@ export interface BotPlacement {
   worktreeId: string | null
   worktreePath: string | null
   worktreeBranch: string | null
+  /** Existing session's worktree was removed/unavailable; placement fell back to the main project. */
+  worktreeFallback: boolean
+  /** The removed/unavailable worktree path behind `worktreeFallback`, else null. */
+  fallbackWorktreePath: string | null
+  /** An owned session could not be honored (missing/ambiguous/unavailable project). */
+  sessionUnavailable: boolean
+  /** The explicit project choice could not be resolved; a lower priority won. */
+  explicitUnavailable: boolean
 }
 
 function clean(value: string | null | undefined): string {
@@ -105,18 +119,6 @@ function usableProject(
   return root !== '' && isPathAvailable(root)
 }
 
-function usableWorktreePath(
-  project: Project,
-  path: string,
-  isPathAvailable: (path: string) => boolean
-): boolean {
-  if (!isPathAvailable(path)) return false
-  return (project.worktrees ?? []).some(
-    (worktree) =>
-      worktree.outsideProjectRoot !== true && normalizePath(worktree.path) === normalizePath(path)
-  )
-}
-
 function botRootPlacement(
   bot: ResolveBotPlacementInput['bot'],
   source: BotPlacementSource
@@ -132,7 +134,11 @@ function botRootPlacement(
     workingCopy: null,
     worktreeId: null,
     worktreePath: null,
-    worktreeBranch: null
+    worktreeBranch: null,
+    worktreeFallback: false,
+    fallbackWorktreePath: null,
+    sessionUnavailable: false,
+    explicitUnavailable: false
   }
 }
 
@@ -141,10 +147,31 @@ interface ProjectPlacementOptions {
   isPathAvailable: (path: string) => boolean
   /** Preferred working copy path (a listed worktree path, or a pick key). */
   preferredWorktreePath?: string | null
-  /** Session's cwd, used to identify its working copy when no worktree path is named. */
-  sessionCwd?: string | null
-  /** Session's recorded branch for a worktree, when the listing has none. */
-  sessionBranch?: string | null
+}
+
+/**
+ * A registered worktree chosen as a NEW placement (default, last-used or an
+ * explicit project pick): `outsideProjectRoot` stays unselectable here, and an
+ * unavailable folder falls back to the owning project root.
+ */
+function selectableWorktreeCopy(
+  project: Project,
+  preferred: string,
+  isPathAvailable: (path: string) => boolean
+): WorkingCopy | null {
+  const listedFor = (workingCopy: WorkingCopy) => {
+    if (workingCopy.state !== 'resolved' || workingCopy.kind !== 'worktree') return undefined
+    const worktreeId = workingCopy.worktreeId
+    const listed = (project.worktrees ?? []).find((worktree) => worktree.id === worktreeId)
+    if (!listed || listed.outsideProjectRoot === true) return undefined
+    if (!isPathAvailable(workingCopy.path)) return undefined
+    return listed
+  }
+  const fromPath = workingCopyOf(preferred, project)
+  if (fromPath && listedFor(fromPath)) return fromPath
+  const picked = pickedWorkingCopy(project, preferred)
+  if (picked && listedFor(picked)) return picked
+  return null
 }
 
 /**
@@ -166,73 +193,39 @@ function placementForProject(
   let workingCopy: WorkingCopy = rootCopy
   const preferred = clean(options.preferredWorktreePath)
   if (preferred) {
-    const fromPath = workingCopyOf(preferred, project)
-    if (
-      fromPath?.state === 'resolved' &&
-      fromPath.kind === 'worktree' &&
-      usableWorktreePath(project, fromPath.path, isPathAvailable)
-    ) {
-      workingCopy = fromPath
-    } else {
-      const picked = pickedWorkingCopy(project, preferred)
-      if (
-        picked?.state === 'resolved' &&
-        picked.kind === 'worktree' &&
-        usableWorktreePath(project, picked.path, isPathAvailable)
-      ) {
-        workingCopy = picked
-      }
-    }
-  } else if (clean(options.sessionCwd)) {
-    const fromCwd = workingCopyOf(clean(options.sessionCwd), project)
-    if (
-      fromCwd?.state === 'resolved' &&
-      fromCwd.kind === 'worktree' &&
-      usableWorktreePath(project, fromCwd.path, isPathAvailable)
-    ) {
-      workingCopy = fromCwd
-    }
+    const selected = selectableWorktreeCopy(project, preferred, isPathAvailable)
+    if (selected) workingCopy = selected
   }
-
   if (workingCopy.state !== 'resolved') workingCopy = rootCopy
-  let resolvedCopy = workingCopy
-  if (resolvedCopy.state === 'resolved' && resolvedCopy.kind === 'worktree') {
-    const worktreeId = resolvedCopy.worktreeId
+  if (workingCopy.state === 'resolved' && workingCopy.kind === 'worktree') {
+    const worktreeId = workingCopy.worktreeId
     const listed = (project.worktrees ?? []).find((worktree) => worktree.id === worktreeId)
-    if (
-      !listed ||
-      listed.outsideProjectRoot === true ||
-      !usableWorktreePath(project, listed.path, isPathAvailable)
-    ) {
-      resolvedCopy = rootCopy
+    if (!listed || listed.outsideProjectRoot === true || !isPathAvailable(listed.path)) {
+      workingCopy = rootCopy
     }
   }
-  if (resolvedCopy.state !== 'resolved') return null
+  if (workingCopy.state !== 'resolved') return null
 
-  const isWorktree = resolvedCopy.kind === 'worktree'
+  const isWorktree = workingCopy.kind === 'worktree'
   const listed = isWorktree
-    ? (project.worktrees ?? []).find((worktree) => worktree.id === resolvedCopy.worktreeId)
+    ? (project.worktrees ?? []).find((worktree) => worktree.id === workingCopy.worktreeId)
     : undefined
-  const branch = isWorktree ? clean(options.sessionBranch) || clean(listed?.branch) || null : null
   return {
     kind: isWorktree ? 'worktree' : 'project',
     source,
     projectId: project.id,
     project,
     projectRoot: root,
-    launchCwd: resolvedCopy.path,
-    workingCopy: resolvedCopy,
-    worktreeId: isWorktree ? (resolvedCopy.worktreeId ?? null) : null,
-    worktreePath: isWorktree ? resolvedCopy.path : null,
-    worktreeBranch: branch
+    launchCwd: workingCopy.path,
+    workingCopy,
+    worktreeId: isWorktree ? (workingCopy.worktreeId ?? null) : null,
+    worktreePath: isWorktree ? workingCopy.path : null,
+    worktreeBranch: isWorktree ? clean(listed?.branch) || null : null,
+    worktreeFallback: false,
+    fallbackWorktreePath: null,
+    sessionUnavailable: false,
+    explicitUnavailable: false
   }
-}
-
-function isInsideBotFolder(path: string, botFolder: string): boolean {
-  const key = normalizePath(path)
-  const folder = normalizePath(botFolder)
-  if (!key || !folder) return false
-  return key === folder || key.startsWith(folder.endsWith('/') ? folder : `${folder}/`)
 }
 
 function resolveExplicit(
@@ -251,6 +244,33 @@ function resolveExplicit(
   })
 }
 
+function projectPlacementFromSession(
+  project: Project,
+  root: string,
+  workingCopy: WorkingCopy,
+  source: BotPlacementSource,
+  worktreeBranch: string | null,
+  fallback?: { worktreeFallback: boolean; fallbackWorktreePath: string | null }
+): BotPlacement {
+  const isWorktree = workingCopy.state === 'resolved' && workingCopy.kind === 'worktree'
+  return {
+    kind: isWorktree ? 'worktree' : 'project',
+    source,
+    projectId: project.id,
+    project,
+    projectRoot: root,
+    launchCwd: workingCopy.state === 'resolved' ? workingCopy.path : root,
+    workingCopy,
+    worktreeId: isWorktree ? (workingCopy.worktreeId ?? null) : null,
+    worktreePath: isWorktree ? workingCopy.path : null,
+    worktreeBranch: isWorktree ? worktreeBranch : null,
+    worktreeFallback: fallback?.worktreeFallback === true,
+    fallbackWorktreePath: fallback?.fallbackWorktreePath ?? null,
+    sessionUnavailable: false,
+    explicitUnavailable: false
+  }
+}
+
 function resolveSession(
   input: ResolveBotPlacementInput,
   isPathAvailable: (path: string) => boolean
@@ -260,51 +280,52 @@ function resolveSession(
   // Only this Bot's own session may pin its next chat's placement.
   if (session.botSlug !== input.bot.slug) return null
 
-  const botFolder = clean(input.bot.folderPath)
-  const rawProjectId = clean(session.projectId)
-  const isVirtualProjectId =
-    rawProjectId === UNASSIGNED_PROJECT_ID ||
-    rawProjectId === botWorkspaceId(input.bot.slug) ||
-    rawProjectId.startsWith('bot:') ||
-    rawProjectId.startsWith('group:')
+  const association = resolveBotSessionAssociation({
+    botSlug: input.bot.slug,
+    botFolder: clean(input.bot.folderPath) || null,
+    session,
+    projects: input.projects
+  })
+  if (association.outcome === 'bot-assets') return botRootPlacement(input.bot, 'session')
+  if (
+    association.outcome !== 'resolved' ||
+    !association.project ||
+    !association.workingCopy ||
+    association.workingCopy.state !== 'resolved'
+  ) {
+    return null
+  }
+  const project = association.project
+  if (!isActiveProject(project)) return null
+  const root = projectRootOf(project)
+  if (!root) return null
+  const rootCopy = pickedWorkingCopy({ path: root, worktrees: project.worktrees }, null)
+  if (!rootCopy || rootCopy.state !== 'resolved') return null
+  const rootAvailable = isPathAvailable(root)
+  const workingCopy = association.workingCopy
 
-  if (rawProjectId && !isVirtualProjectId) {
-    const project = input.projects.find((candidate) => candidate.id === rawProjectId)
-    const worktreePath = clean(session.worktreePath)
-    const placement = placementForProject(project, {
-      source: 'session',
-      isPathAvailable,
-      preferredWorktreePath: worktreePath || null,
-      sessionCwd: session.cwd ?? null,
-      sessionBranch: session.worktreeBranch ?? null
+  if (workingCopy.kind === 'worktree') {
+    const listed = (project.worktrees ?? []).find(
+      (worktree) => worktree.id === workingCopy.worktreeId
+    )
+    if (listed && isPathAvailable(workingCopy.path)) {
+      // Existing session on a registered worktree (external included): keep it.
+      const branch = clean(session.worktreeBranch) || clean(listed.branch) || null
+      return projectPlacementFromSession(project, root, workingCopy, 'session', branch)
+    }
+    // The worktree folder/registration is gone: fall back to the main project.
+    if (!rootAvailable) return null
+    return projectPlacementFromSession(project, root, rootCopy, 'session', null, {
+      worktreeFallback: true,
+      fallbackWorktreePath: workingCopy.path
     })
-    if (placement) return placement
   }
 
-  const sessionPath = clean(session.worktreePath) || clean(session.cwd)
-  if (sessionPath) {
-    if (botFolder && isInsideBotFolder(sessionPath, botFolder)) {
-      return botRootPlacement(input.bot, 'session')
-    }
-    const matches: Array<{ project: Project; placement: BotPlacement }> = []
-    for (const project of input.projects) {
-      if (!isActiveProject(project) || !projectRootOf(project)) continue
-      if (!workingCopyOf(sessionPath, project)) continue
-      const placement = placementForProject(project, {
-        source: 'session',
-        isPathAvailable,
-        preferredWorktreePath: clean(session.worktreePath) || null,
-        sessionCwd: session.cwd ?? null,
-        sessionBranch: session.worktreeBranch ?? null
-      })
-      if (placement) matches.push({ project, placement })
-    }
-    if (matches.length === 1) return matches[0].placement
-    // Ambiguous or invalid session cwd: fall through to the Bot defaults.
-  } else if (rawProjectId === botWorkspaceId(input.bot.slug) || session.botHome === true) {
-    return botRootPlacement(input.bot, 'session')
-  }
-  return null
+  if (!rootAvailable) return null
+  return projectPlacementFromSession(project, root, rootCopy, 'session', null, {
+    worktreeFallback: association.worktreeFallback,
+    fallbackWorktreePath: association.fallbackWorktreePath
+  })
 }
 
 function resolveDefault(
@@ -368,11 +389,18 @@ function resolveLastUsed(
 /** Resolve where a new Bot chat starts. Never throws; the Bot root is the floor. */
 export function resolveBotPlacement(input: ResolveBotPlacementInput): BotPlacement {
   const isPathAvailable = input.isPathAvailable ?? (() => true)
-  return (
-    resolveExplicit(input, isPathAvailable) ??
-    resolveSession(input, isPathAvailable) ??
+  const fromExplicit = resolveExplicit(input, isPathAvailable)
+  const sessionOwned = Boolean(input.session && input.session.botSlug === input.bot.slug)
+  const fromSession = resolveSession(input, isPathAvailable)
+  const chosen =
+    fromExplicit ??
+    fromSession ??
     resolveDefault(input, isPathAvailable) ??
     resolveLastUsed(input, isPathAvailable) ??
     botRootPlacement(input.bot, 'bot-root')
-  )
+  return {
+    ...chosen,
+    sessionUnavailable: !fromExplicit && !fromSession && sessionOwned,
+    explicitUnavailable: Boolean(input.explicit) && !fromExplicit
+  }
 }

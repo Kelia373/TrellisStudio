@@ -70,6 +70,7 @@ vi.mock('sonner', () => ({
   toast: { error: vi.fn(), success: vi.fn() }
 }))
 
+import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { resetBotConnectorsStoreForTests } from '@/stores/bot-connectors-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -231,6 +232,7 @@ afterEach(() => {
   cleanup()
   vi.clearAllMocks()
   resetBotConnectorsStoreForTests()
+  useAppSettingsStore.getState().updateSetting('language', 'en')
   act(() => useSettingsModalStore.getState().close())
   useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null })
 })
@@ -240,7 +242,7 @@ describe('BotSettingsModal (full-window)', () => {
     render(<BotSettingsModal />)
 
     expect(await screen.findByText('C:/data/bots/dev')).toBeTruthy()
-    expect(screen.getByRole('combobox', { name: '默认项目' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Default project' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /复制路径/ }))
     expect(clipboard.writeText).toHaveBeenCalledWith('C:/data/bots/dev')
@@ -394,7 +396,7 @@ describe('BotSettingsModal (full-window)', () => {
     render(<BotSettingsModal />)
     await screen.findByText('C:/data/bots/dev')
 
-    fireEvent.click(screen.getByRole('combobox', { name: '默认项目' }))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Default project' }))
     fireEvent.click(await screen.findByRole('option', { name: 'Notes' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
 
@@ -405,7 +407,7 @@ describe('BotSettingsModal (full-window)', () => {
     })
     expect(api.saveBot.mock.calls[0][0]).not.toHaveProperty('defaultProject')
 
-    fireEvent.click(screen.getByRole('combobox', { name: '默认项目' }))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Default project' }))
     fireEvent.click(await screen.findByRole('option', { name: 'Repo' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
 
@@ -426,9 +428,9 @@ describe('BotSettingsModal (full-window)', () => {
     } as never)
     render(<BotSettingsModal />)
     await screen.findByText('C:/data/bots/dev')
-    expect(screen.getByRole('combobox', { name: '默认项目' })).toHaveTextContent('Notes')
+    expect(screen.getByRole('combobox', { name: 'Default project' })).toHaveTextContent('Notes')
 
-    fireEvent.click(screen.getByRole('button', { name: '清除默认项目' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear default project' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
 
     await waitFor(() => expect(api.saveBot).toHaveBeenCalledTimes(1))
@@ -438,14 +440,44 @@ describe('BotSettingsModal (full-window)', () => {
     })
   })
 
+  it('switches the default project labels between English and natural zh-CN copy', async () => {
+    useProjectStore.setState({
+      projects: [{ id: 'notes', name: 'Notes', color: 'blue', path: '/work/notes' }],
+      activeProjectId: ''
+    } as never)
+    render(<BotSettingsModal />)
+    await screen.findByText('C:/data/bots/dev')
+    expect(screen.getByRole('combobox', { name: 'Default project' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('combobox', { name: 'Default project' }))
+    expect(
+      await screen.findByRole('option', { name: 'Not set (last project or Bot root)' })
+    ).toBeInTheDocument()
+    cleanup()
+
+    act(() => useAppSettingsStore.getState().updateSetting('language', 'zh-CN'))
+    render(<BotSettingsModal />)
+    await screen.findByText('C:/data/bots/dev')
+    expect(screen.getByRole('combobox', { name: '默认项目' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('combobox', { name: '默认项目' }))
+    expect(
+      await screen.findByRole('option', { name: '未设置（上次项目或 Bot 根目录）' })
+    ).toBeInTheDocument()
+    cleanup()
+
+    act(() => useAppSettingsStore.getState().updateSetting('language', 'en'))
+    render(<BotSettingsModal />)
+    await screen.findByText('C:/data/bots/dev')
+    expect(screen.getByRole('combobox', { name: 'Default project' })).toBeInTheDocument()
+  })
+
   it('shows a stale saved defaultWorkingDir without dropping it until cleared', async () => {
     const staleBot = { ...DEV_BOT, defaultWorkingDir: '/work/removed' }
     api.listBots.mockResolvedValue({ ok: true, data: [staleBot] })
     useBotWorkspaceStore.setState({ bots: [staleBot], loaded: true, busySlug: null })
     render(<BotSettingsModal />)
     await screen.findByText('C:/data/bots/dev')
-    expect(screen.getByRole('combobox', { name: '默认项目' })).toHaveTextContent(
-      '已失效目录（/work/removed）'
+    expect(screen.getByRole('combobox', { name: 'Default project' })).toHaveTextContent(
+      'Invalid folder (/work/removed)'
     )
 
     fireEvent.change(screen.getByLabelText('显示名称'), { target: { value: 'Still Here' } })

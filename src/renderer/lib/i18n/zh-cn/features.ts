@@ -533,5 +533,22 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'No automations yet': '暂无自动化',
   'every weekday at 9, summarize open PRs': '每个工作日 9 点，总结未关闭的 PR',
   'Automations are built in chat. Ask an agent, for example:':
-    '自动化在对话中创建。向智能体提出需求，例如：'
+    '自动化在对话中创建。向智能体提出需求，例如：',
+
+  // Bot default project, launcher project picker and removed-worktree notice
+  'Default project': '默认项目',
+  'New chats start in this project by default. When unset, the Bot uses its last project or the Bot root folder.':
+    '新对话默认在这个项目中开始；未设置时沿用上次项目或 Bot 根目录。',
+  'Works for ordinary folders and Git projects alike. If the project is unavailable, the chat falls back to the last project or the Bot root folder.':
+    '普通文件夹与 Git 项目同样适用；项目失效时自动降级到上次项目或 Bot 根目录。',
+  'Not set (last project or Bot root)': '未设置（上次项目或 Bot 根目录）',
+  'Clear default project': '清除默认项目',
+  'Clear default': '清除',
+  'Bot root': 'Bot 根目录',
+  '(default)': '（默认）',
+  'Worktree removed · showing main project': '原工作区已清理 · 已切回主项目',
+  'The previous session folder is unavailable · using the default placement':
+    '原会话目录不可用 · 已改用默认位置',
+  'That project folder is unavailable · choose another location':
+    '该项目目录不可用 · 请选择其他位置'
 }

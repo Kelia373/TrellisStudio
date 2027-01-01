@@ -13,6 +13,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
+import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { normalizePath } from '@/lib/working-copy'
 import type { Project } from '@/types/project'
@@ -62,6 +63,7 @@ export function BotGeneralSection({
   onOpenFolder,
   onRequestDelete
 }: BotGeneralSectionProps): React.JSX.Element {
+  const t = useT()
   const flat = useBotSettingsSurface() === 'flat'
   const rowPad = flat ? 'px-0 py-2.5' : undefined
   const defaultPath = defaultWorkingDir?.trim() ?? ''
@@ -133,30 +135,34 @@ export function BotGeneralSection({
       </SettingsGroup>
 
       <SettingsGroup
-        title="默认项目"
-        description="新对话默认在这个项目中开始；未设置时沿用上次项目或 Bot 根目录。"
+        title={t('Default project')}
+        description={t(
+          'New chats start in this project by default. When unset, the Bot uses its last project or the Bot root folder.'
+        )}
         className={flat ? 'border-t-[0.5px] border-border pt-4' : undefined}
       >
         <BotSettingsSurfaceBox>
           <SettingsRow
             htmlFor="bot-settings-default-project"
-            label="默认项目"
-            description="普通文件夹与 Git 项目同样适用；项目失效时自动降级到上次项目或 Bot 根目录。"
+            label={t('Default project')}
+            description={t(
+              'Works for ordinary folders and Git projects alike. If the project is unavailable, the chat falls back to the last project or the Bot root folder.'
+            )}
             className={rowPad}
           >
             <div className="flex w-full items-center gap-1.5 @[35rem]/settings:w-64">
               <Select value={defaultProjectValue} onValueChange={handleDefaultProjectChange}>
                 <SelectTrigger
                   id="bot-settings-default-project"
-                  aria-label="默认项目"
+                  aria-label={t('Default project')}
                   className="h-8 min-w-0 flex-1 text-xs"
                   disabled={busy || !onDefaultWorkingDirChange}
                 >
-                  <SelectValue placeholder="未设置" />
+                  <SelectValue placeholder={t('Not set')} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={NO_DEFAULT_PROJECT}>
-                    未设置（上次项目或 Bot 根目录）
+                    {t('Not set (last project or Bot root)')}
                   </SelectItem>
                   {selectableProjects.map((project) => (
                     <SelectItem key={project.id} value={project.id}>
@@ -165,7 +171,7 @@ export function BotGeneralSection({
                   ))}
                   {staleDefaultPath ? (
                     <SelectItem value={`${CUSTOM_DEFAULT_PROJECT_PREFIX}${staleDefaultPath}`}>
-                      已失效目录（{staleDefaultPath}）
+                      {t(`Invalid folder (${staleDefaultPath})`)}
                     </SelectItem>
                   ) : null}
                 </SelectContent>
@@ -177,10 +183,10 @@ export function BotGeneralSection({
                   variant="secondary"
                   className="shrink-0 whitespace-nowrap"
                   disabled={busy}
-                  aria-label="清除默认项目"
+                  aria-label={t('Clear default project')}
                   onClick={() => onDefaultWorkingDirChange(null)}
                 >
-                  清除
+                  {t('Clear default')}
                 </Button>
               ) : null}
             </div>

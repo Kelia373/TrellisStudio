@@ -51,6 +51,18 @@ export function parseBotProjectMemory(raw: unknown): Record<string, BotLastProje
 let hydrating: Promise<void> | null = null
 const SOURCE = 'botProjectMemory'
 
+/**
+ * Mutations issued before the first disk read settles. They are merged on top
+ * of the loaded record (so a forget removes an entry that still exists on disk
+ * and a remember wins over a stale one) and persisted once, serially.
+ */
+const pendingMutations = new Map<string, BotLastProject | null>()
+
+/** Latest snapshot waiting to be written; coalesces bursts of edits. */
+let pendingPersist: Record<string, BotLastProject> | null = null
+let persistRunning = false
+let persistGeneration = 0
+
 function logPersistFailure(error: unknown): void {
   void logFrontendError({
     level: 'warn',
@@ -60,10 +72,18 @@ function logPersistFailure(error: unknown): void {
 }
 
 function persist(state: BotProjectMemoryState): void {
-  try {
-    void persistenceApi
-      .write(PersistenceKeys.botLastProjects, { lastProjectByBot: state.lastProjectByBot })
-      .then((result) => {
+  pendingPersist = state.lastProjectByBot
+  if (persistRunning) return
+  persistRunning = true
+  const generation = persistGeneration
+  void (async () => {
+    while (persistRunning && generation === persistGeneration && pendingPersist) {
+      const snapshot = pendingPersist
+      pendingPersist = null
+      try {
+        const result = await persistenceApi.write(PersistenceKeys.botLastProjects, {
+          lastProjectByBot: snapshot
+        })
         if (!result.success) {
           void logFrontendError({
             level: 'warn',
@@ -71,14 +91,16 @@ function persist(state: BotProjectMemoryState): void {
             message: `Could not save Bot last-project memory: ${result.code ?? 'UNKNOWN'}`
           })
         }
-      })
-      .catch(logPersistFailure)
-  } catch (error) {
-    logPersistFailure(error)
-  }
+      } catch (error) {
+        logPersistFailure(error)
+      }
+    }
+    if (generation === persistGeneration) persistRunning = false
+  })()
 }
 
 function ensureLoaded(): Promise<void> {
+  if (useBotProjectMemoryStore.getState().hydrated) return Promise.resolve()
   if (hydrating) return hydrating
   hydrating = useBotProjectMemoryStore
     .getState()
@@ -94,18 +116,13 @@ export const useBotProjectMemoryStore = create<BotProjectMemoryState>((set, get)
   hydrated: false,
 
   hydrate: async () => {
+    if (get().hydrated) return
+    let loaded: Record<string, BotLastProject> = {}
     try {
       const result = await persistenceApi.read<unknown>(PersistenceKeys.botLastProjects)
       if (result.success) {
-        const loaded = parseBotProjectMemory(result.data)
-        // Entries remembered while the read was in flight win.
-        set((state) => ({
-          lastProjectByBot: { ...loaded, ...state.lastProjectByBot },
-          hydrated: true
-        }))
-        return
-      }
-      if (result.code !== 'KEY_NOT_FOUND') {
+        loaded = parseBotProjectMemory(result.data)
+      } else if (result.code !== 'KEY_NOT_FOUND') {
         void logFrontendError({
           level: 'warn',
           source: SOURCE,
@@ -119,7 +136,18 @@ export const useBotProjectMemoryStore = create<BotProjectMemoryState>((set, get)
         message: `Could not read Bot last-project memory: ${error instanceof Error ? error.message : String(error)}`
       })
     }
-    set({ hydrated: true })
+    // Merge queued edits on top of the disk record so a pre-hydration forget
+    // removes a stale on-disk entry and the first write never overwrites other
+    // Bots' remembered projects.
+    const merged: Record<string, BotLastProject> = { ...loaded, ...get().lastProjectByBot }
+    for (const [slug, entry] of pendingMutations) {
+      if (entry) merged[slug] = entry
+      else delete merged[slug]
+    }
+    const hadMutations = pendingMutations.size > 0
+    pendingMutations.clear()
+    set({ lastProjectByBot: merged, hydrated: true })
+    if (hadMutations) persist(get())
   },
 
   remember: (slug, project) => {
@@ -127,7 +155,20 @@ export const useBotProjectMemoryStore = create<BotProjectMemoryState>((set, get)
     const projectId = clean(project.id)
     const path = clean(project.path)
     if (!key || !projectId || !path) return
-    void ensureLoaded()
+    const hydrated = get().hydrated
+    if (!hydrated) {
+      void ensureLoaded()
+      const queued = pendingMutations.get(key)
+      if (queued && queued.projectId === projectId && queued.path === path) return
+      pendingMutations.set(key, { projectId, path })
+      set((state) => ({
+        lastProjectByBot: {
+          ...state.lastProjectByBot,
+          [key]: { projectId, path }
+        }
+      }))
+      return
+    }
     const current = get().lastProjectByBot[key]
     if (current?.projectId === projectId && current?.path === path) return
     set((state) => ({
@@ -142,7 +183,19 @@ export const useBotProjectMemoryStore = create<BotProjectMemoryState>((set, get)
   forget: (slug) => {
     const key = slug.trim()
     if (!key) return
-    void ensureLoaded()
+    const hydrated = get().hydrated
+    if (!hydrated) {
+      void ensureLoaded()
+      pendingMutations.set(key, null)
+      if (key in get().lastProjectByBot) {
+        set((state) => {
+          const lastProjectByBot = { ...state.lastProjectByBot }
+          delete lastProjectByBot[key]
+          return { lastProjectByBot }
+        })
+      }
+      return
+    }
     if (!(key in get().lastProjectByBot)) return
     set((state) => {
       const lastProjectByBot = { ...state.lastProjectByBot }
@@ -176,5 +229,9 @@ export function forgetBotProject(slug: string): void {
 
 export function _resetBotProjectMemoryForTests(): void {
   hydrating = null
+  pendingMutations.clear()
+  pendingPersist = null
+  persistRunning = false
+  persistGeneration += 1
   useBotProjectMemoryStore.setState({ lastProjectByBot: {}, hydrated: false })
 }
