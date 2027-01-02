@@ -167,6 +167,7 @@ pub(super) async fn handle_subscribe(
                 reply["logEpoch"] = json!(head.log_epoch);
                 reply["headSeq"] = json!(head.head_seq);
             }
+            reply["durableSeq"] = json!(relay.session_durable_watermark(&parsed.session_id));
             attach_pending_prompts(&mut reply, relay, &parsed.session_id);
             WsReply::ok(id, Some(reply))
         }

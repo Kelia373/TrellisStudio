@@ -88,6 +88,15 @@ impl State {
         {
             return;
         }
+        // One read in flight per session; the captured reopen generation makes
+        // a late reply from a closed/deleted/reopened incarnation harmless.
+        if self.book.hydrate_generations.contains_key(&session_id) {
+            return;
+        }
+        let generation = self.reopen_generation(&session_id);
+        self.book
+            .hydrate_generations
+            .insert(session_id.clone(), generation);
         fx.push(Effect::ReadSessionPayload {
             session_id,
             read: PayloadRead::Hydrate,
@@ -95,17 +104,31 @@ impl State {
     }
 
     /// `hydrateColdSession`'s payload answer: reinstall the transcript only
-    /// while the session is still released (a close/delete or a newer hydrate
-    /// wins). Mirrors the renderer's `hydrateColdSession`.
+    /// while the session is still released under the SAME reopen generation
+    /// (a close/delete/reopen or a newer hydrate wins). Failures clear the
+    /// in-flight marker so the next visible pass retries. Mirrors the
+    /// renderer's `hydrateColdSession`.
     pub(crate) fn on_hydrate_payload(
         &mut self,
         session_id: &str,
         outcome: PayloadReadOutcome,
         fx: &mut Vec<Effect>,
     ) {
+        let pending_generation = self.book.hydrate_generations.get(session_id).copied();
+        let stale = pending_generation
+            .is_some_and(|generation| generation != self.reopen_generation(session_id));
+        if stale {
+            if self.book.hydrate_generations.get(session_id) == pending_generation.as_ref() {
+                self.book.hydrate_generations.remove(session_id);
+            }
+            return;
+        }
         let loaded = match outcome {
             Ok(Some(payload)) => payload,
             Ok(None) => {
+                if self.book.hydrate_generations.get(session_id) == pending_generation.as_ref() {
+                    self.book.hydrate_generations.remove(session_id);
+                }
                 if !self.sessions.contains_key(session_id) {
                     return;
                 }
@@ -116,6 +139,9 @@ impl State {
                 return;
             }
             Err(message) => {
+                if self.book.hydrate_generations.get(session_id) == pending_generation.as_ref() {
+                    self.book.hydrate_generations.remove(session_id);
+                }
                 fx.push(Effect::warn(
                     "acp.hydrateColdSession",
                     format!("Failed to hydrate cold session {session_id}: {message}"),
@@ -128,6 +154,12 @@ impl State {
             .get(session_id)
             .is_some_and(|session| session.rest.get("transcriptReleased") == Some(&Value::Bool(true)))
         {
+            if self.book.hydrate_generations.get(session_id) == pending_generation.as_ref() {
+                self.book.hydrate_generations.remove(session_id);
+            }
+            return;
+        }
+        if pending_generation.is_some_and(|generation| generation != self.reopen_generation(session_id)) {
             return;
         }
         let Some(projected) = super::history_install::installable_transcript(self, session_id, &loaded)
@@ -174,6 +206,9 @@ impl State {
         }
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.rest.remove("transcriptReleased");
+        }
+        if self.book.hydrate_generations.get(session_id) == pending_generation.as_ref() {
+            self.book.hydrate_generations.remove(session_id);
         }
     }
 

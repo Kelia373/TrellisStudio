@@ -205,3 +205,81 @@ fn a_head_the_payload_cannot_anchor_is_not_the_oldest() {
     assert!(!state.book.at_oldest.contains_key("s1"), "an unanchored head is not the oldest");
     assert!(read(&apply(&mut state, load())).is_some(), "the next scroll-up reads again");
 }
+
+/// V1.0.3 R4-2 P1-1: an older page backfills tool cards inside [newHead,
+/// oldHead), upgrades restoredSummary placeholders, sorts by seq and counts
+/// their bytes in the backfill allowance.
+#[test]
+fn load_older_backfills_and_upgrades_tool_cards_in_the_page_interval() {
+    let row = |id: &str, seq: f64| json!({
+        "id": id, "role": "user", "blocks": [{ "type": "text", "text": id }],
+        "streaming": false, "timestamp": seq, "seq": seq, "hostSeq": seq
+    });
+    let live: Vec<ChatMessage> = vec![
+        serde_json::from_value(row("m3", 3.0)).unwrap(),
+        serde_json::from_value(row("m4", 4.0)).unwrap(),
+    ];
+    let mut value = serde_json::to_value(State::default()).expect("a state");
+    value["sessions"] = json!({
+        "s1": { "id": "s1", "agentId": "agent-1", "status": "active", "title": null,
+                "activeTurn": false, "openTurnId": null, "lastError": null, "createdAt": 1 }
+    });
+    value["messages"] = json!({ "s1": live });
+    value["toolCalls"] = json!({ "s1": [
+        { "toolCallId": "bot-old", "title": "mcp__troupe__bot_send", "status": "completed",
+          "seq": 2, "rawInput": { "body": "old" }, "restoredSummary": true },
+        { "toolCallId": "keep-new", "title": "read", "status": "completed", "seq": 4 }
+    ] });
+    let mut state: State = serde_json::from_value(value).expect("a state");
+    let read = read_of_older(&apply(&mut state, Event::LoadOlderMessages("s1".into(), 3)))
+        .expect("older read");
+    let payload = json!({
+        "metadata": { "id": "s1", "lastSeq": 4, "durableSeq": 4, "logEpoch": "epoch-1" },
+        "messages": [row("m0", 0.0), row("m1", 1.0), row("m2", 2.0), row("m3", 3.0)],
+        "toolCalls": [
+            { "toolCallId": "bot-old", "title": "mcp__troupe__bot_send", "status": "completed",
+              "seq": 2, "rawInput": { "body": "old full input" } },
+            { "toolCallId": "future", "title": "read", "status": "completed", "seq": 4 },
+            { "toolCallId": "new-card", "title": "mcp__troupe__bot_send", "status": "completed",
+              "seq": 2, "rawInput": { "body": "added card" } },
+            { "toolCallId": "before", "title": "read", "status": "completed", "seq": -1 }
+        ]
+    });
+    let _ = apply(&mut state, Event::SessionPayloadRead(read, Ok(Some(payload))));
+    let ids: Vec<String> = state.messages["s1"].iter().map(|m| m.id.clone()).collect();
+    assert_eq!(ids, ["m0", "m1", "m2", "m3", "m4"], "page head retained, no duplicate");
+    let calls = &state.tool_calls["s1"];
+    let ids: Vec<&str> = calls.iter().filter_map(|c| c.get("toolCallId").and_then(Value::as_str)).collect();
+    assert_eq!(
+        ids,
+        ["bot-old", "new-card", "keep-new"],
+        "the upgraded placeholder and one added interval card, sorted by seq"
+    );
+    assert!(
+        calls[0].get("restoredSummary") != Some(&Value::Bool(true)),
+        "restoredSummary placeholder upgraded to the full tool card"
+    );
+    assert!(
+        !ids.contains(&"future") && !ids.contains(&"before"),
+        "cards outside [newHead, oldHead) are not backfilled"
+    );
+    let added = calls.iter().find(|c| c.get("toolCallId") == Some(&Value::String("new-card".into()))).unwrap();
+    let allowance = state.book.backfill_protected_bytes.get("s1").copied().unwrap_or(0.0);
+    let expected: f64 = state.messages["s1"]
+        .iter()
+        .take(3)
+        .map(super::budget::message_bytes)
+        .sum::<f64>()
+        + super::budget::tool_call_bytes(added);
+    assert!(
+        (allowance - expected).abs() < 0.01,
+        "tool card bytes counted in the backfill allowance ({allowance} vs {expected})"
+    );
+}
+
+fn read_of_older(effects: &[Effect]) -> Option<Effect> {
+    effects
+        .iter()
+        .find(|effect| matches!(effect, Effect::ReadSessionPayload { .. }))
+        .cloned()
+}

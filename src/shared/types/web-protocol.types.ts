@@ -537,6 +537,8 @@ export interface SessionSnapshotEvent {
   watermark: number
   /** The allocated seq frontier at registration (equals `watermark`). */
   headSeq: number
+  /** Durable confirmation watermark, decoupled from the dedup `watermark`. */
+  durableSeq: number
   /** Identity of the log incarnation the cursor belongs to. */
   logEpoch: string
   events: WsEvent[]

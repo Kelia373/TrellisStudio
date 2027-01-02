@@ -308,6 +308,8 @@ export class WsAcpTransport implements AcpTransport {
   private readonly lastSeq = new Map<string, number>()
   /** Per-session epoch of the host log `lastSeq` belongs to. */
   private readonly logEpochs = new Map<string, string>()
+  /** Per-session durable confirmation watermark reported beside the cursor. */
+  private readonly durableSeqs = new Map<string, number>()
   /** Per-session `headSeq` of the last subscribe/snapshot reply: seqs up to it are replay. */
   private readonly headSeqs = new Map<string, number>()
   /**
@@ -575,7 +577,12 @@ export class WsAcpTransport implements AcpTransport {
   getSessionCursor(sessionId: SessionId): SessionCursor | null {
     const lastSeq = this.lastSeq.get(sessionId)
     if (lastSeq === undefined) return null
-    return { lastSeq, logEpoch: this.logEpochs.get(sessionId) ?? null }
+    const durableSeq = this.durableSeqs.get(sessionId)
+    return {
+      lastSeq,
+      logEpoch: this.logEpochs.get(sessionId) ?? null,
+      ...(typeof durableSeq === 'number' ? { durableSeq } : {})
+    }
   }
 
   async fetchSessionCursor(sessionId: SessionId): Promise<SessionCursor> {
@@ -583,7 +590,12 @@ export class WsAcpTransport implements AcpTransport {
     // so a refreshed transport seeds its cursor before its first subscribe.
     await this.connect()
     const reply = await this.request<SessionCursorReply>('get_session_cursor', { sessionId })
-    return { lastSeq: reply?.watermark ?? 0, logEpoch: reply?.logEpoch ?? null }
+    const durableSeq = reply?.durableSeq
+    return {
+      lastSeq: reply?.watermark ?? 0,
+      logEpoch: reply?.logEpoch ?? null,
+      ...(typeof durableSeq === 'number' ? { durableSeq } : {})
+    }
   }
 
   seedSessionCursor(sessionId: SessionId, cursor: SessionCursor): void {
@@ -599,12 +611,18 @@ export class WsAcpTransport implements AcpTransport {
     }
     if (cursor.logEpoch) this.logEpochs.set(sessionId, cursor.logEpoch)
     else this.logEpochs.delete(sessionId)
+    if (typeof cursor.durableSeq === 'number' && Number.isFinite(cursor.durableSeq)) {
+      this.durableSeqs.set(sessionId, cursor.durableSeq)
+    } else {
+      this.durableSeqs.delete(sessionId)
+    }
   }
 
   /** Forget a session's cursor (its next subscribe starts a fresh log view). */
   private clearCursor(sessionId: string): void {
     this.lastSeq.delete(sessionId)
     this.logEpochs.delete(sessionId)
+    this.durableSeqs.delete(sessionId)
     this.headSeqs.delete(sessionId)
     this.cursorFrontiers.delete(sessionId)
     this.pendingCoverage.forget(sessionId)
@@ -791,6 +809,9 @@ export class WsAcpTransport implements AcpTransport {
       return
     }
     this.logEpochs.set(sessionId, replyEpoch)
+    if (typeof reply?.durableSeq === 'number' && Number.isFinite(reply.durableSeq)) {
+      this.durableSeqs.set(sessionId, reply.durableSeq)
+    }
     // Seqs up to the head are replay (holes allowed); above it they must be
     // contiguous. Without a head the cursor itself is the frontier.
     if (typeof reply?.headSeq === 'number') this.headSeqs.set(sessionId, reply.headSeq)
@@ -824,6 +845,9 @@ export class WsAcpTransport implements AcpTransport {
         )
         this.lastSeq.set(sessionId, recovery.watermark)
         this.headSeqs.set(sessionId, recovery.headSeq ?? recovery.watermark)
+        if (typeof recovery.durableSeq === 'number' && Number.isFinite(recovery.durableSeq)) {
+          this.durableSeqs.set(sessionId, recovery.durableSeq)
+        }
         if (recovery.logEpoch) this.logEpochs.set(sessionId, recovery.logEpoch)
         else this.logEpochs.delete(sessionId)
         this.seenTurnIds.delete(sessionId)
@@ -843,6 +867,9 @@ export class WsAcpTransport implements AcpTransport {
         if (typeof reply?.headSeq === 'number') {
           this.headSeqs.set(sessionId, reply.headSeq)
           this.cursorFrontiers.set(sessionId, reply.headSeq)
+        }
+        if (typeof reply?.durableSeq === 'number' && Number.isFinite(reply.durableSeq)) {
+          this.durableSeqs.set(sessionId, reply.durableSeq)
         }
         if (reply?.logEpoch) this.logEpochs.set(sessionId, reply.logEpoch)
         this.installRecoveredPendingPrompts(sessionId, reply, reopenGeneration)

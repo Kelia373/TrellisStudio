@@ -203,6 +203,8 @@ export type AcpConnectionState =
 export interface SessionCursor {
   lastSeq: number
   logEpoch: string | null
+  /** Durable confirmation watermark reported alongside the dedup cursor. */
+  durableSeq?: number
 }
 
 /** Live idle-chat window reported by the host. */

@@ -24,7 +24,12 @@ function hostPayload(
   toolCalls: Record<string, unknown>[] = []
 ): Record<string, unknown> {
   return {
-    metadata: { id: S, lastSeq: messages.length + toolCalls.length + 10 },
+    metadata: {
+      id: S,
+      lastSeq: messages.length + toolCalls.length + 10,
+      durableSeq: messages.length + toolCalls.length + 10,
+      logEpoch: 'epoch-1'
+    },
     messages: messages.map((m) => ({ ...m, streaming: false })),
     toolCalls
   }
@@ -381,7 +386,13 @@ export const windowScenarios: Scenario[] = [
     name: 'budget_no_progress_probe_is_not_reissued_for_same_content',
     context: {
       transcriptBudget: 4200,
-      payloads: { [S]: { metadata: { id: S, lastSeq: 0 }, messages: [], toolCalls: [] } }
+      payloads: {
+        [S]: {
+          metadata: { id: S, lastSeq: 0, durableSeq: 0, logEpoch: 'epoch-1' },
+          messages: [],
+          toolCalls: []
+        }
+      }
     },
     initial: seeded({}, { messages: { [S]: history(12) }, activeSessionId: S }),
     steps: [bigChunk('tail', 1800), ev('clearSessionBackfill', S)]
@@ -456,7 +467,7 @@ export const windowScenarios: Scenario[] = [
       agentReplies: [null],
       payloads: {
         s2: {
-          metadata: { id: 's2', lastSeq: 12 },
+          metadata: { id: 's2', lastSeq: 12, durableSeq: 12, logEpoch: 'epoch-1' },
           messages: history(6, 120).map((m) => ({ ...m, streaming: false }))
         }
       }

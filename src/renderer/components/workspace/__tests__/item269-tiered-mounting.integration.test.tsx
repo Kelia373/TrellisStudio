@@ -340,7 +340,7 @@ function message(id: string, text: string, role: ChatMessage['role'] = 'user'): 
 
 function payloadFor(session: AcpSession, entries: string[]): SessionPayload {
   return {
-    metadata: indexOf(session),
+    metadata: { ...indexOf(session), lastSeq: 1, durableSeq: 1, logEpoch: 'epoch-1' },
     messages: entries.map((text, index) =>
       message(`${session.id}-history-${index}`, text, index % 2 === 0 ? 'user' : 'agent')
     ),
@@ -503,7 +503,7 @@ describe('Item #269 tiered workspace and chat panel mounting', () => {
     })
     const s1Payload = payloadFor(s1, ['S1 durable history', 'S1 durable reply'])
     payloads.set(s1.id, s1Payload)
-    setCachedSessionPayload(s1.id, s1Payload)
+    setCachedSessionPayload(s1.id, s1Payload, { hostConfirmed: true })
 
     activateProject('p1', chatTree('p1', ['s1']))
     renderTrees()
@@ -558,7 +558,7 @@ describe('Item #269 tiered workspace and chat panel mounting', () => {
     })
     const s1Payload = payloadFor(s1, ['S1 durable history', 'S1 durable reply'])
     payloads.set(s1.id, s1Payload)
-    setCachedSessionPayload(s1.id, s1Payload)
+    setCachedSessionPayload(s1.id, s1Payload, { hostConfirmed: true })
     activateProject('p1', chatTree('p1', ['s1', 's2', 's3', 's4']))
     renderTrees()
 

@@ -869,20 +869,29 @@ impl WsRelaySink {
         };
         let mut passes: u32 = 0;
         loop {
-            let barrier = self.session_watermark(sid);
-            let _ = persistence.flush_session(sid).await;
+            // Never swallow a flush error: a failed writer barrier makes the
+            // durable boundary unknowable, so the snapshot fails closed.
             persistence
-                .last_seq(sid)
+                .flush_session(sid)
+                .await
+                .map_err(|error| error.to_string())?;
+            // The durable confirmation watermark is the barrier for the
+            // durable read + ring backfill. The allocated frontier stays the
+            // dedup `watermark` returned in the head, decoupled from durable.
+            let barrier = persistence
+                .durable_watermark(sid)
                 .map_err(|error| error.to_string())?;
             let records = persistence
                 .replay_after_async(sid.to_string(), 0)
                 .await
                 .map_err(|error| error.to_string())?;
             let mut sessions = self.sessions.lock();
-            // The ring must reach back to the barrier: everything after it is
-            // not guaranteed to be on disk yet.
+            // The ring must reach back to the durable barrier: everything after
+            // it may not be on disk yet, so the snapshot carries it from memory.
             let ring_reaches_barrier = sessions.get(sid).is_none_or(|state| {
-                state.events.is_empty() || state.base_seq <= barrier.saturating_add(1)
+                state.events.is_empty()
+                    || state.base_seq <= barrier.saturating_add(1)
+                    || state.events.front().is_some_and(|event| event.seq <= barrier)
             });
             if !ring_reaches_barrier {
                 drop(sessions);

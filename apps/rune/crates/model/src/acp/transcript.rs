@@ -126,6 +126,13 @@ pub struct UsageUpdateEvent {
 pub struct PayloadMetadata {
     #[serde(default)]
     pub last_seq: Option<f64>,
+    /// Durable confirmation watermark (aligned with the host's
+    /// `durable_watermark`), decoupled from the dedup/cursor `lastSeq`.
+    #[serde(default)]
+    pub durable_seq: Option<f64>,
+    /// Identity of the log incarnation `lastSeq` belongs to.
+    #[serde(default)]
+    pub log_epoch: Option<String>,
 }
 
 /// The parts of an installed history payload the watermark reads.
@@ -142,6 +149,63 @@ pub struct HistoryPayload {
     pub switches: Option<Value>,
 }
 
+/// One decoded history payload: messages, raw tool-call objects and switch
+/// markers decoded by the single shared history decoder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct DecodedHistory {
+    pub messages: Vec<ChatMessage>,
+    pub tool_calls: Vec<Object>,
+    pub switches: Vec<Value>,
+}
+
+/// Shared tolerant message decoder over a raw `messages` array.
+pub fn decode_messages_value(value: Option<&Value>) -> Vec<ChatMessage> {
+    let empty = Vec::new();
+    let items = value.and_then(Value::as_array).unwrap_or(&empty);
+    decode_messages_slice(items)
+}
+
+/// Shared tolerant message decoder over already-decoded JSON rows.
+pub(crate) fn decode_messages_slice(items: &[Value]) -> Vec<ChatMessage> {
+    items
+        .iter()
+        .filter_map(|item| serde_json::from_value::<ChatMessage>(item.clone()).ok())
+        .collect()
+}
+
+/// Shared restorable tool-call decoder: objects with a non-empty id.
+pub fn decode_tool_calls_value(value: Option<&Value>) -> Vec<Object> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter(|call| {
+            call.get("toolCallId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty())
+        })
+        .cloned()
+        .collect()
+}
+
+/// Shared switch-marker decoder: a finite seq and non-empty id.
+pub(crate) fn decode_switches_value(value: Option<&Value>) -> Vec<Value> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|record| {
+            js::finite(record.get("seq")).is_some()
+                && record
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty())
+        })
+        .cloned()
+        .collect()
+}
+
 impl HistoryPayload {
     /// The payload's restorable tool calls: objects with a non-empty id.
     pub(crate) fn tool_calls(&self) -> impl Iterator<Item = &Object> {
@@ -156,6 +220,31 @@ impl HistoryPayload {
                     .and_then(Value::as_str)
                     .is_some_and(|id| !id.is_empty())
             })
+    }
+
+    /// Decode the payload's messages tolerantly (each row independently).
+    pub(crate) fn decoded_messages(&self) -> Vec<ChatMessage> {
+        decode_messages_slice(&self.messages)
+    }
+
+    /// Decode the restorable tool-call objects with a non-empty id.
+    pub(crate) fn decoded_tool_calls(&self) -> Vec<Object> {
+        decode_tool_calls_value(self.tool_calls.as_ref())
+    }
+
+    /// Decode switch markers with a non-empty id and a finite seq.
+    pub(crate) fn decoded_switches(&self) -> Vec<Value> {
+        decode_switches_value(self.switches.as_ref())
+    }
+
+    /// The ONE history decoder used by transcript install, scroll-back,
+    /// budget coverage and the app's history host.
+    pub(crate) fn decode(&self) -> DecodedHistory {
+        DecodedHistory {
+            messages: self.decoded_messages(),
+            tool_calls: self.decoded_tool_calls(),
+            switches: self.decoded_switches(),
+        }
     }
 
     /// `maxPayloadSeq`, without the switch markers (ported with the switch).

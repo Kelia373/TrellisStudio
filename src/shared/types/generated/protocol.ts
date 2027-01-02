@@ -552,6 +552,8 @@ export type SessionCapabilities = {
 
 /** `get_session_cursor` reply. An unknown session has no epoch and no head. */
 export type SessionCursorReply = {
+  /** Durable confirmation watermark, decoupled from the dedup `watermark`. */
+  durableSeq: number
   headSeq?: number
   logEpoch?: string
   sessionId: string
@@ -560,6 +562,8 @@ export type SessionCursorReply = {
 
 /** Atomic stale-recovery payload: the next cursor is `(logEpoch, watermark)`. */
 export type SessionSnapshotEvent = {
+  /** Durable confirmation watermark, decoupled from the dedup `watermark`. */
+  durableSeq: number
   events: Array<WsEvent>
   headSeq: number
   logEpoch: string
@@ -577,6 +581,8 @@ export type SessionSnapshotEvent = {
  * still waiting for an answer, in queue order.
  */
 export type SessionSubscribeReply = {
+  /** Durable confirmation watermark (the last seq confirmed on disk). */
+  durableSeq: number
   headSeq: number
   logEpoch: string
   pendingElicitations?: Array<unknown>

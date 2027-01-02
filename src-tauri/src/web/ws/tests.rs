@@ -4626,3 +4626,167 @@ fn a_ledgered_request_without_a_command_id_is_refused_and_the_rest_runs_as_befor
         Some("invalid_command_id".to_string())
     );
 }
+
+fn drain_stream_rx(rx: &mut EventStream) -> Vec<crate::web::ws::SequencedEvent> {
+    let mut out = Vec::new();
+    while let Ok(item) = rx.try_recv() {
+        match item {
+            StreamItem::Event(event) => out.push(event),
+            StreamItem::Gap(sid) => panic!("unexpected gap frame for {sid}"),
+        }
+    }
+    out
+}
+
+/// V1.0.3 R4-2 P1-2: a real IO failure leaves the in-memory head (9) ahead of
+/// the durable watermark (5). Read-side replies report durableSeq = 5 while
+/// watermark/headSeq stay 9 (dedup cursor), a failed snapshot flush is never
+/// swallowed, and once a fresh healthy writer is installed the snapshot/replay
+/// cover 1..9 with no duplicate and no gap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r4_2_real_io_failure_reports_durable_seq_and_never_loses_snapshot_events() {
+    use crate::web::sink::{AcpEvent, EventSink};
+    let root = std::env::temp_dir().join(format!("termul-ws-r42-io-{}", uuid::Uuid::new_v4()));
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let persistence = crate::acp::SessionPersistence::open(root.join("sessions"))
+        .await
+        .unwrap();
+    let sid = "session-r42-io";
+    persistence
+        .register_session(crate::acp::SessionRegistration {
+            session_id: sid.to_string(),
+            cwd,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let relay = Arc::new(WsRelaySink::with_persistence(32, persistence.clone()));
+    let (_client, mut rx, _replay, _head) = relay
+        .subscribe(sid, None, None, &CancellationToken::new())
+        .await;
+    for index in 1..=5 {
+        let event = relay.record_user_prompt(
+            sid,
+            json!({"sessionId": sid, "turnId": format!("turn-{index}"), "content": []}),
+        );
+        assert_eq!(event.seq, index);
+    }
+    persistence.flush_session(sid).await.unwrap();
+    assert_eq!(
+        drain_stream_rx(&mut rx).iter().map(|event| event.seq).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4, 5]
+    );
+    let storage_key = persistence.metadata(sid).unwrap().storage_key;
+    let messages_path = root.join("sessions").join(storage_key).join("messages.jsonl");
+    let original_permissions = std::fs::metadata(&messages_path).unwrap().permissions();
+    let mut readonly = original_permissions.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&messages_path, readonly).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let gate = crate::acp::session_persistence::ReplayTestHook::new(entered_tx);
+    persistence.set_writer_gate_test_hook(gate.clone());
+    relay.emit(&AcpEvent {
+        sid: Some(sid.to_string()),
+        type_: "acp:message_chunk",
+        payload: json!({"agentId": "a-1", "sessionId": sid, "message": "seq6-fails"}),
+    });
+    tokio::task::spawn_blocking(move || {
+        entered_rx.recv_timeout(std::time::Duration::from_secs(10)).expect("writer gate")
+    })
+    .await
+    .unwrap();
+    for seq in 7..=9 {
+        relay.emit(&AcpEvent {
+            sid: Some(sid.to_string()),
+            type_: "acp:message_chunk",
+            payload: json!({"agentId": "a-1", "sessionId": sid, "message": format!("seq{seq}")}),
+        });
+    }
+    let live: Vec<u64> = drain_stream_rx(&mut rx).iter().map(|event| event.seq).collect();
+    assert_eq!(live, vec![6, 7, 8, 9]);
+    assert_eq!(relay.session_watermark(sid), 9);
+    gate.release();
+    assert!(persistence.flush_session(sid).await.is_err());
+    std::fs::set_permissions(&messages_path, original_permissions).unwrap();
+    // Let the writer finish processing its queue (it stays unhealthy).
+    let _ = persistence.flush_session(sid).await;
+    assert_eq!(persistence.durable_watermark(sid).unwrap(), 5);
+    assert_eq!(relay.session_watermark(sid), 9);
+
+    // Cursor read: watermark is the dedup frontier (9), durableSeq the durable
+    // confirmation boundary (5).
+    let reply = handle_get_session_cursor(
+        "c1".to_string(),
+        &json!({ "sessionId": sid }),
+        &relay,
+        HistoryMode::Server,
+    )
+    .await;
+    assert!(reply.ok, "{reply:?}");
+    let payload = reply.payload.unwrap();
+    assert_eq!(payload["watermark"], 9);
+    assert_eq!(payload["headSeq"], 9);
+    assert_eq!(payload["durableSeq"], 5);
+
+    // The snapshot FLUSH error is not swallowed: while the writer is unhealthy
+    // recovery fails closed instead of fabricating a complete snapshot.
+    let subs = Arc::new(Subscriptions::default());
+    let (out_tx, _out_rx) = test_outbound();
+    let reply = handle_recover_session_snapshot(
+        "r1".to_string(),
+        &json!({ "sessionId": sid }),
+        &relay,
+        &out_tx,
+        &subs,
+        HistoryMode::Server,
+    )
+    .await;
+    assert!(!reply.ok, "flush error must fail closed, not be swallowed: {reply:?}");
+    assert_eq!(reply.err.unwrap().code, "agent_crashed");
+
+    // Install a fresh healthy writer; durable stays 5, memory head stays 9.
+    let _ = persistence
+        .finalize_session(sid, crate::acp::PersistedSessionStatus::Closed)
+        .await;
+    persistence.reopen_writer(sid).await.unwrap();
+    persistence.flush_session(sid).await.unwrap();
+    assert_eq!(persistence.durable_watermark(sid).unwrap(), 5);
+
+    let subs = Arc::new(Subscriptions::default());
+    let (out_tx, _out_rx) = test_outbound();
+    let reply = handle_recover_session_snapshot(
+        "r2".to_string(),
+        &json!({ "sessionId": sid }),
+        &relay,
+        &out_tx,
+        &subs,
+        HistoryMode::Server,
+    )
+    .await;
+    assert!(reply.ok, "{reply:?}");
+    let payload = reply.payload.unwrap();
+    assert_eq!(payload["watermark"], 9);
+    assert_eq!(payload["headSeq"], 9);
+    assert_eq!(payload["durableSeq"], 5);
+    let seqs: Vec<u64> = payload["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6, 7, 8, 9], "snapshot covers durable + in-memory tail");
+
+    // Cursor replay from the durable boundary 5 delivers exactly 6..9 once.
+    let epoch = persistence.log_epoch(sid).unwrap();
+    let (_c, mut rx, replay, _head) = relay
+        .subscribe(sid, Some(5), Some(&epoch), &CancellationToken::new())
+        .await;
+    assert_eq!(replay, ReplayResult::Ok(4));
+    let replayed: Vec<u64> = drain_stream_rx(&mut rx).iter().map(|event| event.seq).collect();
+    assert_eq!(replayed, vec![6, 7, 8, 9]);
+
+    let _ = persistence.shutdown().await;
+    let _ = std::fs::remove_dir_all(root);
+}

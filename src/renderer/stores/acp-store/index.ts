@@ -86,6 +86,7 @@ import {
   type UserPromptEvent
 } from '@/lib/acp-api'
 import { AcpConnectionCoordinator, type AcpRecovery } from '@/lib/acp-connection'
+import { noteHostConfirmedSnapshot } from '@/lib/acp-history-persistence'
 import { getAcpTransport, isTransientAcpTransportError } from '@/lib/acp-transport'
 import { canonicalAgentId } from '@/lib/agents/agent-aliases'
 import { splitReadOnlyGuard } from '@/lib/github-handoff/read-only-guard'
@@ -571,6 +572,14 @@ async function installTransportRecovery(
   // transcript: otherwise a closure buffered before the snapshot could fire
   // afterwards and append/merge stale text into the new transcript (#98 CH-6).
   flushCoalescedSync()
+  // Durable confirmation is the snapshot's `durableSeq` (host durable
+  // watermark); `watermark`/`headSeq` stay the separate event-dedupe cursor.
+  noteHostConfirmedSnapshot(recovery.sessionId, {
+    durableSeq: recovery.durableSeq,
+    logEpoch: recovery.logEpoch ?? null,
+    messages: normalizedMessages,
+    toolCalls: recoveredToolCalls
+  })
   historySeqWatermarks.set(recovery.sessionId, recovery.watermark)
   rebaseSeqCounter(recovery.watermark)
   const replacing = normalizedMessages.length > 0

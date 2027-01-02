@@ -161,6 +161,7 @@ fn a_request_raised_while_away_shows_on_resubscribe() {
             replayed: 0,
             log_epoch: "e".into(),
             head_seq: 0,
+            durable_seq: 0,
             pending_permissions: None,
             pending_questions: None,
             pending_elicitations: None,

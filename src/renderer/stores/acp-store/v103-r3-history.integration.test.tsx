@@ -150,7 +150,12 @@ function payload(
   toolCalls?: ToolCall[]
 ): SessionPayload {
   return {
-    metadata: { ...indexEntry(id, messages.length), lastSeq, logEpoch: 'epoch-r3' },
+    metadata: {
+      ...indexEntry(id, messages.length),
+      lastSeq,
+      durableSeq: lastSeq,
+      logEpoch: 'epoch-r3'
+    },
     messages,
     ...(toolCalls ? { toolCalls } : {})
   }
@@ -176,7 +181,7 @@ afterEach(() => {
 describe('V1.0.3 R3 host confirmation and history safety', () => {
   it('P0-1: an unpersisted live reply is never host-confirmed by broadcast event seq or local seq', () => {
     const user = message('u1', 'user', 'confirmed prompt', 1)
-    setCachedSessionPayload('s1', payload('s1', [user], 1))
+    setCachedSessionPayload('s1', payload('s1', [user], 1), { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { s1: session('s1'), s2: session('s2') },
       sessionIndex: [indexEntry('s1', 1), indexEntry('s2', 0)],
@@ -230,20 +235,28 @@ describe('V1.0.3 R3 host confirmation and history safety', () => {
 
   it('P0-1: host confirmation only advances on a same-log-epoch payload read-back', () => {
     const first = message('m1', 'user', 'one', 1)
-    setCachedSessionPayload('s1', {
-      ...payload('s1', [first], 5),
-      metadata: { ...payload('s1', [first], 5).metadata, logEpoch: 'epoch-a' }
-    })
+    setCachedSessionPayload(
+      's1',
+      {
+        ...payload('s1', [first], 5),
+        metadata: { ...payload('s1', [first], 5).metadata, logEpoch: 'epoch-a' }
+      },
+      { hostConfirmed: true }
+    )
     expect(getHostConfirmedCoverage('s1')).toMatchObject({ lastSeq: 5, logEpoch: 'epoch-a' })
     expect(getHostConfirmedCoverage('s1')?.messageIds.has('m1')).toBe(true)
 
     // A different log incarnation replaces the watermark/ids instead of
     // letting an old epoch's coverage confirm the new session log.
     const second = message('m2', 'agent', 'two', 2)
-    setCachedSessionPayload('s1', {
-      ...payload('s1', [second], 2),
-      metadata: { ...payload('s1', [second], 2).metadata, logEpoch: 'epoch-b' }
-    })
+    setCachedSessionPayload(
+      's1',
+      {
+        ...payload('s1', [second], 2),
+        metadata: { ...payload('s1', [second], 2).metadata, logEpoch: 'epoch-b' }
+      },
+      { hostConfirmed: true }
+    )
     const coverage = getHostConfirmedCoverage('s1')
     expect(coverage).toMatchObject({ lastSeq: 2, logEpoch: 'epoch-b' })
     expect(coverage?.messageIds.has('m1')).toBe(false)
@@ -252,7 +265,7 @@ describe('V1.0.3 R3 host confirmation and history safety', () => {
 
   it('P0-1: a local payload-cache update does not count as host confirmation', () => {
     const confirmed = message('u1', 'user', 'host confirmed', 1)
-    setCachedSessionPayload('s1', payload('s1', [confirmed], 1))
+    setCachedSessionPayload('s1', payload('s1', [confirmed], 1), { hostConfirmed: true })
     const local = message('local-agent', 'agent', 'locally merged reply', 99, { hostSeq: 99 })
     setCachedSessionPayload('s1', payload('s1', [confirmed, local], 99), { hostConfirmed: false })
     const coverage = getHostConfirmedCoverage('s1')
@@ -262,9 +275,9 @@ describe('V1.0.3 R3 host confirmation and history safety', () => {
 
   it('P0-1: unpersisted reply survives multi-component chat switches and budget pressure', () => {
     const user = message('u1', 'user', 'confirmed prompt', 1)
-    setCachedSessionPayload('s1', payload('s1', [user], 1))
+    setCachedSessionPayload('s1', payload('s1', [user], 1), { hostConfirmed: true })
     const s2Message = message('s2-u1', 'user', `other chat ${'o'.repeat(600)}`, 1)
-    setCachedSessionPayload('s2', payload('s2', [s2Message], 1))
+    setCachedSessionPayload('s2', payload('s2', [s2Message], 1), { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { s1: session('s1'), s2: session('s2') },
       sessionIndex: [indexEntry('s1', 2), indexEntry('s2', 1)],
@@ -347,7 +360,7 @@ describe('V1.0.3 R3 host confirmation and history safety', () => {
       ]
     }
     // The host payload holds only the page head: one prompt, no older page.
-    setCachedSessionPayload('s1', payload('s1', [prompt], 2, [botTool]))
+    setCachedSessionPayload('s1', payload('s1', [prompt], 2, [botTool]), { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { s1: session('s1') },
       sessionIndex: [indexEntry('s1', 1)],

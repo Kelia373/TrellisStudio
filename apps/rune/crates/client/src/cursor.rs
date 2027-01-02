@@ -18,6 +18,9 @@ pub struct Cursor {
     pub last_seq: u64,
     /// The registration frontier of the last subscribe or snapshot.
     pub head_seq: u64,
+    /// Durable confirmation watermark reported beside the cursor (separate
+    /// from the event-dedupe `last_seq`/`head_seq`).
+    pub durable_seq: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

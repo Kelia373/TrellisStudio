@@ -165,6 +165,7 @@ const hostPayload = (messages: ChatMessage[], lastSeq: number): SessionPayload =
     lastActivityAt: 2,
     messageCount: messages.length,
     lastSeq,
+    durableSeq: lastSeq,
     logEpoch: 'epoch-1',
     status: 'active'
   },
@@ -267,7 +268,9 @@ describe('acp-store: a reopen never installs a stale cached transcript', () => {
       message('msg-final', 'agent', FINAL_REPLY, 1478)
     ])
     // A scroll-up early in the turn cached the full payload as it was then.
-    setCachedSessionPayload(SESSION, hostPayload(hostMessages.slice(0, 1), 7))
+    setCachedSessionPayload(SESSION, hostPayload(hostMessages.slice(0, 1), 7), {
+      hostConfirmed: true
+    })
 
     await expect(restartClaudeSession(SESSION)).resolves.toBe(true)
 
@@ -297,7 +300,9 @@ describe('acp-store: a reopen never installs a stale cached transcript', () => {
     _setAcpTransportForTests(transport as unknown as AcpTransport)
     seedLiveChat(hostMessages.map((m, i) => ({ ...m, id: `live-${i + 1}` })))
     // Cached by a scroll-up when the chat held only its first five messages.
-    setCachedSessionPayload(SESSION, hostPayload(hostMessages.slice(0, 5), 50))
+    setCachedSessionPayload(SESSION, hostPayload(hostMessages.slice(0, 5), 50), {
+      hostConfirmed: true
+    })
 
     await expect(restartClaudeSession(SESSION)).resolves.toBe(true)
 
@@ -389,7 +394,7 @@ describe('acp-store: scroll-up in a long live chat never skips past a stale cach
     useAcpStore.setState(FRESH)
     useAcpStore.getState().clearSessionBackfill(SESSION)
     markSessionPayloadPinned(SESSION)
-    setCachedSessionPayload(SESSION, cachedByTrimProbe)
+    setCachedSessionPayload(SESSION, cachedByTrimProbe, { hostConfirmed: true })
   })
 
   afterEach(() => {
@@ -478,7 +483,9 @@ describe('acp-store: scroll-up in a long live chat never skips past a stale cach
     const sentPrompts = hostMessages.map((m, i) =>
       m.role === 'user' ? { ...m, id: `turn:t${i + 1}` } : m
     )
-    setCachedSessionPayload(SESSION, hostPayload(sentPrompts.slice(0, 310), 3100))
+    setCachedSessionPayload(SESSION, hostPayload(sentPrompts.slice(0, 310), 3100), {
+      hostConfirmed: true
+    })
     historyApi.get.mockResolvedValue(hostPayload(sentPrompts, 7100))
     _setAcpTransportForTests(
       fakeTransport('tauri_store', hostPayload([], 0)) as unknown as AcpTransport
@@ -499,7 +506,7 @@ describe('acp-store: scroll-up in a long live chat never skips past a stale cach
   })
 
   it('desktop history: a cached copy that already holds the oldest loaded message pages without a host read', async () => {
-    setCachedSessionPayload(SESSION, fullHostLog)
+    setCachedSessionPayload(SESSION, fullHostLog, { hostConfirmed: true })
     _setAcpTransportForTests(
       fakeTransport('tauri_store', hostPayload([], 0)) as unknown as AcpTransport
     )

@@ -18,18 +18,22 @@ import {
 } from '@/lib/acp-api'
 import {
   type AgentSwitchRecord,
+  forgetHostConfirmedCoverage,
   HISTORY_TAIL_MESSAGE_LIMIT,
   invalidateSessionPayloadReads,
+  isSessionPayloadReadCurrent,
   loadSessionIndex as loadSessionIndexFromDisk,
   loadSessionPayload,
   loadSessionPayloadTail,
   maxPayloadSeq,
   payloadSeqFloor,
   queueSessionPayloadDelete,
+  releaseSessionPayloadCache,
   restoredSwitches,
   restoredToolCalls,
   type SessionIndexEntry,
-  type SessionPayload
+  type SessionPayload,
+  sessionPayloadReadGeneration
 } from '@/lib/acp-history-persistence'
 import { selectMcpServersForAgent } from '@/lib/acp-mcp-persistence'
 import { decideResume, resumeMissesSession } from '@/lib/acp-resume-policy'
@@ -290,7 +294,10 @@ async function attachLiveTurn(
   payload: SessionPayload | null,
   reopenGeneration: number
 ): Promise<void> {
-  const watermark = payload ? Math.max(payload.metadata.lastSeq ?? 0, maxPayloadSeq(payload)) : 0
+  // Use the host's durable confirmation watermark (not an unconfirmed
+  // `lastSeq` fallback) as the payload base for the live-attach cursor.
+  const durableSeq = payload?.metadata.durableSeq ?? 0
+  const watermark = payload ? Math.max(durableSeq, maxPayloadSeq(payload)) : 0
   // The payload only summarizes the open turn's tool calls, while the relay
   // still holds that turn's events in full. Subscribe from just before its
   // prompt so the replay restores the cards; the history watermark keeps the
@@ -836,6 +843,10 @@ async function openHistorySessionInner(
     })
     return null
   })
+  // A close/delete/reopen during the tail read invalidates this open: do not
+  // fall back to a full read (which would run under the new incarnation) or
+  // install anything from the old one.
+  if (!isCurrentSessionReopen(id, reopenGeneration)) return
   if (payload) {
     // A tail window shorter than the limit provably contains the conversation
     // head (the tail fetch under-read-fallback materializes the full log when
@@ -1583,10 +1594,18 @@ async function deriveTurnActiveForRecovery(
   await Promise.all(
     active.map(async (entry) => {
       try {
+        const generation = sessionPayloadReadGeneration(entry.id)
+        const reopenGeneration = sessionReopenGenerations.get(entry.id) ?? 0
         const payload =
           (await loadSessionPayloadTail(entry.id).catch(() => null)) ??
           (await loadSessionPayload(entry.id))
-        if (!payload) return
+        if (
+          !payload ||
+          !isSessionPayloadReadCurrent(entry.id, generation) ||
+          (sessionReopenGenerations.get(entry.id) ?? 0) !== reopenGeneration
+        ) {
+          return
+        }
         const openTurn = deriveOpenTurn(payload.messages, payload.metadata.turnActive)
         if (
           persistedTurnIsLive(payload.metadata) ||
@@ -2006,8 +2025,11 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     cancelTransientRetry(sessionId)
     invalidateSessionReopen(sessionId)
     // Any host payload read still in flight for this chat must not write its
-    // cache/coverage after the close; invalidate the generation immediately.
+    // cache/coverage after the close; invalidate the generation immediately
+    // and drop the cached payload + host-confirmed coverage fail-closed.
     invalidateSessionPayloadReads(sessionId)
+    inFlightColdHydrations.delete(sessionId)
+    releaseSessionPayloadCache(sessionId)
     const session = get().sessions[sessionId]
     if (session && session.status !== 'closed') {
       try {
@@ -2143,7 +2165,13 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     if (!session?.transcriptReleased) return
     const inFlight = inFlightColdHydrations.get(sessionId)
     if (inFlight) return inFlight
-    const task = (async () => {
+    const payloadGeneration = sessionPayloadReadGeneration(sessionId)
+    const reopenGeneration = sessionReopenGenerations.get(sessionId) ?? 0
+    const stillCurrent = (): boolean =>
+      isSessionPayloadReadCurrent(sessionId, payloadGeneration) &&
+      (sessionReopenGenerations.get(sessionId) ?? 0) === reopenGeneration
+    let task!: Promise<void>
+    task = (async () => {
       set((s) => {
         const current = s.sessions[sessionId]
         if (!current?.transcriptReleased) return {}
@@ -2158,6 +2186,10 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           })
           return null
         })
+        // A close/delete/reopen during the tail read invalidates this
+        // hydration: never fall through to a full read (which could read the
+        // NEW incarnation) or install the old transcript.
+        if (!stillCurrent()) return
         let headAnchored = false
         if (loaded) {
           headAnchored = loaded.messages.length < HISTORY_TAIL_MESSAGE_LIMIT
@@ -2165,6 +2197,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           loaded = await loadSessionPayload(sessionId)
           headAnchored = true
         }
+        if (!stillCurrent()) return
         if (!get().sessions[sessionId]) return
         if (!loaded) {
           void logFrontendError({
@@ -2182,6 +2215,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           })
           return
         }
+        if (!stillCurrent()) return
         const payload = loaded
         const installed = installableTranscript(sessionId, payload, { headAnchored })
         const restoredPlan = (() => {
@@ -2196,6 +2230,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           return null
         })()
         set((s) => {
+          if (!stillCurrent()) return {}
           const current = s.sessions[sessionId]
           if (!current?.transcriptReleased) return {}
           const { transcriptReleased: _released, ...rest } = current
@@ -2229,7 +2264,9 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         set((s) => ({ restoringChatIds: dropRecordKey(s.restoringChatIds, sessionId) }))
       }
     })().finally(() => {
-      inFlightColdHydrations.delete(sessionId)
+      if (inFlightColdHydrations.get(sessionId) === task) {
+        inFlightColdHydrations.delete(sessionId)
+      }
     })
     inFlightColdHydrations.set(sessionId, task)
     return task
@@ -2646,11 +2683,16 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     try {
       cancelTransientRetry(id)
       invalidateSessionReopen(id)
+      // Generation invalidation MUST happen before any await below (including
+      // session/delete at the agent); a late tail/full reply for the deleted
+      // incarnation must never pollute a reopened session's state.
+      invalidateSessionPayloadReads(id)
+      forgetHostConfirmedCoverage(id)
+      inFlightColdHydrations.delete(id)
       unconfirmedPromptStager.clearForSessionId(id)
       forgetHostReports(id)
       inFlightHistoryOpens.delete(id)
       inFlightDiscoveredOpens.delete(id)
-      inFlightColdHydrations.delete(id)
       invalidateRestorePreload(set, id)
       // Launch cancellation tombstone: deleting a chat whose launch/retry is
       // still in flight (startChat unresolved) revokes that launch —
@@ -3173,6 +3215,8 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     // Flush coalesced updates so transcript eviction sees the final state.
     flushCoalescedSync()
     invalidateSessionReopen(e.sessionId)
+    invalidateSessionPayloadReads(e.sessionId)
+    forgetHostConfirmedCoverage(e.sessionId)
     // Reclaim app-owned temp files staged for this session (e.g. agent
     // disconnected) so they do not linger in the OS temp dir.
     void deleteSessionTempFiles(e.sessionId)

@@ -29,6 +29,7 @@ impl State {
     /// The rest of `closeSession`: the chat closes, what waited on it goes,
     /// and its transcript is persisted and then freed.
     fn finish_close(&mut self, session_id: &str, fx: &mut Vec<Effect>) {
+        self.invalidate_session_reopen(session_id);
         fx.push(Effect::DeleteSessionTempFiles {
             session_id: session_id.to_owned(),
         });
@@ -102,6 +103,9 @@ impl State {
 
     /// The durable history is gone: drop the chat everywhere.
     fn finish_delete(&mut self, session_id: &str, fx: &mut Vec<Effect>) {
+        // Generation invalidation precedes the transcript/history drop so a
+        // late tail/full reply for the deleted incarnation is discarded.
+        self.invalidate_session_reopen(session_id);
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.status = SessionStatus::Closed;
             session.active_turn = false;

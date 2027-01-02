@@ -204,9 +204,12 @@ export function isHistoryCoveredToolEvent(sessionId: SessionId, eventSeq?: numbe
   )
 }
 
-/** Record the authoritative history watermark for an installed payload. */
+/**
+ * Record the authoritative DEDUP history watermark for an installed payload.
+ * Durability confirmation is separate (host payload read-back / explicit
+ * `durableSeq`); this function no longer confirms coverage a second time.
+ */
 export function noteHistoryWatermark(sessionId: SessionId, payload: SessionPayload): void {
-  noteHostConfirmedPayload(sessionId, payload)
   // `metadata.lastSeq` is the persisted-log cursor and can legitimately exceed
   // every transcript seq (non-transcript records consume seqs) — but a
   // stale-low value must never under-cover the payload's own messages.

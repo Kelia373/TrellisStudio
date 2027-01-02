@@ -484,20 +484,24 @@ describe('ACP agent plan store', () => {
         seq: 2
       }
     ]
-    setCachedSessionPayload('sess-cache', {
-      metadata: {
-        id: 'sess-cache',
-        agentId: 'agent-1',
-        title: 'T',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 0,
-        lastActivityAt: 0,
-        messageCount: 2,
-        status: 'active' as const
+    setCachedSessionPayload(
+      'sess-cache',
+      {
+        metadata: {
+          id: 'sess-cache',
+          agentId: 'agent-1',
+          title: 'T',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 0,
+          lastActivityAt: 0,
+          messageCount: 2,
+          status: 'active' as const
+        },
+        messages: baseMessages
       },
-      messages: baseMessages
-    })
+      { hostConfirmed: true }
+    )
     useAcpStore.setState((s) => ({
       messages: { ...s.messages, 'sess-cache': baseMessages },
       plans: {
@@ -539,39 +543,43 @@ describe('ACP agent plan store', () => {
       { content: 'next step', status: 'in_progress', priority: 'medium' }
     ]
     const fence = '```termul-plan\n' + JSON.stringify(plan) + '\n```'
-    setCachedSessionPayload('sess-rehydrate', {
-      metadata: {
-        id: 'sess-rehydrate',
-        agentId: 'agent-x',
-        title: 'Rehydrated',
-        cwd: '/w',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'm-user',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'do work' }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
+    setCachedSessionPayload(
+      'sess-rehydrate',
+      {
+        metadata: {
+          id: 'sess-rehydrate',
+          agentId: 'agent-x',
+          title: 'Rehydrated',
+          cwd: '/w',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          status: 'closed'
         },
-        {
-          id: 'm-agent',
-          role: 'agent',
-          blocks: [
-            { type: 'text', text: 'reply' },
-            { type: 'text', text: fence }
-          ],
-          streaming: false,
-          timestamp: 1,
-          seq: 2
-        }
-      ]
-    })
+        messages: [
+          {
+            id: 'm-user',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'do work' }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          },
+          {
+            id: 'm-agent',
+            role: 'agent',
+            blocks: [
+              { type: 'text', text: 'reply' },
+              { type: 'text', text: fence }
+            ],
+            streaming: false,
+            timestamp: 1,
+            seq: 2
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
     await useAcpStore.getState().openHistorySession('sess-rehydrate')
     expect(useAcpStore.getState().plans['sess-rehydrate']).toEqual([
       { content: 'historical task', status: 'completed', priority: 'high' },
@@ -580,33 +588,37 @@ describe('ACP agent plan store', () => {
   })
 
   it('openHistorySession restores the host-folded plan when no snapshot fence or durable tool call exists', async () => {
-    setCachedSessionPayload('sess-host-plan', {
-      metadata: {
-        id: 'sess-host-plan',
-        agentId: 'agent-x',
-        title: 'Host plan',
-        cwd: '/w',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        status: 'closed'
+    setCachedSessionPayload(
+      'sess-host-plan',
+      {
+        metadata: {
+          id: 'sess-host-plan',
+          agentId: 'agent-x',
+          title: 'Host plan',
+          cwd: '/w',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'm-agent',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'All steps finished.' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 2
+          }
+        ],
+        plan: [
+          { content: 'Step 1', status: 'completed' },
+          { content: 'Step 2', status: 'completed' },
+          { content: 'Step 3', status: 'in_progress' }
+        ]
       },
-      messages: [
-        {
-          id: 'm-agent',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'All steps finished.' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 2
-        }
-      ],
-      plan: [
-        { content: 'Step 1', status: 'completed' },
-        { content: 'Step 2', status: 'completed' },
-        { content: 'Step 3', status: 'in_progress' }
-      ]
-    })
+      { hostConfirmed: true }
+    )
     await useAcpStore.getState().openHistorySession('sess-host-plan')
     expect(useAcpStore.getState().plans['sess-host-plan']).toEqual([
       { content: 'Step 1', status: 'completed' },
@@ -655,36 +667,40 @@ describe('ACP agent plan store', () => {
   })
 
   it('openHistorySession leaves plans[id] empty and warns when the fence JSON is malformed', async () => {
-    setCachedSessionPayload('sess-malformed', {
-      metadata: {
-        id: 'sess-malformed',
-        agentId: 'agent-x',
-        title: 'Malformed',
-        cwd: '/w',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'm-user',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'do work' }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
+    setCachedSessionPayload(
+      'sess-malformed',
+      {
+        metadata: {
+          id: 'sess-malformed',
+          agentId: 'agent-x',
+          title: 'Malformed',
+          cwd: '/w',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          status: 'closed'
         },
-        {
-          id: 'm-agent',
-          role: 'agent',
-          blocks: [{ type: 'text', text: '```termul-plan\n{not valid json}\n```' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 2
-        }
-      ]
-    })
+        messages: [
+          {
+            id: 'm-user',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'do work' }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          },
+          {
+            id: 'm-agent',
+            role: 'agent',
+            blocks: [{ type: 'text', text: '```termul-plan\n{not valid json}\n```' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 2
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
     await useAcpStore.getState().openHistorySession('sess-malformed')
     expect(useAcpStore.getState().plans['sess-malformed']).toBeUndefined()
     expect(logFrontendError).toHaveBeenCalledWith(
@@ -696,28 +712,32 @@ describe('ACP agent plan store', () => {
     const livePlan: PlanEntry[] = [{ content: 'live', status: 'in_progress', priority: 'high' }]
     const fence =
       '```termul-plan\n' + JSON.stringify([{ content: 'fence', status: 'completed' }]) + '\n```'
-    setCachedSessionPayload('sess-live', {
-      metadata: {
-        id: 'sess-live',
-        agentId: 'agent-x',
-        title: 'Live',
-        cwd: '/w',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        status: 'closed'
+    setCachedSessionPayload(
+      'sess-live',
+      {
+        metadata: {
+          id: 'sess-live',
+          agentId: 'agent-x',
+          title: 'Live',
+          cwd: '/w',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'm-agent',
+            role: 'agent',
+            blocks: [{ type: 'text', text: fence }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          }
+        ]
       },
-      messages: [
-        {
-          id: 'm-agent',
-          role: 'agent',
-          blocks: [{ type: 'text', text: fence }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
-        }
-      ]
-    })
+      { hostConfirmed: true }
+    )
     seedSession('sess-live', 'agent-x', true)
     useAcpStore.setState({ plans: { 'sess-live': livePlan } })
     await useAcpStore.getState().openHistorySession('sess-live')
@@ -730,40 +750,44 @@ describe('ACP agent plan store', () => {
       '```termul-plan\n' + JSON.stringify([{ content: 'first', status: 'completed' }]) + '\n```'
     const second =
       '```termul-plan\n' + JSON.stringify([{ content: 'second', status: 'in_progress' }]) + '\n```'
-    setCachedSessionPayload('sess-twofence', {
-      metadata: {
-        id: 'sess-twofence',
-        agentId: 'agent-x',
-        title: 'Two fences',
-        cwd: '/w',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'm-user',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'do work' }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
+    setCachedSessionPayload(
+      'sess-twofence',
+      {
+        metadata: {
+          id: 'sess-twofence',
+          agentId: 'agent-x',
+          title: 'Two fences',
+          cwd: '/w',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          status: 'closed'
         },
-        {
-          id: 'm-agent',
-          role: 'agent',
-          blocks: [
-            { type: 'text', text: 'reply' },
-            { type: 'text', text: first },
-            { type: 'text', text: second }
-          ],
-          streaming: false,
-          timestamp: 1,
-          seq: 2
-        }
-      ]
-    })
+        messages: [
+          {
+            id: 'm-user',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'do work' }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          },
+          {
+            id: 'm-agent',
+            role: 'agent',
+            blocks: [
+              { type: 'text', text: 'reply' },
+              { type: 'text', text: first },
+              { type: 'text', text: second }
+            ],
+            streaming: false,
+            timestamp: 1,
+            seq: 2
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
     await useAcpStore.getState().openHistorySession('sess-twofence')
     expect(useAcpStore.getState().plans['sess-twofence']).toEqual([
       { content: 'second', status: 'pending' }

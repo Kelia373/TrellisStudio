@@ -5,8 +5,13 @@
  * A transcript (or a prefix of it) may only be released for host reload when
  * ALL of the following hold:
  *  1. the host negotiated durable history (never `live_only`),
- *  2. every released record is covered by a host-confirmed watermark / id,
- *  3. no active protected content (running turn, streaming bubble, in-flight
+ *  2. every released record is covered by a host-confirmed durable watermark /
+ *     id of the SAME session log epoch (`durableSeq`, never `lastSeq` or a
+ *     renderer-local counter),
+ *  3. spliced records resolve to their innermost source session, verify that
+ *     source's current log epoch and coverage, and never borrow the target
+ *     session's watermark,
+ *  4. no active protected content (running turn, streaming bubble, in-flight
  *     tool/subagent, pending approval, restore, launch, ...) rides on it.
  *
  * A renderer-local `sessionIndex` row or a cached payload alone is never proof
@@ -21,6 +26,7 @@ import {
 } from '@/lib/acp-history-persistence'
 import { isAcpSessionProtected } from '@/lib/acp-session-protection'
 import { SWITCH_SPLICE_ID_PREFIX } from './helpers'
+import { spliceOrigin } from './slices/switch-seam'
 import type { AcpState, ChatMessage } from './types'
 
 export interface SessionTranscriptReleaseAssessment {
@@ -56,53 +62,83 @@ export function hasProtectedTranscriptContent(state: AcpState, sessionId: string
   })
 }
 
+/** The session's current host-minted log epoch, when the index knows it. */
+function currentSessionEpoch(state: AcpState, sessionId: string): string | undefined {
+  const entry = state.sessionIndex.find((item) => item.id === sessionId)
+  return typeof entry?.logEpoch === 'string' && entry.logEpoch.length > 0
+    ? entry.logEpoch
+    : undefined
+}
+
 /**
- * A spliced record's id is re-stamped into `switch-splice:<source>:<id>`
- * (nested once per hop). Its durability proof lives in the SOURCE session's
- * host-confirmed coverage: the source payload was read back from the host when
- * the band was spliced, and scroll-back re-reads that same source log to
- * restore the band. Resolving the innermost origin keeps spliced records
- * trimmable without ever treating the renderer-local seq as proof.
+ * Coverage belongs to the session's CURRENT log incarnation. A different
+ * epoch (a reopened/replaced log) invalidates it even when the old entry has
+ * not been swept yet.
  */
+function coverageMatchesSessionEpoch(
+  state: AcpState,
+  sessionId: string,
+  coverage: HostConfirmedCoverage | undefined
+): coverage is HostConfirmedCoverage {
+  if (!coverage) return false
+  const current = currentSessionEpoch(state, sessionId)
+  if (current === undefined) return true
+  return coverage.logEpoch === current
+}
+
+/** A spliced record's coverage comes from its innermost source session. */
 function splicedSourceCoverage(
+  state: AcpState,
   id: string
-): { coverage: HostConfirmedCoverage; originalId: string } | null {
-  let rest = id
-  let sourceId: string | undefined
-  while (rest.startsWith(SWITCH_SPLICE_ID_PREFIX)) {
-    const end = rest.indexOf(':', SWITCH_SPLICE_ID_PREFIX.length)
-    if (end === -1) return null
-    sourceId = rest.slice(SWITCH_SPLICE_ID_PREFIX.length, end)
-    rest = rest.slice(end + 1)
-  }
-  if (!sourceId || rest.length === 0) return null
-  const coverage = getHostConfirmedCoverage(sourceId)
-  return coverage ? { coverage, originalId: rest } : null
+): { coverage: HostConfirmedCoverage; originalId: string; sourceId: string } | null {
+  if (!id.startsWith(SWITCH_SPLICE_ID_PREFIX)) return null
+  const origin = spliceOrigin(id)
+  if (!origin || !origin.sourceId || !origin.originalId) return null
+  const coverage = hostCoverageForSession(origin.sourceId)
+  if (!coverageMatchesSessionEpoch(state, origin.sourceId, coverage)) return null
+  return { coverage, originalId: origin.originalId, sourceId: origin.sourceId }
 }
 
-function isMessageConfirmedByHost(coverage: HostConfirmedCoverage, message: ChatMessage): boolean {
-  // A stale `streaming` flag on an old bubble is not proof the bubble is live;
-  // protectedTailStartIndex keeps the trailing in-flight streaming tail, while
-  // whole-transcript release separately rejects any streaming bubble.
-  //
-  // Only the host envelope seq (proven by a same-epoch host payload read-back
-  // watermark) or a message id the host payload actually carried confirms a
-  // message. The renderer's local `message.seq` counter is never durability
-  // proof and must not release unpersisted replies.
-  if (typeof message.hostSeq === 'number' && Number.isFinite(message.hostSeq)) {
-    return message.hostSeq > 0 && message.hostSeq <= coverage.lastSeq
-  }
-  if (coverage.messageIds.has(message.id)) return true
-  const origin = splicedSourceCoverage(message.id)
-  return origin?.coverage.messageIds.has(origin.originalId) ?? false
+function finitePositive(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
-function isToolCallConfirmedByHost(coverage: HostConfirmedCoverage, call: ToolCall): boolean {
+function isMessageConfirmedByHost(
+  state: AcpState,
+  sessionId: string,
+  coverage: HostConfirmedCoverage,
+  message: ChatMessage
+): boolean {
+  // A spliced record belongs to its innermost source log: validate the source
+  // session id + current epoch and use ONLY the source's durable coverage. Its
+  // residual `hostSeq` (if any) is the source's seq, never the target's.
+  const spliced = splicedSourceCoverage(state, message.id)
+  if (spliced) {
+    if (spliced.coverage.messageIds.has(spliced.originalId)) return true
+    return finitePositive(message.hostSeq) && message.hostSeq <= spliced.coverage.durableSeq
+  }
+  if (!coverageMatchesSessionEpoch(state, sessionId, coverage)) return false
+  // Only the host envelope seq (proven by a same-epoch durable read-back) or a
+  // message id the host payload actually carried confirms a message. The
+  // renderer's local `message.seq` counter is never durability proof.
+  if (finitePositive(message.hostSeq)) {
+    return message.hostSeq <= coverage.durableSeq
+  }
+  return coverage.messageIds.has(message.id)
+}
+
+function isToolCallConfirmedByHost(
+  state: AcpState,
+  sessionId: string,
+  coverage: HostConfirmedCoverage,
+  call: ToolCall
+): boolean {
   // Tool-call `seq` can be the renderer's local counter; only a tool-call id
   // present in the host-projected payload proves the card is restorable.
-  if (coverage.toolCallIds.has(call.toolCallId)) return true
-  const origin = splicedSourceCoverage(call.toolCallId)
-  return origin?.coverage.toolCallIds.has(origin.originalId) ?? false
+  const spliced = splicedSourceCoverage(state, call.toolCallId)
+  if (spliced) return spliced.coverage.toolCallIds.has(spliced.originalId)
+  if (!coverageMatchesSessionEpoch(state, sessionId, coverage)) return false
+  return coverage.toolCallIds.has(call.toolCallId)
 }
 
 /**
@@ -112,24 +148,28 @@ function isToolCallConfirmedByHost(coverage: HostConfirmedCoverage, call: ToolCa
  */
 export function isTranscriptCoveredByHost(state: AcpState, sessionId: string): boolean {
   const coverage = hostCoverageForSession(sessionId)
-  if (!coverage) return false
+  if (!coverageMatchesSessionEpoch(state, sessionId, coverage)) return false
   const messages = state.messages[sessionId] ?? []
-  if (!messages.every((message) => isMessageConfirmedByHost(coverage, message))) return false
+  if (!messages.every((message) => isMessageConfirmedByHost(state, sessionId, coverage, message))) {
+    return false
+  }
   const calls = state.toolCalls[sessionId] ?? []
-  if (!calls.every((call) => isToolCallConfirmedByHost(coverage, call))) return false
+  if (!calls.every((call) => isToolCallConfirmedByHost(state, sessionId, coverage, call))) {
+    return false
+  }
   const switches = state.agentSwitches[sessionId] ?? []
   if (
-    switches.some(
-      (record) =>
-        typeof record?.seq !== 'number' ||
-        !Number.isFinite(record.seq) ||
-        record.seq > coverage.lastSeq
-    )
+    switches.some((record) => {
+      if (typeof record?.id === 'string' && record.id.startsWith(SWITCH_SPLICE_ID_PREFIX)) {
+        return !splicedSourceCoverage(state, record.id)
+      }
+      return !finitePositive(record?.seq) || record.seq > coverage.durableSeq
+    })
   ) {
     return false
   }
   const commandsPoint = state.commandsSeq?.[sessionId]
-  if (commandsPoint && commandsPoint.seq > coverage.lastSeq) return false
+  if (commandsPoint && commandsPoint.seq > coverage.durableSeq) return false
   return true
 }
 
@@ -144,6 +184,7 @@ export function assessSessionTranscriptReleasability(
   const fullyCovered =
     hostPersistenceAvailable &&
     coverage !== undefined &&
+    coverageMatchesSessionEpoch(state, sessionId, coverage) &&
     isTranscriptCoveredByHost(state, sessionId)
   return { hostPersistenceAvailable, protectedContent, coverage, fullyCovered }
 }
@@ -162,27 +203,42 @@ export function canReleaseSessionTranscript(state: AcpState, sessionId: string):
 
 /** Number of leading messages the host has confirmed (trimmable prefix cap). */
 export function hostConfirmedPrefixLength(
+  state: AcpState,
+  sessionId: string,
   messages: readonly ChatMessage[],
   coverage: HostConfirmedCoverage | undefined
 ): number {
-  if (!coverage) return 0
+  if (!coverageMatchesSessionEpoch(state, sessionId, coverage)) return 0
   let count = 0
-  while (count < messages.length && isMessageConfirmedByHost(coverage, messages[count])) {
+  while (
+    count < messages.length &&
+    isMessageConfirmedByHost(state, sessionId, coverage, messages[count])
+  ) {
     count += 1
   }
   return count
 }
 
 export function isMessageHostConfirmed(
+  state: AcpState,
+  sessionId: string,
   message: ChatMessage,
   coverage: HostConfirmedCoverage | undefined
 ): boolean {
-  return coverage !== undefined && isMessageConfirmedByHost(coverage, message)
+  return (
+    coverageMatchesSessionEpoch(state, sessionId, coverage) &&
+    isMessageConfirmedByHost(state, sessionId, coverage, message)
+  )
 }
 
 export function isToolCallHostConfirmed(
+  state: AcpState,
+  sessionId: string,
   call: ToolCall,
   coverage: HostConfirmedCoverage | undefined
 ): boolean {
-  return coverage !== undefined && isToolCallConfirmedByHost(coverage, call)
+  return (
+    coverageMatchesSessionEpoch(state, sessionId, coverage) &&
+    isToolCallConfirmedByHost(state, sessionId, coverage, call)
+  )
 }

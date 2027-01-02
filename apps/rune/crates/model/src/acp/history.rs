@@ -148,7 +148,7 @@ fn turn_active(error: &HostError) -> bool {
 }
 
 impl State {
-    fn reopen_generation(&self, session_id: &str) -> u64 {
+    pub(super) fn reopen_generation(&self, session_id: &str) -> u64 {
         self.book
             .history
             .generations
@@ -612,11 +612,15 @@ impl State {
             .and_then(|messages| serde_json::from_value(messages).ok())
             .unwrap_or_default();
         let max_seq = super::history_install::max_payload_seq(payload);
-        let last_seq = payload
-            .pointer("/metadata/lastSeq")
+        // The live-attach base is the host's durable confirmation watermark
+        // (`durableSeq`), never an unconfirmed `lastSeq` fallback.
+        let durable_seq = payload
+            .pointer("/metadata/durableSeq")
             .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let watermark = last_seq.max(max_seq);
+            .filter(|seq| seq.is_finite())
+            .unwrap_or(0.0)
+            .max(0.0);
+        let watermark = durable_seq.max(max_seq);
         let prompt_seq = super::history_install::open_turn_prompt_seq(&messages);
         let cursor = prompt_seq.map_or(watermark, |seq| seq - 1.0);
         if prompt_seq.is_some() {

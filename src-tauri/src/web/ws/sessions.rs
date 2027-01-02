@@ -216,14 +216,18 @@ pub(super) async fn handle_get_session_payload(
     match relay.persistence() {
         Some(persistence) => {
             match persistence.session_payload_async(&parsed.session_id).await {
-                Ok(payload) => {
+                Ok(mut payload) => {
+                    let durable_seq = relay.session_durable_watermark(&parsed.session_id);
+                    payload.metadata.durable_seq = durable_seq;
                     tracing::debug!(
                         target: "termul::web::ws",
                         session_id = %parsed.session_id,
                         messages = payload.messages.len(),
                         "get_session_payload: materialized host payload"
                     );
-                    ok_with_payload(id, &payload)
+                    let mut value = serde_json::to_value(&payload).unwrap_or(Value::Null);
+                    value["durableSeq"] = json!(durable_seq);
+                    ok_with_payload(id, &value)
                 }
                 Err(crate::acp::SessionPersistenceError::SessionNotFound) => {
                     WsReply::err(id, WsErrorCode::NotFound, "session payload not found")
@@ -292,14 +296,18 @@ pub(super) async fn handle_get_session_payload_tail(
                 .session_payload_tail_async(&parsed.session_id, limit)
                 .await
             {
-                Ok(payload) => {
+                Ok(mut payload) => {
+                    let durable_seq = relay.session_durable_watermark(&parsed.session_id);
+                    payload.metadata.durable_seq = durable_seq;
                     tracing::debug!(
                         target: "termul::web::ws",
                         session_id = %parsed.session_id,
                         messages = payload.messages.len(),
                         "get_session_payload_tail: materialized host tail payload"
                     );
-                    ok_with_payload(id, &payload)
+                    let mut value = serde_json::to_value(&payload).unwrap_or(Value::Null);
+                    value["durableSeq"] = json!(durable_seq);
+                    ok_with_payload(id, &value)
                 }
                 Err(crate::acp::SessionPersistenceError::SessionNotFound) => {
                     WsReply::err(id, WsErrorCode::NotFound, "session payload not found")
@@ -499,6 +507,7 @@ pub(super) async fn handle_recover_session_snapshot(
         "watermark": head.head_seq,
         "headSeq": head.head_seq,
         "logEpoch": head.log_epoch,
+        "durableSeq": relay.session_durable_watermark(&parsed.session_id),
         "events": events,
     });
     // Pending prompts ride beside the snapshot: an approval is not durable, and
@@ -554,31 +563,41 @@ pub(super) async fn handle_get_session_cursor(
     // but `Err(_)` for a real I/O / decode failure. `unwrap_or(0)` would mask a
     // storage failure as "new session" in the reply + logs; log the `Err` first
     // so a corrupted payload or permission error is visible, then default to 0.
-    let watermark = relay
+    let durable = relay
         .persistence()
         .map(|persistence| {
             persistence
-                .last_seq(&parsed.session_id)
+                .durable_watermark(&parsed.session_id)
                 .unwrap_or_else(|error| {
                     tracing::warn!(
                         session_id = %parsed.session_id,
                         error = ?error,
-                        "get_session_cursor: last_seq lookup failed"
+                        "get_session_cursor: durable_watermark lookup failed"
                     );
                     0
                 })
         })
         .unwrap_or(0);
+    let head = relay.log_head(&parsed.session_id);
+    // The dedup/replay cursor is the allocated frontier when known (it may
+    // include in-memory events ahead of the durable watermark); `durableSeq`
+    // is the separate durability confirmation boundary.
+    let watermark = head.as_ref().map_or(durable, |head| head.head_seq);
     tracing::debug!(
         target: "termul::web::ws",
         session_id = %parsed.session_id,
         watermark,
+        durable,
         "get_session_cursor"
     );
     // The epoch the watermark is valid under, and the allocated frontier. An
     // unknown session has neither: the client subscribes live-only.
-    let mut reply = json!({ "sessionId": parsed.session_id, "watermark": watermark });
-    if let Some(head) = relay.log_head(&parsed.session_id) {
+    let mut reply = json!({
+        "sessionId": parsed.session_id,
+        "watermark": watermark,
+        "durableSeq": durable,
+    });
+    if let Some(head) = head {
         reply["logEpoch"] = json!(head.log_epoch);
         reply["headSeq"] = json!(head.head_seq);
     }

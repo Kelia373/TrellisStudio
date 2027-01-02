@@ -851,13 +851,13 @@ describe('bounded full-payload cache', () => {
   // never refresh it), so it must never answer a tail read.
   const atSeq = (p: SessionPayload, lastSeq: number, logEpoch = 'epoch-1'): SessionPayload => ({
     ...p,
-    metadata: { ...p.metadata, lastSeq, logEpoch }
+    metadata: { ...p.metadata, lastSeq, durableSeq: lastSeq, logEpoch }
   })
   const early = [{ ...msg('user', 'prompt'), seq: 7 }]
   const current = [...early, { ...msg('agent', 'final reply'), seq: 1478 }]
 
   it('reads the tail from the host even when an older full payload is cached', async () => {
-    setCachedSessionPayload('s-tail', atSeq(payload('s-tail', early), 7))
+    setCachedSessionPayload('s-tail', atSeq(payload('s-tail', early), 7), { hostConfirmed: true })
     mockHistoryApi.getTail.mockResolvedValueOnce(atSeq(payload('s-tail', current), 1655))
 
     const tail = await loadSessionPayloadTail('s-tail', 2)
@@ -883,7 +883,7 @@ describe('bounded full-payload cache', () => {
 
   it('reads the tail through the transport in server mode even when a full payload is cached', async () => {
     mockTransport.historyMode.mockReturnValue('server')
-    setCachedSessionPayload('s-web', atSeq(payload('s-web', early), 7))
+    setCachedSessionPayload('s-web', atSeq(payload('s-web', early), 7), { hostConfirmed: true })
     mockTransport.getSessionPayloadTail.mockResolvedValueOnce(
       atSeq(payload('s-web', current), 1655)
     )
@@ -900,7 +900,7 @@ describe('bounded full-payload cache', () => {
 
   it('drops the cached full payload and its pin, so the next full read refetches', async () => {
     markSessionPayloadPinned('s-stale')
-    setCachedSessionPayload('s-stale', atSeq(payload('s-stale', early), 7))
+    setCachedSessionPayload('s-stale', atSeq(payload('s-stale', early), 7), { hostConfirmed: true })
     mockHistoryApi.getTail.mockResolvedValueOnce(atSeq(payload('s-stale', current), 1655))
 
     await loadSessionPayloadTail('s-stale')
@@ -922,7 +922,9 @@ describe('bounded full-payload cache', () => {
 
   it('drops a cached copy whose newest message seq matches the host (reply still streaming then)', async () => {
     const partial = [...early, { ...msg('agent', 'final re'), seq: 1478 }]
-    setCachedSessionPayload('s-partial', atSeq(payload('s-partial', partial), 1500))
+    setCachedSessionPayload('s-partial', atSeq(payload('s-partial', partial), 1500), {
+      hostConfirmed: true
+    })
     mockHistoryApi.getTail.mockResolvedValueOnce(atSeq(payload('s-partial', current), 1655))
 
     await loadSessionPayloadTail('s-partial')
@@ -934,7 +936,9 @@ describe('bounded full-payload cache', () => {
   })
 
   it('reports a cached copy from an older log incarnation even when it is ahead', async () => {
-    setCachedSessionPayload('s-epoch', atSeq(payload('s-epoch', current), 2000, 'epoch-old'))
+    setCachedSessionPayload('s-epoch', atSeq(payload('s-epoch', current), 2000, 'epoch-old'), {
+      hostConfirmed: true
+    })
     mockHistoryApi.getTail.mockResolvedValueOnce(atSeq(payload('s-epoch', early), 10, 'epoch-new'))
 
     await loadSessionPayloadTail('s-epoch')
@@ -946,7 +950,7 @@ describe('bounded full-payload cache', () => {
   })
 
   it('drops the cached copy before the read, so a fallback after a failed tail read refetches', async () => {
-    setCachedSessionPayload('s-fail', atSeq(payload('s-fail', early), 7))
+    setCachedSessionPayload('s-fail', atSeq(payload('s-fail', early), 7), { hostConfirmed: true })
     mockHistoryApi.getTail.mockRejectedValueOnce(new Error('ipc down'))
 
     await expect(loadSessionPayloadTail('s-fail')).rejects.toThrow('ipc down')
@@ -958,7 +962,9 @@ describe('bounded full-payload cache', () => {
   })
 
   it('logs nothing when the dropped copy already matched the host', async () => {
-    setCachedSessionPayload('s-same', atSeq(payload('s-same', current), 1655))
+    setCachedSessionPayload('s-same', atSeq(payload('s-same', current), 1655), {
+      hostConfirmed: true
+    })
     mockHistoryApi.getTail.mockResolvedValueOnce(atSeq(payload('s-same', current), 1655))
 
     await loadSessionPayloadTail('s-same')
@@ -969,7 +975,9 @@ describe('bounded full-payload cache', () => {
 
   it('returns no tail in live-only mode and keeps the cached payload', async () => {
     mockTransport.historyMode.mockReturnValue('live_only')
-    setCachedSessionPayload('s-live', payload('s-live', [msg('user', 'hi')]))
+    setCachedSessionPayload('s-live', payload('s-live', [msg('user', 'hi')]), {
+      hostConfirmed: true
+    })
 
     await expect(loadSessionPayloadTail('s-live')).resolves.toBeNull()
     expect(mockHistoryApi.getTail).not.toHaveBeenCalled()
@@ -988,7 +996,8 @@ describe('bounded full-payload cache', () => {
           { ...reply, blocks: [...reply.blocks, { type: 'text', text: fence }] }
         ]),
         1500
-      )
+      ),
+      { hostConfirmed: true }
     )
     const later = { ...msg('agent', 'more work'), seq: 1600 }
     mockHistoryApi.getTail.mockResolvedValueOnce(
@@ -1022,7 +1031,8 @@ describe('bounded full-payload cache', () => {
           { ...reply, blocks: [...reply.blocks, { type: 'text', text: fence }] }
         ]),
         1500
-      )
+      ),
+      { hostConfirmed: true }
     )
     mockHistoryApi.get.mockResolvedValueOnce(
       atSeq(payload('s-reload', [...early, reply, later]), 1655)
@@ -1045,7 +1055,7 @@ describe('bounded full-payload cache', () => {
 
   it('a reload reads nothing in server and live-only modes, and leaves the cache as it is', async () => {
     const cached = atSeq(payload('s-noreload', early), 7)
-    setCachedSessionPayload('s-noreload', cached)
+    setCachedSessionPayload('s-noreload', cached, { hostConfirmed: true })
 
     for (const mode of ['server', 'live_only'] as const) {
       mockTransport.historyMode.mockReturnValue(mode)
@@ -1064,7 +1074,7 @@ describe('bounded full-payload cache', () => {
     const budget = estimatePayloadBytes(probe) * 2 + 10
     _setPayloadCacheByteBudgetForTesting(budget)
     for (let index = 0; index < 3; index += 1) {
-      setCachedSessionPayload(`s-${index}`, largePayload(`s-${index}`))
+      setCachedSessionPayload(`s-${index}`, largePayload(`s-${index}`), { hostConfirmed: true })
     }
     expect(getCachedSessionPayload('s-0')).toBeUndefined()
     expect(getCachedSessionPayload('s-2')).toBeDefined()
@@ -1079,13 +1089,15 @@ describe('bounded full-payload cache', () => {
 
   it('pins trimmed live sessions so ordinary byte pressure evicts them last', () => {
     markSessionPayloadPinned('pinned')
-    setCachedSessionPayload('pinned', largePayload('pinned'))
+    setCachedSessionPayload('pinned', largePayload('pinned'), { hostConfirmed: true })
     const pinnedBytes = getPayloadCacheBytesForTesting()
     const other = largePayload('other-0')
     const otherBytes = estimatePayloadBytes(other)
     _setPayloadCacheByteBudgetForTesting(pinnedBytes + otherBytes + 10)
     for (let index = 0; index < 3; index += 1) {
-      setCachedSessionPayload(`inactive-${index}`, largePayload(`inactive-${index}`))
+      setCachedSessionPayload(`inactive-${index}`, largePayload(`inactive-${index}`), {
+        hostConfirmed: true
+      })
     }
     expect(getCachedSessionPayload('pinned')).toBeDefined()
     expect(getCachedSessionPayload('inactive-0')).toBeUndefined()
@@ -1099,7 +1111,9 @@ describe('bounded full-payload cache', () => {
     _setPayloadCacheByteBudgetForTesting(oneBytes * 2 + 10)
     for (let index = 1; index <= 3; index += 1) {
       const id = `pin-${index}`
-      setCachedSessionPayload(id, largePayload(id, `${index}`.repeat(1000)))
+      setCachedSessionPayload(id, largePayload(id, `${index}`.repeat(1000)), {
+        hostConfirmed: true
+      })
       markSessionPayloadPinned(id)
     }
     expect(getCachedSessionPayloadIdsForTesting().length).toBeLessThanOrEqual(2)
@@ -1116,7 +1130,7 @@ describe('bounded full-payload cache', () => {
   })
 
   it('re-pinning an already-pinned session is a no-op', () => {
-    setCachedSessionPayload('rp-1', largePayload('rp-1'))
+    setCachedSessionPayload('rp-1', largePayload('rp-1'), { hostConfirmed: true })
     markSessionPayloadPinned('rp-1')
     expect(logFrontendError).not.toHaveBeenCalled()
     markSessionPayloadPinned('rp-1')
@@ -1127,7 +1141,7 @@ describe('bounded full-payload cache', () => {
   it('keeps a single active payload above budget as the scroll-back source', () => {
     const huge = largePayload('huge', 'x'.repeat(2000))
     _setPayloadCacheByteBudgetForTesting(100)
-    setCachedSessionPayload('huge', huge)
+    setCachedSessionPayload('huge', huge, { hostConfirmed: true })
     expect(getCachedSessionPayload('huge')).toBeDefined()
     expect(logFrontendError).toHaveBeenCalledWith(
       expect.objectContaining({ level: 'warn', source: 'acp.historyPersistence' })

@@ -8,13 +8,13 @@
 //! A switched chat pages on past its own head into the bands an in-chat
 //! switch spliced before it (`older_band.rs`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::types::{ChatMessage, Role};
+use super::types::{ChatMessage, Object, Role};
 use super::window::{PayloadRead, PayloadReadOutcome, Reload};
-use super::{Effect, State};
+use super::{Effect, State, js};
 
 const SOURCE: &str = "acp.loadOlderMessages";
 /// `SWITCH_SPLICE_ID_PREFIX`.
@@ -250,7 +250,10 @@ impl State {
         if page.is_empty() {
             return self.newest_of_previous_band(session_id, count, &head.id, session_id, fx);
         }
-        self.prepend_older(session_id, &head.id, page.to_vec(), seq_anchored);
+        // Tool cards for the same [new head, old head) interval come from the
+        // shared persisted-call decoder; prepend_older dedups/upgrades/sorts.
+        let candidates = super::history_install::restored_calls(self, payload, fx);
+        self.prepend_older(session_id, &head.id, page.to_vec(), seq_anchored, candidates, fx);
     }
 
     /// Paging found nothing older than the window head `head_id`.
@@ -268,6 +271,8 @@ impl State {
         head_id: &str,
         page: Vec<ChatMessage>,
         seq_anchored: Option<BTreeSet<String>>,
+        candidates: Vec<Object>,
+        fx: &mut Vec<Effect>,
     ) {
         let Some(live) = self.messages.get(session_id) else {
             return;
@@ -276,6 +281,7 @@ impl State {
         if live.first().map(|head| head.id.as_str()) != Some(head_id) {
             return;
         }
+        let old_head = live.first().cloned();
         let live_ids: BTreeSet<&str> = live.iter().map(|m| m.id.as_str()).collect();
         let live_host_seqs: Vec<Option<f64>> = live.iter().map(|m| m.host_seq).collect();
         let mut twin_used = vec![false; live.len()];
@@ -311,11 +317,90 @@ impl State {
             return;
         }
         kept.reverse();
+        let _ = fx;
         // Protect the just-restored page from immediate re-trimming under the
         // byte budget while the reader is scrolled up; `clearSessionBackfill`
         // releases the allowance at the live edge.
         let restored_bytes: f64 = kept.iter().map(super::budget::message_bytes).sum();
         super::budget::add_backfill_protected(&mut self.book, session_id, restored_bytes);
+
+        // Tool cards inside the restored page's seq interval [new head, old
+        // head): dedup by id, upgrade a restoredSummary placeholder to the
+        // full card, then sort by seq (source order breaks ties) like the Web
+        // `loadOlderMessages` backfill.
+        let new_head_seq = kept.first().and_then(host_seq_of);
+        let old_head_seq = old_head.as_ref().and_then(host_seq_of).unwrap_or(f64::INFINITY);
+        if let Some(new_head_seq) = new_head_seq {
+            let live_calls = self.tool_calls.get(session_id).cloned().unwrap_or_default();
+            let mut live_call_ids: BTreeSet<String> = live_calls
+                .iter()
+                .map(|call| {
+                    call.get("toolCallId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .collect();
+            let mut added: Vec<Object> = Vec::new();
+            let mut upgraded: BTreeMap<String, Object> = BTreeMap::new();
+            for call in candidates {
+                let Some(seq) = js::finite(call.get("seq")) else {
+                    continue;
+                };
+                if seq < new_head_seq || seq >= old_head_seq {
+                    continue;
+                }
+                let id = call
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if id.is_empty() {
+                    continue;
+                }
+                if live_call_ids.contains(&id) {
+                    let existing = live_calls.iter().find(|existing| {
+                        existing.get("toolCallId").and_then(Value::as_str) == Some(id.as_str())
+                    });
+                    if existing
+                        .and_then(|existing| existing.get("restoredSummary"))
+                        == Some(&Value::Bool(true))
+                        && call.get("restoredSummary") != Some(&Value::Bool(true))
+                    {
+                        upgraded.insert(id, call);
+                    }
+                    continue;
+                }
+                live_call_ids.insert(id);
+                added.push(call);
+            }
+            if !added.is_empty() || !upgraded.is_empty() {
+                let added_bytes: f64 = added.iter().map(super::budget::tool_call_bytes).sum();
+                super::budget::add_backfill_protected(&mut self.book, session_id, added_bytes);
+                let merged: Vec<Object> = live_calls
+                    .iter()
+                    .map(|call| {
+                        let id = call
+                            .get("toolCallId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        upgraded.get(id).cloned().unwrap_or_else(|| call.clone())
+                    })
+                    .chain(added)
+                    .collect();
+                let mut ordered: Vec<(usize, Object)> = merged.into_iter().enumerate().collect();
+                ordered.sort_by(|(index_a, a), (index_b, b)| {
+                    let seq_a = js::finite(a.get("seq")).unwrap_or(f64::INFINITY);
+                    let seq_b = js::finite(b.get("seq")).unwrap_or(f64::INFINITY);
+                    seq_a.total_cmp(&seq_b).then(index_a.cmp(index_b))
+                });
+                self.tool_calls.insert(
+                    session_id.to_owned(),
+                    ordered.into_iter().map(|(_, call)| call).collect(),
+                );
+            }
+        }
+
         let list = self.messages.get_mut(session_id).expect("read above");
         kept.append(list);
         *list = kept;

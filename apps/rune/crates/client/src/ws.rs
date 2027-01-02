@@ -771,6 +771,7 @@ impl WsClient {
         }
         cursor.log_epoch = Some(reply.log_epoch.clone());
         cursor.head_seq = reply.head_seq;
+        cursor.durable_seq = reply.durable_seq;
         session.sync = Sync::Live;
         fx.push(Effect::Output(Output::Subscribed(reply)));
         self.release(&session_id, held, fx);
@@ -808,8 +809,11 @@ impl WsClient {
         };
         session.cursor = Cursor {
             log_epoch: Some(snapshot.log_epoch.clone()),
+            // `watermark`/`headSeq` dedupe events; `durableSeq` is the
+            // separate durability confirmation boundary.
             last_seq: snapshot.watermark,
             head_seq: snapshot.head_seq,
+            durable_seq: snapshot.durable_seq,
         };
         session.turns = snapshot
             .events

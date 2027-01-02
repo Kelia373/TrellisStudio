@@ -92,6 +92,7 @@ import {
   forgetWakeTurnAgents,
   handoffOnlyTurnIds,
   historySeqWatermarks,
+  isCurrentSessionReopen,
   isHistoryCoveredEvent,
   isHistoryCoveredToolEvent,
   isWakeTurnAgent,
@@ -106,6 +107,7 @@ import {
   rejectBugReportCollector,
   rejectCommitMessageCollector,
   rejectTerminalAssistCollector,
+  sessionReopenGenerations,
   terminalAssistCollectors
 } from '../shared-state'
 import { appendSubagentChunk, withSubagentIngest } from '../subagent-transcript'
@@ -833,7 +835,7 @@ function ensurePayloadForTrim(
         // otherwise evict the new entry immediately (unpinned), forcing a
         // re-probe/host refetch churn on later flushes.
         markSessionPayloadPinned(sessionId)
-        setCachedSessionPayload(sessionId, payload)
+        setCachedSessionPayload(sessionId, payload, { hostConfirmed: true })
         enforceTranscriptByteBudgetNow()
         return
       }
@@ -1157,7 +1159,10 @@ export function enforceTranscriptMemoryBudget(
     const reductionNeeded = countedTotal() - budget
     // Prefix trimming may only drop messages the host has confirmed persisted;
     // the protected tail and any unconfirmed newer content stay in memory.
-    const minKeep = Math.min(structuralMinKeep, hostConfirmedPrefixLength(messages, coverage))
+    const minKeep = Math.min(
+      structuralMinKeep,
+      hostConfirmedPrefixLength(working, sessionId, messages, coverage)
+    )
     const cachedPayload = getCachedSessionPayload(sessionId)
     let keptStart = 0
     let saved = 0
@@ -1178,7 +1183,7 @@ export function enforceTranscriptMemoryBudget(
 
     while (saved < reductionNeeded && keptStart < minKeep) {
       const current = messages[keptStart]
-      if (!current || !isMessageHostConfirmed(current, coverage)) break
+      if (!current || !isMessageHostConfirmed(working, sessionId, current, coverage)) break
       saved += estimateMessageBytes(current)
       keptStart += 1
       const next = messages[keptStart]
@@ -1956,6 +1961,11 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     if (running) return running
     const run = (async (): Promise<LoadOlderResult> => {
       try {
+        const payloadGeneration = sessionPayloadReadGeneration(sessionId)
+        const reopenGeneration = sessionReopenGenerations.get(sessionId) ?? 0
+        const stillCurrent = (): boolean =>
+          (sessionReopenGenerations.get(sessionId) ?? 0) === reopenGeneration &&
+          isSessionPayloadReadCurrent(sessionId, payloadGeneration)
         // Best-effort read: a disk/server failure must not surface as an
         // unhandled promise rejection in the UI — the reader keeps the current
         // view and can retry by scrolling up again.
@@ -1963,6 +1973,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
           console.warn('[acp] loadOlderMessages: payload read failed', e)
           return null
         })
+        if (!stillCurrent()) return 'failed'
         if (!payload) return 'failed'
         const headAtRead = get().messages[sessionId]?.[0]
         if (headAtRead && !payloadReachesHead(payload, headAtRead)) {
@@ -1978,6 +1989,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
           }
         }
         // Re-read current state after the async gap — new chunks may have arrived.
+        if (!stillCurrent()) return 'failed'
         const head = get().messages[sessionId]?.[0]
         if (!head) return 'failed'
         const origin = spliceOrigin(head.id)
@@ -2017,6 +2029,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
           older = fullMessages.slice(Math.max(0, oldestIdx - count), oldestIdx)
         }
         if (older === null) return 'failed'
+        if (!stillCurrent()) return 'failed'
         // At the head of a band: a switched chat continues into the band spliced
         // before it.
         const crossedSeam = older.length === 0
@@ -2029,12 +2042,16 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
               count
             )
           : older
+        if (!stillCurrent()) return 'failed'
         if (page.length === 0) {
           // Nothing older anywhere: this head is the start of the chat.
           noteHistoryHead(sessionId, head.id)
           return 'head'
         }
         set((s) => {
+          // A close/delete/reopen during the awaits replaced the incarnation:
+          // a late page must not append to the new session state.
+          if (!stillCurrent()) return {}
           const live = s.messages[sessionId] ?? []
           // A trim during the awaits moved the head: this page no longer abuts it.
           if (live[0]?.id !== head.id) return {}

@@ -101,3 +101,38 @@ fn the_handoff_card_drops_the_wire_headline_and_preamble() {
     assert_eq!(super::strip_handoff_header("# Conversation handoff\n\nUser: fix it"), "User: fix it");
     assert_eq!(super::strip_handoff_header("plain"), "plain");
 }
+
+#[test]
+fn a_backfilled_bot_tool_card_renders_once_with_the_page_head_preserved() {
+    let messages = vec![
+        message("m0", "user", "older prompt", 1.0, 1.0),
+        message("m1", "agent", "older reply", 2.0, 2.0),
+    ];
+    let bot: Object = serde_json::from_value(json!({
+        "toolCallId": "bot-send", "title": "mcp__troupe__bot_send",
+        "status": "completed", "seq": 2.0, "timestamp": 2.0,
+        "rawInput": { "to_bot_slug": "dev", "body": "done" }
+    }))
+    .unwrap();
+    let tools = vec![bot];
+    let out = rows(&messages, &tools, &[], false);
+    // The page head is the first rendered row and the tool card appears once.
+    assert_eq!(out[0].key, "m0");
+    let tool_rows = out
+        .iter()
+        .filter(|row| matches!(row.kind, RowKind::Activity(_)))
+        .count();
+    assert_eq!(tool_rows, 1, "one activity row holds the unique tool card: {out:?}");
+    let RowKind::Activity(activity) = &out[1].kind else {
+        panic!("expected activity row after the user prompt: {out:?}");
+    };
+    let tool_items: Vec<&usize> = activity
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Tool(index) => Some(index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_items, [&0], "deduped tool card belongs to the restored turn");
+}

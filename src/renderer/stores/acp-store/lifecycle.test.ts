@@ -1103,19 +1103,23 @@ describe('failed session lifecycle (story 5)', () => {
       activeTabId: null,
       tabs: []
     }
-    setCachedSessionPayload('s-live', {
-      metadata: persisted('s-live', 'p1', { turnActive: true }),
-      messages: [
-        {
-          id: 'm1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello' }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
-        }
-      ]
-    })
+    setCachedSessionPayload(
+      's-live',
+      {
+        metadata: persisted('s-live', 'p1', { turnActive: true }),
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello' }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
     vi.mocked(loadSessionIndex).mockResolvedValueOnce([
       persisted('s-idle', 'p1', { lastActivityAt: 40 }),
       persisted('s-live', 'p1', { lastActivityAt: 4 })
@@ -1151,14 +1155,22 @@ describe('failed session lifecycle (story 5)', () => {
         seq: 1
       }
     ]
-    setCachedSessionPayload('s-dead', {
-      metadata: persisted('s-dead', 'p1', { status: 'error' }),
-      messages: trailingUser
-    })
-    setCachedSessionPayload('s-live', {
-      metadata: persisted('s-live', 'p1', { status: 'active' }),
-      messages: trailingUser
-    })
+    setCachedSessionPayload(
+      's-dead',
+      {
+        metadata: persisted('s-dead', 'p1', { status: 'error' }),
+        messages: trailingUser
+      },
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-live',
+      {
+        metadata: persisted('s-live', 'p1', { status: 'active' }),
+        messages: trailingUser
+      },
+      { hostConfirmed: true }
+    )
     vi.mocked(loadSessionIndex).mockResolvedValueOnce([
       persisted('s-dead', 'p1', { lastActivityAt: 40 }),
       persisted('s-live', 'p1', { lastActivityAt: 4 })
@@ -1179,19 +1191,23 @@ describe('failed session lifecycle (story 5)', () => {
       activeTabId: null,
       tabs: []
     }
-    setCachedSessionPayload('s-dead', {
-      metadata: persisted('s-dead', 'p1', { status: 'error' }),
-      messages: [
-        {
-          id: 'm1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'still working?' }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
-        }
-      ]
-    })
+    setCachedSessionPayload(
+      's-dead',
+      {
+        metadata: persisted('s-dead', 'p1', { status: 'error' }),
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'still working?' }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
     vi.mocked(loadSessionIndex).mockResolvedValueOnce([
       persisted('s-dead', 'p1', { lastActivityAt: 40 }),
       persisted('s-idle', 'p1', { lastActivityAt: 4 })

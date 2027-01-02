@@ -1155,6 +1155,13 @@
     "SessionCursorReply": {
       "description": "`get_session_cursor` reply. An unknown session has no epoch and no head.",
       "properties": {
+        "durableSeq": {
+          "default": 0,
+          "description": "Durable confirmation watermark, decoupled from the dedup `watermark`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "headSeq": {
           "format": "uint64",
           "minimum": 0,
@@ -1172,12 +1179,19 @@
           "type": "integer"
         }
       },
-      "required": ["sessionId", "watermark"],
+      "required": ["sessionId", "watermark", "durableSeq"],
       "type": "object"
     },
     "SessionSnapshotEvent": {
       "description": "Atomic stale-recovery payload: the next cursor is `(logEpoch, watermark)`.",
       "properties": {
+        "durableSeq": {
+          "default": 0,
+          "description": "Durable confirmation watermark, decoupled from the dedup `watermark`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "events": {
           "items": {
             "$ref": "#/$defs/WsEvent"
@@ -1218,12 +1232,19 @@
           "type": "integer"
         }
       },
-      "required": ["sessionId", "watermark", "headSeq", "logEpoch", "events"],
+      "required": ["sessionId", "watermark", "headSeq", "logEpoch", "durableSeq", "events"],
       "type": "object"
     },
     "SessionSubscribeReply": {
       "description": "`subscribe` reply. The `pending*` lists hold the original request payloads\nstill waiting for an answer, in queue order.",
       "properties": {
+        "durableSeq": {
+          "default": 0,
+          "description": "Durable confirmation watermark (the last seq confirmed on disk).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "headSeq": {
           "format": "uint64",
           "minimum": 0,
@@ -1258,7 +1279,7 @@
           "type": "string"
         }
       },
-      "required": ["sessionId", "replayed", "logEpoch", "headSeq"],
+      "required": ["sessionId", "replayed", "logEpoch", "headSeq", "durableSeq"],
       "type": "object"
     },
     "SpawnedTerminal": {

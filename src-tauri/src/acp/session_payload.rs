@@ -82,6 +82,10 @@ pub struct SessionPayloadMetadata {
     pub last_activity_at: u64,
     pub message_count: u64,
     pub last_seq: u64,
+    /// Durable confirmation watermark (aligned with `durable_watermark`): the
+    /// last seq confirmed on disk, decoupled from the dedup/cursor `lastSeq`.
+    #[serde(default)]
+    pub durable_seq: u64,
     /// Identity of the log incarnation `last_seq` belongs to (host-minted;
     /// absent only for a metadata value that carries none). A replay cursor
     /// is `(logEpoch, lastSeq)`.
@@ -329,6 +333,9 @@ pub fn materialize_session_payload(
 ) -> MaterializedSessionPayload {
     let (messages, switches) = fold_session_records(records);
     let tool_calls = fold_tool_call_summaries(records);
+    let materialized_last_seq = records
+        .last()
+        .map_or(metadata.last_seq, |record| record.seq);
     let payload_metadata = SessionPayloadMetadata {
         id: metadata.session_id.clone(),
         agent_id: metadata.runtime_agent_id.clone().unwrap_or_default(),
@@ -352,9 +359,8 @@ pub fn materialize_session_payload(
         // separately-read metadata) so the payload can never advertise a
         // `lastSeq` that disagrees with the messages it carries when a writer
         // lands an event between the metadata read and the replay.
-        last_seq: records
-            .last()
-            .map_or(metadata.last_seq, |record| record.seq),
+        last_seq: materialized_last_seq,
+        durable_seq: metadata.last_seq.min(materialized_last_seq),
         log_epoch: metadata.log_epoch.clone(),
         status: metadata.status.clone(),
         // Issue #838: "turn in progress" = the LAST `user_prompt` is still

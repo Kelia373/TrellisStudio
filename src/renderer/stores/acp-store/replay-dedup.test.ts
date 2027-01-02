@@ -209,23 +209,28 @@ describe('replay render dedup on reconnect (story 11 / CAP-3 client half)', () =
     commands?: Array<{ name: string; description: string }>,
     commandsSeq?: number
   ): void {
-    setCachedSessionPayload(id, {
-      metadata: {
-        id,
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: messages.length,
-        lastSeq,
-        status: 'closed'
+    setCachedSessionPayload(
+      id,
+      {
+        metadata: {
+          id,
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: messages.length,
+          lastSeq,
+          durableSeq: lastSeq,
+          status: 'closed'
+        },
+        messages: messages as never,
+        ...(commands ? { commands } : {}),
+        ...(commandsSeq !== undefined ? { commandsSeq } : {})
       },
-      messages: messages as never,
-      ...(commands ? { commands } : {}),
-      ...(commandsSeq !== undefined ? { commandsSeq } : {})
-    })
+      { hostConfirmed: true }
+    )
   }
 
   function seedServerTransport(onLoad?: () => void): void {
@@ -666,43 +671,47 @@ describe('replay render dedup on reconnect (story 11 / CAP-3 client half)', () =
   })
 
   it('clears restoredSummary when a live event merges into a restored summary', async () => {
-    setCachedSessionPayload('s-live-sum', {
-      metadata: {
-        id: 's-live-sum',
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        lastSeq: 12,
-        status: 'closed'
-      },
-      messages: [
-        msg('turn:t1', 'user', 'edit', 5) as never,
-        msg('snapshot:agent:12', 'agent', 'done', 12) as never
-      ],
-      toolCalls: [
-        {
-          toolCallId: 'tc-sum',
-          kind: 'edit',
-          locations: [{ path: 'src/a.ts' }],
-          diffStat: { added: 1, removed: 0 },
-          seq: 7,
-          timestamp: 7,
-          restoredSummary: true
+    setCachedSessionPayload(
+      's-live-sum',
+      {
+        metadata: {
+          id: 's-live-sum',
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          lastSeq: 12,
+          status: 'closed'
         },
-        {
-          toolCallId: 'tc-sum-2',
-          kind: 'edit',
-          locations: [{ path: 'src/b.ts' }],
-          seq: 8,
-          timestamp: 8,
-          restoredSummary: true
-        }
-      ] as never
-    })
+        messages: [
+          msg('turn:t1', 'user', 'edit', 5) as never,
+          msg('snapshot:agent:12', 'agent', 'done', 12) as never
+        ],
+        toolCalls: [
+          {
+            toolCallId: 'tc-sum',
+            kind: 'edit',
+            locations: [{ path: 'src/a.ts' }],
+            diffStat: { added: 1, removed: 0 },
+            seq: 7,
+            timestamp: 7,
+            restoredSummary: true
+          },
+          {
+            toolCallId: 'tc-sum-2',
+            kind: 'edit',
+            locations: [{ path: 'src/b.ts' }],
+            seq: 8,
+            timestamp: 8,
+            restoredSummary: true
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     seedServerTransport()
     await useAcpStore.getState().openHistorySession('s-live-sum')
     // Live events (seq > watermark) re-using the summaries' ids.
@@ -733,34 +742,38 @@ describe('replay render dedup on reconnect (story 11 / CAP-3 client half)', () =
   })
 
   it('keeps restored tool cards authoritative against replayed card state', async () => {
-    setCachedSessionPayload('s-cards', {
-      metadata: {
-        id: 's-cards',
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        lastSeq: 12,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-cards',
+      {
+        metadata: {
+          id: 's-cards',
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          lastSeq: 12,
+          status: 'closed'
+        },
+        messages: [
+          msg('turn:t1', 'user', 'run it', 5) as never,
+          msg('snapshot:agent:11', 'agent', 'done', 11) as never
+        ],
+        toolCalls: [
+          {
+            toolCallId: 'tc-1',
+            title: 'Run',
+            kind: 'execute',
+            status: 'completed',
+            timestamp: 8,
+            seq: 8
+          }
+        ] as never
       },
-      messages: [
-        msg('turn:t1', 'user', 'run it', 5) as never,
-        msg('snapshot:agent:11', 'agent', 'done', 11) as never
-      ],
-      toolCalls: [
-        {
-          toolCallId: 'tc-1',
-          title: 'Run',
-          kind: 'execute',
-          status: 'completed',
-          timestamp: 8,
-          seq: 8
-        }
-      ] as never
-    })
+      { hostConfirmed: true }
+    )
     seedServerTransport()
     await useAcpStore.getState().openHistorySession('s-cards')
     expect(useAcpStore.getState().toolCalls['s-cards']).toHaveLength(1)
@@ -1368,46 +1381,50 @@ describe('replay render dedup on reconnect (story 11 / CAP-3 client half)', () =
   })
 
   it('installs restored file-change summaries from a full payload without timeline cards', async () => {
-    setCachedSessionPayload('s-sum', {
-      metadata: {
-        id: 's-sum',
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        lastSeq: 12,
-        status: 'closed'
-      },
-      messages: [
-        msg('turn:t1', 'user', 'edit a.ts twice', 5) as never,
-        msg('snapshot:agent:12', 'agent', 'done', 12) as never
-      ],
-      toolCalls: [
-        {
-          toolCallId: 'tc-a1',
-          kind: 'edit',
-          status: 'completed',
-          locations: [{ path: 'src/a.ts' }],
-          diffStat: { added: 3, removed: 1 },
-          seq: 7,
-          timestamp: 7,
-          restoredSummary: true
+    setCachedSessionPayload(
+      's-sum',
+      {
+        metadata: {
+          id: 's-sum',
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          lastSeq: 12,
+          status: 'closed'
         },
-        {
-          toolCallId: 'tc-a2',
-          kind: 'edit',
-          status: 'completed',
-          locations: [{ path: 'src/a.ts' }],
-          diffStat: { added: 2, removed: 0 },
-          seq: 9,
-          timestamp: 9,
-          restoredSummary: true
-        }
-      ] as never
-    })
+        messages: [
+          msg('turn:t1', 'user', 'edit a.ts twice', 5) as never,
+          msg('snapshot:agent:12', 'agent', 'done', 12) as never
+        ],
+        toolCalls: [
+          {
+            toolCallId: 'tc-a1',
+            kind: 'edit',
+            status: 'completed',
+            locations: [{ path: 'src/a.ts' }],
+            diffStat: { added: 3, removed: 1 },
+            seq: 7,
+            timestamp: 7,
+            restoredSummary: true
+          },
+          {
+            toolCallId: 'tc-a2',
+            kind: 'edit',
+            status: 'completed',
+            locations: [{ path: 'src/a.ts' }],
+            diffStat: { added: 2, removed: 0 },
+            seq: 9,
+            timestamp: 9,
+            restoredSummary: true
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     seedServerTransport()
     await useAcpStore.getState().openHistorySession('s-sum')
     const state = useAcpStore.getState()
@@ -1437,43 +1454,47 @@ describe('replay render dedup on reconnect (story 11 / CAP-3 client half)', () =
       state: endedState('completed')
     })
     const nested = subagentRecord({ dispatchToolCallId: 'd2', rootSessionId: 's-sub' })
-    setCachedSessionPayload('s-sub', {
-      metadata: {
-        id: 's-sub',
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        lastSeq: 12,
-        status: 'closed'
-      },
-      messages: [
-        msg('turn:t1', 'user', 'review', 5) as never,
-        msg('snapshot:agent:12', 'agent', 'done', 12) as never
-      ],
-      toolCalls: [
-        {
-          toolCallId: 'd1',
-          kind: 'think',
-          status: 'completed',
-          seq: 7,
-          timestamp: 7,
-          _meta: subagentMeta(record),
-          restoredSummary: false
+    setCachedSessionPayload(
+      's-sub',
+      {
+        metadata: {
+          id: 's-sub',
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          lastSeq: 12,
+          status: 'closed'
         },
-        {
-          toolCallId: 'd2',
-          kind: 'think',
-          seq: 8,
-          timestamp: 8,
-          _meta: { ...subagentMeta(nested), claudeCode: { parentToolUseId: 'd1' } },
-          restoredSummary: false
-        }
-      ] as never
-    })
+        messages: [
+          msg('turn:t1', 'user', 'review', 5) as never,
+          msg('snapshot:agent:12', 'agent', 'done', 12) as never
+        ],
+        toolCalls: [
+          {
+            toolCallId: 'd1',
+            kind: 'think',
+            status: 'completed',
+            seq: 7,
+            timestamp: 7,
+            _meta: subagentMeta(record),
+            restoredSummary: false
+          },
+          {
+            toolCallId: 'd2',
+            kind: 'think',
+            seq: 8,
+            timestamp: 8,
+            _meta: { ...subagentMeta(nested), claudeCode: { parentToolUseId: 'd1' } },
+            restoredSummary: false
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     seedServerTransport()
     await useAcpStore.getState().openHistorySession('s-sub')
     const state = useAcpStore.getState()
@@ -1491,51 +1512,57 @@ describe('replay render dedup on reconnect (story 11 / CAP-3 client half)', () =
       background: true,
       state: endedState('completed')
     })
-    setCachedSessionPayload('s-sub-detail', {
-      metadata: {
-        id: 's-sub-detail',
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        lastSeq: 12,
-        status: 'closed'
-      },
-      messages: [
-        msg('turn:t1', 'user', 'review', 5) as never,
-        msg('snapshot:agent:12', 'agent', 'done', 12) as never
-      ],
-      toolCalls: [
-        {
-          toolCallId: 'd1',
-          kind: 'think',
-          status: 'completed',
-          seq: 7,
-          timestamp: 7,
-          content: [{ type: 'content', content: { type: 'text', text: 'Async agent launched.' } }],
-          subagentMessages: [
-            { seq: 9, timestamp: 9, text: 'Reading the store.' },
-            { seq: 10, timestamp: 10, text: 'Found one stale selector.' }
-          ],
-          _meta: subagentMeta(record),
-          restoredSummary: false
+    setCachedSessionPayload(
+      's-sub-detail',
+      {
+        metadata: {
+          id: 's-sub-detail',
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          lastSeq: 12,
+          status: 'closed'
         },
-        {
-          toolCallId: 'c1',
-          kind: 'read',
-          status: 'completed',
-          title: 'Read src/store.ts',
-          locations: [{ path: 'src/store.ts' }],
-          seq: 8,
-          timestamp: 8,
-          _meta: { claudeCode: { parentToolUseId: 'd1' } },
-          restoredSummary: false
-        }
-      ] as never
-    })
+        messages: [
+          msg('turn:t1', 'user', 'review', 5) as never,
+          msg('snapshot:agent:12', 'agent', 'done', 12) as never
+        ],
+        toolCalls: [
+          {
+            toolCallId: 'd1',
+            kind: 'think',
+            status: 'completed',
+            seq: 7,
+            timestamp: 7,
+            content: [
+              { type: 'content', content: { type: 'text', text: 'Async agent launched.' } }
+            ],
+            subagentMessages: [
+              { seq: 9, timestamp: 9, text: 'Reading the store.' },
+              { seq: 10, timestamp: 10, text: 'Found one stale selector.' }
+            ],
+            _meta: subagentMeta(record),
+            restoredSummary: false
+          },
+          {
+            toolCallId: 'c1',
+            kind: 'read',
+            status: 'completed',
+            title: 'Read src/store.ts',
+            locations: [{ path: 'src/store.ts' }],
+            seq: 8,
+            timestamp: 8,
+            _meta: { claudeCode: { parentToolUseId: 'd1' } },
+            restoredSummary: false
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     seedServerTransport()
     await useAcpStore.getState().openHistorySession('s-sub-detail')
     const state = useAcpStore.getState()
@@ -1606,43 +1633,47 @@ describe('replay render dedup on reconnect (story 11 / CAP-3 client half)', () =
   })
 
   it('keeps a greeting-era tool card now that the leading agent row is visible', async () => {
-    setCachedSessionPayload('s-gc', {
-      metadata: {
-        id: 's-gc',
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        lastSeq: 11,
-        status: 'closed'
-      },
-      messages: [
-        msg('snapshot:agent:2', 'agent', 'Hello!', 2) as never,
-        msg('turn:t1', 'user', 'PINEAPPLE', 10) as never,
-        msg('snapshot:agent:11', 'agent', 'Got it', 11) as never
-      ],
-      toolCalls: [
-        {
-          toolCallId: 'tc-greet',
-          title: 'Greeting tool',
-          kind: 'read',
-          status: 'completed',
-          timestamp: 3,
-          seq: 3
+    setCachedSessionPayload(
+      's-gc',
+      {
+        metadata: {
+          id: 's-gc',
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          lastSeq: 11,
+          status: 'closed'
         },
-        {
-          toolCallId: 'tc-real',
-          title: 'Real tool',
-          kind: 'read',
-          status: 'completed',
-          timestamp: 10,
-          seq: 10
-        }
-      ] as never
-    })
+        messages: [
+          msg('snapshot:agent:2', 'agent', 'Hello!', 2) as never,
+          msg('turn:t1', 'user', 'PINEAPPLE', 10) as never,
+          msg('snapshot:agent:11', 'agent', 'Got it', 11) as never
+        ],
+        toolCalls: [
+          {
+            toolCallId: 'tc-greet',
+            title: 'Greeting tool',
+            kind: 'read',
+            status: 'completed',
+            timestamp: 3,
+            seq: 3
+          },
+          {
+            toolCallId: 'tc-real',
+            title: 'Real tool',
+            kind: 'read',
+            status: 'completed',
+            timestamp: 10,
+            seq: 10
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     seedServerTransport()
     await useAcpStore.getState().openHistorySession('s-gc')
     const cards = useAcpStore.getState().toolCalls['s-gc']
@@ -1652,54 +1683,58 @@ describe('replay render dedup on reconnect (story 11 / CAP-3 client half)', () =
   it('drops tool cards of a mid-conversation hidden turn, keeps visible-turn cards', async () => {
     // dropHiddenToolCalls: hidden turns are seq intervals — a synthetic empty
     // prompt turn mid-transcript hides its cards too, not only the prefix.
-    setCachedSessionPayload('s-mid', {
-      metadata: {
-        id: 's-mid',
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 6,
-        lastSeq: 21,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-mid',
+      {
+        metadata: {
+          id: 's-mid',
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 6,
+          lastSeq: 21,
+          status: 'closed'
+        },
+        messages: [
+          msg('turn:t1', 'user', 'first', 5) as never,
+          msg('snapshot:agent:6', 'agent', 'one', 6) as never,
+          msg('user:seq-10', 'user', '', 10) as never,
+          msg('snapshot:agent:11', 'agent', 'empty reply', 11) as never,
+          msg('turn:t2', 'user', 'second', 20) as never,
+          msg('snapshot:agent:21', 'agent', 'two', 21) as never
+        ],
+        toolCalls: [
+          {
+            toolCallId: 'tc-visible-1',
+            title: 'A',
+            kind: 'read',
+            status: 'completed',
+            timestamp: 7,
+            seq: 7
+          },
+          {
+            toolCallId: 'tc-hidden',
+            title: 'B',
+            kind: 'read',
+            status: 'completed',
+            timestamp: 12,
+            seq: 12
+          },
+          {
+            toolCallId: 'tc-visible-2',
+            title: 'C',
+            kind: 'read',
+            status: 'completed',
+            timestamp: 21,
+            seq: 21
+          }
+        ] as never
       },
-      messages: [
-        msg('turn:t1', 'user', 'first', 5) as never,
-        msg('snapshot:agent:6', 'agent', 'one', 6) as never,
-        msg('user:seq-10', 'user', '', 10) as never,
-        msg('snapshot:agent:11', 'agent', 'empty reply', 11) as never,
-        msg('turn:t2', 'user', 'second', 20) as never,
-        msg('snapshot:agent:21', 'agent', 'two', 21) as never
-      ],
-      toolCalls: [
-        {
-          toolCallId: 'tc-visible-1',
-          title: 'A',
-          kind: 'read',
-          status: 'completed',
-          timestamp: 7,
-          seq: 7
-        },
-        {
-          toolCallId: 'tc-hidden',
-          title: 'B',
-          kind: 'read',
-          status: 'completed',
-          timestamp: 12,
-          seq: 12
-        },
-        {
-          toolCallId: 'tc-visible-2',
-          title: 'C',
-          kind: 'read',
-          status: 'completed',
-          timestamp: 21,
-          seq: 21
-        }
-      ] as never
-    })
+      { hostConfirmed: true }
+    )
     seedServerTransport()
     await useAcpStore.getState().openHistorySession('s-mid')
     const cards = useAcpStore.getState().toolCalls['s-mid']
@@ -1862,21 +1897,25 @@ describe('replay render dedup on reconnect (story 11 / CAP-3 client half)', () =
     const hidden = msg('snapshot:agent:2', 'agent', 'Hello!', 2)
     const user = msg('turn:t1', 'user', 'PINEAPPLE', 10)
     const reply = msg('snapshot:agent:11', 'agent', 'Got it: PINEAPPLE', 11)
-    setCachedSessionPayload('s-backfill', {
-      metadata: {
-        id: 's-backfill',
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 3,
-        lastSeq: 11,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-backfill',
+      {
+        metadata: {
+          id: 's-backfill',
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 3,
+          lastSeq: 11,
+          status: 'closed'
+        },
+        messages: [hidden, user, reply] as never
       },
-      messages: [hidden, user, reply] as never
-    })
+      { hostConfirmed: true }
+    )
     seedSession('s-backfill', 'agent-1', false)
     useAcpStore.setState((s) => ({
       messages: { ...s.messages, 's-backfill': [user, reply] as never }

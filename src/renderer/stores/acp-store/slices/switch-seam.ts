@@ -1,11 +1,13 @@
 import type { SessionId } from '@/lib/acp-api'
 import {
   type AgentSwitchRecord,
+  isSessionPayloadReadCurrent,
   loadSessionPayload,
   maxPayloadSeq,
   reloadSessionPayloadFromHost,
   restoredSwitches,
-  type SessionPayload
+  type SessionPayload,
+  sessionPayloadReadGeneration
 } from '@/lib/acp-history-persistence'
 import { logFrontendError } from '@/lib/log-api'
 import {
@@ -23,6 +25,7 @@ import type { ChatMessage } from '../types'
  * back to the normal load.
  */
 export async function loadFreshSourcePayload(id: string): Promise<SessionPayload | null> {
+  const generation = sessionPayloadReadGeneration(id)
   const fresh = await reloadSessionPayloadFromHost(id).catch((error: unknown) => {
     void logFrontendError({
       level: 'warn',
@@ -31,7 +34,13 @@ export async function loadFreshSourcePayload(id: string): Promise<SessionPayload
     })
     return null
   })
-  return fresh ?? (await loadSessionPayload(id))
+  // A close/delete/reopen during the source read invalidates its generation:
+  // a stale payload must never splice into the target transcript.
+  if (!isSessionPayloadReadCurrent(id, generation)) return null
+  if (fresh) return fresh
+  const cached = await loadSessionPayload(id)
+  if (!isSessionPayloadReadCurrent(id, generation)) return null
+  return cached
 }
 
 /** Rows a payload renders, in the id dialect every install and splice uses. */
@@ -74,23 +83,32 @@ export function spliceOrigin(id: string): SpliceOrigin | null {
     const end = rest.indexOf(':', SWITCH_SPLICE_ID_PREFIX.length)
     if (end === -1) break
     prefix += rest.slice(0, end + 1)
+    const sourceId = rest.slice(SWITCH_SPLICE_ID_PREFIX.length, end)
+    const originalId = rest.slice(end + 1)
+    if (!sourceId || !originalId) break
     origin = {
-      sourceId: rest.slice(SWITCH_SPLICE_ID_PREFIX.length, end),
-      originalId: rest.slice(end + 1),
+      sourceId,
+      originalId,
       prefix
     }
-    rest = origin.originalId
+    rest = originalId
   }
   return origin
 }
 
 /** Source rows re-stamped the way `spliceSwitchTranscript` installed their band. */
 function restampBand(rows: ChatMessage[], prefix: string, seqOffset: number): ChatMessage[] {
-  return rows.map((m) => ({
-    ...m,
-    id: `${prefix}${m.id}`,
-    seq: (typeof m.seq === 'number' ? m.seq : 0) + seqOffset
-  }))
+  return rows.map((m) => {
+    // The source's hostSeq must not masquerade as the target session's host
+    // seq after re-stamping; spliced rows prove durability via their innermost
+    // source coverage only.
+    const { hostSeq: _sourceHostSeq, ...rest } = m
+    return {
+      ...rest,
+      id: `${prefix}${m.id}`,
+      seq: (typeof m.seq === 'number' ? m.seq : 0) + seqOffset
+    }
+  })
 }
 
 /**
@@ -105,13 +123,16 @@ export async function olderInSourceBand(
   count: number,
   switches: AgentSwitchRecord[]
 ): Promise<ChatMessage[] | null> {
+  const generation = sessionPayloadReadGeneration(origin.sourceId)
   const locate = (payload: SessionPayload | null) => {
     const rows = payload ? renderableRows(payload) : []
     return { rows, index: anchorIndex(rows, origin.originalId, head.hostSeq) }
   }
   let found = locate(await loadSessionPayload(origin.sourceId).catch(() => null))
+  if (!isSessionPayloadReadCurrent(origin.sourceId, generation)) return null
   if (found.index === -1) {
     found = locate(await loadFreshSourcePayload(origin.sourceId).catch(() => null))
+    if (!isSessionPayloadReadCurrent(origin.sourceId, generation)) return null
   }
   if (found.index === -1) {
     void logFrontendError({
@@ -162,7 +183,9 @@ export async function newestOfPreviousBand(
     const origin = separator ? spliceOrigin(separator.id) : null
     if (!separator || !origin || visited.has(origin.sourceId)) return []
     visited.add(origin.sourceId)
+    const generation = sessionPayloadReadGeneration(origin.sourceId)
     const payload = await loadFreshSourcePayload(origin.sourceId).catch(() => null)
+    if (!isSessionPayloadReadCurrent(origin.sourceId, generation)) return []
     if (!payload) {
       void logFrontendError({
         level: 'info',

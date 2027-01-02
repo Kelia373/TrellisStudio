@@ -550,15 +550,23 @@ impl State {
                 );
             }
             Output::Authenticated(reply) => {
-                // The host's negotiated history durability: `live_only` means
-                // there is no durable copy to reload, so the model must never
-                // trim/evict a transcript on probe-based budget pressure.
-                self.host_persistence = reply.history_mode != Some(HistoryMode::LiveOnly);
+                // Only an explicit `server` handshake enables durable-host
+                // trimming/eviction. `live_only` AND an unknown/absent mode
+                // both fail closed (no probe, no trim/evict).
+                self.host_persistence = reply.history_mode == Some(HistoryMode::Server);
             }
             Output::Reply { call, result } => self.reply(call, result),
             Output::Event(event) => self.chat_event(event),
             Output::Subscribed(reply) => self.replay_mcp_installs(&reply.session_id, reply.pending_mcp_installs),
-            Output::Snapshot(snapshot) => self.replay_mcp_installs(&snapshot.session_id, snapshot.pending_mcp_installs),
+            Output::Snapshot(snapshot) => {
+                // A recovered snapshot's events are the host's authoritative
+                // tail: feed every one into the chat so a reconnect/gap never
+                // drops what the snapshot replayed.
+                for event in &snapshot.events {
+                    self.chat_event(event.clone());
+                }
+                self.replay_mcp_installs(&snapshot.session_id, snapshot.pending_mcp_installs);
+            }
             Output::RawEvent {
                 sid, kind, payload, ..
             } => self.browser_raw_event(sid, &kind, payload),
