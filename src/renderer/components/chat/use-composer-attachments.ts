@@ -3,11 +3,16 @@ import { toast } from 'sonner'
 import { deleteTempFile } from '@/lib/attachment-temp-cleanup'
 import {
   type BrowserPickOptions,
+  mapWithConcurrency,
   pickAttachmentFilesBrowser,
   pickAttachmentPaths,
+  preprocessWebImageAttachment,
   readClipboardRgbaImage,
+  WEB_IMAGE_ENCODE_CONCURRENCY,
+  WebImagePreprocessError,
   writeBytesToTempFile
 } from '@/lib/composer-attachments-io'
+import { logFrontendError } from '@/lib/log-api'
 import { readMediaBytes } from '@/lib/media-bytes-api'
 import { basename } from '@/lib/path-basename'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -318,6 +323,32 @@ export interface ComposerAttachments {
   canDropPaste: boolean
 }
 
+function formatWebImagePreprocessError(err: WebImagePreprocessError): string {
+  const name = err.fileName || 'image'
+  switch (err.code) {
+    case 'input-too-large':
+      return `${name}: image file is too large to process`
+    case 'too-many-pixels':
+      return `${name}: image resolution is too large to process`
+    case 'decode-failed':
+      return `${name}: failed to decode image`
+    case 'encode-failed':
+      return `${name}: failed to compress image`
+    case 'output-too-large':
+      return `${name}: image still exceeds 10 MB after compression`
+  }
+}
+
+type AddFileTaskResult =
+  | { ok: true; attachment: PendingAttachment }
+  | { ok: false; kind: 'stale' }
+  | { ok: false; kind: 'too-large' }
+  | { ok: false; kind: 'need-embed' }
+  | { ok: false; kind: 'need-desktop' }
+  | { ok: false; kind: 'need-image-cap' }
+  | { ok: false; kind: 'read-error' }
+  | { ok: false; kind: 'image-error'; message: string }
+
 /**
  * Shared composer attachment engine for the Agent Chat input and the new-thread
  * launcher. Encodes the hybrid attachment transport: OS picker -> path
@@ -328,25 +359,59 @@ export function useComposerAttachments(opts: {
   imageCapable: boolean
   embedCapable: boolean
   disabled: boolean
+  /**
+   * Active session/bot scope key. When it changes, staged attachments are
+   * cleared and any in-flight async preprocessing/read results from the
+   * previous scope are discarded so they can never leak into the new session.
+   */
+  scopeKey?: string
 }): ComposerAttachments {
-  const { imageCapable, embedCapable, disabled } = opts
+  const { imageCapable, embedCapable, disabled, scopeKey } = opts
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
-  // Mirror of `attachments` read by cleanup paths (remove / unmount) so they
-  // can delete app-owned temp files without side effects inside state updaters.
+  // Mirror of `attachments` read by cleanup paths (remove / unmount / scope
+  // switch) so they can delete app-owned temp files without side effects
+  // inside state updaters.
   const attachmentsRef = useRef(attachments)
   attachmentsRef.current = attachments
+  // Generation counter + mount guard for async attachment work (web image
+  // compression, file reads, clipboard decode). Incremented on unmount, scope
+  // switch, and full draft clear so stale async results are dropped cleanly.
+  const generationRef = useRef(0)
+  const mountedRef = useRef(true)
+  const prevScopeKeyRef = useRef(scopeKey)
+
+  const isCurrentGeneration = useCallback(
+    (gen: number) => mountedRef.current && generationRef.current === gen,
+    []
+  )
 
   // Discard any still-staged app-owned temp files when the composer unmounts.
   // `clearAttachments` clears the ref synchronously before React state updates,
   // so sent/discarded attachments are invisible here even if unmount races the
   // batched state flush (e.g. launcher hide right after send).
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
+      generationRef.current += 1
       for (const a of attachmentsRef.current) {
         if (a.kind === 'file-ref' && a.appOwnedTemp) void deleteTempFile(a.path)
       }
     }
   }, [])
+
+  // Invalidate in-flight async preprocessing/reads and clear staged attachments
+  // when switching between sessions or bots in place.
+  useEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) return
+    prevScopeKeyRef.current = scopeKey
+    generationRef.current += 1
+    for (const a of attachmentsRef.current) {
+      if (a.kind === 'file-ref' && a.appOwnedTemp) void deleteTempFile(a.path)
+    }
+    attachmentsRef.current = []
+    setAttachments([])
+  }, [scopeKey])
 
   const addPaths = useCallback(async (paths: readonly string[]) => {
     const next: PendingAttachment[] = []
@@ -361,58 +426,191 @@ export function useComposerAttachments(opts: {
     async (files: FileList | File[]) => {
       const arr = Array.from(files)
       if (arr.length === 0) return
-      const reads: Promise<PendingAttachment>[] = []
+      const gen = generationRef.current
+
+      const settled = await mapWithConcurrency<File, AddFileTaskResult>(
+        arr,
+        WEB_IMAGE_ENCODE_CONCURRENCY,
+        async (f) => {
+          if (!isCurrentGeneration(gen)) return { ok: false, kind: 'stale' }
+
+          const localPath = localPathForFile(f)
+          if (localPath) {
+            // Native drag payloads with a real path attach in place (no temp copy).
+            return { ok: true, attachment: fileRefFromPath(localPath, f.name) }
+          }
+
+          const mimeType = fileMimeType(f)
+          if (isImageMime(mimeType)) {
+            // Images always attach: inline base64 when the agent accepts images,
+            // otherwise a temp-file resource_link the agent can read by path.
+            // The size cap only guards the inline base64 path — a temp-link
+            // attachment is read by path, so large images still attach (without a
+            // preview) instead of being rejected.
+            if (imageCapable) {
+              if (!isTauriContext()) {
+                try {
+                  const prepared = await preprocessWebImageAttachment(f, {
+                    mimeType,
+                    maxOutputBytes: MAX_IMAGE_BYTES
+                  })
+                  if (!isCurrentGeneration(gen)) return { ok: false, kind: 'stale' }
+                  if (prepared.file.size > MAX_IMAGE_BYTES) {
+                    return { ok: false, kind: 'too-large' }
+                  }
+                  const attachment = await readImageAsAttachment(prepared.file, prepared.mimeType)
+                  if (!isCurrentGeneration(gen)) return { ok: false, kind: 'stale' }
+                  return { ok: true, attachment }
+                } catch (err: unknown) {
+                  if (!isCurrentGeneration(gen)) return { ok: false, kind: 'stale' }
+                  if (err instanceof WebImagePreprocessError) {
+                    void logFrontendError({
+                      level: 'warn',
+                      source: 'useComposerAttachments.webImage',
+                      message: `Web image preprocess failed (${err.code}, ${f.size} bytes)`
+                    })
+                    return {
+                      ok: false,
+                      kind: 'image-error',
+                      message: formatWebImagePreprocessError(err)
+                    }
+                  }
+                  return { ok: false, kind: 'read-error' }
+                }
+              }
+
+              if (f.size > MAX_IMAGE_BYTES) return { ok: false, kind: 'too-large' }
+              try {
+                const attachment = await readImageAsAttachment(f, mimeType)
+                if (!isCurrentGeneration(gen)) return { ok: false, kind: 'stale' }
+                return { ok: true, attachment }
+              } catch {
+                return { ok: false, kind: 'read-error' }
+              }
+            }
+            if (!isTauriContext()) {
+              // Web has no temp path — inline without imageCapable is unusable.
+              return { ok: false, kind: 'need-image-cap' }
+            }
+            try {
+              const attachment = await fileToTempLink(f, mimeType)
+              if (!isCurrentGeneration(gen)) {
+                if (attachment.kind === 'file-ref' && attachment.appOwnedTemp) {
+                  void deleteTempFile(attachment.path)
+                }
+                return { ok: false, kind: 'stale' }
+              }
+              return { ok: true, attachment }
+            } catch {
+              return { ok: false, kind: 'read-error' }
+            }
+          }
+
+          if (isTextLike(f.name, mimeType)) {
+            if (!embedCapable) return { ok: false, kind: 'need-embed' }
+            if (f.size <= MAX_EMBED_BYTES) {
+              try {
+                const attachment = await readTextAsAttachment(f, mimeType)
+                if (!isCurrentGeneration(gen)) return { ok: false, kind: 'stale' }
+                return { ok: true, attachment }
+              } catch {
+                return { ok: false, kind: 'read-error' }
+              }
+            }
+            if (isTauriContext()) {
+              try {
+                const attachment = await fileToTempLink(f, mimeType)
+                if (!isCurrentGeneration(gen)) {
+                  if (attachment.kind === 'file-ref' && attachment.appOwnedTemp) {
+                    void deleteTempFile(attachment.path)
+                  }
+                  return { ok: false, kind: 'stale' }
+                }
+                return { ok: true, attachment }
+              } catch {
+                return { ok: false, kind: 'read-error' }
+              }
+            }
+            return { ok: false, kind: 'too-large' }
+          }
+
+          if (!isTauriContext()) {
+            // Web drag/paste has File bytes only — no local path for a resource_link.
+            return { ok: false, kind: 'need-desktop' }
+          }
+          if (f.size > MAX_TEMP_LINK_BYTES) {
+            return { ok: false, kind: 'too-large' }
+          }
+          // PDF, Office, archives, audio/video and other binaries: persist to an
+          // app-owned temp file linked by path (cleaned up when the session closes).
+          try {
+            const attachment = await fileToTempLink(f, mimeType)
+            if (!isCurrentGeneration(gen)) {
+              if (attachment.kind === 'file-ref' && attachment.appOwnedTemp) {
+                void deleteTempFile(attachment.path)
+              }
+              return { ok: false, kind: 'stale' }
+            }
+            return { ok: true, attachment }
+          } catch {
+            return { ok: false, kind: 'read-error' }
+          }
+        }
+      )
+
+      if (!isCurrentGeneration(gen)) {
+        for (const item of settled) {
+          if (item.ok && item.attachment.kind === 'file-ref' && item.attachment.appOwnedTemp) {
+            void deleteTempFile(item.attachment.path)
+          }
+        }
+        return
+      }
+
+      const succeeded: PendingAttachment[] = []
+      const imageErrors: string[] = []
       let tooLarge = 0
       let needEmbed = 0
       let needDesktop = 0
       let needImageCap = 0
-      for (const f of arr) {
-        const localPath = localPathForFile(f)
-        if (localPath) {
-          // Native drag payloads with a real path attach in place (no temp copy).
-          reads.push(Promise.resolve(fileRefFromPath(localPath, f.name)))
+      let readError = 0
+
+      for (const item of settled) {
+        if (item.ok) {
+          succeeded.push(item.attachment)
           continue
         }
-        const mimeType = fileMimeType(f)
-        if (isImageMime(mimeType)) {
-          // Images always attach: inline base64 when the agent accepts images,
-          // otherwise a temp-file resource_link the agent can read by path.
-          // The size cap only guards the inline base64 path — a temp-link
-          // attachment is read by path, so large images still attach (without a
-          // preview) instead of being rejected.
-          if (imageCapable) {
-            if (f.size > MAX_IMAGE_BYTES) tooLarge++
-            else reads.push(readImageAsAttachment(f, mimeType))
-          } else if (!isTauriContext()) {
-            // Web has no temp path — inline without imageCapable is unusable.
+        switch (item.kind) {
+          case 'stale':
+            break
+          case 'too-large':
+            tooLarge++
+            break
+          case 'need-embed':
+            needEmbed++
+            break
+          case 'need-desktop':
+            needDesktop++
+            break
+          case 'need-image-cap':
             needImageCap++
-          } else {
-            reads.push(fileToTempLink(f, mimeType))
-          }
-        } else if (isTextLike(f.name, mimeType)) {
-          if (!embedCapable) needEmbed++
-          else if (f.size <= MAX_EMBED_BYTES) reads.push(readTextAsAttachment(f, mimeType))
-          else if (isTauriContext()) reads.push(fileToTempLink(f, mimeType))
-          else tooLarge++
-        } else if (!isTauriContext()) {
-          // Web drag/paste has File bytes only — no local path for a resource_link.
-          needDesktop++
-        } else if (f.size > MAX_TEMP_LINK_BYTES) {
-          tooLarge++
-        } else {
-          // PDF, Office, archives, audio/video and other binaries: persist to an
-          // app-owned temp file linked by path (cleaned up when the session closes).
-          reads.push(fileToTempLink(f, mimeType))
+            break
+          case 'read-error':
+            readError++
+            break
+          case 'image-error':
+            imageErrors.push(item.message)
+            break
         }
       }
-      if (reads.length > 0) {
-        try {
-          const read = await Promise.all(reads)
-          setAttachments((prev) => [...prev, ...read])
-        } catch {
-          toast.error('Failed to read attachment')
-        }
+
+      if (succeeded.length > 0) {
+        setAttachments((prev) => [...prev, ...succeeded])
       }
+      for (const msg of imageErrors) {
+        toast.error(msg)
+      }
+      if (readError > 0) toast.error('Failed to read attachment')
       if (tooLarge > 0) toast.error('File too large')
       if (needEmbed > 0)
         toast.error("This agent can't embed files — use the attach button to link by path")
@@ -422,20 +620,22 @@ export function useComposerAttachments(opts: {
           'Attaching PDFs and other files is available in the desktop app; in the browser, drag or paste text and images only'
         )
     },
-    [imageCapable, embedCapable]
+    [imageCapable, embedCapable, isCurrentGeneration]
   )
 
   const pickFiles = useCallback(
     async (options?: BrowserPickOptions) => {
       if (disabled) return
+      const gen = generationRef.current
 
       // Web: no filesystem paths — use a DOM file picker and stage File objects.
       if (!isTauriContext()) {
         try {
           const files = await pickAttachmentFilesBrowser(options)
+          if (!isCurrentGeneration(gen)) return
           if (files && files.length > 0) await addFiles(files)
         } catch {
-          toast.error('Failed to open file picker')
+          if (isCurrentGeneration(gen)) toast.error('Failed to open file picker')
         }
         return
       }
@@ -444,13 +644,14 @@ export function useComposerAttachments(opts: {
       try {
         paths = await pickAttachmentPaths()
       } catch {
-        toast.error('Failed to open file picker')
+        if (isCurrentGeneration(gen)) toast.error('Failed to open file picker')
         return
       }
-      if (!paths) return
+      if (!paths || !isCurrentGeneration(gen)) return
       const next: PendingAttachment[] = []
       let readFell = 0
       for (const path of paths) {
+        if (!isCurrentGeneration(gen)) return
         const name = basename(path)
         const mimeType = guessMimeType(name)
         if (isImageMime(mimeType)) {
@@ -472,10 +673,11 @@ export function useComposerAttachments(opts: {
           next.push({ kind: 'file-ref', id: attachmentId(), name, mimeType, path })
         }
       }
+      if (!isCurrentGeneration(gen)) return
       if (next.length > 0) setAttachments((prev) => [...prev, ...next])
       if (readFell > 0) toast.error('Could not read image inline — linked by path instead')
     },
-    [disabled, imageCapable, addFiles]
+    [disabled, imageCapable, addFiles, isCurrentGeneration]
   )
 
   const handlePaste = useCallback(
@@ -495,9 +697,10 @@ export function useComposerAttachments(opts: {
       // Likely an OS bitmap the webview doesn't expose to the DOM (e.g. a
       // Windows screenshot). Fall back to the Tauri clipboard for an image.
       e.preventDefault()
+      const gen = generationRef.current
       void (async () => {
         const att = await readClipboardImageAttachment()
-        if (!att) return // empty/non-image clipboard — nothing to do
+        if (!att || !isCurrentGeneration(gen)) return // empty/non-image clipboard or stale scope
         if (imageCapable) {
           if ((att.base64.length * 3) / 4 > MAX_IMAGE_BYTES) {
             toast.error('Image too large (max 10 MB)')
@@ -520,13 +723,17 @@ export function useComposerAttachments(opts: {
             'pasted-image.png',
             'image/png'
           )
+          if (!isCurrentGeneration(gen)) {
+            if (link.kind === 'file-ref' && link.appOwnedTemp) void deleteTempFile(link.path)
+            return
+          }
           setAttachments((prev) => [...prev, link])
         } catch {
-          toast.error('Failed to attach pasted image')
+          if (isCurrentGeneration(gen)) toast.error('Failed to attach pasted image')
         }
       })()
     },
-    [disabled, addFiles, imageCapable]
+    [disabled, addFiles, imageCapable, isCurrentGeneration]
   )
 
   const removeAttachment = useCallback(
@@ -549,7 +756,12 @@ export function useComposerAttachments(opts: {
   // paths via `appOwnedTempPaths(sent)` before calling this so they are deleted
   // when the session closes. Clear the ref immediately so unmount cleanup
   // cannot see attachments that are already being sent.
+  // When called with no `sent` list (full draft clear), also bump the
+  // generation counter so any in-flight async compression is discarded.
   const clearAttachments = useCallback((sent?: readonly PendingAttachment[]) => {
+    if (!sent) {
+      generationRef.current += 1
+    }
     const sentIds = new Set(sent?.map((a) => a.id))
     const keep = (list: PendingAttachment[]) => (sent ? list.filter((a) => !sentIds.has(a.id)) : [])
     attachmentsRef.current = keep(attachmentsRef.current)

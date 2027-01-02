@@ -351,7 +351,12 @@ export function ChatInputBar({
     canPick,
     canPickImages,
     canDropPaste
-  } = useComposerAttachments({ imageCapable, embedCapable, disabled: disabled || sending })
+  } = useComposerAttachments({
+    imageCapable,
+    embedCapable,
+    disabled: disabled || sending,
+    scopeKey: session.id
+  })
   // Drag feedback for the attachment drop zone (shared with AgentLauncher):
   // depth-counted dragenter/dragleave pairs; the overlay stays local.
   const { dragActive, dropProps } = useAttachmentDropZone({ canDropPaste, addFiles, addPaths })
