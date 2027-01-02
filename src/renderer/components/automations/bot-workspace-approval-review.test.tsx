@@ -180,6 +180,7 @@ vi.mock('@/components/agents/AgentLauncher', () => ({
 }))
 vi.mock('@/components/agents/AgentIcon', () => ({ AgentIcon: () => null }))
 
+import { useAutomationFocus } from '@/components/automations/automation-focus'
 import { ShellRail } from '@/components/shell/ShellRail'
 import { PaneContent } from '@/components/workspace/PaneContent'
 import {
@@ -251,6 +252,7 @@ beforeEach(() => {
   )
   resetFramerMotionTestState()
   resetShellLayoutStoreForTests()
+  useAutomationFocus.setState({ requests: {}, runRequests: {} })
   useShellLayoutStore.setState({ status: 'unavailable' })
   // Mirrors the Bot workspace state: the real project store still names the
   // last project while the on-screen workspace tree is `bot:arch`.
@@ -281,6 +283,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  useAutomationFocus.setState({ requests: {}, runRequests: {} })
   __resetServerCapabilityCache()
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
   vi.unstubAllGlobals()
@@ -310,10 +313,11 @@ describe('Bot workspace Automations approval recovery without a bot item', () =>
       }
     })
 
-    // PaneContent renders the automations tab with the bot workspace id, and
-    // the list comes from the project-scoped API rather than Bot Home.
+    // PaneContent lazy-loads AutomationsPanel, so the heading can commit to
+    // the DOM before useAutomationList's passive effect invokes listAutomations.
+    // Wait for the project-scoped API call (and confirm Bot Home is not used).
     expect(await screen.findByRole('heading', { name: 'Automations' })).toBeInTheDocument()
-    expect(hosted.listedProjects).toEqual([BOT_WORKSPACE])
+    await waitFor(() => expect(hosted.listedProjects).toEqual([BOT_WORKSPACE]))
     expect(listBotAutomations).not.toHaveBeenCalled()
 
     // The first automation has no parked run; select the bot automation that
