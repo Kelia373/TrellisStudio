@@ -214,11 +214,19 @@ export function useWorkspaceKeyboard({
       // Command palette (Ctrl+K / Ctrl+Shift+P)
       // On web, keep Ctrl+K scoped to the workspace route outside inputs/editors
       // so text fields and non-workspace screens do not get hijacked.
+      // Terminal command-editor blocks explicitly yield app-owned shortcuts via
+      // `isAppOwnedTerminalShortcut`, so allow those to reach the palette.
       if (
         matchesShortcut(e, getActiveKey('commandPalette')) ||
         matchesShortcut(e, getActiveKey('commandPaletteAlt'))
       ) {
-        if (!isTauriContext() && (!isWorkspaceRoute || isInInput || isInEditor)) {
+        const isInCommandEditor =
+          e.target instanceof HTMLElement &&
+          !!e.target.closest('[data-slot="command-editor-block"]')
+        if (
+          !isTauriContext() &&
+          (!isWorkspaceRoute || (!isInCommandEditor && (isInInput || isInEditor)))
+        ) {
           return
         }
         e.preventDefault()

@@ -102,6 +102,7 @@ function renderProse(text: string): void {
 }
 
 beforeEach(() => {
+  ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
   openUrlWithSystemBrowser.mockReset().mockResolvedValue({ success: true, data: undefined })
   openUrlInTroupeBrowser.mockReset().mockReturnValue(true)
   copyText.mockReset().mockResolvedValue(true)
@@ -120,6 +121,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
   vi.clearAllMocks()
 })
 

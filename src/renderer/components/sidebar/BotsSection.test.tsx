@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { __resetServerCapabilityCache, primeServerCapability } from '@/lib/tauri-runtime'
 
 const { api, clipboard, store, workspace, rail, botItemsApi, templateMocks } = vi.hoisted(() => ({
   templateMocks: {
@@ -242,6 +243,8 @@ function indexWithChats(): void {
 }
 
 beforeEach(() => {
+  ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+  primeServerCapability()
   botItemsApi.listBotItems.mockResolvedValue({ ok: true, data: [] })
   api.listBots.mockResolvedValue({ ok: true, data: [DEV] })
   api.openBotFolder.mockResolvedValue({ ok: true, data: 'C:/data/bots/dev' })
@@ -292,6 +295,8 @@ beforeEach(() => {
 describe('BotsSection', () => {
   afterEach(() => {
     cleanup()
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    __resetServerCapabilityCache()
     vi.clearAllMocks()
     useBotItemsStore.getState().reset()
     useBotMailStore.getState().reset()
