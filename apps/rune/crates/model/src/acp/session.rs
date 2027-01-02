@@ -457,6 +457,7 @@ impl State {
     /// `dropSessionBookkeeping`: what the model keeps per session beside its
     /// transcript.
     pub(crate) fn drop_session_bookkeeping(&mut self, session_id: &str, keep_switch_links: bool) {
+        self.book.backfill_protected_bytes.remove(session_id);
         self.book.history_watermarks.remove(session_id);
         self.book.transcript_recency.remove(session_id);
         self.book.untrimmable_sessions.remove(session_id);

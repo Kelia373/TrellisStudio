@@ -836,25 +836,37 @@ from the plan store (logged `source: 'planRehydrate'`); the agent can still emit
 > a host-side synthetic record (tracked in `_bmad-output/deferred-work.md`).
 
 > **Renderer memory bounds (CAP-1/CAP-2):** The live transcript window is bounded on the
-> renderer side, losslessly:
+> renderer side, losslessly, by byte budgets rather than fixed message/tool-call counts:
 >
-> - **Payload cache pins** — at most 8 pinned entries (`markSessionPayloadPinned`); the oldest
->   pin is evicted when the cap is exceeded, and `selectProject`/`addProject`/`deleteProject`
->   unpin the switched-away project's sessions (`unpinProjectSessionPayloads`). Evicted cache
->   entries refetch from the host on scroll-up — nothing is lost.
-> - **Live message window** — `trimLiveWindow` caps `messages[sessionId]` at 300 (+ the
->   reader's backfill allowance; the in-flight streaming tail is never trimmed). Trimming
->   engages only after a durability probe (`loadSessionPayload`) confirms the host holds the
->   full payload; a session whose probe resolves `null` (`live_only` / degraded host) is
->   untrimmable and keeps every message.
-> - **Live tool calls** — the live calls in `toolCalls[sessionId]` plateau at 500
->   (`MAX_LIVE_TOOL_CALLS`): the oldest *finished* calls drop, in-flight ones are always
->   retained, and every install path (reopen/resume/recovery) applies the same cap. A dropped
->   edit, delete or move call leaves a path-only file-change summary (`restoredSummary`), and
->   summaries do not count toward the cap, so the Changed files list never loses a file
->   that an edit, delete or move call touched. In a git repository the list still shows
->   only those files that git reports uncommitted, and a file changed only by a shell
->   command never enters it.
+> - **Global payload cache byte budget** — cached full host payloads share one byte budget
+>   (`payloadCacheByteBudget`); `markSessionPayloadPinned` keeps a session's payload safe from
+>   ordinary LRU pressure, but pins have no fixed count cap and the oldest pinned entry is
+>   evicted only when the pinned set alone exceeds the budget. Every eviction is lossless:
+>   scroll-up/reopen refetches the payload from the host.
+> - **Global transcript byte budget (64 MiB)** — `enforceTranscriptMemoryBudget` measures
+>   every session's retained transcript maps (`messages`, `toolCalls`, `agentSwitches`,
+>   `plans`, `commands`) against `transcriptByteBudget()`. Over budget it first evicts
+>   whole cold, non-viewed, non-protected sessions that the host has durably confirmed
+>   (`transcriptReleased`, lazy-hydrated by `hydrateColdSession`), then trims the oldest
+>   host-confirmed prefix and recoverable old tool cards. A session with no durable host
+>   history (`live_only` / degraded host) is never evicted or trimmed and keeps every
+>   message and tool card. The in-flight streaming tail, active turns, pending
+>   approvals/questions and running subagents are always protected.
+> - **Host confirmation contract** — content may only be released after a real host payload
+>   read-back proves it durable for the same log epoch (`metadata.logEpoch` + `metadata.lastSeq`,
+>   or the message/tool-call ids the payload carried). A broadcast live event envelope seq and
+>   the renderer-local `seq` counter are **not** durability proof. A durable relay event whose
+>   writer rejects it fails closed: no seq is allocated, advanced or broadcast, and the host
+>   confirmation watermark never moves for it. Late host reads are discarded after a session
+>   closes (payload read generations), so they cannot recreate cache/coverage for a closed chat.
+> - **Tool-call trimming** — finished/failed non-subagent calls are only dropped when their
+>   host seq lies strictly inside the older message-page interval scroll-up can actually
+>   backfill (and the card is present in the cached host payload). A page-head-only chat (for
+>   example one prompt plus one completed Bot tool card with no earlier page) keeps its cards.
+>   A dropped edit, delete or move call leaves a path-only file-change summary
+>   (`restoredSummary`), so the Changed files list never loses a file that such a call
+>   touched. In a git repository the list still shows only those files that git reports
+>   uncommitted, and a file changed only by a shell command never enters it.
 > - **Tool raw output clamp** — a string `rawOutput` ≥ 32 KiB clamps to 32 KiB +
 >   a `[termul: tool output truncated]` marker on live update (logged once per toolCallId
 >   without content; non-string values pass through).

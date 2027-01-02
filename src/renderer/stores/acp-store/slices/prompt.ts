@@ -2100,10 +2100,14 @@ export const createPromptSlice: StateCreator<AcpState, [], [], PromptSliceState>
           if (cachedIdx >= 0 && cachedPayload.messages[cachedIdx].blocks !== liveAgent.blocks) {
             const updatedCachedMessages = [...cachedPayload.messages]
             updatedCachedMessages[cachedIdx] = liveAgent
-            setCachedSessionPayload(e.sessionId, {
-              ...cachedPayload,
-              messages: updatedCachedMessages
-            })
+            setCachedSessionPayload(
+              e.sessionId,
+              {
+                ...cachedPayload,
+                messages: updatedCachedMessages
+              },
+              { hostConfirmed: false }
+            )
           }
         }
       }

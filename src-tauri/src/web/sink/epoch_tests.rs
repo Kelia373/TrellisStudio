@@ -455,10 +455,11 @@ async fn writer_retries_a_failed_head_ahead_write_after_its_next_command() {
 }
 
 /// The pre-registration buffer holds a bounded number of records. A burst
-/// larger than that loses its oldest records for good, so the seq frontier
-/// is ahead of the disk and the epoch must rotate on restart.
+/// larger than that must fail closed on the excess records: the first 256 keep
+/// their contiguous seqs and persist, the rest are neither numbered nor
+/// broadcast, so the frontier is never ahead of the disk and the epoch stays.
 #[tokio::test]
-async fn pre_registration_buffer_overflow_rotates_the_epoch_on_restart() {
+async fn pre_registration_buffer_overflow_fails_closed_without_holes() {
     let root = temp_dir("prereg-overflow");
     let cwd = root.join("cwd");
     std::fs::create_dir_all(&cwd).unwrap();
@@ -470,6 +471,11 @@ async fn pre_registration_buffer_overflow_rotates_the_epoch_on_restart() {
     for _ in 0..300 {
         relay.emit(&event("sess-o"));
     }
+    assert_eq!(
+        relay.session_watermark("sess-o"),
+        256,
+        "excess events fail closed without consuming seqs"
+    );
     persistence
         .register_session(SessionRegistration {
             bot_slug: None,
@@ -485,15 +491,22 @@ async fn pre_registration_buffer_overflow_rotates_the_epoch_on_restart() {
         .unwrap();
     relay.note_session_registered_inherent("sess-o");
     persistence.flush_session("sess-o").await.unwrap();
+    let records = persistence.replay_after("sess-o", 0).unwrap();
+    assert_eq!(records.len(), 256);
+    assert_eq!(
+        records.iter().map(|record| record.seq).collect::<Vec<_>>(),
+        (1..=256).collect::<Vec<_>>(),
+        "the durable log is contiguous with no hole"
+    );
     let before = persistence.log_epoch("sess-o").unwrap();
     drop((relay, persistence));
 
     let reopened = SessionPersistence::open(root.join("sessions"))
         .await
         .unwrap();
-    assert_ne!(
+    assert_eq!(
         reopened.log_epoch("sess-o").unwrap(),
         before,
-        "the evicted records never reached the disk"
+        "frontier and disk agree, so the epoch survives a restart"
     );
 }

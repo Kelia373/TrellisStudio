@@ -354,6 +354,10 @@ pub struct State {
     pub workspace: Workspace,
     /// The chats the workspace shows: their transcripts and the transcript's own UI state.
     pub chat: chat::ChatUi,
+    /// Host persistence durability negotiated by the `/ws` authenticate reply
+    /// (`historyMode != "live_only"`). Stored on the app state and handed to
+    /// every model `Env`, never hardcoded.
+    pub host_persistence: bool,
     /// The composers' drafts and what their menus list.
     pub composer: composer::ComposerUi,
     /// Agent logos, their overlay catalog and async raster cache.
@@ -477,6 +481,7 @@ impl Default for State {
             fonts: ui::region_fonts::RegionFonts::default(),
             workspace: Workspace::new(Box::new(Uuids::new(seed()))),
             chat: chat::ChatUi::default(),
+            host_persistence: true,
             composer: composer::ComposerUi::default(),
             agent_icons: ui::agent_icon::AgentIcons::default(),
             new_chat: new_chat::NewChatUi::default(),

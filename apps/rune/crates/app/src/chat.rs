@@ -392,7 +392,7 @@ impl State {
     /// Applies one model event and runs its effects.
     pub fn acp_step(&mut self, event: Event) {
         let mut ids = Uuid;
-        let mut env = Env { now: crate::ids::now_ms(), ids: &mut ids, server_history: true, host_persistence: true, transcript_budget: None };
+        let mut env = Env { now: crate::ids::now_ms(), ids: &mut ids, server_history: true, host_persistence: self.host_persistence, transcript_budget: None };
         for effect in acp::step(&mut self.chat.acp, event, &mut env) {
             match effect {
                 Effect::Log { level, source, message } => match level {

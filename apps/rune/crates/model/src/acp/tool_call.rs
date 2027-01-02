@@ -118,16 +118,6 @@ impl State {
         if self.book.history_covered_tool(&session_id, event_seq) {
             return;
         }
-        super::budget::record_event_coverage(
-            &mut self.book,
-            &session_id,
-            event_seq,
-            None,
-            event
-                .tool_call
-                .get("toolCallId")
-                .and_then(Value::as_str),
-        );
         self.dismiss_settled_child_approvals(&session_id, &event.tool_call, fx);
         let replay_seq = self.book.live_turn_replay_seq(&session_id, event_seq);
         if !self
@@ -206,13 +196,6 @@ impl State {
         if self.book.history_covered_tool(&session_id, event_seq) {
             return;
         }
-        super::budget::record_event_coverage(
-            &mut self.book,
-            &session_id,
-            event_seq,
-            None,
-            event.update.get("toolCallId").and_then(Value::as_str),
-        );
         self.dismiss_settled_child_approvals(&session_id, &event.update, fx);
         if !self
             .sessions

@@ -332,6 +332,10 @@ pub enum Event {
     NoteLiveTurnReplayFloor(String, f64),
     #[serde(rename = "clearSessionBackfill")]
     ClearSessionBackfill(String),
+    /// A cold-released chat is shown again: hydrate its transcript from the
+    /// host payload (`hydrateColdSession`).
+    #[serde(rename = "hydrateColdSession")]
+    HydrateColdSession(String),
     #[serde(rename = "closeSession")]
     CloseSession(String),
     #[serde(rename = "deleteHistorySession")]

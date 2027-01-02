@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn the_authenticated_history_mode_drives_host_persistence_for_the_acp_env() {
+    let mut state = State::default();
+    state.apply(Output::Authenticated(
+        troupe_protocol::ws::AcpAuthenticateReply {
+            history_mode: Some(troupe_protocol::ws::HistoryMode::LiveOnly),
+            runtime_policy: None,
+            protocol_version: None,
+        },
+    ));
+    assert!(
+        !state.host_persistence,
+        "a live_only host must not enable durable-host trimming/eviction"
+    );
+    state.apply(Output::Authenticated(
+        troupe_protocol::ws::AcpAuthenticateReply {
+            history_mode: Some(troupe_protocol::ws::HistoryMode::Server),
+            runtime_policy: None,
+            protocol_version: None,
+        },
+    ));
+    assert!(state.host_persistence);
+}
+
+#[test]
 fn malformed_chat_does_not_hide_valid_neighbors() {
     let (chats, namespaces) = parse_chat_list(serde_json::json!([
         {"sessionId": "one", "lastActivityAt": 1, "stableAgentNamespace": "config:claude"},

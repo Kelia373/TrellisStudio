@@ -331,7 +331,10 @@ function message(id: string, text: string, role: ChatMessage['role'] = 'user'): 
     blocks: [{ type: 'text', text }],
     streaming: false,
     timestamp: 1,
-    seq: 1
+    seq: 1,
+    // Live bubbles carry their host envelope seq in production; the release
+    // gate only trusts host seq/read-back ids, never the renderer-local seq.
+    hostSeq: 1
   }
 }
 

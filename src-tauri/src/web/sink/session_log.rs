@@ -262,9 +262,11 @@ impl WsRelaySink {
 
     /// Assign a seq to a relay event, persist it, append it to the ring and
     /// fan it out to every subscriber of `sid`, atomically (see the module
-    /// critical-section note). A persistence failure never loses the live
-    /// event: a not-yet-registered session buffers the record, anything else
-    /// is logged.
+    /// critical-section note). A durable record whose writer rejects it is
+    /// NOT numbered, ring-appended or broadcast: the live stream must never
+    /// carry a seq that claims a failed write was durable. A not-yet-registered
+    /// session buffers the record up to capacity; a full buffer also fails
+    /// closed (nothing is numbered, broadcast or evicted from the buffer).
     pub(super) fn publish(
         &self,
         sid: &str,
@@ -321,7 +323,9 @@ impl WsRelaySink {
             Err(never) => match never {},
         };
         self.mark_head_ahead(sid, head_ahead);
-        self.observe_activity(sid, type_, &event.payload, event.seq);
+        if event.seq > 0 {
+            self.observe_activity(sid, type_, &event.payload, event.seq);
+        }
         event
     }
 
@@ -361,7 +365,7 @@ impl WsRelaySink {
             _: &SessionPersistence,
             _: PersistedEventRecord,
             error: SessionPersistenceError,
-        ) -> Result<(), SessionPersistenceError> {
+        ) -> Result<bool, SessionPersistenceError> {
             Err(error)
         }
         let event = match &self.persistence {
@@ -388,9 +392,11 @@ impl WsRelaySink {
     /// [`Persist::Buffer`] (no writer, so no send lock is held) skips
     /// `enqueue_event` and takes the `SessionNotFound` path directly.
     ///
-    /// `on_persist_error` decides what a failed durable enqueue means: relay
-    /// events absorb it (the live event must not be lost), host records
-    /// reject (nothing is allocated, so the seq stays free).
+    /// `on_persist_error` decides whether a failed durable enqueue still
+    /// commits its seq: relay events commit only when the record was buffered
+    /// for a later durable flush and reject (`Ok(false)`) on any write
+    /// refusal; host records reject (`Err`) so nothing is allocated or
+    /// delivered and the seq stays free.
     fn publish_locked<E>(
         &self,
         sid: &str,
@@ -403,7 +409,7 @@ impl WsRelaySink {
             &SessionPersistence,
             PersistedEventRecord,
             SessionPersistenceError,
-        ) -> Result<(), E>,
+        ) -> Result<bool, E>,
     ) -> Result<(SequencedEvent, bool), E> {
         let mut sessions = self.sessions.lock();
         let durable_last = self.durable_last_seq(sid);
@@ -423,8 +429,8 @@ impl WsRelaySink {
         let seq = state.last_seq + 1;
         let event = SequencedEvent::new(Some(sid.to_string()), seq, type_, payload);
         // Whether this seq ends up ahead of the disk: a live-only event never
-        // reaches it, nor does a durable record the writer refused.
-        let mut head_ahead = self.persistence.is_some() && persist == Persist::Skip;
+        // reaches it.
+        let head_ahead = self.persistence.is_some() && persist == Persist::Skip;
         if let Some(persistence) = self.persistence.as_ref().filter(|_| persist != Persist::Skip) {
             let record = PersistedEventRecord {
                 schema_version: SESSION_SCHEMA_VERSION,
@@ -439,21 +445,21 @@ impl WsRelaySink {
                 _ => Err(SessionPersistenceError::SessionNotFound),
             };
             if let Err(error) = outcome {
-                // `SessionNotFound` is a buffered pre-registration record (it
-                // reaches the disk unless the buffer is full) or a deleted
-                // session; any other error drops the record.
-                let mut dropped = !matches!(error, SessionPersistenceError::SessionNotFound);
-                if !dropped {
-                    // The bounded pre-registration buffer evicts its oldest
-                    // record when full: that record never reaches the disk.
-                    dropped = self
-                        .pre_registration_events
-                        .lock()
-                        .get(sid)
-                        .is_some_and(|queue| queue.len() >= self.pre_registration_capacity);
+                let commit = on_persist_error(self, persistence, record, error)?;
+                if !commit {
+                    // Fail closed: no seq was consumed, nothing enters the
+                    // ring and no subscriber receives a fabricated log
+                    // position for a record that will never reach disk.
+                    return Ok((
+                        SequencedEvent::new(
+                            Some(sid.to_string()),
+                            0,
+                            type_,
+                            event.payload,
+                        ),
+                        false,
+                    ));
                 }
-                on_persist_error(self, persistence, record, error)?;
-                head_ahead |= dropped;
             }
         }
         state.last_seq = seq;
@@ -475,39 +481,47 @@ impl WsRelaySink {
         Ok((event, head_ahead))
     }
 
-    /// Relay-event policy for a failed durable enqueue: never lose the live
-    /// event.
+    /// Relay-event policy for a failed durable enqueue. Returns whether the
+    /// event may commit its seq (`true` only when the record was buffered for
+    /// a later durable flush).
     ///
-    /// `SessionNotFound` means the session has no writer installed. The
-    /// record is always buffered (drop-oldest past capacity), and the next
+    /// `SessionNotFound` means the session has no writer installed. The next
     /// durable emit or `note_session_registered` after a writer installs
     /// drains the buffer ahead of it, so the JSONL keeps a contiguous seq
     /// run. A session the catalog still knows had its writer finalized (agent
     /// killed or closed): its buffer lands once the chat reopens and records
     /// again. A session the catalog does not know is either not registered
     /// yet (issue #836) or deleted; a deleted session's buffer is never
-    /// flushed. Writer-stopped and I/O failures warn and drop the record. A
-    /// full queue does not reject: `enqueue_event` diverts to the writer's
-    /// overflow forwarder.
+    /// flushed. Writer-stopped, unhealthy and I/O failures warn and fail
+    /// closed: no seq is consumed or broadcast. A full pre-registration
+    /// buffer also fails closed instead of evicting an already-numbered
+    /// record (which would hole the durable log).
     fn absorb_persist_error(
         &self,
         persistence: &SessionPersistence,
         record: PersistedEventRecord,
         error: SessionPersistenceError,
-    ) -> Result<(), Infallible> {
+    ) -> Result<bool, Infallible> {
         let sid = record.session_id.clone();
         if !matches!(error, SessionPersistenceError::SessionNotFound) {
-            warn!("[sessions] persistence queue rejected event for session {sid}: {error}");
-            return Ok(());
+            warn!(
+                "[sessions] persistence queue rejected event for session {sid}; \
+                 no seq allocated or broadcast: {error}"
+            );
+            return Ok(false);
         }
         let seq = record.seq;
         {
             let mut pending = self.pre_registration_events.lock();
             let queue = pending.entry(sid.clone()).or_default();
-            queue.push_back(record);
-            while queue.len() > self.pre_registration_capacity {
-                queue.pop_front(); // drop-oldest
+            if queue.len() >= self.pre_registration_capacity {
+                warn!(
+                    "[sessions] pre-registration buffer full for session {sid}; \
+                     dropping event seq {seq} without advancing the log"
+                );
+                return Ok(false);
             }
+            queue.push_back(record);
         }
         let catalog_known = persistence.metadata(&sid).is_ok();
         if catalog_known {
@@ -521,7 +535,7 @@ impl WsRelaySink {
                  with no catalog entry (not registered yet, or deleted)"
             );
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Authoritative server-authored user prompt: assign the relay sequence,

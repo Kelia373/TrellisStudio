@@ -425,6 +425,11 @@ pub struct Book {
     /// Host-confirmed durable coverage per session (payload watermark + ids).
     #[serde(skip)]
     pub(crate) host_coverage: BTreeMap<String, budget::HostCoverage>,
+    /// Bytes of active scroll-back pages the reader pulled in, per session.
+    /// Budget enforcement discounts this allowance until `clearSessionBackfill`
+    /// (or the session is dropped), mirroring `backfillProtectedBytes`.
+    #[serde(skip)]
+    pub(crate) backfill_protected_bytes: BTreeMap<String, f64>,
     /// The tool-call ids of the cached host payload per session.
     #[serde(skip)]
     pub(crate) cached_payloads: BTreeMap<String, budget::CachedPayload>,
@@ -774,6 +779,9 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         }
         Event::ClearSessionBackfill(session_id) => {
             state.clear_session_backfill(&session_id, &mut fx);
+        }
+        Event::HydrateColdSession(session_id) => {
+            state.hydrate_cold_session(session_id, &mut fx);
         }
         Event::CloseSession(session_id) => state.close_session(session_id, &mut fx),
         Event::DeleteHistorySession(session_id) => {

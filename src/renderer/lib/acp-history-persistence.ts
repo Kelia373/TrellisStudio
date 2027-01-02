@@ -550,25 +550,19 @@ const hostConfirmedCoverage = new Map<string, MutableHostCoverage>()
 
 function coverageFor(id: string, epoch?: string): MutableHostCoverage {
   const existing = hostConfirmedCoverage.get(id)
-  if (
-    existing &&
-    existing.logEpoch !== undefined &&
-    epoch !== undefined &&
-    existing.logEpoch !== epoch
-  ) {
-    const reset = {
-      lastSeq: 0,
-      logEpoch: epoch,
-      messageIds: new Set<string>(),
-      toolCallIds: new Set<string>()
+  if (existing && existing.logEpoch !== epoch) {
+    if (existing.logEpoch !== undefined || epoch !== undefined) {
+      const reset = {
+        lastSeq: 0,
+        logEpoch: epoch,
+        messageIds: new Set<string>(),
+        toolCallIds: new Set<string>()
+      }
+      hostConfirmedCoverage.set(id, reset)
+      return reset
     }
-    hostConfirmedCoverage.set(id, reset)
-    return reset
   }
-  if (existing) {
-    if (epoch !== undefined) existing.logEpoch = epoch
-    return existing
-  }
+  if (existing) return existing
   const created = {
     lastSeq: 0,
     logEpoch: epoch,
@@ -580,16 +574,32 @@ function coverageFor(id: string, epoch?: string): MutableHostCoverage {
 }
 
 /**
- * Record what a host-authored payload proved is durable: its persisted-log
+ * Record what a host-authored payload read proved is durable: its persisted-log
  * watermark plus every restorable message/tool-call id it carried.
+ *
+ * This is the ONLY source of durability confirmation. A live event envelope's
+ * seq, a renderer-local message seq and a cached copy alone never advance the
+ * watermark: only a real host read-back of the same log epoch does, so a write
+ * the host refused (or a seq the client only saw broadcast) can never release
+ * an unpersisted reply from memory.
  */
 export function noteHostConfirmedPayload(id: string, payload: SessionPayload): void {
-  const coverage = coverageFor(id, payload.metadata.logEpoch)
-  coverage.lastSeq = Math.max(
-    coverage.lastSeq,
-    payload.metadata.lastSeq ?? 0,
-    maxPayloadSeq(payload)
-  )
+  const metadata = payload.metadata ?? {}
+  const epoch = typeof metadata.logEpoch === 'string' ? metadata.logEpoch : undefined
+  // A payload without an epoch cannot be matched across epochs; keep whatever
+  // epoch the coverage already tracks and only advance on the same read-back.
+  const coverage = coverageFor(id, epoch)
+  const metadataLastSeq =
+    typeof metadata.lastSeq === 'number' && Number.isFinite(metadata.lastSeq)
+      ? Math.max(0, metadata.lastSeq)
+      : 0
+  const payloadSeq = maxPayloadSeq(payload)
+  // A real host read-back is a snapshot of one log epoch's durable records;
+  // take its own watermark and never advance past what this snapshot covers.
+  // A payload without metadata.lastSeq confirms only the seqs its records
+  // carry (still gapless: no higher seq is assumed).
+  const confirmed = Math.max(metadataLastSeq, payloadSeq)
+  coverage.lastSeq = Math.max(coverage.lastSeq, confirmed)
   for (const message of payload.messages ?? []) {
     if (typeof message?.id === 'string' && message.id.length > 0) {
       coverage.messageIds.add(message.id)
@@ -598,23 +608,6 @@ export function noteHostConfirmedPayload(id: string, payload: SessionPayload): v
   for (const call of normalizedToolCalls(payload.toolCalls)) {
     coverage.toolCallIds.add(call.toolCallId)
   }
-}
-
-/**
- * Record a live durable host event's envelope seq (the relay persists durable
- * events before fan-out) and any ids it confirms (an optimistic prompt echo's
- * turn bubble, a tool card id).
- */
-export function noteHostConfirmedEvent(
-  id: string,
-  eventSeq: number | undefined,
-  ids: { messageId?: string; toolCallId?: string } = {}
-): void {
-  if (typeof eventSeq !== 'number' || !Number.isFinite(eventSeq) || eventSeq <= 0) return
-  const coverage = coverageFor(id)
-  coverage.lastSeq = Math.max(coverage.lastSeq, eventSeq)
-  if (ids.messageId) coverage.messageIds.add(ids.messageId)
-  if (ids.toolCallId) coverage.toolCallIds.add(ids.toolCallId)
 }
 
 export function getHostConfirmedCoverage(id: string): HostConfirmedCoverage | undefined {
@@ -807,6 +800,7 @@ export function queueSessionPayloadSave(id: string, payload: SessionPayload): Pr
 /** Delete is ordered with writes and supersedes every stale pending save for the session. */
 export function queueSessionPayloadDelete(id: string): Promise<void> {
   deletedSessionIds.add(id)
+  invalidateSessionPayloadReads(id)
   removeCachedPayload(id)
   forgetHostConfirmedCoverage(id)
   planFences.delete(id)
@@ -858,6 +852,34 @@ const payloadCache = new Map<string, SessionPayload>()
 const payloadCacheBytes = new Map<string, number>()
 const pinnedPayloads = new Set<string>()
 let oversizedPayloadBudgetLogged = false
+
+/**
+ * Per-session generation for asynchronous host payload reads. Closing/deleting
+ * a session bumps its generation immediately; a reply captured under an older
+ * generation is discarded BEFORE it may write the full-payload cache or
+ * advance host-confirmed coverage. A late read can therefore never resurrect a
+ * closed chat's cache or durability proof.
+ */
+const payloadReadGenerations = new Map<string, number>()
+
+function currentPayloadReadGeneration(id: string): number {
+  return payloadReadGenerations.get(id) ?? 0
+}
+
+/** Generation token to capture before starting an async host payload read. */
+export function sessionPayloadReadGeneration(id: string): number {
+  return currentPayloadReadGeneration(id)
+}
+
+/** True while no close/delete has invalidated the captured read generation. */
+export function isSessionPayloadReadCurrent(id: string, generation: number): boolean {
+  return currentPayloadReadGeneration(id) === generation
+}
+
+/** Invalidate every in-flight host payload read for a session. */
+export function invalidateSessionPayloadReads(id: string): void {
+  payloadReadGenerations.set(id, currentPayloadReadGeneration(id) + 1)
+}
 
 function removeCachedPayload(id: string): void {
   payloadCache.delete(id)
@@ -949,6 +971,7 @@ export function unpinSessionPayload(id: string): void {
  * auxiliary map for that session.
  */
 export function releaseSessionPayloadCache(id: string): void {
+  invalidateSessionPayloadReads(id)
   removeCachedPayload(id)
   planFences.delete(id)
   forgetHostConfirmedCoverage(id)
@@ -973,16 +996,25 @@ export function getCachedSessionPayload(id: string): SessionPayload | undefined 
   return payload
 }
 
-export function setCachedSessionPayload(id: string, payload: SessionPayload): void {
-  noteHostConfirmedPayload(id, payload)
+export function setCachedSessionPayload(
+  id: string,
+  payload: SessionPayload,
+  options: { hostConfirmed?: boolean } = {}
+): void {
+  // A locally mutated cache (e.g. the plan fence stamped at turn end) is not
+  // host read-back proof; only host-authored payloads advance coverage.
+  if (options.hostConfirmed !== false) noteHostConfirmedPayload(id, payload)
   touchPayload(id, payload)
 }
 
 export async function loadSessionPayload(id: string): Promise<SessionPayload | null> {
   const transport = getAcpTransport()
   const mode = transport.historyMode?.()
+  const generation = currentPayloadReadGeneration(id)
   if (mode === 'server' && transport.getSessionPayload) {
-    const payload = withPlanFences(id, await transport.getSessionPayload(id))
+    const raw = await transport.getSessionPayload(id)
+    if (!isSessionPayloadReadCurrent(id, generation)) return null
+    const payload = withPlanFences(id, raw)
     if (payload) {
       noteHostConfirmedPayload(id, payload)
       touchPayload(id, payload)
@@ -991,12 +1023,16 @@ export async function loadSessionPayload(id: string): Promise<SessionPayload | n
   }
   const cached = payloadCache.get(id)
   if (cached) {
-    noteHostConfirmedPayload(id, cached)
+    // Serving the renderer-memory cache is not a new host read-back: the cache
+    // may carry local-only updates (plan fences), so it must not advance
+    // coverage here.
     touchPayload(id, cached)
     return cached
   }
   if (mode === 'live_only') return null
-  const payload = withPlanFences(id, await acpHistoryApi.get(id))
+  const raw = await acpHistoryApi.get(id)
+  if (!isSessionPayloadReadCurrent(id, generation)) return null
+  const payload = withPlanFences(id, raw)
   if (payload) {
     noteHostConfirmedPayload(id, payload)
     touchPayload(id, payload)
@@ -1012,9 +1048,12 @@ export async function reloadSessionPayloadFromHost(id: string): Promise<SessionP
   const transport = getAcpTransport()
   const mode = transport.historyMode?.()
   if ((mode === 'server' && transport.getSessionPayload) || mode === 'live_only') return null
+  const generation = currentPayloadReadGeneration(id)
   const stale = payloadCache.get(id)
   if (stale) rememberPlanFences(id, stale)
-  const payload = withPlanFences(id, await acpHistoryApi.get(id))
+  const raw = await acpHistoryApi.get(id)
+  if (!isSessionPayloadReadCurrent(id, generation)) return null
+  const payload = withPlanFences(id, raw)
   if (payload) {
     noteHostConfirmedPayload(id, payload)
     touchPayload(id, payload)
@@ -1070,9 +1109,11 @@ export async function loadSessionPayloadTail(
   const mode = transport.historyMode?.()
   // No host history to re-read: the cache stays as it is.
   if (mode === 'live_only') return null
+  const generation = currentPayloadReadGeneration(id)
   const cached = takeCachedPayload(id)
   let currentLimit = Math.max(1, limit)
   let tail = await readSessionTail(transport, mode, id, currentLimit)
+  if (!isSessionPayloadReadCurrent(id, generation)) return null
   // A full window cut mid-turn can hold only the final assistant/tool
   // messages (its last user_prompt is just before the cut). Deepen the
   // window automatically until that prompt is included.
@@ -1084,10 +1125,12 @@ export async function loadSessionPayloadTail(
   ) {
     const nextLimit = Math.min(MAX_TAIL_PROMPT_LIMIT, currentLimit * 2)
     const deeper = await readSessionTail(transport, mode, id, nextLimit).catch(() => null)
+    if (!isSessionPayloadReadCurrent(id, generation)) return null
     if (!deeper) break
     tail = deeper
     currentLimit = nextLimit
   }
+  if (!isSessionPayloadReadCurrent(id, generation)) return null
   if (tail) noteHostConfirmedPayload(id, tail)
   const cachedMeta = cached?.metadata
   if (
@@ -1177,6 +1220,7 @@ export async function saveSessionPayload(id: string, payload: SessionPayload): P
 }
 
 export async function deleteSessionPayload(id: string): Promise<void> {
+  invalidateSessionPayloadReads(id)
   removeCachedPayload(id)
   forgetHostConfirmedCoverage(id)
   planFences.delete(id)
@@ -1256,6 +1300,7 @@ export function _clearPayloadCacheForTesting(): void {
   pinnedPayloads.clear()
   planFences.clear()
   hostConfirmedCoverage.clear()
+  payloadReadGenerations.clear()
   oversizedPayloadBudgetLogged = false
 }
 

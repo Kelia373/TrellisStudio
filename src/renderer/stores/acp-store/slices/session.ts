@@ -19,6 +19,7 @@ import {
 import {
   type AgentSwitchRecord,
   HISTORY_TAIL_MESSAGE_LIMIT,
+  invalidateSessionPayloadReads,
   loadSessionIndex as loadSessionIndexFromDisk,
   loadSessionPayload,
   loadSessionPayloadTail,
@@ -2004,6 +2005,9 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
   closeSession: async (sessionId) => {
     cancelTransientRetry(sessionId)
     invalidateSessionReopen(sessionId)
+    // Any host payload read still in flight for this chat must not write its
+    // cache/coverage after the close; invalidate the generation immediately.
+    invalidateSessionPayloadReads(sessionId)
     const session = get().sessions[sessionId]
     if (session && session.status !== 'closed') {
       try {

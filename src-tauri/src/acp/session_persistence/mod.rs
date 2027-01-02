@@ -186,6 +186,10 @@ struct Inner {
     /// conservation checks.
     #[cfg(test)]
     disk_scan_count: AtomicUsize,
+    /// Test seam: reject the next `enqueue_event` once as a durable write
+    /// failure without poisoning the writer thread or its health flag.
+    #[cfg(test)]
+    reject_next_enqueue: AtomicBool,
 }
 
 /// One session whose `bot_home` pin was cleared, kept so a failed home
@@ -385,6 +389,8 @@ impl SessionPersistence {
                 cache_apply_hook: Mutex::new(None),
                 #[cfg(test)]
                 disk_scan_count: AtomicUsize::new(0),
+                #[cfg(test)]
+                reject_next_enqueue: AtomicBool::new(false),
             }),
             #[cfg(test)]
             replay_hook: Mutex::new(None),
@@ -919,6 +925,16 @@ impl SessionPersistence {
         if !is_durable_event(&record.type_) {
             return Ok(());
         }
+        #[cfg(test)]
+        if self
+            .inner
+            .reject_next_enqueue
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(SessionPersistenceError::PersistenceUnhealthy(
+                "injected durable write failure".to_string(),
+            ));
+        }
         record.payload = normalize_durable_payload(&record.type_, &record.payload);
         let session_id = record.session_id.clone();
         let runtime = self.runtime(&session_id)?;
@@ -967,6 +983,15 @@ impl SessionPersistence {
         if let Ok(runtime) = self.runtime(session_id) {
             *runtime.unhealthy.lock() = Some(message.to_string());
         }
+    }
+
+    /// Test seam: make the next durable enqueue reject with a write failure
+    /// (without poisoning the writer, so later records still persist).
+    #[cfg(test)]
+    pub(crate) fn reject_next_enqueue_for_test(&self) {
+        self.inner
+            .reject_next_enqueue
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// Queue `command` under the session send lock, without ever blocking the

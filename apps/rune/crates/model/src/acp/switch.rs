@@ -66,7 +66,6 @@ impl State {
         if self.book.history_covered(session_id, event_seq) {
             return;
         }
-        super::budget::record_event_coverage(&mut self.book, session_id, event_seq, None, None);
         if !self.accepts_switch(session_id) {
             return;
         }

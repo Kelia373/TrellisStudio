@@ -25,14 +25,16 @@ import type {
 import {
   getCachedSessionPayload,
   getHostConfirmedCoverage,
+  invalidateSessionPayloadReads,
   isHostPersistenceAvailable,
+  isSessionPayloadReadCurrent,
   loadSessionPayload,
   markSessionPayloadPinned,
-  noteHostConfirmedEvent,
   releaseSessionPayloadCache,
   reloadSessionPayloadFromHost,
   restoredToolCalls,
   type SessionPayload,
+  sessionPayloadReadGeneration,
   setCachedSessionPayload
 } from '@/lib/acp-history-persistence'
 import { isAcpSessionProtected } from '@/lib/acp-session-protection'
@@ -818,11 +820,13 @@ function ensurePayloadForTrim(
   }
   if (inFlightDurabilityProbes.has(sessionId)) return false
   inFlightDurabilityProbes.add(sessionId)
+  const generation = sessionPayloadReadGeneration(sessionId)
   void loadSessionPayload(sessionId)
     .then((payload) => {
       // Close/delete wins the race: a probe resolving after the session was
-      // dropped must not resurrect a pin (dropSessionTranscriptState removed
-      // the in-flight entry). Guard on the store, not the bookkeeping.
+      // dropped must not resurrect a pin or its cache/coverage. The read
+      // generation is invalidated on close; also guard on the store.
+      if (!isSessionPayloadReadCurrent(sessionId, generation)) return
       if (!(sessionId in useAcpStore.getState().messages)) return
       if (payload) {
         // Pin BEFORE inserting: an insert on a cache at its budget would
@@ -926,16 +930,61 @@ function protectedTurnToolCutoff(state: AcpState, sessionId: SessionId): number 
 }
 
 /**
+ * The host-seq interval of older history that scroll-up can actually backfill
+ * for the current window head. `loadOlderMessages` restores persisted tool
+ * cards only when a non-empty older message page sits before the head and the
+ * card's seq lies in that page's `[oldestRowSeq, headSeq)` span. A chat whose
+ * head is the payload's first row has no older page: nothing can be recovered
+ * independently.
+ */
+function hostBackfillIntervalForHead(
+  payload: SessionPayload | undefined,
+  head: ChatMessage | undefined
+): { start: number; end: number } | null {
+  if (!payload || !head) return null
+  if (head.id.startsWith(SWITCH_SPLICE_ID_PREFIX)) return null
+  const rows = renderableRows(payload)
+  const index = anchorIndex(rows, head.id, hostSeqOf(head))
+  if (index <= 0) return null
+  const end = hostSeqOf(head) ?? hostSeqOf(rows[index])
+  if (typeof end !== 'number' || !Number.isFinite(end)) return null
+  let start: number | undefined
+  for (const row of rows.slice(0, index)) {
+    const seq = hostSeqOf(row)
+    if (typeof seq !== 'number' || !Number.isFinite(seq)) continue
+    start = start === undefined ? seq : Math.min(start, seq)
+  }
+  if (start === undefined || start >= end) return null
+  return { start, end }
+}
+
+/**
  * Tool cards this budget pass may actually release: finished/failed calls
  * (not subagents/restored summaries), outside the active turn, carrying a
- * host seq, and present in the cached host payload so scroll-back can restore
- * them. An ordinary live `read` card absent from the host projection is kept.
+ * host seq, present in the cached host payload, AND with their host seq
+ * strictly inside the older message page interval a scroll-up can restore.
+ * Merely existing in the payload is not enough: when the window only holds
+ * the payload's page head (e.g. one prompt + one completed Bot tool card, no
+ * earlier page), dropping the card would lose it forever.
  */
-function recoverableHostToolCallIds(sessionId: SessionId): ReadonlySet<string> {
-  const payload = getCachedSessionPayload(sessionId)
+function recoverableHostToolCallIds(
+  payload: SessionPayload | undefined,
+  head: ChatMessage | undefined
+): ReadonlySet<string> {
   const ids = new Set<string>()
-  for (const call of payload?.toolCalls ?? []) {
-    if (typeof call?.toolCallId === 'string' && call.toolCallId.length > 0) {
+  if (!payload) return ids
+  const interval = hostBackfillIntervalForHead(payload, head)
+  if (!interval) return ids
+  const { visible, hidden } = partitionTranscriptTurns(payload.messages)
+  const persistedCalls = dropHiddenToolCalls(
+    restoredToolCalls(payload).map(withSubagentIngest),
+    visible,
+    hidden
+  )
+  for (const call of persistedCalls) {
+    if (typeof call.seq !== 'number' || !Number.isFinite(call.seq)) continue
+    if (call.seq < interval.start || call.seq >= interval.end) continue
+    if (typeof call.toolCallId === 'string' && call.toolCallId.length > 0) {
       ids.add(call.toolCallId)
     }
   }
@@ -1109,7 +1158,7 @@ export function enforceTranscriptMemoryBudget(
     // Prefix trimming may only drop messages the host has confirmed persisted;
     // the protected tail and any unconfirmed newer content stay in memory.
     const minKeep = Math.min(structuralMinKeep, hostConfirmedPrefixLength(messages, coverage))
-    const recoverableIds = recoverableHostToolCallIds(sessionId)
+    const cachedPayload = getCachedSessionPayload(sessionId)
     let keptStart = 0
     let saved = 0
     const droppedCalls = new Map<string, ToolCall | null>()
@@ -1119,7 +1168,7 @@ export function enforceTranscriptMemoryBudget(
       droppedCalls.set(call.toolCallId, summary)
       return toolCallSavedBytes(call, summary)
     }
-    const dropCallsBefore = (cutoffSeq: number): void => {
+    const dropCallsBefore = (cutoffSeq: number, recoverableIds: ReadonlySet<string>): void => {
       for (const call of calls) {
         if (droppedCalls.has(call.toolCallId)) continue
         if (!canTrimToolCall(call, cutoffSeq, recoverableIds)) continue
@@ -1134,9 +1183,16 @@ export function enforceTranscriptMemoryBudget(
       keptStart += 1
       const next = messages[keptStart]
       const cutoff = next ? localSeqOf(next) : Number.POSITIVE_INFINITY
-      if (cutoff !== undefined && cutoff !== Number.POSITIVE_INFINITY) dropCallsBefore(cutoff)
+      if (cutoff !== undefined && cutoff !== Number.POSITIVE_INFINITY) {
+        dropCallsBefore(cutoff, recoverableHostToolCallIds(cachedPayload, next))
+      }
     }
     if (saved < reductionNeeded) {
+      // Independent tool-card trimming is only lossless for cards a scroll-up
+      // page can restore: seq strictly inside the older page interval before
+      // the post-trim window head. Page-head-only chats have an empty interval.
+      const finalHead = messages[keptStart]
+      const recoverableIds = recoverableHostToolCallIds(cachedPayload, finalHead)
       for (const call of [...calls].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))) {
         if (saved >= reductionNeeded) break
         if (droppedCalls.has(call.toolCallId)) continue
@@ -1221,6 +1277,7 @@ export function dropSessionBookkeeping(
   sessionId: SessionId,
   opts: { keepLiveSwitchLinks?: boolean } = {}
 ): void {
+  invalidateSessionPayloadReads(sessionId)
   backfillProtectedBytes.delete(sessionId)
   transcriptRecency.delete(sessionId)
   sessionSizeCache.delete(sessionId)
@@ -2104,7 +2161,6 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // wake driver resumes the chat on its own private agent id, so the
     // `[Orca:ITEMS]` / `bot-wake-*` prompt must be allowed through.
     const owner = get().sessions[e.sessionId]
-    noteHostConfirmedEvent(e.sessionId, eventSeq, e.turnId ? { messageId: `turn:${e.turnId}` } : {})
     const promptText = (e.content ?? [])
       .map((block) => (block.type === 'text' ? (block.text ?? '') : ''))
       .join('')
@@ -2295,7 +2351,6 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // no buffered apply for an event that could never render). A session/load
     // replay keeps `replaying` truthy while status is closed and passes here.
     if (!session || (session.status === 'closed' && !session.replaying && !wakeAgent)) return
-    noteHostConfirmedEvent(e.sessionId, eventSeq)
     const useCoalesce = !session.replaying
     const parentToolCallId = e.parentToolCallId
     if (parentToolCallId) {
@@ -2359,7 +2414,6 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // CAP-3 replay contract: drop events the installed payload already covers,
     // unless the open turn's attach replay re-delivers them in full.
     if (isHistoryCoveredToolEvent(e.sessionId, eventSeq)) return
-    noteHostConfirmedEvent(e.sessionId, eventSeq, { toolCallId: e.toolCall.toolCallId })
     dismissSettledChildApprovals(get, set, e.sessionId, e.toolCall)
     const replaySeq = liveTurnReplaySeq(e.sessionId, eventSeq)
     const session = get().sessions[e.sessionId]
@@ -2453,7 +2507,6 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // (the restored card already reflects the persisted update), unless the
     // open turn's attach replay re-delivers them in full.
     if (isHistoryCoveredToolEvent(e.sessionId, eventSeq)) return
-    noteHostConfirmedEvent(e.sessionId, eventSeq, { toolCallId: e.update.toolCallId })
     dismissSettledChildApprovals(get, set, e.sessionId, e.update)
     const session = get().sessions[e.sessionId]
     const useCoalesce = !session?.replaying
