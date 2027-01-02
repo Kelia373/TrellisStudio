@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
@@ -299,21 +299,24 @@ describe('BrowserControls', () => {
 
   it('copies visible screenshot to clipboard without queuing into pending annotations', async () => {
     const { browserTabScreenshot } = await import('@/lib/browser-api')
-    useBrowserSessionStore.getState().createTab('tab-1', 'https://absenin.id')
-    renderWithProvider(<BrowserControls browserTabId="tab-1" isVisible />)
+    // Unique tab id per screenshot test: captures are deduped per tab in a
+    // module-level Set, so a still-settling capture must not block a sibling.
+    const tabId = 'tab-copy-visible'
+    useBrowserSessionStore.getState().createTab(tabId, 'https://absenin.id')
+    renderWithProvider(<BrowserControls browserTabId={tabId} isVisible />)
 
     fireEvent.click(screen.getByLabelText('Screenshot options'))
     fireEvent.click(screen.getByText('Screenshot visible'))
 
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-
-    expect(browserTabScreenshot).toHaveBeenCalledWith('tab-1')
-    expect(mockCopyBase64PngToClipboard).toHaveBeenCalledWith('AA==')
-    expect(useBrowserSessionStore.getState().getTab('tab-1')?.pendingAnnotations).toHaveLength(0)
-    expect(screen.getByTestId('browser-screenshot-copied-pill').textContent).toContain('Copied')
+    await waitFor(
+      () => {
+        expect(browserTabScreenshot).toHaveBeenCalledWith(tabId)
+        expect(mockCopyBase64PngToClipboard).toHaveBeenCalledWith('AA==')
+        expect(screen.getByTestId('browser-screenshot-copied-pill').textContent).toContain('Copied')
+      },
+      { timeout: 5000 }
+    )
+    expect(useBrowserSessionStore.getState().getTab(tabId)?.pendingAnnotations).toHaveLength(0)
   })
 
   it('temporarily hides and restores annotation overlay around Visible screenshot when annotating', async () => {
@@ -328,22 +331,26 @@ describe('BrowserControls', () => {
       return { success: true, data: { base64: 'AA==', mimeType: 'image/png' } }
     })
 
-    useBrowserSessionStore.getState().createTab('tab-1', 'https://absenin.id')
-    useBrowserSessionStore.getState().setAnnotateMode('tab-1', true)
-    renderWithProvider(<BrowserControls browserTabId="tab-1" isVisible />)
+    const tabId = 'tab-annotate-visible'
+    useBrowserSessionStore.getState().createTab(tabId, 'https://absenin.id')
+    useBrowserSessionStore.getState().setAnnotateMode(tabId, true)
+    renderWithProvider(<BrowserControls browserTabId={tabId} isVisible />)
 
     fireEvent.click(screen.getByLabelText('Screenshot visible viewport'))
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60))
-    })
-
-    expect(callOrder).toEqual([
-      'cmd:set_capture_hidden:true',
-      'screenshot',
-      'cmd:set_capture_hidden:false'
-    ])
-    expect(screen.getByTestId('browser-screenshot-copied-pill').textContent).toContain('Copied')
+    // The capture waits for two animation frames before the native shot; poll
+    // on the outcome instead of racing a fixed 60 ms sleep on loaded runners.
+    await waitFor(
+      () => {
+        expect(callOrder).toEqual([
+          'cmd:set_capture_hidden:true',
+          'screenshot',
+          'cmd:set_capture_hidden:false'
+        ])
+        expect(screen.getByTestId('browser-screenshot-copied-pill').textContent).toContain('Copied')
+      },
+      { timeout: 5000 }
+    )
   })
 
   it('does not show stale Copied pill on remount when lastScreenshotCopiedAt is expired', () => {
@@ -361,7 +368,7 @@ describe('BrowserControls', () => {
   })
 
   it('ignores concurrent Visible screenshot requests on the same tab until the active capture finishes', async () => {
-    const { browserTabScreenshot } = await import('@/lib/browser-api')
+    const { browserTabAnnotationCmd, browserTabScreenshot } = await import('@/lib/browser-api')
     let resolveShot:
       | ((v: { success: true; data: { base64: string; mimeType: string } }) => void)
       | null = null
@@ -372,23 +379,34 @@ describe('BrowserControls', () => {
         })
     )
 
-    useBrowserSessionStore.getState().createTab('tab-1', 'https://absenin.id')
-    useBrowserSessionStore.getState().setAnnotateMode('tab-1', true)
-    renderWithProvider(<BrowserControls browserTabId="tab-1" isVisible />)
+    const tabId = 'tab-concurrent-visible'
+    useBrowserSessionStore.getState().createTab(tabId, 'https://absenin.id')
+    useBrowserSessionStore.getState().setAnnotateMode(tabId, true)
+    renderWithProvider(<BrowserControls browserTabId={tabId} isVisible />)
 
     const visibleBtn = screen.getByLabelText('Screenshot visible viewport')
     fireEvent.click(visibleBtn)
     fireEvent.click(visibleBtn)
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60))
-    })
-    expect(browserTabScreenshot).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(browserTabScreenshot).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    expect(browserTabScreenshot).toHaveBeenCalledWith(tabId)
 
     await act(async () => {
       resolveShot?.({ success: true, data: { base64: 'AA==', mimeType: 'image/png' } })
       await Promise.resolve()
     })
+    // Let the capture finish (finally restores the overlay and releases the
+    // in-flight slot) instead of returning while it still holds the tab.
+    await waitFor(
+      () => {
+        expect(browserTabAnnotationCmd).toHaveBeenLastCalledWith(tabId, {
+          type: 'set_capture_hidden',
+          hidden: false
+        })
+        expect(screen.getByTestId('browser-screenshot-copied-pill').textContent).toContain('Copied')
+      },
+      { timeout: 5000 }
+    )
   })
 
   it('gives the Eye toggle explicit annotations & guides labels and sends set_pins_hidden', async () => {
