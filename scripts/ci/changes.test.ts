@@ -122,17 +122,24 @@ function writeRepoFile(root: string, relativePath: string, content: string): voi
   writeFileSync(path, content)
 }
 
+const GIT_IDENT_ENV = {
+  GIT_AUTHOR_NAME: 'CI',
+  GIT_AUTHOR_EMAIL: 'ci@example.com',
+  GIT_COMMITTER_NAME: 'CI',
+  GIT_COMMITTER_EMAIL: 'ci@example.com'
+}
+
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    env: { ...process.env, ...GIT_IDENT_ENV, GIT_TERMINAL_PROMPT: '0' }
   })
 }
 
 function commit(cwd: string, message: string): void {
   git(cwd, 'add', '-A')
-  git(cwd, '-c', 'user.email=ci@example.com', '-c', 'user.name=CI', 'commit', '-m', message)
+  git(cwd, 'commit', '-m', message)
 }
 
 function initRepo(): string {
