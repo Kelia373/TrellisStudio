@@ -56,6 +56,7 @@ vi.mock('@/lib/acp-history-persistence', async () => {
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 import { resetItemActionLocks } from '@/lib/item-action-locks'
+import { __resetServerCapabilityCache, primeServerCapability } from '@/lib/tauri-runtime'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
@@ -124,6 +125,8 @@ function sessionEntry(
 }
 
 beforeEach(() => {
+  ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+  primeServerCapability()
   resetItemActionLocks()
   itemApi.answerBotItem.mockReset()
   itemApi.answerBotItem.mockResolvedValue({ ok: true, data: {} })
@@ -148,6 +151,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  __resetServerCapabilityCache()
   vi.clearAllMocks()
   resetItemActionLocks()
   useAcpStore.setState({ sessionIndex: [] })

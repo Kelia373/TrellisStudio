@@ -63,6 +63,8 @@ export interface HomeItemRowProps {
   botNames: BotNameLookup
   needsYou?: boolean
   busy?: boolean
+  readOnly?: boolean
+  readOnlyReason?: string
   focused?: boolean
   onSelect?: (item: BotHomeItem) => void
   onAnswer?: (item: BotHomeItem, input: { answer?: string; optionIndex?: number }) => void
@@ -156,6 +158,8 @@ function RowStatusIcon({ item }: { item: BotHomeItem }): React.JSX.Element {
 function OpenItemContextMenu({
   item,
   busy,
+  readOnly,
+  readOnlyReason,
   onDone,
   onSnooze,
   onCancel,
@@ -163,6 +167,8 @@ function OpenItemContextMenu({
 }: {
   item: BotHomeItem
   busy?: boolean
+  readOnly?: boolean
+  readOnlyReason?: string
   onDone?: (item: BotHomeItem) => void
   onSnooze?: (item: BotHomeItem, snoozedUntil: number) => void
   onCancel?: (item: BotHomeItem, note?: string) => void
@@ -170,13 +176,15 @@ function OpenItemContextMenu({
 }): React.JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false)
   const snoozePresets = useMemo(() => (menuOpen ? getSnoozePresets() : []), [menuOpen])
+  const writeDisabled = Boolean(busy || readOnly)
 
   return (
     <ContextMenu onOpenChange={setMenuOpen}>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
       <ContextMenuContent data-testid={`bot-home-item-context-menu-${item.id}`} className="w-40">
         <ContextMenuItem
-          disabled={busy || !onDone}
+          disabled={writeDisabled || !onDone}
+          title={readOnlyReason}
           data-testid={`bot-home-item-ctx-done-${item.id}`}
           onSelect={() => onDone?.(item)}
         >
@@ -185,7 +193,8 @@ function OpenItemContextMenu({
         </ContextMenuItem>
         <ContextMenuSub>
           <ContextMenuSubTrigger
-            disabled={busy || !onSnooze}
+            disabled={writeDisabled || !onSnooze}
+            title={readOnlyReason}
             data-testid={`bot-home-item-ctx-snooze-${item.id}`}
           >
             <CalendarClock
@@ -202,7 +211,8 @@ function OpenItemContextMenu({
             {snoozePresets.map((preset) => (
               <ContextMenuItem
                 key={preset.id}
-                disabled={busy}
+                disabled={writeDisabled}
+                title={readOnlyReason}
                 data-testid={`bot-home-item-ctx-snooze-${item.id}-${preset.id}`}
                 onSelect={() => onSnooze?.(item, preset.until)}
               >
@@ -216,7 +226,8 @@ function OpenItemContextMenu({
         </ContextMenuSub>
         <ContextMenuItem
           variant="destructive"
-          disabled={busy || !onCancel}
+          disabled={writeDisabled || !onCancel}
+          title={readOnlyReason}
           data-testid={`bot-home-item-ctx-cancel-${item.id}`}
           onSelect={() => onCancel?.(item)}
         >
@@ -233,6 +244,8 @@ export function HomeItemRow({
   botNames,
   needsYou,
   busy,
+  readOnly = false,
+  readOnlyReason,
   focused = false,
   onSelect,
   onAnswer,
@@ -265,6 +278,7 @@ export function HomeItemRow({
   }, [focused])
 
   const ask = item.pendingAsk ?? null
+  const writeDisabled = Boolean(busy || readOnly)
   const handoffLabel = handoffToBotLabel(resolvedBotNames, item.handoffToBotSlug)
   if (needsYou) {
     const needsYouCard = (
@@ -329,7 +343,8 @@ export function HomeItemRow({
                 key={`${item.id}-option-${index}`}
                 size="xs"
                 variant={index === ask.recommended ? 'default' : 'secondary'}
-                disabled={busy}
+                disabled={writeDisabled}
+                title={readOnlyReason}
                 onClick={() => onAnswer?.(item, { optionIndex: index })}
               >
                 {option}
@@ -342,6 +357,7 @@ export function HomeItemRow({
           className="flex items-center gap-1.5"
           onSubmit={(event) => {
             event.preventDefault()
+            if (writeDisabled) return
             const answer = draft.trim()
             if (!answer) return
             onAnswer?.(item, { answer })
@@ -350,12 +366,20 @@ export function HomeItemRow({
         >
           <input
             aria-label={`回复 ${item.title}`}
-            placeholder="输入你的回复…"
+            placeholder={readOnly && readOnlyReason ? readOnlyReason : '输入你的回复…'}
+            title={readOnlyReason}
+            disabled={writeDisabled}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2.5')}
+            className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2.5 disabled:opacity-60')}
           />
-          <Button size="xs" variant="secondary" type="submit" disabled={busy || !draft.trim()}>
+          <Button
+            size="xs"
+            variant="secondary"
+            type="submit"
+            disabled={writeDisabled || !draft.trim()}
+            title={readOnlyReason}
+          >
             发送
           </Button>
         </form>
@@ -377,6 +401,8 @@ export function HomeItemRow({
       <OpenItemContextMenu
         item={item}
         busy={busy}
+        readOnly={readOnly}
+        readOnlyReason={readOnlyReason}
         onDone={onDone}
         onSnooze={onSnooze}
         onCancel={onCancel}
@@ -487,6 +513,8 @@ export function HomeItemRow({
     <OpenItemContextMenu
       item={item}
       busy={busy}
+      readOnly={readOnly}
+      readOnlyReason={readOnlyReason}
       onDone={onDone}
       onSnooze={onSnooze}
       onCancel={onCancel}

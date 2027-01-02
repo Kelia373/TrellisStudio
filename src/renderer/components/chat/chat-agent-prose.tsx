@@ -21,6 +21,7 @@ import {
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
 import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
+import { isTauriContext } from '@/lib/tauri-runtime'
 import { syntaxShikiPair } from '@/lib/themes/syntax-shiki'
 import { cn } from '@/lib/utils'
 import { useColorTheme } from '@/stores/app-settings-store'
@@ -290,33 +291,35 @@ export function TermulFilePathButton({
         }
       })
     }
-    items.push({
-      id: 'open-in-file-explorer',
-      label: t('Open in File Explorer'),
-      icon: <FolderOpen aria-hidden="true" />,
-      onSelect: () => {
-        setOpen(false)
-        void openChatLocalTargetInFileManager(target)
-          .then((result) => {
-            if (!result.success) {
-              toast.error(result.error || t('Could not open in file manager'))
+    if (isTauriContext()) {
+      items.push({
+        id: 'open-in-file-explorer',
+        label: t('Open in File Explorer'),
+        icon: <FolderOpen aria-hidden="true" />,
+        onSelect: () => {
+          setOpen(false)
+          void openChatLocalTargetInFileManager(target)
+            .then((result) => {
+              if (!result.success) {
+                toast.error(result.error || t('Could not open in file manager'))
+                void logFrontendError({
+                  level: 'warn',
+                  source: 'ChatMessage.filePathLink',
+                  message: `Could not open ${target.kind} in the file manager: ${result.code}`
+                })
+              }
+            })
+            .catch((error: unknown) => {
+              toast.error(t('Could not open in file manager'))
               void logFrontendError({
                 level: 'warn',
                 source: 'ChatMessage.filePathLink',
-                message: `Could not open ${target.kind} in the file manager: ${result.code}`
+                message: `Could not open ${target.kind} in the file manager: ${String(error)}`
               })
-            }
-          })
-          .catch((error: unknown) => {
-            toast.error(t('Could not open in file manager'))
-            void logFrontendError({
-              level: 'warn',
-              source: 'ChatMessage.filePathLink',
-              message: `Could not open ${target.kind} in the file manager: ${String(error)}`
             })
-          })
-      }
-    })
+        }
+      })
+    }
     return items
   }, [state, t, path])
 

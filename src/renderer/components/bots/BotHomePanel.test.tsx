@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
 import type { BotMail } from '@/lib/bot-mail-api'
 import { resetItemActionLocks } from '@/lib/item-action-locks'
+import { __resetServerCapabilityCache, primeServerCapability } from '@/lib/tauri-runtime'
 
 const { itemApi, automationApi, mailApi, sessionApi } = vi.hoisted(() => ({
   itemApi: {
@@ -134,6 +135,8 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+  ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+  primeServerCapability()
   resetItemActionLocks()
   itemApi.listBotItems.mockResolvedValue({ ok: true, data: [] })
   automationApi.listBotAutomations.mockResolvedValue({ success: true, data: [] })
@@ -151,6 +154,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  __resetServerCapabilityCache()
   vi.clearAllMocks()
 })
 

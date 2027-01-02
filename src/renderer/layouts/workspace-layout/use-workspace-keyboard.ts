@@ -100,24 +100,29 @@ export function useWorkspaceKeyboard({
       // re-registering the listener on every gate transition.
       if (getWebAuthGateState().status === 'unauthorized') return
       if (!isSaveFileShortcut(e)) return
-      e.preventDefault()
-      e.stopPropagation()
+      if (!isWorkspaceRoute) return
       // Keys pressed inside the cross-origin canvas iframe never reach this
       // window, so this only fires while focus is in Trellis's own chrome.
+      // Only preventDefault once a valid in-app save target exists so web
+      // sessions with no open canvas/editor do not swallow Ctrl+S into a no-op.
       if (activeTab?.type === 'canvas') {
+        e.preventDefault()
+        e.stopPropagation()
         void useCanvasStore.getState().saveCanvas(activeTab.projectId)
         return
       }
       const path =
         activeTab?.type === 'editor' ? activeTab.filePath : useEditorStore.getState().activeFilePath
       if (path) {
+        e.preventDefault()
+        e.stopPropagation()
         void requestSaveEditorFile(path)
       }
     }
 
     window.addEventListener('keydown', handleSaveShortcut, { capture: true })
     return () => window.removeEventListener('keydown', handleSaveShortcut, { capture: true })
-  }, [activeTab])
+  }, [activeTab, isWorkspaceRoute])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: handler reads latest values via closure; deps intentionally narrow
   useEffect(() => {
@@ -207,10 +212,15 @@ export function useWorkspaceKeyboard({
       // reachable while typing in the editor, browser, or terminal.
 
       // Command palette (Ctrl+K / Ctrl+Shift+P)
+      // On web, keep Ctrl+K scoped to the workspace route outside inputs/editors
+      // so text fields and non-workspace screens do not get hijacked.
       if (
         matchesShortcut(e, getActiveKey('commandPalette')) ||
         matchesShortcut(e, getActiveKey('commandPaletteAlt'))
       ) {
+        if (!isTauriContext() && (!isWorkspaceRoute || isInInput || isInEditor)) {
+          return
+        }
         e.preventDefault()
         e.stopPropagation()
         if (document.activeElement instanceof HTMLElement) {
@@ -353,8 +363,15 @@ export function useWorkspaceKeyboard({
         return
       }
 
-      // Cmd/Ctrl + 1-9 for project switching
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+      // Cmd/Ctrl + 1-9 for project switching (desktop only — browsers reserve
+      // Ctrl/Cmd+1-9 for tab switching).
+      if (
+        isTauriContext() &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        /^[1-9]$/.test(e.key)
+      ) {
         e.preventDefault()
         const index = parseInt(e.key, 10) - 1
         if (projects[index]) selectProject(projects[index].id)
@@ -362,9 +379,12 @@ export function useWorkspaceKeyboard({
       }
 
       // ── Below this: only runs when NOT in input/editor ────────────────
-      // Terminal search (Ctrl+F) - handled at pane level
+      // Terminal search (Ctrl+F) - handled at pane level. On web, only
+      // intercept when a terminal target is active so non-terminal pages keep
+      // browser Find-in-page.
       if (matchesShortcut(e, getActiveKey('terminalSearch'))) {
-        if (isWorkspaceRoute) {
+        const hasTerminalTarget = activeTab?.type === 'terminal' || isInTerminal
+        if (isWorkspaceRoute && (isTauriContext() || hasTerminalTarget)) {
           e.preventDefault()
           e.stopPropagation()
         }

@@ -14,6 +14,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { useT } from '@/lib/i18n'
+import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { normalizePath } from '@/lib/working-copy'
 import type { Project } from '@/types/project'
@@ -218,16 +219,18 @@ export function BotGeneralSection({
                 <Copy size={12} aria-hidden="true" />
                 复制路径
               </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="secondary"
-                className="shrink-0 whitespace-nowrap"
-                onClick={onOpenFolder}
-              >
-                <FolderOpen size={12} aria-hidden="true" />
-                打开目录
-              </Button>
+              {isTauriContext() ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  className="shrink-0 whitespace-nowrap"
+                  onClick={onOpenFolder}
+                >
+                  <FolderOpen size={12} aria-hidden="true" />
+                  打开目录
+                </Button>
+              ) : null}
             </div>
           </div>
         </BotSettingsSurfaceBox>

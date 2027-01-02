@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { isMac } from '@/lib/platform'
+import { isTauriContext } from '@/lib/tauri-runtime'
 import type { KeyboardShortcut, KeyboardShortcutsConfig } from '@/types/settings'
 import { getDefaultKeyboardShortcuts } from '@/types/settings'
 
@@ -103,6 +104,70 @@ function canonicalizeShortcutKey(key: string): string {
 
 function shortcutsEqual(left: string, right: string): boolean {
   return canonicalizeShortcutKey(left) === canonicalizeShortcutKey(right)
+}
+
+/**
+ * Browser-reserved shortcuts that a web client (normal tab or standalone PWA)
+ * must not hijack from the browser even when a persisted desktop `customKey`
+ * was synced from the host.
+ */
+const WEB_RESERVED_SHORTCUT_KEYS = new Set([
+  'ctrl+n',
+  'ctrl+t',
+  'ctrl+w',
+  'ctrl+shift+n',
+  'ctrl+r',
+  'ctrl+shift+r',
+  'ctrl+pageup',
+  'ctrl+pagedown',
+  'ctrl+=',
+  'ctrl+-',
+  'ctrl+0',
+  'ctrl+,',
+  'ctrl+1',
+  'ctrl+2',
+  'ctrl+3',
+  'ctrl+4',
+  'ctrl+5',
+  'ctrl+6',
+  'ctrl+7',
+  'ctrl+8',
+  'ctrl+9'
+])
+
+/** True when `key` collides with a browser-reserved shortcut combination. */
+export function isWebReservedShortcutKey(key: string | undefined): boolean {
+  if (!key) return false
+  const canonical = canonicalizeShortcutKey(key.trim().toLowerCase())
+  if (WEB_RESERVED_SHORTCUT_KEYS.has(canonical)) return true
+  if (canonical.startsWith('cmd+')) {
+    const asCtrl = canonicalizeShortcutKey(`ctrl+${canonical.slice(4)}`)
+    if (WEB_RESERVED_SHORTCUT_KEYS.has(asCtrl)) return true
+  }
+  return false
+}
+
+/**
+ * Resolve the effective active shortcut key at runtime.
+ *
+ * On desktop (Tauri), a persisted `customKey` always wins. On web, a persisted
+ * desktop `customKey` that collides with a browser-reserved combination is
+ * bypassed at runtime in favor of the web-safe `defaultKey` — without mutating
+ * or overwriting the user's persisted desktop preference.
+ */
+export function resolveActiveShortcutKey(
+  shortcut: Pick<KeyboardShortcut, 'defaultKey' | 'customKey'> | undefined,
+  fallback = ''
+): string {
+  if (!shortcut) return fallback
+  const customKey = shortcut.customKey
+  if (customKey !== undefined) {
+    if (!isTauriContext() && isWebReservedShortcutKey(customKey)) {
+      return shortcut.defaultKey
+    }
+    return customKey
+  }
+  return shortcut.defaultKey
 }
 
 // Helper: Normalize a keyboard event to our key format.

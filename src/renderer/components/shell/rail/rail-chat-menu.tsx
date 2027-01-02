@@ -9,6 +9,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
+import { isTauriContext } from '@/lib/tauri-runtime'
 import type { ChatRowMenuActions } from '../use-chat-row-menu-actions'
 
 const ICON = 'size-3.5'
@@ -46,6 +47,7 @@ export function RailChatMenu({
   children
 }: RailChatMenuProps): React.JSX.Element {
   const { cwd } = entry
+  const isDesktop = isTauriContext()
   return (
     <ContextMenu onOpenChange={onOpenChange}>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
@@ -62,14 +64,16 @@ export function RailChatMenu({
             <Terminal className={ICON} /> Open terminal here
           </ContextMenuItem>
         )}
-        <ContextMenuItem
-          disabled={!cwd}
-          onSelect={() => {
-            if (cwd) void actions.onOpenInFileExplorer(cwd)
-          }}
-        >
-          <FolderOpen className={ICON} /> Open in file explorer
-        </ContextMenuItem>
+        {isDesktop ? (
+          <ContextMenuItem
+            disabled={!cwd}
+            onSelect={() => {
+              if (cwd) void actions.onOpenInFileExplorer(cwd)
+            }}
+          >
+            <FolderOpen className={ICON} /> Open in file explorer
+          </ContextMenuItem>
+        ) : null}
         <ContextMenuItem
           disabled={!cwd}
           onSelect={() => {

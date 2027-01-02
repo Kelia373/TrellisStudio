@@ -22,6 +22,7 @@ import {
   ContextMenuSeparator
 } from '@/components/ui/context-menu'
 import type { BotView } from '@/lib/bots-api'
+import { isTauriContext } from '@/lib/tauri-runtime'
 
 const MENU_ICON = 'mr-2 size-3.5 shrink-0'
 
@@ -49,6 +50,7 @@ export function BotContextMenuContent({
   onRequestDelete
 }: BotContextMenuContentProps): React.JSX.Element {
   const paused = bot.enabled === false
+  const isDesktop = isTauriContext()
   return (
     <ContextMenuContent className="w-48">
       <ContextMenuItem disabled={busy} onSelect={() => onRestartMainChat(bot)}>
@@ -67,10 +69,12 @@ export function BotContextMenuContent({
         <Settings className={MENU_ICON} />
         Bot settings
       </ContextMenuItem>
-      <ContextMenuItem onSelect={() => onOpenFolder(bot)}>
-        <FolderOpen className={MENU_ICON} />
-        Open folder
-      </ContextMenuItem>
+      {isDesktop ? (
+        <ContextMenuItem onSelect={() => onOpenFolder(bot)}>
+          <FolderOpen className={MENU_ICON} />
+          Open folder
+        </ContextMenuItem>
+      ) : null}
       <ContextMenuItem onSelect={() => onCopyPath(bot)}>
         <Copy className={MENU_ICON} />
         Copy path

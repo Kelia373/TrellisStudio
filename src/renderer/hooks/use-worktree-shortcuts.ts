@@ -18,7 +18,11 @@
 import { useEffect } from 'react'
 import { activeWorktreeOf } from '@/lib/active-worktree'
 import { normalizePath } from '@/lib/working-copy'
-import { matchesShortcut, useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
+import {
+  matchesShortcut,
+  resolveActiveShortcutKey,
+  useKeyboardShortcutsStore
+} from '@/stores/keyboard-shortcuts-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useShellLayoutStore } from '@/stores/shell-layout-store'
 import type { Project, Worktree } from '@/types/project'
@@ -42,10 +46,7 @@ export function dispatchWorktreeEvent(event: string, detail?: unknown): void {
  */
 function useGetActiveKey(): (id: string) => string {
   const shortcuts = useKeyboardShortcutsStore((state) => state.shortcuts)
-  return (id: string) => {
-    const shortcut = shortcuts[id]
-    return shortcut?.customKey ?? shortcut?.defaultKey ?? ''
-  }
+  return (id: string) => resolveActiveShortcutKey(shortcuts[id])
 }
 
 /** Listed worktrees ordered by canonical path, `outsideProjectRoot` ones skipped. */

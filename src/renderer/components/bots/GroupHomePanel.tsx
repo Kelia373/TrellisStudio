@@ -17,6 +17,7 @@ import {
 } from '@/components/bots/BotHomePanel'
 import { Button } from '@/components/ui/button'
 import { SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
+import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
 import { loadSessionPayload } from '@/lib/acp-history-persistence'
 import { type BotHomeItemTaskSession, listItemTaskSessions } from '@/lib/bot-home-threads'
 import {
@@ -81,6 +82,7 @@ function toHomeItem(
 const EMPTY_ITEMS: BotItem[] = []
 
 export function GroupHomePanel({ groupId }: { groupId: string }): React.JSX.Element {
+  const admitsWrites = useServerAdmitsRemoteWrites()
   const home = useBotGroupsStore((state) => state.homesByGroup[groupId])
   const refreshHome = useBotGroupsStore((state) => state.refreshHome)
   const homeItems = home?.items
@@ -306,6 +308,7 @@ export function GroupHomePanel({ groupId }: { groupId: string }): React.JSX.Elem
       <div className="min-h-0 flex-1">
         <BotHomePanelView
           data={data}
+          readOnly={!admitsWrites}
           topSection={groupSessionsSection}
           isItemBusy={(item) =>
             item.botSlug ? busyKeys.has(itemActionLockKey(item.botSlug, item.id)) : false

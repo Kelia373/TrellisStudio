@@ -6,7 +6,7 @@ import {
   waitFor,
   within
 } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { mockSessionIndexEntry } from '@/lib/test-utils/acp'
 import { resetChatActivity, seedChatActivity } from '@/lib/test-utils/chat-activity'
@@ -59,6 +59,7 @@ const entry = (id: string, lastActivityAt: number) =>
 const realSelectProject = useProjectStore.getState().selectProject
 
 beforeEach(() => {
+  ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
   vi.clearAllMocks()
   // The rows belong to p1, the open project, unless a test switches it.
   useProjectStore.setState({ activeProjectId: 'p1', selectProject: realSelectProject })
@@ -80,6 +81,10 @@ beforeEach(() => {
     addAgentChatTab: mocks.addAgentChatTab,
     root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null }
   } as never)
+})
+
+afterEach(() => {
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
 })
 
 const list = () => screen.getByRole('list', { name: 'Chats in Alpha' })

@@ -50,12 +50,16 @@ function RunHealthRow({ run }: { run: BotHomeAutomationRun }): React.JSX.Element
 export function HomeAutomationsSection({
   automations,
   automationRuns,
+  readOnly = false,
+  readOnlyReason,
   onToggleAutomation,
   onRunAutomation,
   onCreateAutomation
 }: {
   automations: readonly BotHomeAutomation[]
   automationRuns: readonly BotHomeAutomationRun[]
+  readOnly?: boolean
+  readOnlyReason?: string
   onToggleAutomation?: (automation: BotHomeAutomation) => void
   onRunAutomation?: (automation: BotHomeAutomation) => void
   onCreateAutomation?: (name: string) => void
@@ -100,9 +104,11 @@ export function HomeAutomationsSection({
             <button
               type="button"
               data-testid="bot-home-new-automation-trigger"
+              disabled={readOnly}
+              title={readOnlyReason}
               onClick={() => setCreateOpen((open) => !open)}
               className={cn(
-                'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.04] hover:text-foreground',
+                'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.04] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50',
                 FOCUS_RING_CLASS
               )}
             >
@@ -138,6 +144,8 @@ export function HomeAutomationsSection({
                   <Switch
                     size="sm"
                     checked={Boolean(automation.enabled)}
+                    disabled={readOnly}
+                    title={readOnlyReason}
                     aria-label={`${automation.enabled ? '暂停' : '启用'} ${automation.name}`}
                     onCheckedChange={() => onToggleAutomation?.(automation)}
                   />
@@ -145,6 +153,8 @@ export function HomeAutomationsSection({
                     size="xs"
                     variant="secondary"
                     className="shrink-0 whitespace-nowrap"
+                    disabled={readOnly}
+                    title={readOnlyReason}
                     aria-label={`运行 ${automation.name}`}
                     onClick={() => onRunAutomation?.(automation)}
                   >
