@@ -294,10 +294,7 @@ async function attachLiveTurn(
   payload: SessionPayload | null,
   reopenGeneration: number
 ): Promise<void> {
-  // Use the host's durable confirmation watermark (not an unconfirmed
-  // `lastSeq` fallback) as the payload base for the live-attach cursor.
-  const durableSeq = payload?.metadata.durableSeq ?? 0
-  const watermark = payload ? Math.max(durableSeq, maxPayloadSeq(payload)) : 0
+  const watermark = payload ? Math.max(payload.metadata.lastSeq ?? 0, maxPayloadSeq(payload)) : 0
   // The payload only summarizes the open turn's tool calls, while the relay
   // still holds that turn's events in full. Subscribe from just before its
   // prompt so the replay restores the cards; the history watermark keeps the

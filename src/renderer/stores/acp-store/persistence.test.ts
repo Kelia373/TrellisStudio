@@ -1120,6 +1120,9 @@ describe('acp-store', () => {
 
     const oldOpening = useAcpStore.getState().openHistorySession('s-local-recreated')
     expect(useAcpStore.getState().openingHistoryIds['s-local-recreated']).toBe(true)
+    // Let the stale open issue its full payload read before delete/recreate;
+    // the guard must reject that late read once the new incarnation starts.
+    await new Promise((resolve) => setTimeout(resolve, 0))
     await useAcpStore.getState().deleteHistorySession('s-local-recreated')
     expect(useAcpStore.getState().openingHistoryIds['s-local-recreated']).toBeUndefined()
 
