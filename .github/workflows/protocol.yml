@@ -13,6 +13,10 @@ on:
       - 'crates/troupe-protocol/**'
       - 'scripts/protocol/**'
       - 'src/shared/types/generated/**'
+  # Pushes to main and v* tags run the full regression with no path filter.
+  push:
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -50,7 +54,9 @@ jobs:
           workspaces: crates/troupe-protocol
           key: ${{ matrix.toolchain }}
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          # Save on main/dev only: PR-scoped caches are invisible to other PRs
+          # and crowd the 10 GB cap. A merge to main warms every protocol cache.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
       - name: Test (schema and fixture round trips)
         working-directory: crates/troupe-protocol

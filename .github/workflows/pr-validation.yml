@@ -8,11 +8,13 @@ on:
     # cancel the queued run for the latest commit.
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, develop, dev]
-  # Pushes to dev run the Rust jobs so rust-cache saves dev-scoped entries.
-  # A PR can restore caches from its base branch but not from other PRs.
-  # They also record the test file times that PR shards balance with.
+  # Pushes to main/dev and v* tags run the full regression with no path filter,
+  # so main/dev warm rust-cache per platform and record the test file times that
+  # PR shards balance with. A PR can restore caches from its base branch but not
+  # from other PRs.
   push:
-    branches: [dev]
+    branches: [main, dev]
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -24,18 +26,23 @@ env:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Merges to dev land minutes apart. Cancelling would drop the cache save.
+  # Merges to main/dev land minutes apart. Cancelling would drop the cache save.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Job-level filter. Do not add on.pull_request.paths to this workflow: a
   # skipped workflow reports nothing, while a skipped job reports success.
   changes:
-    name: Detect Rust changes
+    name: Plan affected checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      mode: ${{ steps.filter.outputs.mode }}
+      full: ${{ steps.filter.outputs.full }}
       rust: ${{ steps.filter.outputs.rust }}
+      test_matrix: ${{ steps.filter.outputs.test_matrix }}
+      web_build: ${{ steps.filter.outputs.web_build }}
+      parity_checklist: ${{ steps.filter.outputs.parity_checklist }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -43,61 +50,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Detect Rust-relevant changes
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.x
+
+      - name: Resolve PR diff and affected jobs
         id: filter
         shell: bash
-        env:
-          # A push compares against the previous tip of the branch.
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'dev' }}
-        run: |
-          set -euo pipefail
-
-          # A change to this workflow must still run these jobs.
-          # CodeQL rust stays in its analyze matrix. Skipping that upload
-          # makes the CodeQL check fail with "1 configuration not found".
-          # scripts/canvas and the pin are inputs of Rust Checks.
-          # check-server-no-gui-libs.sh is an input of Standalone Server Build.
-          # build:web inputs are not listed. Those jobs embed the bundle only.
-          is_rust_relevant() {
-            case "$1" in
-              src-tauri|src-tauri/*) return 0 ;;
-              .cargo|.cargo/*) return 0 ;;
-              Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock) return 0 ;;
-              rust-toolchain|*/rust-toolchain) return 0 ;;
-              rust-toolchain.toml|*/rust-toolchain.toml) return 0 ;;
-              rustfmt.toml|*/rustfmt.toml|clippy.toml|*/clippy.toml) return 0 ;;
-              .github/workflows/pr-validation.yml) return 0 ;;
-              canvas/figcraft.pin) return 0 ;;
-              scripts/canvas|scripts/canvas/*) return 0 ;;
-              scripts/check-server-no-gui-libs.sh) return 0 ;;
-              *) return 1 ;;
-            esac
-          }
-
-          if ! [[ "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
-            echo "Base SHA is missing or not 40 hex characters. Rust jobs run."
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! git cat-file -e "${BASE_SHA}^{commit}"; then
-            echo "Base commit ${BASE_SHA} is not in this checkout. Rust jobs run."
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # -z plus quotePath=false keeps names that Git would otherwise quote.
-          # Read each NUL-terminated path from the stream. Do not store that
-          # output in a shell variable.
-          rust=false
-          while IFS= read -r -d '' file; do
-            [ -n "$file" ] || continue
-            if is_rust_relevant "$file"; then
-              echo "rust path: $file"
-              rust=true
-            fi
-          done < <(git -c core.quotePath=false diff --name-only --no-renames -z "$BASE_SHA" HEAD)
-          echo "Rust-relevant changes: $rust"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+        run: bun scripts/ci/changes.ts
 
   checks:
     name: Checks
@@ -122,23 +83,129 @@ jobs:
       - name: Run checks
         run: bun scripts/ci/checks.ts
 
-  # bun test on a pinned canary (scripts/test.ts), split into shards that
-  # each finish in about 30 s on a 4-vCPU runner. Every shard computes the
-  # same partition, checks that it covers each test file once, and checks
-  # that its junit report has exactly its own files. Together that proves
-  # the shards ran every file, with no job that waits on the others.
-  test:
-    name: Test (${{ matrix.shard }}/${{ strategy.job-total }})
+  # Plans all eight test shards once from the same timings snapshot, then the
+  # matrix downloads its slice. Every slice is checked for exact coverage and
+  # every junit report is checked against its own files, so together the shards
+  # prove they ran every test file once.
+  plan-tests:
+    name: Plan test shards
+    needs: changes
+    if: needs.changes.outputs.test_matrix == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-      # Reads the timings artifacts of an earlier dev run.
+      # Reads the timings artifacts of earlier push runs.
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.x
+
+      # The newest completed push run (main, dev or tag) before this run was
+      # created. One planner computes the partition for every matrix shard.
+      - name: Download test timings
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          DIR: ${{ runner.temp }}/dev-timings
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          mkdir -p "$DIR"
+          retry() {
+            local attempt=1
+            local max=3
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if (( attempt >= max )); then
+                echo "::error::$* failed after $max attempts" >&2
+                return 1
+              fi
+              echo "::warning::$* failed (attempt $attempt/$max); retrying in $((attempt * 2))s" >&2
+              sleep $((attempt * 2))
+              attempt=$((attempt + 1))
+            done
+          }
+          created=$(retry gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .created_at)
+          push_run=$(retry gh api "repos/$REPO/actions/workflows/pr-validation.yml/runs?event=push&status=completed&per_page=20" \
+            --jq "[.workflow_runs[] | select(.updated_at < \"$created\")][0].id // empty")
+          if [ -z "$push_run" ]; then
+            echo "No push run finished before $created. Using scripts/ci/test-timings.json only."
+            echo "Timings download finished in $(( $(date +%s) - start ))s"
+            exit 0
+          fi
+          count=$(retry gh api "repos/$REPO/actions/runs/$push_run/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select((.name | startswith("test-timings-")) and (.expired | not))] | length')
+          echo "Push run $push_run has $count test-timings artifacts."
+          if [ "$count" -gt 0 ]; then
+            retry gh run download "$push_run" -R "$REPO" -p 'test-timings-*' -D "$DIR"
+          fi
+          echo "Timings download finished in $(( $(date +%s) - start ))s"
+
+      - name: Plan eight test shards
+        timeout-minutes: 2
+        env:
+          SHARDS: 8
+          OUT: ${{ runner.temp }}/shard-plan
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          start=$(date +%s)
+          timings=( "$RUNNER_TEMP"/dev-timings/*/timings.json )
+          retry() {
+            local attempt=1
+            local max=3
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if (( attempt >= max )); then
+                echo "::error::$* failed after $max attempts" >&2
+                return 1
+              fi
+              echo "::warning::$* failed (attempt $attempt/$max); retrying in $((attempt * 2))s" >&2
+              sleep $((attempt * 2))
+              attempt=$((attempt + 1))
+            done
+          }
+          retry bun scripts/ci/shard.ts --all "$SHARDS" "$OUT" \
+            scripts/ci/test-timings.json "${timings[@]}"
+          test -s "$OUT/shard-1/files.txt"
+          echo "Shard planning finished in $(( $(date +%s) - start ))s"
+
+      - name: Upload test shard plan
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: test-shard-plan
+          path: ${{ runner.temp }}/shard-plan/
+          if-no-files-found: error
+          retention-days: 1
+
+  test:
+    name: Test (${{ matrix.shard }}/8)
+    needs: [changes, plan-tests]
+    if: ${{ !cancelled() && needs.changes.outputs.test_matrix == 'true' && needs.plan-tests.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Downloads this run's test-shard-plan artifact.
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -159,53 +226,48 @@ jobs:
           bin=$(bun -e "import { canaryBun } from './scripts/test.ts'; console.log(await canaryBun())")
           "$bin" --version
 
-      # The newest dev run that finished before this run was created. Every
-      # shard, and every rerun of a shard, picks the same one, so they all
-      # compute the same partition. A cache restore picks the newest entry
-      # at restore time, which can differ between shards.
-      - name: Download dev test timings
-        timeout-minutes: 1
+      - name: Download shard plan
+        id: plan
+        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
-          DIR: ${{ runner.temp }}/dev-timings
-        run: |
-          set -euo pipefail
-          mkdir -p "$DIR"
-          created=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .created_at)
-          dev_run=$(gh api "repos/$REPO/actions/workflows/pr-validation.yml/runs?branch=dev&event=push&status=completed&per_page=20" \
-            --jq "[.workflow_runs[] | select(.updated_at < \"$created\")][0].id // empty")
-          if [ -z "$dev_run" ]; then
-            echo "No dev run finished before $created. Using scripts/ci/test-timings.json only."
-            exit 0
-          fi
-          count=$(gh api "repos/$REPO/actions/runs/$dev_run/artifacts?per_page=100" \
-            --jq '[.artifacts[] | select((.name | startswith("test-timings-")) and (.expired | not))] | length')
-          echo "Dev run $dev_run has $count test-timings artifacts."
-          if [ "$count" -gt 0 ]; then
-            gh run download "$dev_run" -R "$REPO" -p 'test-timings-*' -D "$DIR"
-          fi
-
-      - name: Pick this shard's files
-        timeout-minutes: 1
-        env:
           SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ strategy.job-total }}
-          OUT: ${{ runner.temp }}/shard
+          DIR: ${{ runner.temp }}/shard-plan
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          bun scripts/ci/shard.ts "$SHARD" "$SHARDS" "$OUT" \
-            scripts/ci/test-timings.json "$RUNNER_TEMP"/dev-timings/*/timings.json
+          start=$(date +%s)
+          mkdir -p "$DIR"
+          retry() {
+            local attempt=1
+            local max=3
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if (( attempt >= max )); then
+                echo "::error::$* failed after $max attempts" >&2
+                return 1
+              fi
+              echo "::warning::$* failed (attempt $attempt/$max); retrying in $((attempt * 2))s" >&2
+              sleep $((attempt * 2))
+              attempt=$((attempt + 1))
+            done
+          }
+          retry gh run download "$RUN_ID" -R "$REPO" -n test-shard-plan -D "$DIR"
+          test -s "$DIR/shard-$SHARD/files.txt"
+          test -s "$DIR/shard-$SHARD/timings.json"
+          echo "Shard $SHARD plan ready in $(( $(date +%s) - start ))s: $(wc -l < "$DIR/shard-$SHARD/files.txt") files"
 
       # The seed comes from the run id, so a rerun of this shard runs the
       # tests in the same order. bun prints it; `bun run test --seed=<n>`
       # with this shard's files reproduces the order locally.
       - name: Test
-        timeout-minutes: 1
+        id: test
+        timeout-minutes: 3
         env:
-          OUT: ${{ runner.temp }}/shard
+          OUT: ${{ runner.temp }}/shard-plan/shard-${{ matrix.shard }}
           RUN_ID: ${{ github.run_id }}
         run: >-
           bun scripts/test.ts
@@ -217,11 +279,14 @@ jobs:
           --reporter-outfile=bun-junit.xml
 
       - name: Check this shard ran exactly its files
-        if: ${{ !cancelled() }}
-        run: bun scripts/ci/check-junit-files.ts "$RUNNER_TEMP/shard/files.txt" bun-junit.xml
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') && hashFiles('bun-junit.xml') != '' }}
+        timeout-minutes: 1
+        env:
+          OUT: ${{ runner.temp }}/shard-plan/shard-${{ matrix.shard }}
+        run: bun scripts/ci/check-junit-files.ts "$OUT/files.txt" bun-junit.xml
 
       - name: Upload bun junit report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') && hashFiles('bun-junit.xml') != '' }}
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
         with:
           name: bun-junit-${{ matrix.shard }}
@@ -230,12 +295,37 @@ jobs:
 
       # Later runs balance their shards with these file times.
       - name: Upload test timings
-        if: ${{ !cancelled() && github.event_name == 'push' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && steps.plan.outcome == 'success' && steps.test.outcome == 'success' }}
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
         with:
           name: test-timings-${{ matrix.shard }}
-          path: ${{ runner.temp }}/shard/timings.json
+          path: ${{ runner.temp }}/shard-plan/shard-${{ matrix.shard }}/timings.json
           retention-days: 30
+
+  # Targeted backend changes skip the full matrix, but parity-checklist reads
+  # src-tauri/src/web/sink/** directly, so it must always run for that fast path.
+  parity-checklist:
+    name: Parity checklist contract
+    needs: changes
+    if: needs.changes.outputs.parity_checklist == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.x
+
+      - name: Install Bun dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run parity-checklist contract test
+        run: bun scripts/test.ts src/renderer/lib/__tests__/parity-checklist.test.ts
 
   rust-checks:
     name: Rust Checks
@@ -271,8 +361,9 @@ jobs:
         with:
           workspaces: src-tauri
           cache-on-failure: true
-          # PR-scoped caches are invisible to other PRs and crowd the 10 GB cap.
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          # Save on main/dev only: PR-scoped caches are invisible to other PRs
+          # and crowd the 10 GB cap. A merge to main warms every platform cache.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -343,8 +434,9 @@ jobs:
         with:
           workspaces: src-tauri
           cache-on-failure: true
-          # PR-scoped caches are invisible to other PRs and crowd the 10 GB cap.
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          # Save on main/dev only: PR-scoped caches are invisible to other PRs
+          # and crowd the 10 GB cap. A merge to main warms every platform cache.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -418,8 +510,9 @@ jobs:
         with:
           workspaces: src-tauri
           cache-on-failure: true
-          # PR-scoped caches are invisible to other PRs and crowd the 10 GB cap.
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          # Save on main/dev only: PR-scoped caches are invisible to other PRs
+          # and crowd the 10 GB cap. A merge to main warms every platform cache.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
       # No web build here: a debug build reads dist-web/ from disk at run time
       # (rust-embed without debug-embed, #[allow_missing]), so the bundle does
@@ -435,7 +528,7 @@ jobs:
   web-build-windows:
     name: Web Build (Windows)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.web_build == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

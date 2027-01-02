@@ -19,6 +19,10 @@ on:
       - 'src/shared/**'
       - 'package.json'
       - 'bun.lock'
+  # Pushes to main and v* tags run the full regression with no path filter.
+  push:
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
