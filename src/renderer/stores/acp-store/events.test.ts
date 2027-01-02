@@ -1053,38 +1053,42 @@ describe('acp-store', () => {
     // A payload install records the authoritative watermark; live replays at
     // or below it are the CAP-3 replay contract's responsibility to drop.
     const id = 's-wm'
-    setCachedSessionPayload(id, {
-      metadata: {
-        id,
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        lastSeq: 20,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
+    setCachedSessionPayload(
+      id,
+      {
+        metadata: {
+          id,
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          lastSeq: 20,
+          status: 'closed'
         },
-        {
-          id: 'snapshot:agent:2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'reply' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 2
-        }
-      ] as never
-    })
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'snapshot:agent:2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'reply' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 2
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     _setAcpTransportForTests({
       historyMode: () => 'server',
       loadSession: vi.fn(async () => ({})),
@@ -1103,57 +1107,61 @@ describe('acp-store', () => {
 
   it('openHistorySession installs payload switches into agentSwitches (reopen)', async () => {
     const id = 's-reopen'
-    setCachedSessionPayload(id, {
-      metadata: {
-        id,
-        agentId: 'agent-1',
-        title: 'Chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 3,
-        lastSeq: 6,
-        status: 'closed'
+    setCachedSessionPayload(
+      id,
+      {
+        metadata: {
+          id,
+          agentId: 'agent-1',
+          title: 'Chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 3,
+          lastSeq: 6,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'snapshot:agent:2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'old agent reply' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 2
+          },
+          {
+            id: 'snapshot:agent:5',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'new agent reply' }],
+            streaming: false,
+            timestamp: 5,
+            seq: 5
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-3',
+            fromConfigId: 'omp',
+            toConfigId: 'claude',
+            newSessionId: 's2',
+            summaryText: 'Handoff summary',
+            timestamp: 3,
+            seq: 3
+          }
+        ]
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
-        },
-        {
-          id: 'snapshot:agent:2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'old agent reply' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 2
-        },
-        {
-          id: 'snapshot:agent:5',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'new agent reply' }],
-          streaming: false,
-          timestamp: 5,
-          seq: 5
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-3',
-          fromConfigId: 'omp',
-          toConfigId: 'claude',
-          newSessionId: 's2',
-          summaryText: 'Handoff summary',
-          timestamp: 3,
-          seq: 3
-        }
-      ]
-    })
+      { hostConfirmed: true }
+    )
     _setAcpTransportForTests({
       historyMode: () => 'server',
       loadSession: vi.fn(async () => ({})),

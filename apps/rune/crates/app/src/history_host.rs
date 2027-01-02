@@ -81,8 +81,9 @@ impl State {
             return;
         }
         let seq = self.chat.acp.book.history_watermarks.get(session_id).copied().unwrap_or(0.0) as u64;
-        log::info!("[chat] following {session_id} from seq {seq}");
-        let cursor = Cursor { last_seq: seq, head_seq: seq, ..Cursor::default() };
+        let durable = self.chat.acp.durable_seq(session_id);
+        log::info!("[chat] following {session_id} from seq {seq} (durable {durable})");
+        let cursor = Cursor { last_seq: seq, head_seq: seq, durable_seq: durable, ..Cursor::default() };
         self.send(Command::Subscribe { session_id: session_id.to_owned(), cursor });
     }
 }

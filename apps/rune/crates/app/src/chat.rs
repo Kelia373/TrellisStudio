@@ -208,6 +208,29 @@ impl State {
         self.chat.acp.book.open_chat_tabs = tabs.iter().cloned().collect();
         // A closed chat's cancel-then-switch has no composer left to arm.
         self.chat.pending_arm.retain(|session, _| tabs.contains(session));
+        // The chat the workspace currently shows: protect it from budget
+        // eviction and re-hydrate it when the reader returns to a cold tab.
+        let visible = crate::view::active_chat_session(self).or_else(|| {
+            self.quick_chat_tab().and_then(|tab| match tab {
+                Tab::AgentChat { session_id, .. } => Some(session_id),
+                _ => None,
+            })
+        });
+        if let Some(visible) = visible {
+            self.chat.acp.active_session_id = Some(visible.clone());
+            if self.chat.acp.sessions.get(&visible).is_some_and(|session| {
+                session.rest.get("transcriptReleased") == Some(&Value::Bool(true))
+            }) {
+                self.acp_step(Event::HydrateColdSession(visible));
+            }
+        } else if let Some(active) = self.chat.acp.active_session_id.clone()
+            && tabs.contains(&active)
+            && self.chat.acp.sessions.get(&active).is_some_and(|session| {
+                session.rest.get("transcriptReleased") == Some(&Value::Bool(true))
+            })
+        {
+            self.acp_step(Event::HydrateColdSession(active));
+        }
         for session in tabs {
             if self.host.is_some() && self.chat.requested.insert(session.clone()) {
                 self.reopen_chat(&session);
@@ -229,20 +252,11 @@ impl State {
                 return;
             }
         };
-        let messages: Vec<ChatMessage> = payload
-            .get("messages")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|m| serde_json::from_value(m.clone()).ok())
-            .collect();
-        let tools: Vec<Object> = payload
-            .get("toolCalls")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|t| t.as_object().cloned())
-            .collect();
+        // Unified history decoding (same decoder as install/scroll-back/budget).
+        let messages: Vec<ChatMessage> =
+            model::acp::transcript::decode_messages_value(payload.get("messages"));
+        let tools: Vec<Object> =
+            model::acp::transcript::decode_tool_calls_value(payload.get("toolCalls"));
         let meta = payload.get("metadata").cloned().unwrap_or(Value::Null);
         let text = |k: &str| meta.get(k).and_then(Value::as_str).map(str::to_owned);
         if let Some(ns) = text("stableAgentNamespace") {
@@ -288,7 +302,16 @@ impl State {
             }
         };
         self.chat.loaded.insert(session_id.clone());
-        let cursor = Cursor { last_seq: watermark as u64, head_seq: watermark as u64, ..Cursor::default() };
+        // The dedup cursor is the installed history watermark; durability
+        // confirmation came separately from `metadata.durableSeq` via
+        // `NoteHistoryWatermark`'s coverage fold.
+        let durable = self.chat.acp.durable_seq(&session_id);
+        let cursor = Cursor {
+            last_seq: watermark as u64,
+            head_seq: watermark as u64,
+            durable_seq: durable,
+            ..Cursor::default()
+        };
         self.send(Command::Subscribe { session_id, cursor });
     }
 

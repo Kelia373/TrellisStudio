@@ -2568,11 +2568,16 @@ export function spliceSwitchTranscript(
       seen.add(nextId)
       return true
     })
-    .map((message) => ({
-      ...message,
-      id: spliceId(message.id),
-      seq: (typeof message.seq === 'number' ? message.seq : 0) + offset
-    }))
+    .map((message) => {
+      // Drop the source session's hostSeq: after re-stamping into the target
+      // namespace it would falsely compare against the target's durableSeq.
+      const { hostSeq: _sourceHostSeq, ...rest } = message
+      return {
+        ...rest,
+        id: spliceId(message.id),
+        seq: (typeof message.seq === 'number' ? message.seq : 0) + offset
+      }
+    })
   const messages: ChatMessage[] = [...splicedMessages, ...targetMessages]
   const toolCallIds = new Set(targetToolCalls.map((t) => t.toolCallId))
   const splicedToolCalls = installed.toolCalls

@@ -97,7 +97,7 @@ mod switch_run;
 #[cfg(test)]
 mod switch_tests;
 mod tool_call;
-mod transcript;
+pub mod transcript;
 pub mod turn;
 pub mod types;
 mod warm;
@@ -366,6 +366,11 @@ pub struct Book {
     /// Sessions whose `loadOlderMessages` is in flight.
     #[serde(skip)]
     pub(crate) loading_older: BTreeSet<String>,
+    /// Cold-hydration reads in flight: session -> reopen generation captured
+    /// when the read started. A late reply from an older incarnation is
+    /// discarded; failures clear the entry so the next visible pass retries.
+    #[serde(skip)]
+    pub(crate) hydrate_generations: BTreeMap<String, u64>,
     /// Per session, the window head that paging found no older history before. A load at
     /// the same head does nothing until the window trims, so each streamed row seen with the
     /// top on screen does not read the payload again.
@@ -460,6 +465,16 @@ impl State {
     /// Whether an older-history page is in flight for `session_id`.
     pub fn loading_older(&self, session_id: &str) -> bool {
         self.book.loading_older.contains(session_id)
+    }
+
+    /// The session's host-confirmed durable watermark (`durableSeq`), or 0.
+    #[must_use]
+    pub fn durable_seq(&self, session_id: &str) -> u64 {
+        self.book
+            .host_coverage
+            .get(session_id)
+            .map_or(0.0, |coverage| coverage.last_seq)
+            .max(0.0) as u64
     }
 }
 

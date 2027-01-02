@@ -155,7 +155,7 @@ fn payload_for(state: &State, tool_calls: Vec<Value>) -> Value {
     let messages = state.messages["s1"].clone();
     let last_seq = messages.iter().filter_map(|m| m.seq).fold(0.0, f64::max);
     json!({
-        "metadata": { "id": "s1", "lastSeq": last_seq },
+        "metadata": { "id": "s1", "lastSeq": last_seq, "durableSeq": last_seq, "logEpoch": "epoch-1" },
         "messages": messages,
         "toolCalls": tool_calls
     })
@@ -243,7 +243,7 @@ fn budget_active_turn_keeps_its_completed_ordinary_read_card() {
     let fx = apply_with(&mut state, json!({ "clearSessionBackfill": "s1" }), true, Some(500.0));
     let probe = trim_effect(&fx).expect("probe for trimmable prefix");
     let host = json!({
-        "metadata": { "id": "s1", "lastSeq": 101 },
+        "metadata": { "id": "s1", "lastSeq": 101, "durableSeq": 101, "logEpoch": "epoch-1" },
         "messages": [
             { "id": "old1", "role": "user", "blocks": [{ "type": "text", "text": "o".repeat(1200) }], "streaming": false, "timestamp": 1, "seq": 1 },
             { "id": "old2", "role": "agent", "blocks": [{ "type": "text", "text": "o".repeat(1200) }], "streaming": false, "timestamp": 2, "seq": 2 },
@@ -290,7 +290,7 @@ fn budget_page_head_only_keeps_its_completed_bot_tool_card() {
     let fx = apply_with(&mut state, json!({ "clearSessionBackfill": "s1" }), true, Some(120.0));
     let probe = trim_effect(&fx).expect("probe for tool candidates");
     let host = json!({
-        "metadata": { "id": "s1", "lastSeq": 2 },
+        "metadata": { "id": "s1", "lastSeq": 2, "durableSeq": 2, "logEpoch": "epoch-1" },
         "messages": [
             { "id": "u1", "role": "user", "blocks": [{ "type": "text", "text": format!("bot {}", "p".repeat(800)) }], "streaming": false, "timestamp": 1, "seq": 1 }
         ],
@@ -339,7 +339,7 @@ fn budget_trims_a_tool_card_only_inside_the_backfill_page_interval() {
     value["activeSessionId"] = json!("s1");
     let mut state: State = serde_json::from_value(value).expect("a state");
     let payload = json!({
-        "metadata": { "id": "s1", "lastSeq": 1200 },
+        "metadata": { "id": "s1", "lastSeq": 1200, "durableSeq": 1200, "logEpoch": "epoch-1" },
         "messages": [
             { "id": "older", "role": "user", "blocks": [{ "type": "text", "text": "older page row" }], "streaming": false, "timestamp": 1, "seq": 0 },
             head
@@ -387,7 +387,7 @@ fn budget_backfill_allowance_protects_restored_page_until_clear() {
     };
     let mut state = big_chat(6, 120, false);
     let payload = json!({
-        "metadata": { "id": "s1", "lastSeq": 6 },
+        "metadata": { "id": "s1", "lastSeq": 6, "durableSeq": 6, "logEpoch": "epoch-1" },
         "messages": payload_messages(),
         "toolCalls": []
     });
@@ -452,7 +452,7 @@ fn whole_session_eviction_succeeds_and_hydrates_the_transcript_back() {
     value["activeSessionId"] = json!("s1");
     let mut state: State = serde_json::from_value(value).expect("a state");
     let payload = json!({
-        "metadata": { "id": "s2", "lastSeq": 12 },
+        "metadata": { "id": "s2", "lastSeq": 12, "durableSeq": 12, "logEpoch": "epoch-1" },
         "messages": (0..6).map(big).collect::<Vec<_>>(),
         "toolCalls": []
     });
@@ -557,7 +557,7 @@ fn budget_staggered_active_turns_probe_host_once_each() {
         };
         let messages: Vec<Value> = state.messages[&session_id].iter().take(10).cloned().map(|m| serde_json::to_value(m).unwrap()).collect();
         let payload = json!({
-            "metadata": { "id": session_id, "lastSeq": 30 },
+            "metadata": { "id": session_id, "lastSeq": 30, "durableSeq": 30, "logEpoch": "epoch-1" },
             "messages": messages,
             "toolCalls": []
         });
@@ -565,4 +565,137 @@ fn budget_staggered_active_turns_probe_host_once_each() {
     }
     let fx = apply_with(&mut state, json!({ "clearSessionBackfill": "s1" }), true, Some(6000.0));
     assert!(trim_effect(&fx).is_none(), "no second probe while over-budget suffix is protected");
+}
+
+/// V1.0.3 R4-2 P1-5: a late cold-hydration reply from an invalidated
+/// generation is discarded; failures clear the in-flight marker so the next
+/// visible pass retries.
+#[test]
+fn cold_hydration_discards_stale_generation_and_retries_after_failure() {
+    let mut value = serde_json::to_value(State::default()).expect("a state");
+    value["sessions"] = json!({
+        "s2": {
+            "id": "s2", "agentId": "agent-1", "status": "closed", "title": null,
+            "activeTurn": false, "openTurnId": null, "lastError": null, "createdAt": 2,
+            "transcriptReleased": true
+        }
+    });
+    value["messages"] = json!({});
+    value["activeSessionId"] = json!("s2");
+    let mut state: State = serde_json::from_value(value).expect("a state");
+    let mut ids = Counter(0);
+    let mut env = Env {
+        now: 1_000.0,
+        ids: &mut ids,
+        server_history: false,
+        host_persistence: true,
+        transcript_budget: None,
+    };
+    let fx = step(&mut state, Event::HydrateColdSession("s2".into()), &mut env);
+    let read = fx
+        .iter()
+        .find(|effect| matches!(effect, Effect::ReadSessionPayload { .. }))
+        .cloned()
+        .expect("first hydrate read");
+    // A duplicate request while one is in flight is refused.
+    let dup = step(&mut state, Event::HydrateColdSession("s2".into()), &mut env);
+    assert!(
+        !dup.iter().any(|effect| matches!(effect, Effect::ReadSessionPayload { .. })),
+        "one cold hydrate read per session"
+    );
+    // The session incarnation changes (close/reopen); the old read lands late.
+    state.invalidate_session_reopen("s2");
+    let stale = json!({
+        "metadata": { "id": "s2", "lastSeq": 1, "durableSeq": 1, "logEpoch": "epoch-old" },
+        "messages": [{ "id": "old-1", "role": "user", "blocks": [{ "type": "text", "text": "stale" }], "streaming": false, "timestamp": 1, "seq": 1 }],
+        "toolCalls": []
+    });
+    let _ = step(&mut state, Event::SessionPayloadRead(read, Ok(Some(stale))), &mut env);
+    assert!(
+        !state.messages.contains_key("s2"),
+        "a stale-generation hydrate reply must not resurrect the transcript"
+    );
+    assert_eq!(
+        state.sessions["s2"].rest.get("transcriptReleased"),
+        Some(&json!(true))
+    );
+
+    // Failure clears the in-flight marker and keeps the retry marker; the next
+    // visible pass reads again.
+    let fx = step(&mut state, Event::HydrateColdSession("s2".into()), &mut env);
+    let read = fx
+        .iter()
+        .find(|effect| matches!(effect, Effect::ReadSessionPayload { .. }))
+        .cloned()
+        .expect("retry read after stale generation");
+    let fx = step(&mut state, Event::SessionPayloadRead(read, Err("disk gone".into())), &mut env);
+    assert!(fx.iter().any(|effect| matches!(effect, Effect::Log { .. })));
+    assert_eq!(
+        state.sessions["s2"].rest.get("transcriptReleased"),
+        Some(&json!(true))
+    );
+    let fx = step(&mut state, Event::HydrateColdSession("s2".into()), &mut env);
+    assert!(
+        fx.iter().any(|effect| matches!(effect, Effect::ReadSessionPayload { .. })),
+        "failure allows the next visible pass to retry"
+    );
+}
+
+/// V1.0.3 R4-2 P1-5: the currently visible session is protected from whole
+/// session eviction even under budget pressure.
+#[test]
+fn budget_never_evicts_the_currently_viewed_session() {
+    let big = |index: usize| json!({
+        "id": format!("m{index}"),
+        "role": if index % 2 == 0 { "user" } else { "agent" },
+        "blocks": [{ "type": "text", "text": format!("{}{index}", "x".repeat(120)) }],
+        "streaming": false,
+        "timestamp": index + 1,
+        "seq": index + 1
+    });
+    let mut value = serde_json::to_value(State::default()).expect("a state");
+    value["sessions"] = json!({
+        "s1": { "id": "s1", "agentId": "agent-1", "status": "active", "title": null, "activeTurn": false, "openTurnId": null, "lastError": null, "createdAt": 1 },
+        "s2": { "id": "s2", "agentId": "agent-1", "status": "closed", "title": null, "activeTurn": false, "openTurnId": null, "lastError": null, "createdAt": 2 }
+    });
+    value["messages"] = json!({
+        "s1": (0..6).map(big).collect::<Vec<_>>(),
+        "s2": (0..6).map(big).collect::<Vec<_>>()
+    });
+    // s2 is the chat the reader is looking at (older recency must not evict it).
+    value["activeSessionId"] = json!("s2");
+    let mut state: State = serde_json::from_value(value).expect("a state");
+    for (id, seq) in [("s1", 6), ("s2", 6)] {
+        let payload = json!({
+            "metadata": { "id": id, "lastSeq": seq, "durableSeq": seq, "logEpoch": "epoch-1" },
+            "messages": (0..6).map(big).collect::<Vec<_>>(),
+            "toolCalls": []
+        });
+        let history: super::transcript::HistoryPayload =
+            serde_json::from_value(payload).expect("payload");
+        state.note_history_watermark(id, &history);
+    }
+    let mut ids = Counter(0);
+    let env = Env {
+        now: 1_000.0,
+        ids: &mut ids,
+        server_history: false,
+        host_persistence: true,
+        transcript_budget: Some(900.0),
+    };
+    let mut fx = Vec::new();
+    state.enforce_transcript_budget(&env, &mut fx);
+    assert!(
+        state.messages.contains_key("s2"),
+        "viewed session stays in memory"
+    );
+    assert_ne!(
+        state.sessions["s2"].rest.get("transcriptReleased"),
+        Some(&json!(true)),
+        "viewed session is never marked cold-released"
+    );
+    assert!(
+        !state.messages.contains_key("s1"),
+        "the cold background session is evicted instead"
+    );
 }

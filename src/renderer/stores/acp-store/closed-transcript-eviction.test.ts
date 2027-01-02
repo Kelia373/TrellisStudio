@@ -331,20 +331,24 @@ describe('closed chat transcript kept while a tab shows it', () => {
       },
       sessionUsage: { ...s.sessionUsage, s1: { used: 10, size: 100 } }
     }))
-    setCachedSessionPayload('s1', {
-      metadata: {
-        id: 's1',
-        agentId: 'agent-1',
-        title: 'seed',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        status: 'closed'
+    setCachedSessionPayload(
+      's1',
+      {
+        metadata: {
+          id: 's1',
+          agentId: 'agent-1',
+          title: 'seed',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          status: 'closed'
+        },
+        messages: useAcpStore.getState().messages.s1 ?? []
       },
-      messages: useAcpStore.getState().messages.s1 ?? []
-    })
+      { hostConfirmed: true }
+    )
     setTabs([chatTab('s1')])
     close('s1')
     // While the tab is open the kept transcript and cached payload survive.

@@ -561,6 +561,17 @@ impl WsRelaySink {
         }
     }
 
+    /// Durable confirmation watermark (aligned with
+    /// `SessionPersistence::durable_watermark`): the last seq confirmed on
+    /// disk. `0` without persistence or when the watermark is unreadable.
+    #[must_use]
+    pub fn session_durable_watermark(&self, session_id: &str) -> u64 {
+        self.persistence
+            .as_ref()
+            .and_then(|persistence| persistence.durable_watermark(session_id).ok())
+            .unwrap_or(0)
+    }
+
     /// Current session sequence frontier. Used as the snapshot watermark.
     #[must_use]
     pub fn session_watermark(&self, session_id: &str) -> u64 {

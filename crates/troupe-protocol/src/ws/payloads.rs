@@ -114,6 +114,9 @@ pub struct SessionSubscribeReply {
     pub replayed: u64,
     pub log_epoch: String,
     pub head_seq: u64,
+    /// Durable confirmation watermark (the last seq confirmed on disk).
+    #[serde(default)]
+    pub durable_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_permissions: Option<Vec<Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,6 +136,9 @@ pub struct SessionSnapshotEvent {
     pub watermark: u64,
     pub head_seq: u64,
     pub log_epoch: String,
+    /// Durable confirmation watermark, decoupled from the dedup `watermark`.
+    #[serde(default)]
+    pub durable_seq: u64,
     pub events: Vec<WsEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_permissions: Option<Vec<Value>>,
@@ -151,6 +157,9 @@ pub struct SessionSnapshotEvent {
 pub struct SessionCursorReply {
     pub session_id: String,
     pub watermark: u64,
+    /// Durable confirmation watermark, decoupled from the dedup `watermark`.
+    #[serde(default)]
+    pub durable_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_epoch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 
-use super::history_install::{max_payload_seq, renderable_rows};
+use super::history_install::{max_payload_seq, renderable_rows, restored_calls};
 use super::js;
 use super::older::anchor_index;
 use super::reopen_switch::restored_switches;
@@ -55,6 +55,23 @@ fn restamp_band(rows: &[ChatMessage], prefix: &str, seq_offset: f64) -> Vec<Chat
             id: format!("{prefix}{}", row.id),
             seq: Some(row.seq.unwrap_or(0.0) + seq_offset),
             ..row.clone()
+        })
+        .collect()
+}
+
+/// `restampBand` for tool cards: same id prefix and seq offset as the page's
+/// rows so the band's timeline stays contiguous and unique.
+fn restamp_calls(calls: Vec<super::types::Object>, prefix: &str, seq_offset: f64) -> Vec<super::types::Object> {
+    calls
+        .into_iter()
+        .map(|mut call| {
+            if let Some(id) = call.get("toolCallId").and_then(Value::as_str) {
+                call.insert("toolCallId".to_owned(), Value::String(format!("{prefix}{id}")));
+            }
+            if let Some(seq) = js::finite(call.get("seq")) {
+                call.insert("seq".to_owned(), serde_json::json!(seq + seq_offset));
+            }
+            call
         })
         .collect()
 }
@@ -202,6 +219,7 @@ impl State {
                 let anchor_seq = rows[index].seq.unwrap_or(0.0);
                 let head_seq = head.seq.unwrap_or(0.0);
                 let mut page = restamp_band(&rows[index.saturating_sub(count)..index], &origin.prefix, head_seq - anchor_seq);
+                let mut seq_offset = head_seq - anchor_seq;
                 // A live-spliced band keeps its bubbles' renderer seqs while the source log spaces
                 // them by host seq; a page that would sink below the band's separator packs right
                 // under the head instead.
@@ -214,12 +232,19 @@ impl State {
                     for (n, row) in page.iter_mut().enumerate() {
                         row.seq = Some(head_seq - (len - n) as f64);
                     }
+                    seq_offset = page.first().and_then(|row| row.seq).unwrap_or(head_seq)
+                        - rows[index.saturating_sub(count)].seq.unwrap_or(anchor_seq);
                 }
                 if page.is_empty() {
                     return self.newest_of_previous_band(&target, count, &head_id, &origin.source_id, fx);
                 }
+                let candidates = payload
+                    .as_ref()
+                    .map(|source| restored_calls(self, source, fx))
+                    .unwrap_or_default();
+                let candidates = restamp_calls(candidates, &origin.prefix, seq_offset);
                 self.older_done(&target);
-                self.prepend_older(&target, &head_id, page, None);
+                self.prepend_older(&target, &head_id, page, None, candidates, fx);
             }
             BandRead::Previous { successor, origin, separator_seq, visited, cached } => {
                 let Some(payload) = payload else {
@@ -250,8 +275,10 @@ impl State {
                     .and_then(|sw| js::finite(sw.get("seq")));
                 let seq_offset = separator_seq - own.unwrap_or_else(|| max_payload_seq(&payload) + 1.0);
                 let page = restamp_band(&rows[rows.len().saturating_sub(count)..], &origin.prefix, seq_offset);
+                let candidates = restored_calls(self, &payload, fx);
+                let candidates = restamp_calls(candidates, &origin.prefix, seq_offset);
                 self.older_done(&target);
-                self.prepend_older(&target, &head_id, page, None);
+                self.prepend_older(&target, &head_id, page, None, candidates, fx);
             }
         }
     }

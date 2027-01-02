@@ -90,9 +90,7 @@ fn partition(messages: Vec<ChatMessage>) -> (Vec<ChatMessage>, Vec<(f64, f64)>) 
 /// `renderableRows`: the payload's messages without the hidden turns, the
 /// user bubbles normalized.
 pub(crate) fn renderable_rows(payload: &Value) -> Vec<ChatMessage> {
-    let messages: Vec<ChatMessage> =
-        serde_json::from_value(payload.get("messages").cloned().unwrap_or(json!([])))
-            .unwrap_or_default();
+    let messages = super::transcript::decode_messages_value(payload.get("messages"));
     let (mut visible, _) = partition(messages);
     for message in &mut visible {
         super::turn::normalize_user_message(message);
@@ -233,31 +231,22 @@ pub(crate) fn installable_transcript(state: &mut State, session_id: &str, payloa
 /// switch splice reads its sources with this and notes their watermarks only
 /// once the splice applies.
 pub(crate) fn project_transcript(state: &mut State, payload: &Value) -> Option<Band> {
-    serde_json::from_value::<HistoryPayload>(payload.clone()).ok()?;
-    let messages: Vec<ChatMessage> =
-        serde_json::from_value(payload.get("messages").cloned().unwrap_or(json!([]))).ok()?;
-    let (mut visible, hidden) = partition(messages);
+    let history: HistoryPayload = serde_json::from_value(payload.clone()).ok()?;
+    let decoded = history.decode();
+    let (mut visible, hidden) = partition(decoded.messages);
     for message in &mut visible {
         super::turn::normalize_user_message(message);
     }
     let mut fx = Vec::new();
-    let mut calls: Vec<Object> = payload
-        .get("toolCalls")
-        .and_then(Value::as_array)
+    let mut calls: Vec<Object> = decoded
+        .tool_calls
         .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .filter(|call| {
-            call.get("toolCallId")
-                .and_then(Value::as_str)
-                .is_some_and(|id| !id.is_empty())
-        })
         .map(|call| {
             Reader {
                 book: &mut state.book,
                 fx: &mut fx,
             }
-            .ingest(call.clone())
+            .ingest(call)
         })
         .collect();
     if visible.is_empty() {
@@ -271,25 +260,45 @@ pub(crate) fn project_transcript(state: &mut State, payload: &Value) -> Option<B
             })
         });
     }
-    let switches = payload
-        .get("switches")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|record| {
-            js::finite(record.get("seq")).is_some()
-                && record
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| !id.is_empty())
-        })
-        .cloned()
-        .collect();
     Some(Band {
         messages: visible,
         tool_calls: calls,
-        switches,
+        switches: decoded.switches,
     })
+}
+
+/// `restoredToolCalls(payload).map(withSubagentIngest)` plus hidden-turn
+/// filtering, using the shared history decoders. Used by payload install,
+/// older-page backfill and band splice so every path decodes identically.
+pub(crate) fn restored_calls(
+    state: &mut State,
+    payload: &Value,
+    fx: &mut Vec<Effect>,
+) -> Vec<Object> {
+    let messages = super::transcript::decode_messages_value(payload.get("messages"));
+    let (visible, hidden) = partition(messages);
+    let mut calls: Vec<Object> = super::transcript::decode_tool_calls_value(payload.get("toolCalls"))
+        .into_iter()
+        .map(|call| {
+            Reader {
+                book: &mut state.book,
+                fx,
+            }
+            .ingest(call)
+        })
+        .collect();
+    if visible.is_empty() {
+        calls.clear();
+    } else {
+        calls.retain(|call| {
+            js::finite(call.get("seq")).is_none_or(|seq| {
+                !hidden
+                    .iter()
+                    .any(|(start, end)| seq >= *start && seq < *end)
+            })
+        });
+    }
+    calls
 }
 
 /// `resumeMissesSession`: `session/resume` failed because the agent lacks

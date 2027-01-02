@@ -79006,7 +79006,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 28
+      "lastSeq": 28,
+      "durableSeq": 28,
+      "logEpoch": "epoch-1"
      },
      "messages": [
       {
@@ -79850,7 +79852,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 23
+      "lastSeq": 23,
+      "durableSeq": 23,
+      "logEpoch": "epoch-1"
      },
      "messages": [
       {
@@ -83138,7 +83142,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 22
+      "lastSeq": 22,
+      "durableSeq": 22,
+      "logEpoch": "epoch-1"
      },
      "messages": [
       {
@@ -83765,7 +83771,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 21
+      "lastSeq": 21,
+      "durableSeq": 21,
+      "logEpoch": "epoch-1"
      },
      "messages": [
       {
@@ -84402,7 +84410,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 24
+      "lastSeq": 24,
+      "durableSeq": 24,
+      "logEpoch": "epoch-1"
      },
      "messages": [],
      "toolCalls": [
@@ -85209,7 +85219,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 23
+      "lastSeq": 23,
+      "durableSeq": 23,
+      "logEpoch": "epoch-1"
      },
      "messages": [],
      "toolCalls": [
@@ -85760,7 +85772,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 21
+      "lastSeq": 21,
+      "durableSeq": 21,
+      "logEpoch": "epoch-1"
      },
      "messages": [],
      "toolCalls": [
@@ -86335,7 +86349,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 20
+      "lastSeq": 20,
+      "durableSeq": 20,
+      "logEpoch": "epoch-1"
      },
      "messages": [],
      "toolCalls": [
@@ -86839,7 +86855,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 26
+      "lastSeq": 26,
+      "durableSeq": 26,
+      "logEpoch": "epoch-1"
      },
      "messages": [
       {
@@ -87914,7 +87932,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 22
+      "lastSeq": 22,
+      "durableSeq": 22,
+      "logEpoch": "epoch-1"
      },
      "messages": [
       {
@@ -88756,7 +88776,9 @@
     "s1": {
      "metadata": {
       "id": "s1",
-      "lastSeq": 0
+      "lastSeq": 0,
+      "durableSeq": 0,
+      "logEpoch": "epoch-1"
      },
      "messages": [],
      "toolCalls": []
@@ -89462,7 +89484,9 @@
      "release": {
       "metadata": {
        "id": "s1",
-       "lastSeq": 20
+       "lastSeq": 20,
+       "durableSeq": 20,
+       "logEpoch": "epoch-1"
       },
       "messages": [
        {
@@ -89604,7 +89628,9 @@
      "release": {
       "metadata": {
        "id": "s1",
-       "lastSeq": 20
+       "lastSeq": 20,
+       "durableSeq": 20,
+       "logEpoch": "epoch-1"
       },
       "messages": [
        {
@@ -91009,7 +91035,9 @@
     "s2": {
      "metadata": {
       "id": "s2",
-      "lastSeq": 12
+      "lastSeq": 12,
+      "durableSeq": 12,
+      "logEpoch": "epoch-1"
      },
      "messages": [
       {

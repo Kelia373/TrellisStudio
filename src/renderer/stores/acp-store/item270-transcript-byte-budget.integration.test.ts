@@ -148,8 +148,18 @@ function payloadFor(
   toolCalls?: ToolCall[],
   status: 'active' | 'closed' = 'active'
 ): SessionPayload {
+  const maxSeq = Math.max(
+    0,
+    ...messages.map((m) => m.hostSeq ?? m.seq ?? 0),
+    ...(toolCalls ?? []).map((c) => c.seq ?? 0)
+  )
   return {
-    metadata: metadata(id, messages.length, status),
+    metadata: {
+      ...metadata(id, messages.length, status),
+      lastSeq: maxSeq,
+      durableSeq: maxSeq,
+      logEpoch: 'epoch-1'
+    },
     messages,
     ...(toolCalls ? { toolCalls } : {})
   }
@@ -225,7 +235,7 @@ describe('Item #270 global transcript byte budget', () => {
       message('v-0', 'user', 'viewed prompt', 1),
       message('v-1', 'agent', 'viewed reply', 2)
     ]
-    setCachedSessionPayload('bg', payloadFor('bg', big))
+    setCachedSessionPayload('bg', payloadFor('bg', big), { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { bg: session('bg'), view: session('view') },
       sessionIndex: [metadata('bg', big.length), metadata('view', viewed.length)],
@@ -274,7 +284,9 @@ describe('Item #270 global transcript byte budget', () => {
       message('pending-1', 'agent', `answer pending`, 2)
     ]
     const fullActive = [...old, activePrompt, streamingReply]
-    setCachedSessionPayload('active', payloadFor('active', fullActive, [oldTool, runningTool]))
+    setCachedSessionPayload('active', payloadFor('active', fullActive, [oldTool, runningTool]), {
+      hostConfirmed: true
+    })
     useAcpStore.setState({
       sessions: {
         active: session('active', { activeTurn: true, openTurnId: 'turn:active' }),
@@ -317,7 +329,7 @@ describe('Item #270 global transcript byte budget', () => {
       message('s-0', 'user', `prompt ${'x'.repeat(400)}`, 1),
       message('s-1', 'agent', `live output ${'y'.repeat(400)}`, 2, { streaming: true })
     ]
-    setCachedSessionPayload('stream', payloadFor('stream', streaming))
+    setCachedSessionPayload('stream', payloadFor('stream', streaming), { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { stream: session('stream', { activeTurn: true, openTurnId: 'turn-live' }) },
       sessionIndex: [metadata('stream', streaming.length)],
@@ -361,7 +373,7 @@ describe('Item #270 global transcript byte budget', () => {
       ]
       const payload = payloadFor(id, next)
       hostPayloads.set(id, payload)
-      setCachedSessionPayload(id, payload)
+      setCachedSessionPayload(id, payload, { hostConfirmed: true })
       useAcpStore.setState({ messages: { ...state.messages, [id]: next } })
       enforceTranscriptByteBudgetNow()
       expect(measuredTotal(useAcpStore.getState())).toBeLessThanOrEqual(budget)
@@ -402,7 +414,7 @@ describe('Item #270 global transcript byte budget', () => {
     // A closed, persisted background session with a full host payload.
     const full = payloadFor('cold', messages, toolCalls, 'closed')
     hostPayloads.set('cold', full)
-    setCachedSessionPayload('cold', full)
+    setCachedSessionPayload('cold', full, { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { cold: session('cold', { status: 'closed', deferredWake: true }) },
       sessionIndex: [metadata('cold', messages.length, 'closed')],
@@ -451,7 +463,7 @@ describe('Item #270 global transcript byte budget', () => {
     }))
     const full = payloadFor('scroll', messages, toolCalls)
     hostPayloads.set('scroll', full)
-    setCachedSessionPayload('scroll', full)
+    setCachedSessionPayload('scroll', full, { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { scroll: session('scroll') },
       sessionIndex: [metadata('scroll', messages.length)],

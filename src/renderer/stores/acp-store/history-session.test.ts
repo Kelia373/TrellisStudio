@@ -495,38 +495,42 @@ describe('acp-store', () => {
       },
       agentStatus: { ...s.agentStatus, 'agent-r': 'connected' }
     }))
-    setCachedSessionPayload('s-resume', {
-      metadata: {
-        id: 's-resume',
-        agentId: 'agent-r',
-        title: 'Resume chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        status: 'active'
-      },
-      messages: [
-        {
-          id: 'm1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hi' }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
+    setCachedSessionPayload(
+      's-resume',
+      {
+        metadata: {
+          id: 's-resume',
+          agentId: 'agent-r',
+          title: 'Resume chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          status: 'active'
         },
-        {
-          id: 'm2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'done' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 2
-        }
-      ],
-      toolCalls: [{ toolCallId: 'tc-9', kind: 'read', status: 'completed', timestamp: 5, seq: 3 }]
-    })
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hi' }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          },
+          {
+            id: 'm2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'done' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 2
+          }
+        ],
+        toolCalls: [{ toolCallId: 'tc-9', kind: 'read', status: 'completed', timestamp: 5, seq: 3 }]
+      },
+      { hostConfirmed: true }
+    )
     ;(invoke as ReturnType<typeof vi.fn>).mockResolvedValueOnce({})
     await useAcpStore.getState().openHistorySession('s-resume')
     expect(invoke).toHaveBeenCalledWith('acp_resume_session', {
@@ -568,38 +572,42 @@ describe('acp-store', () => {
       },
       agentStatus: { ...s.agentStatus, 'agent-r': 'connected' }
     }))
-    setCachedSessionPayload('s-resume-fail', {
-      metadata: {
-        id: 's-resume-fail',
-        agentId: 'agent-r',
-        title: 'Resume chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        status: 'active'
-      },
-      messages: [
-        {
-          id: 'm1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hi' }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
+    setCachedSessionPayload(
+      's-resume-fail',
+      {
+        metadata: {
+          id: 's-resume-fail',
+          agentId: 'agent-r',
+          title: 'Resume chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          status: 'active'
         },
-        {
-          id: 'm2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'done' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 2
-        }
-      ],
-      toolCalls: [{ toolCallId: 'tc-f', kind: 'edit', status: 'completed', timestamp: 5, seq: 2 }]
-    })
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hi' }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          },
+          {
+            id: 'm2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'done' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 2
+          }
+        ],
+        toolCalls: [{ toolCallId: 'tc-f', kind: 'edit', status: 'completed', timestamp: 5, seq: 2 }]
+      },
+      { hostConfirmed: true }
+    )
     ;(invoke as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('agent gone'))
     await expect(useAcpStore.getState().openHistorySession('s-resume-fail')).rejects.toThrow(
       'agent gone'
@@ -1260,20 +1268,24 @@ describe('acp-store', () => {
         { id: 'srv-ctx7', type: 'stdio', name: 'context7', command: 'ctx7', args: [], env: [] }
       ]
     }))
-    setCachedSessionPayload('s-mcp', {
-      metadata: {
-        id: 's-mcp',
-        agentId: 'agent-1',
-        title: 'Reaped chat',
-        cwd: '/w',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 0,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-mcp',
+      {
+        metadata: {
+          id: 's-mcp',
+          agentId: 'agent-1',
+          title: 'Reaped chat',
+          cwd: '/w',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 0,
+          status: 'closed'
+        },
+        messages: []
       },
-      messages: []
-    })
+      { hostConfirmed: true }
+    )
     ;(invoke as ReturnType<typeof vi.fn>).mockResolvedValueOnce({})
     // No options — exactly what idle-stop auto-resume passes.
     await useAcpStore.getState().openHistorySession('s-mcp')

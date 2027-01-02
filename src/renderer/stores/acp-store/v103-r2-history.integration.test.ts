@@ -152,8 +152,18 @@ function indexEntry(id: string, count = 1) {
 }
 
 function payload(id: string, messages: ChatMessage[], toolCalls?: ToolCall[]): SessionPayload {
+  const maxSeq = Math.max(
+    0,
+    ...messages.map((m) => m.hostSeq ?? m.seq ?? 0),
+    ...(toolCalls ?? []).map((c) => c.seq ?? 0)
+  )
   return {
-    metadata: indexEntry(id, messages.length),
+    metadata: {
+      ...indexEntry(id, messages.length),
+      lastSeq: maxSeq,
+      durableSeq: maxSeq,
+      logEpoch: 'epoch-1'
+    },
     messages,
     ...(toolCalls ? { toolCalls } : {})
   }
@@ -231,7 +241,7 @@ describe('V1.0.3 R2 history safety', () => {
         hostSeq: undefined
       })
     ]
-    setCachedSessionPayload('s1', payload('s1', [live[0]]))
+    setCachedSessionPayload('s1', payload('s1', [live[0]]), { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { s1: session('s1') },
       sessionIndex: [indexEntry('s1', 1)],
@@ -255,7 +265,7 @@ describe('V1.0.3 R2 history safety', () => {
       message('a1', 'agent', 'first reply', 2)
     ]
     const host = payload('s1', original)
-    setCachedSessionPayload('s1', host)
+    setCachedSessionPayload('s1', host, { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { s1: session('s1') },
       sessionIndex: [indexEntry('s1', 2)],
@@ -399,7 +409,7 @@ describe('V1.0.3 R2 history safety', () => {
     const all = [...oldMessages, activePrompt, activeReply]
     const host = payload('s1', all, [oldRead])
     host.metadata.lastSeq = 101
-    setCachedSessionPayload('s1', host)
+    setCachedSessionPayload('s1', host, { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { s1: session('s1', { activeTurn: true, openTurnId: 'turn-1' }) },
       sessionIndex: [indexEntry('s1', 4)],
@@ -430,7 +440,7 @@ describe('V1.0.3 R2 history safety', () => {
       message('prompt', 'user', `active prompt ${'x'.repeat(1000)}`, 100),
       message('reply', 'agent', `active reply ${'y'.repeat(1000)}`, 101, { streaming: true })
     ]
-    setCachedSessionPayload('s1', payload('s1', messages, [activeRead]))
+    setCachedSessionPayload('s1', payload('s1', messages, [activeRead]), { hostConfirmed: true })
     useAcpStore.setState({
       sessions: { s1: session('s1', { activeTurn: true, openTurnId: 'turn-1' }) },
       sessionIndex: [indexEntry('s1', 2)],

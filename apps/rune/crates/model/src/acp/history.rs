@@ -148,7 +148,7 @@ fn turn_active(error: &HostError) -> bool {
 }
 
 impl State {
-    fn reopen_generation(&self, session_id: &str) -> u64 {
+    pub(super) fn reopen_generation(&self, session_id: &str) -> u64 {
         self.book
             .history
             .generations

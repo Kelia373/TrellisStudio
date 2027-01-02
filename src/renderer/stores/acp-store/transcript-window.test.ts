@@ -441,6 +441,8 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       createdAt: 0,
       lastActivityAt: 0,
       messageCount: count,
+      lastSeq: count,
+      durableSeq: count,
       status: 'active' as const
     }
   }
@@ -461,7 +463,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const sid = 's-trim'
     seedSession(sid, 'agent-1', false)
     const fullMessages = largeMessages(20)
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 20), messages: fullMessages })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 20), messages: fullMessages },
+      { hostConfirmed: true }
+    )
     const liveWindow = fullMessages.map((m, i) => (i === 19 ? { ...m, streaming: true } : m))
     useAcpStore.setState({ activeSessionId: sid, messages: { [sid]: liveWindow } })
     _setTranscriptByteBudgetForTesting(6000)
@@ -588,20 +594,24 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         seq: i
       })
     )
-    setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 1),
-      messages: [
-        {
-          id: 'm1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hi' }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
-        }
-      ],
-      toolCalls: manyCalls
-    })
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: fakeMetadata(sid, 1),
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hi' }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          }
+        ],
+        toolCalls: manyCalls
+      },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       agents: { 'agent-1': { id: 'agent-1', capabilities: { loadSession: true } } },
       agentStatus: { 'agent-1': 'connected' }
@@ -618,7 +628,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const sid = 's-older'
     seedSession(sid, 'agent-1', false)
     const fullMessages = buildMessages(401)
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 401), messages: fullMessages })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 401), messages: fullMessages },
+      { hostConfirmed: true }
+    )
     // Live window starts at m150 (trimmed) — [m150..m400] (251 messages).
     useAcpStore.setState({ messages: { [sid]: fullMessages.slice(150) } })
     expect(useAcpStore.getState().messages[sid][0].id).toBe('m150')
@@ -652,7 +666,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const sid = 's-older-result'
     seedSession(sid, 'agent-1', false)
     const fullMessages = buildMessages(401)
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 401), messages: fullMessages })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 401), messages: fullMessages },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({ messages: { [sid]: fullMessages.slice(300) } })
 
     const first = useAcpStore.getState().loadOlderMessages(sid, 50)
@@ -675,7 +693,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const sid = 's-seq-anchor'
     seedSession(sid, 'agent-1', false)
     const fullMessages = buildMessages(401)
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 401), messages: fullMessages })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 401), messages: fullMessages },
+      { hostConfirmed: true }
+    )
     // Live window: head carries a drifted id but a seq inside the persisted
     // domain (152). Anchoring by id misses; seq finds m152 → prepend m102..m151.
     const drifted = { ...fullMessages[152], id: 'snapshot:agent:152-drifted' }
@@ -697,10 +719,14 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     // idempotent, nothing prepended.
     const sid2 = 's-seq-before-head'
     seedSession(sid2, 'agent-1', false)
-    setCachedSessionPayload(sid2, {
-      metadata: fakeMetadata(sid2, 401),
-      messages: fullMessages
-    })
+    setCachedSessionPayload(
+      sid2,
+      {
+        metadata: fakeMetadata(sid2, 401),
+        messages: fullMessages
+      },
+      { hostConfirmed: true }
+    )
     const early = { ...fullMessages[0], id: 'msg-live-only', seq: undefined }
     useAcpStore.setState({ messages: { [sid2]: [early, ...fullMessages.slice(1)] } })
     await useAcpStore.getState().loadOlderMessages(sid2, 50)
@@ -744,7 +770,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         seq: 11
       }
     ]
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 6), messages: persisted })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 6), messages: persisted },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid]: [
@@ -809,7 +839,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         seq: 2
       }
     ]
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 2), messages: persisted })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 2), messages: persisted },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid]: [
@@ -879,7 +913,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         seq: 11
       }
     ]
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 4), messages: persisted })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 4), messages: persisted },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid]: [
@@ -950,7 +988,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         seq: 11
       }
     ]
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 4), messages: persisted })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 4), messages: persisted },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid]: [
@@ -980,7 +1022,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     // (live `\uE006` token ↔ persisted resource_link evidence match).
     const sid2 = 's-twin-file-fold'
     seedSession(sid2, 'agent-1', false)
-    setCachedSessionPayload(sid2, { metadata: fakeMetadata(sid2, 4), messages: persisted })
+    setCachedSessionPayload(
+      sid2,
+      { metadata: fakeMetadata(sid2, 4), messages: persisted },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid2]: [
@@ -1033,7 +1079,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         seq: 11
       }
     ]
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 4), messages: persisted })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 4), messages: persisted },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid]: [
@@ -1098,7 +1148,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         seq: 11
       }
     ]
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 4), messages: persisted })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 4), messages: persisted },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid]: [
@@ -1173,7 +1227,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         seq: 11
       }
     ]
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 4), messages: persisted })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 4), messages: persisted },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid]: [
@@ -1217,7 +1275,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         ? { ...m, role: 'user' as const, blocks: [{ type: 'text', text: 'continue' }] }
         : m
     )
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 400), messages: fullMessages })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 400), messages: fullMessages },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({ messages: { [sid]: fullMessages.slice(100) } })
 
     await useAcpStore.getState().loadOlderMessages(sid, 50)
@@ -1234,7 +1296,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const fullMessages = buildMessages(10).map((m) =>
       m.id === 'm2' ? { ...m, blocks: [{ type: 'text', text: 'continue' }] } : m
     )
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 10), messages: fullMessages })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 10), messages: fullMessages },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid]: [
@@ -1286,7 +1352,11 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       row('snapshot:agent:11', 'agent', 'working', 11),
       row('snapshot:agent:12', 'agent', 'tail', 12)
     ]
-    setCachedSessionPayload(sid, { metadata: fakeMetadata(sid, 5), messages: persisted })
+    setCachedSessionPayload(
+      sid,
+      { metadata: fakeMetadata(sid, 5), messages: persisted },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid]: [
@@ -1325,10 +1395,14 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       row('snapshot:agent:6', 'agent', 'first answer', 6),
       row('snapshot:agent:15', 'agent', 'second answer', 15)
     ]
-    setCachedSessionPayload(sid, {
-      metadata: { ...fakeMetadata(sid, 4), lastSeq: 20 },
-      messages: persisted
-    })
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: { ...fakeMetadata(sid, 4), lastSeq: 20, durableSeq: 20 },
+        messages: persisted
+      },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       messages: {
         [sid]: [
@@ -1466,11 +1540,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       })
     )
     const inFlight: ToolCall = { toolCallId: 'live-1', status: 'in_progress', seq: 600 }
-    setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 2),
-      messages: window.payloadMessages,
-      toolCalls: [...finished, inFlight]
-    })
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: fakeMetadata(sid, 2),
+        messages: window.payloadMessages,
+        toolCalls: [...finished, inFlight]
+      },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       activeSessionId: sid,
       messages: { [sid]: window.liveMessages },
@@ -1503,11 +1581,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         rawInput: { blob: 'x'.repeat(500) }
       })
     )
-    setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 2),
-      messages: window.payloadMessages,
-      toolCalls: finished
-    })
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: fakeMetadata(sid, 2),
+        messages: window.payloadMessages,
+        toolCalls: finished
+      },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       activeSessionId: sid,
       messages: { [sid]: window.liveMessages },
@@ -1548,11 +1630,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         rawInput: { blob: 'x'.repeat(500) }
       })
     )
-    setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 2),
-      messages: window.payloadMessages,
-      toolCalls: [dispatch, ...children]
-    })
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: fakeMetadata(sid, 2),
+        messages: window.payloadMessages,
+        toolCalls: [dispatch, ...children]
+      },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       activeSessionId: sid,
       messages: { [sid]: window.liveMessages },
@@ -1597,11 +1683,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       })
     )
     const all = [edit, ...reads]
-    setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 2),
-      messages: window.payloadMessages,
-      toolCalls: all
-    })
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: fakeMetadata(sid, 2),
+        messages: window.payloadMessages,
+        toolCalls: all
+      },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       activeSessionId: sid,
       messages: { [sid]: window.liveMessages },
@@ -1645,11 +1735,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       })
     )
     const all = [move, ...reads]
-    setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 2),
-      messages: window.payloadMessages,
-      toolCalls: all
-    })
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: fakeMetadata(sid, 2),
+        messages: window.payloadMessages,
+        toolCalls: all
+      },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       activeSessionId: sid,
       messages: { [sid]: window.liveMessages },
@@ -1687,11 +1781,15 @@ describe('acp-store live window + lazy-load + coalescing', () => {
       })
     )
     const all = [edit, ...reads]
-    setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 2),
-      messages: window.payloadMessages,
-      toolCalls: all
-    })
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: fakeMetadata(sid, 2),
+        messages: window.payloadMessages,
+        toolCalls: all
+      },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       activeSessionId: sid,
       messages: { [sid]: window.liveMessages },
@@ -1744,20 +1842,24 @@ describe('acp-store live window + lazy-load + coalescing', () => {
         seq: i
       })
     )
-    setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 1),
-      messages: [
-        {
-          id: 'm1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hi' }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
-        }
-      ],
-      toolCalls: summaries
-    })
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: fakeMetadata(sid, 1),
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hi' }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          }
+        ],
+        toolCalls: summaries
+      },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState({
       agents: { 'agent-1': { id: 'agent-1', capabilities: { loadSession: true } } },
       agentStatus: { 'agent-1': 'connected' }
@@ -1840,27 +1942,31 @@ describe('acp-store live window + lazy-load + coalescing', () => {
   it('(i) reopening a still-streamming session tail-installs and gap-replays cleanly', async () => {
     const sid = 's-reopen-stream'
     // Durable host history: user prompt + agent reply (the last one mid-turn).
-    setCachedSessionPayload(sid, {
-      metadata: fakeMetadata(sid, 2),
-      messages: [
-        {
-          id: 'u1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hi' }],
-          streaming: false,
-          timestamp: 0,
-          seq: 1
-        },
-        {
-          id: 'a1',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'partial ' }],
-          streaming: true,
-          timestamp: 1,
-          seq: 2
-        }
-      ]
-    })
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: fakeMetadata(sid, 2),
+        messages: [
+          {
+            id: 'u1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hi' }],
+            streaming: false,
+            timestamp: 0,
+            seq: 1
+          },
+          {
+            id: 'a1',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'partial ' }],
+            streaming: true,
+            timestamp: 1,
+            seq: 2
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
     useAcpStore.setState((s) => ({
       agents: {
         ...s.agents,
@@ -2275,21 +2381,25 @@ describe('acp-store history continuity across switches and background events', (
     const sid = 's-long-switch'
     seedSession(sid, 'agent-1', true)
     const full = buildMessages(420)
-    setCachedSessionPayload(sid, {
-      metadata: {
-        id: sid,
-        agentId: 'agent-1',
-        title: 'Long',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 0,
-        lastActivityAt: 0,
-        messageCount: 420,
-        status: 'active',
-        lastSeq: 419
+    setCachedSessionPayload(
+      sid,
+      {
+        metadata: {
+          id: sid,
+          agentId: 'agent-1',
+          title: 'Long',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 0,
+          lastActivityAt: 0,
+          messageCount: 420,
+          status: 'active',
+          lastSeq: 419
+        },
+        messages: full
       },
-      messages: full
-    })
+      { hostConfirmed: true }
+    )
     // Live window already trimmed to the newest 300 messages.
     useAcpStore.setState({ messages: { [sid]: full.slice(120) } })
 

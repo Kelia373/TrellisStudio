@@ -1628,83 +1628,91 @@ describe('switchAgent (story 3)', () => {
         's-new': { ...s.sessions['s-new']!, status: 'closed' as const }
       }
     }))
-    setCachedSessionPayload('s-old', {
-      metadata: {
-        id: 's-old',
-        agentId: 'agent-old',
-        agentConfigId: 'cfg-old',
-        title: 'Old chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        lastSeq: 3,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello old agent' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
+    setCachedSessionPayload(
+      's-old',
+      {
+        metadata: {
+          id: 's-old',
+          agentId: 'agent-old',
+          agentConfigId: 'cfg-old',
+          title: 'Old chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          lastSeq: 3,
+          status: 'closed'
         },
-        {
-          id: 'snapshot:agent:2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'old agent reply' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 2
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-3',
-          fromConfigId: 'cfg-old',
-          toConfigId: 'cfg-new',
-          newSessionId: 's-new',
-          summaryText: 'Handoff summary',
-          timestamp: 3,
-          seq: 3
-        }
-      ]
-    })
-    setCachedSessionPayload('s-new', {
-      metadata: {
-        id: 's-new',
-        agentId: 'agent-new',
-        agentConfigId: 'cfg-new',
-        title: 'Continuation',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 4,
-        lastActivityAt: 8,
-        messageCount: 2,
-        lastSeq: 2,
-        status: 'closed'
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello old agent' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'snapshot:agent:2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'old agent reply' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 2
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-3',
+            fromConfigId: 'cfg-old',
+            toConfigId: 'cfg-new',
+            newSessionId: 's-new',
+            summaryText: 'Handoff summary',
+            timestamp: 3,
+            seq: 3
+          }
+        ]
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'the handoff wire' }],
-          streaming: false,
-          timestamp: 4,
-          seq: 1
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-new',
+      {
+        metadata: {
+          id: 's-new',
+          agentId: 'agent-new',
+          agentConfigId: 'cfg-new',
+          title: 'Continuation',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 4,
+          lastActivityAt: 8,
+          messageCount: 2,
+          lastSeq: 2,
+          status: 'closed'
         },
-        {
-          id: 'snapshot:agent:2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'new agent reply' }],
-          streaming: false,
-          timestamp: 5,
-          seq: 2
-        }
-      ] as never
-    })
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'the handoff wire' }],
+            streaming: false,
+            timestamp: 4,
+            seq: 1
+          },
+          {
+            id: 'snapshot:agent:2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'new agent reply' }],
+            streaming: false,
+            timestamp: 5,
+            seq: 2
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     _setAcpTransportForTests({
       historyMode: () => 'server',
@@ -1775,22 +1783,26 @@ describe('switchAgent (story 3)', () => {
     // The new session's durable payload is already cached (host-owned), so
     // trimming the merged list is lossless — the oldest spliced records fall
     // out of the live window instead of growing it unboundedly.
-    setCachedSessionPayload('s-new', {
-      metadata: {
-        id: 's-new',
-        agentId: 'agent-new',
-        agentConfigId: 'cfg-new',
-        title: 'Continuation',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 1,
-        messageCount: 0,
-        lastSeq: 0,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-new',
+      {
+        metadata: {
+          id: 's-new',
+          agentId: 'agent-new',
+          agentConfigId: 'cfg-new',
+          title: 'Continuation',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 1,
+          messageCount: 0,
+          lastSeq: 0,
+          status: 'closed'
+        },
+        messages: [] as never
       },
-      messages: [] as never
-    })
+      { hostConfirmed: true }
+    )
     await useAcpStore.getState().armAgentSwitch('s-old', 'cfg-new')
     await useAcpStore.getState().sendPrompt('s-old', 'continue')
     await flushTurnEnd()
@@ -1850,42 +1862,46 @@ describe('switchAgent (story 3)', () => {
         's-old': { ...s.sessions['s-old']!, status: 'closed' as const }
       }
     }))
-    setCachedSessionPayload('s-old', {
-      metadata: {
-        id: 's-old',
-        agentId: 'agent-old',
-        agentConfigId: 'cfg-old',
-        title: 'Old chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        lastSeq: 2,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-old',
+      {
+        metadata: {
+          id: 's-old',
+          agentId: 'agent-old',
+          agentConfigId: 'cfg-old',
+          title: 'Old chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          lastSeq: 2,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello old agent' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-2',
+            fromConfigId: 'cfg-old',
+            toConfigId: 'cfg-new',
+            newSessionId: 's-new',
+            summaryText: 'Handoff summary',
+            timestamp: 2,
+            seq: 2
+          }
+        ]
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello old agent' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-2',
-          fromConfigId: 'cfg-old',
-          toConfigId: 'cfg-new',
-          newSessionId: 's-new',
-          summaryText: 'Handoff summary',
-          timestamp: 2,
-          seq: 2
-        }
-      ]
-    })
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     _setAcpTransportForTests({
       historyMode: () => 'server',
@@ -1954,67 +1970,75 @@ describe('switchAgent (story 3)', () => {
     }))
     // Durable payloads: the target's own log (post-switch turns only) plus
     // the source's log carrying the marker (what resplice re-splices).
-    setCachedSessionPayload('s-new', {
-      metadata: {
-        id: 's-new',
-        agentId: 'agent-new',
-        agentConfigId: 'cfg-new',
-        title: 'Continuation',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        lastSeq: 1,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-new',
+      {
+        metadata: {
+          id: 's-new',
+          agentId: 'agent-new',
+          agentConfigId: 'cfg-new',
+          title: 'Continuation',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          lastSeq: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'snapshot:agent:1',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'new agent reply' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 1
+          }
+        ] as never
       },
-      messages: [
-        {
-          id: 'snapshot:agent:1',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'new agent reply' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 1
-        }
-      ] as never
-    })
-    setCachedSessionPayload('s-old', {
-      metadata: {
-        id: 's-old',
-        agentId: 'agent-old',
-        agentConfigId: 'cfg-old',
-        title: 'Old chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        lastSeq: 2,
-        status: 'closed'
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-old',
+      {
+        metadata: {
+          id: 's-old',
+          agentId: 'agent-old',
+          agentConfigId: 'cfg-old',
+          title: 'Old chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          lastSeq: 2,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello old agent' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-2',
+            fromConfigId: 'cfg-old',
+            toConfigId: 'cfg-new',
+            newSessionId: 's-new',
+            summaryText: 'Handoff summary',
+            timestamp: 2,
+            seq: 2
+          }
+        ]
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello old agent' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-2',
-          fromConfigId: 'cfg-old',
-          toConfigId: 'cfg-new',
-          newSessionId: 's-new',
-          summaryText: 'Handoff summary',
-          timestamp: 2,
-          seq: 2
-        }
-      ]
-    })
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     _setAcpTransportForTests({
       historyMode: () => 'server',
@@ -2097,37 +2121,45 @@ describe('switchAgent (story 3)', () => {
       timestamp: seq,
       seq
     })
-    setCachedSessionPayload('s-new', {
-      metadata: {
-        id: 's-new',
-        agentId: 'agent-new',
-        agentConfigId: 'cfg-new',
-        title: 'Continuation',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        lastSeq: 1,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-new',
+      {
+        metadata: {
+          id: 's-new',
+          agentId: 'agent-new',
+          agentConfigId: 'cfg-new',
+          title: 'Continuation',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          lastSeq: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'snapshot:agent:1',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'new agent reply' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 1
+          }
+        ] as never
       },
-      messages: [
-        {
-          id: 'snapshot:agent:1',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'new agent reply' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 1
-        }
-      ] as never
-    })
+      { hostConfirmed: true }
+    )
     // The cache holds the source as it was before the switch: no marker, and
     // none of the turns the host has since written.
-    setCachedSessionPayload('s-old', {
-      metadata: { ...sourceMetadata, messageCount: 1, lastSeq: 1 },
-      messages: [sourceTurn(1, 'hello old agent')] as never
-    })
+    setCachedSessionPayload(
+      's-old',
+      {
+        metadata: { ...sourceMetadata, messageCount: 1, lastSeq: 1 },
+        messages: [sourceTurn(1, 'hello old agent')] as never
+      },
+      { hostConfirmed: true }
+    )
     const hostSource = {
       metadata: { ...sourceMetadata, messageCount: 2, lastSeq: 3 },
       messages: [sourceTurn(1, 'hello old agent'), sourceTurn(2, 'newest old turn')],
@@ -2204,67 +2236,75 @@ describe('switchAgent (story 3)', () => {
       toolCalls: { ...s.toolCalls, 's-new': [] },
       agentSwitches: { ...s.agentSwitches, 's-new': [] }
     }))
-    setCachedSessionPayload('s-new', {
-      metadata: {
-        id: 's-new',
-        agentId: 'agent-new',
-        agentConfigId: 'cfg-new',
-        title: 'Continuation',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        lastSeq: 1,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-new',
+      {
+        metadata: {
+          id: 's-new',
+          agentId: 'agent-new',
+          agentConfigId: 'cfg-new',
+          title: 'Continuation',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          lastSeq: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'snapshot:agent:1',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'new agent reply' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 1
+          }
+        ] as never
       },
-      messages: [
-        {
-          id: 'snapshot:agent:1',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'new agent reply' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 1
-        }
-      ] as never
-    })
-    setCachedSessionPayload('s-old', {
-      metadata: {
-        id: 's-old',
-        agentId: 'agent-old',
-        agentConfigId: 'cfg-old',
-        title: 'Old chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        lastSeq: 2,
-        status: 'closed'
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-old',
+      {
+        metadata: {
+          id: 's-old',
+          agentId: 'agent-old',
+          agentConfigId: 'cfg-old',
+          title: 'Old chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          lastSeq: 2,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello old agent' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-2',
+            fromConfigId: 'cfg-old',
+            toConfigId: 'cfg-new',
+            newSessionId: 's-new',
+            summaryText: 'Handoff summary',
+            timestamp: 2,
+            seq: 2
+          }
+        ]
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello old agent' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-2',
-          fromConfigId: 'cfg-old',
-          toConfigId: 'cfg-new',
-          newSessionId: 's-new',
-          summaryText: 'Handoff summary',
-          timestamp: 2,
-          seq: 2
-        }
-      ]
-    })
+      { hostConfirmed: true }
+    )
     vi.mocked(reloadSessionPayloadFromHost).mockRejectedValue(new Error('ACP_HISTORY_GET_FAILED'))
     _setAcpTransportForTests({
       historyMode: () => 'tauri_store',
@@ -2295,75 +2335,83 @@ describe('switchAgent (story 3)', () => {
     // settles must still redirect (the delegated open coalesces onto the
     // in-flight promise), not fall back to the stale standalone view.
     _clearPayloadCacheForTesting()
-    setCachedSessionPayload('s-old', {
-      metadata: {
-        id: 's-old',
-        agentId: 'agent-old',
-        agentConfigId: 'cfg-old',
-        title: 'Old chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        lastSeq: 2,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello old agent' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-2',
-          fromConfigId: 'cfg-old',
-          toConfigId: 'cfg-new',
-          newSessionId: 's-new',
-          summaryText: 'Handoff summary',
-          timestamp: 2,
-          seq: 2
-        }
-      ]
-    })
-    setCachedSessionPayload('s-new', {
-      metadata: {
-        id: 's-new',
-        agentId: 'agent-new',
-        agentConfigId: 'cfg-new',
-        title: 'Continuation',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 1,
-        lastSeq: 1,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-0',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'continue the work' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 0
+    setCachedSessionPayload(
+      's-old',
+      {
+        metadata: {
+          id: 's-old',
+          agentId: 'agent-old',
+          agentConfigId: 'cfg-old',
+          title: 'Old chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          lastSeq: 2,
+          status: 'closed'
         },
-        {
-          id: 'snapshot:agent:1',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'new agent reply' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 1
-        }
-      ] as never
-    })
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello old agent' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-2',
+            fromConfigId: 'cfg-old',
+            toConfigId: 'cfg-new',
+            newSessionId: 's-new',
+            summaryText: 'Handoff summary',
+            timestamp: 2,
+            seq: 2
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-new',
+      {
+        metadata: {
+          id: 's-new',
+          agentId: 'agent-new',
+          agentConfigId: 'cfg-new',
+          title: 'Continuation',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          lastSeq: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-0',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'continue the work' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 0
+          },
+          {
+            id: 'snapshot:agent:1',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'new agent reply' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 1
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     // Hold s-new's resume load mid-flight so openHistorySessionInner has
     // already installed its entry into inFlightHistoryOpens when the source
     // open runs — the timing hole the cycle guard misread as a loop.
@@ -2651,23 +2699,28 @@ describe('switchAgent (story 3)', () => {
       messages: Row[],
       switches: AgentSwitchRecord[] = []
     ): void {
-      setCachedSessionPayload(id, {
-        metadata: {
-          id,
-          agentId,
-          agentConfigId,
-          title: id,
-          cwd: '/work',
-          projectId: 'p1',
-          createdAt: 1,
-          lastActivityAt: 2,
-          messageCount: messages.length,
-          lastSeq: Math.max(0, ...messages.map((m) => m.seq), ...switches.map((sw) => sw.seq)),
-          status: 'closed'
+      setCachedSessionPayload(
+        id,
+        {
+          metadata: {
+            id,
+            agentId,
+            agentConfigId,
+            title: id,
+            cwd: '/work',
+            projectId: 'p1',
+            createdAt: 1,
+            lastActivityAt: 2,
+            messageCount: messages.length,
+            lastSeq: Math.max(0, ...messages.map((m) => m.seq), ...switches.map((sw) => sw.seq)),
+            durableSeq: Math.max(0, ...messages.map((m) => m.seq), ...switches.map((sw) => sw.seq)),
+            status: 'closed'
+          },
+          messages: rows(messages),
+          switches
         },
-        messages: rows(messages),
-        switches
-      })
+        { hostConfirmed: true }
+      )
     }
     const texts = (id: string): Array<string | undefined> =>
       (useAcpStore.getState().messages[id] ?? []).map(
@@ -3300,87 +3353,95 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
 
   it('REDIRECT: reopening a switched chat continues on the new agent/session', async () => {
     // OLD session payload: pre-switch transcript + the switch marker.
-    setCachedSessionPayload('s-old', {
-      metadata: {
-        id: 's-old',
-        agentId: 'agent-old',
-        agentConfigId: 'cfg-old',
-        title: 'Switched chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 10,
-        messageCount: 2,
-        lastSeq: 3,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello old agent' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
+    setCachedSessionPayload(
+      's-old',
+      {
+        metadata: {
+          id: 's-old',
+          agentId: 'agent-old',
+          agentConfigId: 'cfg-old',
+          title: 'Switched chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 10,
+          messageCount: 2,
+          lastSeq: 3,
+          status: 'closed'
         },
-        {
-          id: 'snapshot:agent:2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'old agent reply' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 2
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-3',
-          fromConfigId: 'cfg-old',
-          toConfigId: 'cfg-new',
-          newSessionId: 's-new',
-          summaryText: 'Handoff summary',
-          timestamp: 3,
-          seq: 3
-        }
-      ]
-    })
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello old agent' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'snapshot:agent:2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'old agent reply' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 2
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-3',
+            fromConfigId: 'cfg-old',
+            toConfigId: 'cfg-new',
+            newSessionId: 's-new',
+            summaryText: 'Handoff summary',
+            timestamp: 3,
+            seq: 3
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
     // NEW session payload: the continuation turns. REALISTIC shape — the
     // host assigns per-session seqs, so the new session's log restarts at 1
     // (a namespace that would collide with the old records without the
     // splice's re-stamping).
-    setCachedSessionPayload('s-new', {
-      metadata: {
-        id: 's-new',
-        agentId: 'agent-new',
-        agentConfigId: 'cfg-new',
-        title: 'Continuation',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 4,
-        lastActivityAt: 8,
-        messageCount: 2,
-        lastSeq: 2,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'new agent please continue' }],
-          streaming: false,
-          timestamp: 4,
-          seq: 1
+    setCachedSessionPayload(
+      's-new',
+      {
+        metadata: {
+          id: 's-new',
+          agentId: 'agent-new',
+          agentConfigId: 'cfg-new',
+          title: 'Continuation',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 4,
+          lastActivityAt: 8,
+          messageCount: 2,
+          lastSeq: 2,
+          status: 'closed'
         },
-        {
-          id: 'snapshot:agent:2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'new agent reply' }],
-          streaming: false,
-          timestamp: 5,
-          seq: 2
-        }
-      ] as never
-    })
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'new agent please continue' }],
+            streaming: false,
+            timestamp: 4,
+            seq: 1
+          },
+          {
+            id: 'snapshot:agent:2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'new agent reply' }],
+            streaming: false,
+            timestamp: 5,
+            seq: 2
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     _setAcpTransportForTests({
       historyMode: () => 'server',
@@ -3461,48 +3522,56 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
       timestamp: 3,
       seq: 3
     }
-    setCachedSessionPayload('s-old', {
-      metadata: {
-        id: 's-old',
-        agentId: 'agent-old',
-        agentConfigId: 'cfg-old',
-        title: 'Switched chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 10,
-        messageCount: 1,
-        lastSeq: 3,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-old',
+      {
+        metadata: {
+          id: 's-old',
+          agentId: 'agent-old',
+          agentConfigId: 'cfg-old',
+          title: 'Switched chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 10,
+          messageCount: 1,
+          lastSeq: 3,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello old agent' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          }
+        ] as never,
+        switches: [marker]
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello old agent' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
-        }
-      ] as never,
-      switches: [marker]
-    })
-    setCachedSessionPayload('s-new', {
-      metadata: {
-        id: 's-new',
-        agentId: 'agent-new',
-        agentConfigId: 'cfg-new',
-        title: 'Continuation',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 4,
-        lastActivityAt: 8,
-        messageCount: 0,
-        lastSeq: 0,
-        status: 'closed'
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-new',
+      {
+        metadata: {
+          id: 's-new',
+          agentId: 'agent-new',
+          agentConfigId: 'cfg-new',
+          title: 'Continuation',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 4,
+          lastActivityAt: 8,
+          messageCount: 0,
+          lastSeq: 0,
+          status: 'closed'
+        },
+        messages: [] as never
       },
-      messages: [] as never
-    })
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     const sendPromptBlocks = vi.fn(async () => ({}))
     _setAcpTransportForTests({
@@ -3547,39 +3616,43 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
   })
 
   it('UNSWITCHED: reopening a chat with no switch markers takes the original path', async () => {
-    setCachedSessionPayload('s-plain', {
-      metadata: {
-        id: 's-plain',
-        agentId: 'agent-plain',
-        agentConfigId: 'cfg-plain',
-        title: 'Plain chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        lastSeq: 2,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hi' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
+    setCachedSessionPayload(
+      's-plain',
+      {
+        metadata: {
+          id: 's-plain',
+          agentId: 'agent-plain',
+          agentConfigId: 'cfg-plain',
+          title: 'Plain chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          lastSeq: 2,
+          status: 'closed'
         },
-        {
-          id: 'snapshot:agent:2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'hello' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 2
-        }
-      ] as never
-    })
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hi' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'snapshot:agent:2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'hello' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 2
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     _setAcpTransportForTests({
       historyMode: () => 'server',
@@ -3609,51 +3682,55 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
   })
 
   it('CORRUPT: a missing newSessionId degrades to the original reopen path', async () => {
-    setCachedSessionPayload('s-corrupt', {
-      metadata: {
-        id: 's-corrupt',
-        agentId: 'agent-corrupt',
-        agentConfigId: 'cfg-old',
-        title: 'Corrupt marker chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 3,
-        messageCount: 2,
-        lastSeq: 3,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
+    setCachedSessionPayload(
+      's-corrupt',
+      {
+        metadata: {
+          id: 's-corrupt',
+          agentId: 'agent-corrupt',
+          agentConfigId: 'cfg-old',
+          title: 'Corrupt marker chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 3,
+          messageCount: 2,
+          lastSeq: 3,
+          status: 'closed'
         },
-        {
-          id: 'snapshot:agent:2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'reply' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 2
-        }
-      ] as never,
-      // Corrupt record: empty newSessionId (the documented degraded shape).
-      switches: [
-        {
-          id: 'switch:seq-3',
-          fromConfigId: 'cfg-old',
-          toConfigId: 'cfg-new',
-          newSessionId: '',
-          summaryText: 'Handoff summary',
-          timestamp: 3,
-          seq: 3
-        }
-      ]
-    })
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'snapshot:agent:2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'reply' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 2
+          }
+        ] as never,
+        // Corrupt record: empty newSessionId (the documented degraded shape).
+        switches: [
+          {
+            id: 'switch:seq-3',
+            fromConfigId: 'cfg-old',
+            toConfigId: 'cfg-new',
+            newSessionId: '',
+            summaryText: 'Handoff summary',
+            timestamp: 3,
+            seq: 3
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     _setAcpTransportForTests({
       historyMode: () => 'server',
@@ -3685,67 +3762,75 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
 
   it('REPEAT_OPEN: opening the switched chat twice does not double-splice', async () => {
     // Old payload with one switch marker → s-new; new payload (own seq space).
-    setCachedSessionPayload('s-old', {
-      metadata: {
-        id: 's-old',
-        agentId: 'agent-old',
-        agentConfigId: 'cfg-old',
-        title: 'Switched chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 10,
-        messageCount: 2,
-        lastSeq: 3,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-old',
+      {
+        metadata: {
+          id: 's-old',
+          agentId: 'agent-old',
+          agentConfigId: 'cfg-old',
+          title: 'Switched chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 10,
+          messageCount: 2,
+          lastSeq: 3,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hello old agent' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-3',
+            fromConfigId: 'cfg-old',
+            toConfigId: 'cfg-new',
+            newSessionId: 's-new',
+            summaryText: 'Handoff summary',
+            timestamp: 3,
+            seq: 3
+          }
+        ]
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hello old agent' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-3',
-          fromConfigId: 'cfg-old',
-          toConfigId: 'cfg-new',
-          newSessionId: 's-new',
-          summaryText: 'Handoff summary',
-          timestamp: 3,
-          seq: 3
-        }
-      ]
-    })
-    setCachedSessionPayload('s-new', {
-      metadata: {
-        id: 's-new',
-        agentId: 'agent-new',
-        agentConfigId: 'cfg-new',
-        title: 'Continuation',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 4,
-        lastActivityAt: 8,
-        messageCount: 1,
-        lastSeq: 1,
-        status: 'closed'
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-new',
+      {
+        metadata: {
+          id: 's-new',
+          agentId: 'agent-new',
+          agentConfigId: 'cfg-new',
+          title: 'Continuation',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 4,
+          lastActivityAt: 8,
+          messageCount: 1,
+          lastSeq: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'new agent turn' }],
+            streaming: false,
+            timestamp: 4,
+            seq: 1
+          }
+        ] as never
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'new agent turn' }],
-          streaming: false,
-          timestamp: 4,
-          seq: 1
-        }
-      ] as never
-    })
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     _setAcpTransportForTests({
       historyMode: () => 'server',
@@ -3784,113 +3869,125 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
 
   it('TWO_HOP: A→B→C reopens land on the FINAL session with the full chain', async () => {
     // s-a: pre-switch turn + marker → s-b (per-session seqs from 1).
-    setCachedSessionPayload('s-a', {
-      metadata: {
-        id: 's-a',
-        agentId: 'agent-a',
-        agentConfigId: 'cfg-a',
-        title: 'A',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 3,
-        messageCount: 1,
-        lastSeq: 2,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'turn on A' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-2',
-          fromConfigId: 'cfg-a',
-          toConfigId: 'cfg-b',
-          newSessionId: 's-b',
-          summaryText: 'A to B',
-          timestamp: 2,
-          seq: 2
-        }
-      ]
-    })
-    // s-b: B's own turn + marker → s-c.
-    setCachedSessionPayload('s-b', {
-      metadata: {
-        id: 's-b',
-        agentId: 'agent-b',
-        agentConfigId: 'cfg-b',
-        title: 'B',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 2,
-        lastActivityAt: 6,
-        messageCount: 2,
-        lastSeq: 3,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'turn on B' }],
-          streaming: false,
-          timestamp: 3,
-          seq: 1
+    setCachedSessionPayload(
+      's-a',
+      {
+        metadata: {
+          id: 's-a',
+          agentId: 'agent-a',
+          agentConfigId: 'cfg-a',
+          title: 'A',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 3,
+          messageCount: 1,
+          lastSeq: 2,
+          status: 'closed'
         },
-        {
-          id: 'snapshot:agent:2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'B reply' }],
-          streaming: false,
-          timestamp: 4,
-          seq: 2
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-3',
-          fromConfigId: 'cfg-b',
-          toConfigId: 'cfg-c',
-          newSessionId: 's-c',
-          summaryText: 'B to C',
-          timestamp: 5,
-          seq: 3
-        }
-      ]
-    })
-    // s-c: the FINAL session — no outgoing switch.
-    setCachedSessionPayload('s-c', {
-      metadata: {
-        id: 's-c',
-        agentId: 'agent-c',
-        agentConfigId: 'cfg-c',
-        title: 'C',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 5,
-        lastActivityAt: 8,
-        messageCount: 1,
-        lastSeq: 1,
-        status: 'closed'
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'turn on A' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-2',
+            fromConfigId: 'cfg-a',
+            toConfigId: 'cfg-b',
+            newSessionId: 's-b',
+            summaryText: 'A to B',
+            timestamp: 2,
+            seq: 2
+          }
+        ]
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'turn on C' }],
-          streaming: false,
-          timestamp: 6,
-          seq: 1
-        }
-      ] as never
-    })
+      { hostConfirmed: true }
+    )
+    // s-b: B's own turn + marker → s-c.
+    setCachedSessionPayload(
+      's-b',
+      {
+        metadata: {
+          id: 's-b',
+          agentId: 'agent-b',
+          agentConfigId: 'cfg-b',
+          title: 'B',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 2,
+          lastActivityAt: 6,
+          messageCount: 2,
+          lastSeq: 3,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'turn on B' }],
+            streaming: false,
+            timestamp: 3,
+            seq: 1
+          },
+          {
+            id: 'snapshot:agent:2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'B reply' }],
+            streaming: false,
+            timestamp: 4,
+            seq: 2
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-3',
+            fromConfigId: 'cfg-b',
+            toConfigId: 'cfg-c',
+            newSessionId: 's-c',
+            summaryText: 'B to C',
+            timestamp: 5,
+            seq: 3
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
+    // s-c: the FINAL session — no outgoing switch.
+    setCachedSessionPayload(
+      's-c',
+      {
+        metadata: {
+          id: 's-c',
+          agentId: 'agent-c',
+          agentConfigId: 'cfg-c',
+          title: 'C',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 5,
+          lastActivityAt: 8,
+          messageCount: 1,
+          lastSeq: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'turn on C' }],
+            streaming: false,
+            timestamp: 6,
+            seq: 1
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     _setAcpTransportForTests({
       historyMode: () => 'server',
@@ -3966,6 +4063,7 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
       lastActivityAt: 2,
       messageCount: 1,
       lastSeq,
+      durableSeq: lastSeq,
       status: 'closed' as const
     })
     const marker = (seq: number, from: string, to: string, newSessionId: string) => ({
@@ -3977,20 +4075,32 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
       timestamp: seq,
       seq
     })
-    setCachedSessionPayload('s-a', {
-      metadata: meta('s-a', 'agent-a', 'cfg-a', 2),
-      messages: [turn(1, 'turn on A')] as never,
-      switches: [marker(2, 'cfg-a', 'cfg-b', 's-b')]
-    })
+    setCachedSessionPayload(
+      's-a',
+      {
+        metadata: meta('s-a', 'agent-a', 'cfg-a', 2),
+        messages: [turn(1, 'turn on A')] as never,
+        switches: [marker(2, 'cfg-a', 'cfg-b', 's-b')]
+      },
+      { hostConfirmed: true }
+    )
     // The cache holds B from before it switched on to C.
-    setCachedSessionPayload('s-b', {
-      metadata: meta('s-b', 'agent-b', 'cfg-b', 1),
-      messages: [turn(1, 'turn on B')] as never
-    })
-    setCachedSessionPayload('s-c', {
-      metadata: meta('s-c', 'agent-c', 'cfg-c', 1),
-      messages: [turn(1, 'turn on C')] as never
-    })
+    setCachedSessionPayload(
+      's-b',
+      {
+        metadata: meta('s-b', 'agent-b', 'cfg-b', 1),
+        messages: [turn(1, 'turn on B')] as never
+      },
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-c',
+      {
+        metadata: meta('s-c', 'agent-c', 'cfg-c', 1),
+        messages: [turn(1, 'turn on C')] as never
+      },
+      { hostConfirmed: true }
+    )
     const hostB = {
       metadata: meta('s-b', 'agent-b', 'cfg-b', 2),
       messages: [turn(1, 'turn on B')],
@@ -4043,6 +4153,7 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
         lastActivityAt: 2,
         messageCount: 1,
         lastSeq,
+        durableSeq: lastSeq,
         status: 'closed' as const
       },
       messages: [
@@ -4076,9 +4187,9 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
       ['abandoned', true, false],
       ['completed', false, true]
     ])('%s switch redirect, intermediate hop watermark', async (_, abandon, covered) => {
-      setCachedSessionPayload('s-a', hopPayload('s-a', 2, 's-b'))
-      setCachedSessionPayload('s-b', hopPayload('s-b', 7, 's-c'))
-      setCachedSessionPayload('s-c', hopPayload('s-c', 1))
+      setCachedSessionPayload('s-a', hopPayload('s-a', 2, 's-b'), { hostConfirmed: true })
+      setCachedSessionPayload('s-b', hopPayload('s-b', 7, 's-c'), { hostConfirmed: true })
+      setCachedSessionPayload('s-c', hopPayload('s-c', 1), { hostConfirmed: true })
       _setAcpTransportForTests({
         historyMode: () => 'server',
         loadSession: vi.fn(async () => {
@@ -4110,7 +4221,7 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
         id === 's-old' ? source.promise : (cacheBacked?.(id) ?? null)
       )
       try {
-        setCachedSessionPayload('s-new', hopPayload('s-new', 1))
+        setCachedSessionPayload('s-new', hopPayload('s-new', 1), { hostConfirmed: true })
         _setAcpTransportForTests({
           historyMode: () => 'server',
           loadSession: vi.fn(async () => ({})),
@@ -4179,24 +4290,36 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
     const bTurns = Array.from({ length: 59 }, (_, i) =>
       text(`b:${i + 3}`, i % 2 === 0 ? 'user' : 'agent', `B row ${i + 3}`, i + 3)
     )
-    setCachedSessionPayload('s-a', {
-      metadata: meta('s-a', 'agent-a', 'cfg-a', 2),
-      messages: [text('user:seq-1', 'user', 'turn on A', 1)] as never,
-      switches: [hop(2, 'cfg-b', 's-b')]
-    })
-    setCachedSessionPayload('s-b', {
-      metadata: meta('s-b', 'agent-b', 'cfg-b', 62),
-      messages: [
-        text('b:1', 'user', '', 1),
-        text('b:2', 'agent', 'B greeting', 2),
-        ...bTurns
-      ] as never,
-      switches: [hop(62, 'cfg-c', 's-c')]
-    })
-    setCachedSessionPayload('s-c', {
-      metadata: meta('s-c', 'agent-c', 'cfg-c', 1),
-      messages: [text('user:seq-1', 'user', 'turn on C', 1)] as never
-    })
+    setCachedSessionPayload(
+      's-a',
+      {
+        metadata: meta('s-a', 'agent-a', 'cfg-a', 2),
+        messages: [text('user:seq-1', 'user', 'turn on A', 1)] as never,
+        switches: [hop(2, 'cfg-b', 's-b')]
+      },
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-b',
+      {
+        metadata: meta('s-b', 'agent-b', 'cfg-b', 62),
+        messages: [
+          text('b:1', 'user', '', 1),
+          text('b:2', 'agent', 'B greeting', 2),
+          ...bTurns
+        ] as never,
+        switches: [hop(62, 'cfg-c', 's-c')]
+      },
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-c',
+      {
+        metadata: meta('s-c', 'agent-c', 'cfg-c', 1),
+        messages: [text('user:seq-1', 'user', 'turn on C', 1)] as never
+      },
+      { hostConfirmed: true }
+    )
     _setAcpTransportForTests({
       historyMode: () => 'server',
       loadSession: vi.fn(async () => ({})),
@@ -4223,103 +4346,115 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
     // One session whose payload carries TWO markers (a re-switch recorded on
     // the same source session): the LAST one must win — the FIRST is a
     // superseded hop, not the reopen target.
-    setCachedSessionPayload('s-two', {
-      metadata: {
-        id: 's-two',
-        agentId: 'agent-two',
-        agentConfigId: 'cfg-a',
-        title: 'Double switch',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 8,
-        messageCount: 1,
-        lastSeq: 5,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'turn before both switches' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
-        }
-      ] as never,
-      switches: [
-        {
-          id: 'switch:seq-2',
-          fromConfigId: 'cfg-a',
-          toConfigId: 'cfg-b',
-          newSessionId: 's-first-hop',
-          summaryText: 'first switch',
-          timestamp: 2,
-          seq: 2
+    setCachedSessionPayload(
+      's-two',
+      {
+        metadata: {
+          id: 's-two',
+          agentId: 'agent-two',
+          agentConfigId: 'cfg-a',
+          title: 'Double switch',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 8,
+          messageCount: 1,
+          lastSeq: 5,
+          status: 'closed'
         },
-        {
-          id: 'switch:seq-5',
-          fromConfigId: 'cfg-b',
-          toConfigId: 'cfg-c',
-          newSessionId: 's-final',
-          summaryText: 'second switch supersedes',
-          timestamp: 5,
-          seq: 5
-        }
-      ]
-    })
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'turn before both switches' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          }
+        ] as never,
+        switches: [
+          {
+            id: 'switch:seq-2',
+            fromConfigId: 'cfg-a',
+            toConfigId: 'cfg-b',
+            newSessionId: 's-first-hop',
+            summaryText: 'first switch',
+            timestamp: 2,
+            seq: 2
+          },
+          {
+            id: 'switch:seq-5',
+            fromConfigId: 'cfg-b',
+            toConfigId: 'cfg-c',
+            newSessionId: 's-final',
+            summaryText: 'second switch supersedes',
+            timestamp: 5,
+            seq: 5
+          }
+        ]
+      },
+      { hostConfirmed: true }
+    )
     // The FIRST hop's payload exists and is resolvable — reopening it would
     // be the regression (the last marker is authoritative).
-    setCachedSessionPayload('s-first-hop', {
-      metadata: {
-        id: 's-first-hop',
-        agentId: 'agent-b',
-        agentConfigId: 'cfg-b',
-        title: 'First hop',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 2,
-        lastActivityAt: 3,
-        messageCount: 1,
-        lastSeq: 1,
-        status: 'closed'
+    setCachedSessionPayload(
+      's-first-hop',
+      {
+        metadata: {
+          id: 's-first-hop',
+          agentId: 'agent-b',
+          agentConfigId: 'cfg-b',
+          title: 'First hop',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 2,
+          lastActivityAt: 3,
+          messageCount: 1,
+          lastSeq: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'turn on the superseded hop' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 1
+          }
+        ] as never
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'turn on the superseded hop' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 1
-        }
-      ] as never
-    })
-    setCachedSessionPayload('s-final', {
-      metadata: {
-        id: 's-final',
-        agentId: 'agent-c',
-        agentConfigId: 'cfg-c',
-        title: 'Final',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 5,
-        lastActivityAt: 7,
-        messageCount: 1,
-        lastSeq: 1,
-        status: 'closed'
+      { hostConfirmed: true }
+    )
+    setCachedSessionPayload(
+      's-final',
+      {
+        metadata: {
+          id: 's-final',
+          agentId: 'agent-c',
+          agentConfigId: 'cfg-c',
+          title: 'Final',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 5,
+          lastActivityAt: 7,
+          messageCount: 1,
+          lastSeq: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'turn on the final session' }],
+            streaming: false,
+            timestamp: 6,
+            seq: 1
+          }
+        ] as never
       },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'turn on the final session' }],
-          streaming: false,
-          timestamp: 6,
-          seq: 1
-        }
-      ] as never
-    })
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     _setAcpTransportForTests({
       historyMode: () => 'server',
@@ -4385,39 +4520,43 @@ describe('switchAgent CAP-7 reopen (story 3)', () => {
     // mode this pins is anything switch-related firing on it — marker
     // resolution (a payload fetch for a nonexistent hop), a remap, or a
     // second loadSession.
-    setCachedSessionPayload('s-plain-un', {
-      metadata: {
-        id: 's-plain-un',
-        agentId: 'agent-plain',
-        agentConfigId: 'cfg-plain',
-        title: 'Plain chat',
-        cwd: '/work',
-        projectId: 'p1',
-        createdAt: 1,
-        lastActivityAt: 2,
-        messageCount: 2,
-        lastSeq: 2,
-        status: 'closed'
-      },
-      messages: [
-        {
-          id: 'user:seq-1',
-          role: 'user',
-          blocks: [{ type: 'text', text: 'hi' }],
-          streaming: false,
-          timestamp: 1,
-          seq: 1
+    setCachedSessionPayload(
+      's-plain-un',
+      {
+        metadata: {
+          id: 's-plain-un',
+          agentId: 'agent-plain',
+          agentConfigId: 'cfg-plain',
+          title: 'Plain chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 2,
+          lastSeq: 2,
+          status: 'closed'
         },
-        {
-          id: 'snapshot:agent:2',
-          role: 'agent',
-          blocks: [{ type: 'text', text: 'hello' }],
-          streaming: false,
-          timestamp: 2,
-          seq: 2
-        }
-      ] as never
-    })
+        messages: [
+          {
+            id: 'user:seq-1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'hi' }],
+            streaming: false,
+            timestamp: 1,
+            seq: 1
+          },
+          {
+            id: 'snapshot:agent:2',
+            role: 'agent',
+            blocks: [{ type: 'text', text: 'hello' }],
+            streaming: false,
+            timestamp: 2,
+            seq: 2
+          }
+        ] as never
+      },
+      { hostConfirmed: true }
+    )
     const loadSession = vi.fn(async () => ({}))
     _setAcpTransportForTests({
       historyMode: () => 'server',

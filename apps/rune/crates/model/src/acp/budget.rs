@@ -22,9 +22,33 @@ pub(crate) const CHAT_TRANSCRIPT_BYTE_BUDGET: f64 = 64.0 * 1024.0 * 1024.0;
 /// What a host-authored payload proved is durable for a session.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct HostCoverage {
+    /// Durable confirmation watermark (`durableSeq` / `durable_watermark`).
     pub(crate) last_seq: f64,
+    pub(crate) log_epoch: Option<String>,
     pub(crate) message_ids: BTreeSet<String>,
     pub(crate) tool_call_ids: BTreeSet<String>,
+}
+
+fn coverage_entry<'a>(
+    book: &'a mut super::Book,
+    session_id: &str,
+    epoch: Option<String>,
+) -> &'a mut HostCoverage {
+    if let Some(existing) = book.host_coverage.get(session_id)
+        && existing.log_epoch == epoch
+    {
+        return book.host_coverage.get_mut(session_id).expect("checked above");
+    }
+    book.host_coverage.insert(
+        session_id.to_owned(),
+        HostCoverage {
+            last_seq: 0.0,
+            log_epoch: epoch,
+            message_ids: BTreeSet::new(),
+            tool_call_ids: BTreeSet::new(),
+        },
+    );
+    book.host_coverage.get_mut(session_id).expect("just inserted")
 }
 
 /// The renderer's cached host payload for a session (its ids and messages,
@@ -65,67 +89,12 @@ pub(crate) fn record_payload_coverage(
     session_id: &str,
     payload: &Value,
 ) {
-    let mut message_ids = Vec::new();
-    let mut tool_call_ids = Vec::new();
-    let mut last_seq: f64 = payload
-        .get("metadata")
-        .and_then(|metadata| metadata.get("lastSeq"))
-        .and_then(|seq| js::finite(Some(seq)))
-        .unwrap_or(0.0)
-        .max(0.0);
-    if let Some(messages) = payload.get("messages").and_then(Value::as_array) {
-        for message in messages {
-            if let Some(id) = message
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-            {
-                message_ids.push(id.to_owned());
-            }
-            if let Some(seq) = js::finite(message.get("seq")) {
-                last_seq = last_seq.max(seq);
-            }
-        }
-    }
-    if let Some(calls) = payload.get("toolCalls").and_then(Value::as_array) {
-        for call in calls {
-            let Some(object) = call.as_object() else {
-                continue;
-            };
-            let Some(id) = object
-                .get("toolCallId")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-            else {
-                continue;
-            };
-            tool_call_ids.push(id.to_owned());
-            if let Some(seq) = js::finite(object.get("seq")) {
-                last_seq = last_seq.max(seq);
-            }
-        }
-    }
-    if let Some(switches) = payload.get("switches").and_then(Value::as_array) {
-        for record in switches {
-            let valid_id = record
-                .get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| !id.is_empty());
-            if !valid_id {
-                continue;
-            }
-            if let Some(seq) = js::finite(record.get("seq")) {
-                last_seq = last_seq.max(seq);
-            }
-        }
-    }
-    let coverage = book
-        .host_coverage
-        .entry(session_id.to_owned())
-        .or_default();
-    coverage.last_seq = coverage.last_seq.max(last_seq);
-    coverage.message_ids.extend(message_ids);
-    coverage.tool_call_ids.extend(tool_call_ids);
+    // Unified history decoder: a raw payload is decoded through the same
+    // `HistoryPayload` shape as payload install/scroll-back.
+    let Ok(history) = serde_json::from_value::<HistoryPayload>(payload.clone()) else {
+        return;
+    };
+    record_history_payload_coverage(book, session_id, &history);
 }
 
 /// The cached-payload tool ids from a host payload read.
@@ -156,33 +125,47 @@ pub(crate) fn record_history_payload_coverage(
     session_id: &str,
     payload: &HistoryPayload,
 ) {
-    let coverage = book
-        .host_coverage
-        .entry(session_id.to_owned())
-        .or_default();
-    let last_seq = payload
+    // Durability comes ONLY from the host's explicit `metadata.durableSeq`
+    // (aligned with `durable_watermark`); never from `lastSeq` or the payload's
+    // own record seqs. An absent durableSeq confirms nothing.
+    let Some(durable) = payload
         .metadata
-        .last_seq
-        .unwrap_or(0.0)
-        .max(payload.max_seq());
-    coverage.last_seq = coverage.last_seq.max(last_seq);
-    for message in &payload.messages {
-        if let Some(id) = message
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-        {
-            coverage.message_ids.insert(id.to_owned());
+        .durable_seq
+        .filter(|seq| seq.is_finite())
+        .map(|seq| seq.max(0.0))
+    else {
+        return;
+    };
+    let epoch = payload
+        .metadata
+        .log_epoch
+        .clone()
+        .filter(|epoch| !epoch.is_empty());
+    let coverage = coverage_entry(book, session_id, epoch);
+    coverage.last_seq = coverage.last_seq.max(durable);
+    for message in payload.decoded_messages() {
+        if message.id.is_empty() {
+            continue;
         }
+        let seq = message.host_seq.or(message.seq).filter(|seq| seq.is_finite());
+        if seq.is_some_and(|seq| seq > durable) {
+            continue;
+        }
+        coverage.message_ids.insert(message.id);
     }
-    for call in payload.tool_calls() {
-        if let Some(id) = call
+    for call in payload.decoded_tool_calls() {
+        let Some(id) = call
             .get("toolCallId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
-        {
-            coverage.tool_call_ids.insert(id.to_owned());
+        else {
+            continue;
+        };
+        let seq = js::finite(call.get("seq"));
+        if seq.is_some_and(|seq| seq > durable) {
+            continue;
         }
+        coverage.tool_call_ids.insert(id.to_owned());
     }
 }
 
@@ -236,6 +219,11 @@ fn value_of<T: serde::Serialize>(value: &T) -> Option<Value> {
 /// UTF-8 JSON bytes of one chat message (the backfill allowance unit).
 pub(crate) fn message_bytes(message: &ChatMessage) -> f64 {
     value_of(message).map_or(0.0, |value| measured_json_bytes(&value))
+}
+
+/// UTF-8 JSON bytes of one tool call (the backfill allowance unit).
+pub(crate) fn tool_call_bytes(call: &Object) -> f64 {
+    measured_json_bytes(&Value::Object(call.clone()))
 }
 
 /// Add a just-restored older page's bytes to the session's scroll-back
@@ -369,7 +357,13 @@ fn session_recency(state: &State, session_id: &str) -> f64 {
 }
 
 fn is_session_viewed_for_budget(state: &State, session_id: &str) -> bool {
-    state.active_session_id.as_deref() == Some(session_id)
+    if state.active_session_id.as_deref() == Some(session_id) {
+        return true;
+    }
+    // The app can keep the active chat in the workspace without having synced
+    // `activeSessionId` yet; an open chat tab that is the only visible chat is
+    // still protected from whole-session eviction.
+    state.active_session_id.is_none() && state.book.open_chat_tabs.contains(session_id)
 }
 
 fn session_background_command_running(session: &Session) -> bool {
@@ -518,10 +512,28 @@ fn tool_call_confirmed(coverage: &HostCoverage, call: &Object) -> bool {
     coverage.tool_call_ids.contains(id)
 }
 
+fn coverage_matches_session_epoch(
+    state: &State,
+    session_id: &str,
+    coverage: &HostCoverage,
+) -> bool {
+    let current = state
+        .session_index
+        .iter()
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(session_id))
+        .and_then(|entry| entry.get("logEpoch"))
+        .and_then(Value::as_str)
+        .filter(|epoch| !epoch.is_empty());
+    current.is_none_or(|current| coverage.log_epoch.as_deref() == Some(current))
+}
+
 fn transcript_covered_by_host(state: &State, session_id: &str) -> bool {
     let Some(coverage) = state.book.host_coverage.get(session_id) else {
         return false;
     };
+    if !coverage_matches_session_epoch(state, session_id, coverage) {
+        return false;
+    }
     if let Some(messages) = state.messages.get(session_id)
         && !messages
             .iter()

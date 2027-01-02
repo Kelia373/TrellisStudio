@@ -59,6 +59,11 @@ export interface SessionIndexEntry {
    */
   lastSeq?: number
   /**
+   * Durable confirmation watermark from the host (`durable_watermark`),
+   * decoupled from the dedup/cursor `lastSeq`. Only this proves durability.
+   */
+  durableSeq?: number
+  /**
    * Identity of the session log incarnation `lastSeq` belongs to. Host-minted
    * (absent on entries from older hosts); a cursor is only valid with it.
    */
@@ -150,6 +155,8 @@ export interface PersistedTurnError {
 
 export interface SessionPayload {
   metadata: SessionIndexEntry
+  /** Top-level durable confirmation watermark reported with host payload reads. */
+  durableSeq?: number
   messages: ChatMessage[]
   /**
    * Durable tool-call summaries projected by the host `SessionPersistence`
@@ -532,8 +539,10 @@ export function isHostPersistenceAvailable(): boolean {
  * renderer-local `sessionIndex` row or cached copy alone is never proof.
  */
 export interface HostConfirmedCoverage {
-  /** Highest host log watermark confirmed by a host-authored payload or event. */
+  /** Highest durable seq confirmed by a host-authored read-back (durable_watermark). */
   lastSeq: number
+  /** Durable confirmation watermark (same value as `lastSeq`, explicit name). */
+  durableSeq: number
   logEpoch?: string
   messageIds: ReadonlySet<string>
   toolCallIds: ReadonlySet<string>
@@ -541,6 +550,7 @@ export interface HostConfirmedCoverage {
 
 interface MutableHostCoverage {
   lastSeq: number
+  durableSeq: number
   logEpoch?: string
   messageIds: Set<string>
   toolCallIds: Set<string>
@@ -551,20 +561,20 @@ const hostConfirmedCoverage = new Map<string, MutableHostCoverage>()
 function coverageFor(id: string, epoch?: string): MutableHostCoverage {
   const existing = hostConfirmedCoverage.get(id)
   if (existing && existing.logEpoch !== epoch) {
-    if (existing.logEpoch !== undefined || epoch !== undefined) {
-      const reset = {
-        lastSeq: 0,
-        logEpoch: epoch,
-        messageIds: new Set<string>(),
-        toolCallIds: new Set<string>()
-      }
-      hostConfirmedCoverage.set(id, reset)
-      return reset
+    const reset = {
+      lastSeq: 0,
+      durableSeq: 0,
+      logEpoch: epoch,
+      messageIds: new Set<string>(),
+      toolCallIds: new Set<string>()
     }
+    hostConfirmedCoverage.set(id, reset)
+    return reset
   }
   if (existing) return existing
   const created = {
     lastSeq: 0,
+    durableSeq: 0,
     logEpoch: epoch,
     messageIds: new Set<string>(),
     toolCallIds: new Set<string>()
@@ -574,39 +584,86 @@ function coverageFor(id: string, epoch?: string): MutableHostCoverage {
 }
 
 /**
- * Record what a host-authored payload read proved is durable: its persisted-log
- * watermark plus every restorable message/tool-call id it carried.
- *
- * This is the ONLY source of durability confirmation. A live event envelope's
- * seq, a renderer-local message seq and a cached copy alone never advance the
- * watermark: only a real host read-back of the same log epoch does, so a write
- * the host refused (or a seq the client only saw broadcast) can never release
- * an unpersisted reply from memory.
+ * Record what a host-authored read-back proved durable. Durability comes ONLY
+ * from the host's explicit `metadata.durableSeq` (aligned with the host's
+ * `durable_watermark`), never from `lastSeq` or the payload's own records: a
+ * payload advertising `lastSeq: 999` without a durable confirmation cannot
+ * prove anything, and an in-memory record never confirms itself.
  */
 export function noteHostConfirmedPayload(id: string, payload: SessionPayload): void {
   const metadata = payload.metadata ?? {}
+  const durableValue =
+    typeof metadata.durableSeq === 'number' && Number.isFinite(metadata.durableSeq)
+      ? metadata.durableSeq
+      : payload.durableSeq
+  const durable =
+    typeof durableValue === 'number' && Number.isFinite(durableValue)
+      ? Math.max(0, durableValue)
+      : null
+  if (durable === null) return
   const epoch = typeof metadata.logEpoch === 'string' ? metadata.logEpoch : undefined
-  // A payload without an epoch cannot be matched across epochs; keep whatever
-  // epoch the coverage already tracks and only advance on the same read-back.
   const coverage = coverageFor(id, epoch)
-  const metadataLastSeq =
-    typeof metadata.lastSeq === 'number' && Number.isFinite(metadata.lastSeq)
-      ? Math.max(0, metadata.lastSeq)
-      : 0
-  const payloadSeq = maxPayloadSeq(payload)
-  // A real host read-back is a snapshot of one log epoch's durable records;
-  // take its own watermark and never advance past what this snapshot covers.
-  // A payload without metadata.lastSeq confirms only the seqs its records
-  // carry (still gapless: no higher seq is assumed).
-  const confirmed = Math.max(metadataLastSeq, payloadSeq)
-  coverage.lastSeq = Math.max(coverage.lastSeq, confirmed)
+  coverage.lastSeq = Math.max(coverage.lastSeq, durable)
+  coverage.durableSeq = coverage.lastSeq
   for (const message of payload.messages ?? []) {
-    if (typeof message?.id === 'string' && message.id.length > 0) {
+    if (typeof message?.id !== 'string' || message.id.length === 0) continue
+    const seq =
+      typeof message.hostSeq === 'number' && Number.isFinite(message.hostSeq)
+        ? message.hostSeq
+        : message.seq
+    if (typeof seq === 'number' && Number.isFinite(seq) && seq > durable) continue
+    coverage.messageIds.add(message.id)
+  }
+  for (const call of normalizedToolCalls(payload.toolCalls)) {
+    if (typeof call.seq === 'number' && Number.isFinite(call.seq) && call.seq > durable) continue
+    coverage.toolCallIds.add(call.toolCallId)
+  }
+}
+
+/**
+ * Record durable coverage from a recovery snapshot (`recover_session_snapshot`):
+ * its `durableSeq` is the host's durable watermark while `watermark` stays the
+ * separate event-dedupe boundary. Only ids whose event seq is within
+ * `durableSeq` are confirmed.
+ */
+export function noteHostConfirmedSnapshot(
+  id: string,
+  snapshot: {
+    durableSeq?: number
+    logEpoch?: string | null
+    messages?: readonly { id?: string; seq?: number }[]
+    toolCalls?: readonly { toolCallId?: string; seq?: number }[]
+  }
+): void {
+  if (typeof snapshot.durableSeq !== 'number' || !Number.isFinite(snapshot.durableSeq)) return
+  const durable = Math.max(0, snapshot.durableSeq)
+  const epoch = typeof snapshot.logEpoch === 'string' ? snapshot.logEpoch : undefined
+  const coverage = coverageFor(id, epoch)
+  coverage.lastSeq = Math.max(coverage.lastSeq, durable)
+  coverage.durableSeq = coverage.lastSeq
+  for (const message of snapshot.messages ?? []) {
+    if (
+      typeof message?.id === 'string' &&
+      message.id.length > 0 &&
+      typeof message.seq === 'number' &&
+      Number.isFinite(message.seq) &&
+      message.seq > 0 &&
+      message.seq <= durable
+    ) {
       coverage.messageIds.add(message.id)
     }
   }
-  for (const call of normalizedToolCalls(payload.toolCalls)) {
-    coverage.toolCallIds.add(call.toolCallId)
+  for (const call of snapshot.toolCalls ?? []) {
+    if (
+      typeof call?.toolCallId === 'string' &&
+      call.toolCallId.length > 0 &&
+      typeof call.seq === 'number' &&
+      Number.isFinite(call.seq) &&
+      call.seq > 0 &&
+      call.seq <= durable
+    ) {
+      coverage.toolCallIds.add(call.toolCallId)
+    }
   }
 }
 
@@ -1001,9 +1058,9 @@ export function setCachedSessionPayload(
   payload: SessionPayload,
   options: { hostConfirmed?: boolean } = {}
 ): void {
-  // A locally mutated cache (e.g. the plan fence stamped at turn end) is not
-  // host read-back proof; only host-authored payloads advance coverage.
-  if (options.hostConfirmed !== false) noteHostConfirmedPayload(id, payload)
+  // No default confirmation fallback: a locally mutated cache or test seed is
+  // not host read-back proof unless the caller explicitly marks it so.
+  if (options.hostConfirmed === true) noteHostConfirmedPayload(id, payload)
   touchPayload(id, payload)
 }
 

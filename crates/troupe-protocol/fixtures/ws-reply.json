@@ -247,7 +247,7 @@
           "id": "antigravity-acp",
           "name": "Google Antigravity",
           "version": "1.5.2",
-          "description": "Google\u2019s AI coding agent",
+          "description": "Google’s AI coding agent",
           "distribution": {
             "binary": {
               "darwin-aarch64": {
@@ -325,7 +325,8 @@
       "sessionId": "sess-b9ac9edb",
       "watermark": 1,
       "logEpoch": "e07754a6-7529-42cf-9d37-1f82a4298cc2",
-      "headSeq": 1
+      "headSeq": 1,
+      "durableSeq": 1
     }
   },
   "get_session_payload": {
@@ -336,7 +337,7 @@
         "id": "sess-b9ac9edb",
         "agentId": "e57cf051-ca37-42f1-ba67-7be8bfeb93c0",
         "agentConfigId": "fake-longrun",
-        "title": "[DOCK] [USAGE] [ASK:permission] [DURATION:3] rec\u2026",
+        "title": "[DOCK] [USAGE] [ASK:permission] [DURATION:3] rec…",
         "cwd": "/fixture/work/proj-a",
         "projectId": "fixture-proj-a",
         "createdAt": 1795449252177,
@@ -452,7 +453,7 @@
         "id": "sess-b9ac9edb",
         "agentId": "e57cf051-ca37-42f1-ba67-7be8bfeb93c0",
         "agentConfigId": "fake-longrun",
-        "title": "[DOCK] [USAGE] [ASK:permission] [DURATION:3] rec\u2026",
+        "title": "[DOCK] [USAGE] [ASK:permission] [DURATION:3] rec…",
         "cwd": "/fixture/work/proj-a",
         "projectId": "fixture-proj-a",
         "createdAt": 1795449252177,
@@ -855,7 +856,7 @@
           "windows": [
             {
               "kind": "credits",
-              "percent": 50.0,
+              "percent": 50,
               "resetsAt": "2026-01-01T00:00:00Z",
               "windowDurationMins": null
             }
@@ -914,7 +915,7 @@
         "runtimeAgentId": "e57cf051-ca37-42f1-ba67-7be8bfeb93c0",
         "projectId": "fixture-proj-a",
         "cwd": "/fixture/work/proj-a",
-        "title": "[DOCK] [USAGE] [ASK:permission] [DURATION:3] rec\u2026",
+        "title": "[DOCK] [USAGE] [ASK:permission] [DURATION:3] rec…",
         "titleSource": "derived_first_message",
         "createdAt": 1795449252177,
         "lastActivityAt": 1795449259976,
@@ -971,7 +972,8 @@
       "pendingPermissions": [],
       "pendingQuestions": [],
       "pendingElicitations": [],
-      "pendingMcpInstalls": []
+      "pendingMcpInstalls": [],
+      "durableSeq": 63
     }
   },
   "ping": {
@@ -1048,7 +1050,8 @@
       "pendingPermissions": [],
       "pendingQuestions": [],
       "pendingElicitations": [],
-      "pendingMcpInstalls": []
+      "pendingMcpInstalls": [],
+      "durableSeq": 63
     }
   },
   "register_discovered_session": {
@@ -1185,7 +1188,7 @@
     "ok": false,
     "err": {
       "code": "antigravity_account_signed_out",
-      "message": "The project's Antigravity account \"Default\" is not signed in. Sign in to it in Settings \u2192 Provider, then choose it again."
+      "message": "The project's Antigravity account \"Default\" is not signed in. Sign in to it in Settings → Provider, then choose it again."
     }
   },
   "set_chat_claude_account": {
@@ -1201,7 +1204,7 @@
     "ok": false,
     "err": {
       "code": "codex_account_signed_out",
-      "message": "The project's Codex account \"Default\" is not signed in. Sign in to it in Settings \u2192 Provider, then choose it again."
+      "message": "The project's Codex account \"Default\" is not signed in. Sign in to it in Settings → Provider, then choose it again."
     }
   },
   "set_claude_auto_switch": {
@@ -1334,7 +1337,7 @@
     "ok": false,
     "err": {
       "code": "antigravity_account_signed_out",
-      "message": "The default Antigravity account \"Default\" is not signed in. Sign in to it in Settings \u2192 Provider, then choose it again."
+      "message": "The default Antigravity account \"Default\" is not signed in. Sign in to it in Settings → Provider, then choose it again."
     }
   },
   "set_project_claude_account": {
@@ -1349,7 +1352,7 @@
     "ok": false,
     "err": {
       "code": "codex_account_signed_out",
-      "message": "The default Codex account \"Default\" is not signed in. Sign in to it in Settings \u2192 Provider, then choose it again."
+      "message": "The default Codex account \"Default\" is not signed in. Sign in to it in Settings → Provider, then choose it again."
     }
   },
   "spawn_agent": {
@@ -1492,7 +1495,8 @@
       "pendingPermissions": [],
       "pendingQuestions": [],
       "pendingElicitations": [],
-      "pendingMcpInstalls": []
+      "pendingMcpInstalls": [],
+      "durableSeq": 1
     }
   },
   "unwatch": {

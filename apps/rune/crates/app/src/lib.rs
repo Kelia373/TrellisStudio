@@ -481,7 +481,9 @@ impl Default for State {
             fonts: ui::region_fonts::RegionFonts::default(),
             workspace: Workspace::new(Box::new(Uuids::new(seed()))),
             chat: chat::ChatUi::default(),
-            host_persistence: true,
+            // Unknown until the authenticate handshake negotiates `server`:
+            // fail closed so live_only/unknown hosts never probe or trim.
+            host_persistence: false,
             composer: composer::ComposerUi::default(),
             agent_icons: ui::agent_icon::AgentIcons::default(),
             new_chat: new_chat::NewChatUi::default(),

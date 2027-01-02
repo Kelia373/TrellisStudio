@@ -161,3 +161,35 @@ fn a_chat_with_no_switch_stops_at_its_head() {
     assert!(read_of(&fx).is_none(), "nothing older to read");
     assert!(!state.book.loading_older.contains("B"));
 }
+
+#[test]
+fn a_spliced_band_page_restamps_and_includes_its_tool_cards() {
+    let mut state = switched(json!([row("switch-splice:A:a3", "user", 7.0), row("b1", "agent", 20.0)]));
+    let fx = apply(&mut state, Event::LoadOlderMessages("B".into(), 2));
+    let fx = answer(&mut state, fx, json!({ "messages": [row("b1", "agent", 20.0)] }));
+    let source = json!({
+        "messages": [row("a1", "user", 1.0), row("a2", "agent", 2.0), row("a3", "user", 3.0)],
+        "toolCalls": [{
+            "toolCallId": "bot-1", "title": "mcp__troupe__bot_send",
+            "status": "completed", "seq": 2.0, "timestamp": 2.0
+        }]
+    });
+    answer(&mut state, fx, source);
+    assert_eq!(
+        ids(&state),
+        ["switch-splice:A:a1", "switch-splice:A:a2", "switch-splice:A:a3", "b1"],
+        "the spliced page keeps its head and order"
+    );
+    let calls = &state.tool_calls["B"];
+    let ids: Vec<&str> = calls
+        .iter()
+        .filter_map(|call| call.get("toolCallId").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        ids,
+        ["switch-splice:A:bot-1"],
+        "the band's tool card is backfilled once with the band prefix"
+    );
+    let seq = calls[0].get("seq").and_then(Value::as_f64).unwrap_or(0.0);
+    assert!(seq >= 5.0 && seq < 7.0, "the tool card sits inside the restamped band page: {seq}");
+}
