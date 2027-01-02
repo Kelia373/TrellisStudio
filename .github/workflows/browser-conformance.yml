@@ -30,6 +30,10 @@ on:
       - "src-tauri/src/browser_host/**"
       - ".github/workflows/browser-conformance.yml"
       - ".github/workflows/browser-conformance-run.yml"
+  # Pushes to main and v* tags run the full regression with no path filter.
+  push:
+    branches: [main]
+    tags: ['v*']
   workflow_call:
   workflow_dispatch:
 

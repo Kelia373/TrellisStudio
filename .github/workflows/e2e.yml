@@ -31,13 +31,14 @@ on:
       - 'src/shared/types/web-protocol.types.ts'
   push:
     branches: [main]
+    tags: ['v*']
   schedule:
     - cron: '0 19 * * *'
   workflow_dispatch:
     inputs:
       specs:
-        description: 'Playwright file filters, space separated. ".spec" runs every spec.'
-        default: 'product-trunk-routing-pool product-trunk-bots-templates product-trunk-chat-attachments product-trunk-workspace-layout'
+        description: 'Playwright file filters, space separated. Empty runs the full CI regression list; ".spec" runs every spec.'
+        default: ''
         type: string
 
 permissions:
@@ -76,8 +77,9 @@ jobs:
         with:
           workspaces: src-tauri
           cache-on-failure: true
-          # PR-scoped caches are invisible to other PRs and crowd the 10 GB cap.
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          # Save on main/dev only: PR-scoped caches are invisible to other PRs
+          # and crowd the 10 GB cap. A merge to main warms the e2e cache too.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -104,9 +106,20 @@ jobs:
       - name: Fetch and verify figcraft bundle (canvas/bundle/)
         run: bun scripts/canvas/fetch-figcraft-bundle.mjs
 
+      # PRs use a lighter release profile only for this job's own binary build;
+      # push (main/v*) and manual dispatch keep the default release profile.
       - name: Build troupe-server (release)
         working-directory: src-tauri
-        run: cargo build --release --bin troupe-server --features standalone-server
+        env:
+          IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          if [ "$IS_PULL_REQUEST" = "true" ]; then
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=1
+            export CARGO_PROFILE_RELEASE_LTO=false
+            export CARGO_PROFILE_RELEASE_DEBUG=0
+            echo "Using PR fast release profile: opt-level=1, lto=false, debug=0"
+          fi
+          cargo build --release --bin troupe-server --features standalone-server
 
       - name: Install Playwright Chromium
         run: bun run playwright install --with-deps chromium

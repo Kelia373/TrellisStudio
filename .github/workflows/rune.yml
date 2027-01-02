@@ -179,13 +179,10 @@ on:
   # The cache is saved on main (PR-scoped caches are invisible to other PRs),
   # and the full three-platform matrix only runs there or on a dispatch: a PR
   # runs Linux and wasm, which catches a breakage without three 20-minute jobs.
+  # Pushes to main and v* tags run the full regression with no path filter.
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/rune.yml'
-      - 'apps/rune/**'
-      - 'scripts/rune/**'
-      - 'tools/parity/vectors/**'
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       archives:
@@ -284,8 +281,9 @@ jobs:
         with:
           workspaces: apps/rune
           cache-on-failure: true
-          # PR-scoped caches are invisible to other PRs and crowd the 10 GB cap.
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          # Save on main/dev only: PR-scoped caches are invisible to other PRs
+          # and crowd the 10 GB cap. A merge to main warms every Rune cache.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
       - name: Build hello (release)
         working-directory: apps/rune
@@ -427,7 +425,7 @@ jobs:
         with:
           workspaces: apps/rune
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
       - name: Check client, the terminal and editor models and the flow canvas (wasm32)
         working-directory: apps/rune
