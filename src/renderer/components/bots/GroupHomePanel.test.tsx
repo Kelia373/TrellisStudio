@@ -42,6 +42,7 @@ import { toast } from 'sonner'
 import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
 import { loadSessionPayload } from '@/lib/acp-history-persistence'
 import { resetItemActionLocks } from '@/lib/item-action-locks'
+import { __resetServerCapabilityCache, primeServerCapability } from '@/lib/tauri-runtime'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import { GroupHomePanel } from './GroupHomePanel'
@@ -132,6 +133,8 @@ function sessionEntry(
 const originalRefreshHome = useBotGroupsStore.getState().refreshHome
 
 beforeEach(() => {
+  ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+  primeServerCapability()
   resetItemActionLocks()
   itemApi.answerBotItem.mockResolvedValue({ ok: true, data: {} })
   mailApi.listBotMail.mockResolvedValue({ ok: true, data: [] })
@@ -149,6 +152,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  __resetServerCapabilityCache()
   vi.clearAllMocks()
   useAcpStore.setState({ sessionIndex: [] })
   useBotGroupsStore.setState({ groups: [], homesByGroup: {}, refreshHome: originalRefreshHome })

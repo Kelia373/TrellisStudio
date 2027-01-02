@@ -20,6 +20,7 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Terminal has activity': '终端有新活动',
   'Terminal input is read-only until the server admits remote writes':
     '在服务器允许远程写入前，终端输入为只读状态',
+  'This server is read-only for remote clients.': '当前服务器对远程客户端为只读模式',
   'Close terminal assist': '关闭终端助手',
   'Terminal assist failed': '终端助手失败',
   'Terminal pane exception': '终端面板异常',

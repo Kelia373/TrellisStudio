@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { __resetServerCapabilityCache, primeServerCapability } from '@/lib/tauri-runtime'
 
 // Radix Select scrolls the active option into view; jsdom has no scrollIntoView.
 window.HTMLElement.prototype.scrollIntoView = vi.fn()
@@ -50,7 +51,14 @@ vi.mock('@/lib/bots-api', async () => {
   return { ...actual, ...api }
 })
 vi.mock('@/lib/api', () => ({
-  clipboardApi: clipboard
+  clipboardApi: clipboard,
+  windowApi: {
+    minimize: vi.fn(async () => undefined),
+    toggleMaximize: vi.fn(async () => undefined),
+    close: vi.fn(async () => undefined),
+    isMaximized: vi.fn(async () => false),
+    onMaximizeChange: vi.fn(() => () => undefined)
+  }
 }))
 vi.mock('@/lib/tauri-traffic-lights', () => ({
   setTrafficLightsHidden: vi.fn(async () => undefined)
@@ -99,6 +107,8 @@ const DEV_BOT = {
 }
 
 beforeEach(() => {
+  ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+  primeServerCapability()
   api.listBots.mockResolvedValue({ ok: true, data: [DEV_BOT] })
   api.readBotFile.mockResolvedValue({
     ok: true,
@@ -230,6 +240,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  __resetServerCapabilityCache()
   vi.clearAllMocks()
   resetBotConnectorsStoreForTests()
   useAppSettingsStore.getState().updateSetting('language', 'en')

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { __resetServerCapabilityCache, primeServerCapability } from '@/lib/tauri-runtime'
 
 const { api, clipboard, acpState, log, agentSkills } = vi.hoisted(() => ({
   agentSkills: {
@@ -305,10 +306,14 @@ beforeEach(() => {
     busySlug: null,
     busyKind: null
   })
+  ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+  primeServerCapability()
 })
 
 afterEach(() => {
   cleanup()
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  __resetServerCapabilityCache()
   resetBotSettingsDraftsForTests()
   resetBotSettingsDrillForTests()
   resetBotConnectorsStoreForTests()

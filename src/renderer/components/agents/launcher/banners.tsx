@@ -13,6 +13,7 @@ import type {
   SupportedAcpAgentManualInstall
 } from '@/lib/agents/supported-acp-agents'
 import { openerApi } from '@/lib/api'
+import { isTauriContext } from '@/lib/tauri-runtime'
 import { ApiKeyForm } from './ApiKeyForm'
 
 /** Zed-style auth callout: visible without opening the model picker popover. */
@@ -326,16 +327,18 @@ export function ManualInstallBanner({
           className="h-8 font-mono text-xs"
           disabled={saving}
         />
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={saving}
-          onClick={onBrowse}
-          aria-label="Browse for ACP agent executable"
-        >
-          <FolderOpen size={14} />
-        </Button>
+        {isTauriContext() ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={saving}
+            onClick={onBrowse}
+            aria-label="Browse for ACP agent executable"
+          >
+            <FolderOpen size={14} />
+          </Button>
+        ) : null}
         <Button
           type="button"
           size="sm"

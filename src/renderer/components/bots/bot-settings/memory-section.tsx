@@ -25,6 +25,7 @@ import { SettingsSection } from '@/components/settings/SettingsLayout'
 import { Button } from '@/components/ui/button'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { Textarea } from '@/components/ui/textarea'
+import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import {
   addMemoryEntry,
@@ -169,6 +170,7 @@ export function BotMemorySection({
   }, [editingId])
 
   const handleOpenFile = useCallback(async () => {
+    if (!isTauriContext()) return
     const outcome = await openMemoryFile(botSlug)
     if (!outcome.ok) {
       toast.error('无法打开 MEMORY.md', { description: outcome.message })
@@ -329,26 +331,33 @@ export function BotMemorySection({
       {/* Tab 1: Memory Management */}
       {tab === 'manage' ? (
         <div data-testid="bot-memory-manage-panel" className="flex flex-col gap-2.5">
-          {/* Header toolbar: MEMORY.md file link + Add memory */}
+          {/* Header toolbar: MEMORY.md file link (desktop) or label (web) + Add memory */}
           <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              data-testid="bot-memory-open-file"
-              onClick={() => void handleOpenFile()}
-              className={cn(
-                'inline-flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 font-mono text-xs font-medium text-secondary-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.04] hover:text-foreground',
-                FOCUS_RING_CLASS
-              )}
-              title="打开本地 MEMORY.md 文件"
-            >
-              <FileText size={13} aria-hidden="true" className="shrink-0 text-muted-foreground" />
-              <span className="truncate">MEMORY.md</span>
-              <ExternalLink
-                size={11}
-                aria-hidden="true"
-                className="shrink-0 text-muted-foreground/80"
-              />
-            </button>
+            {isTauriContext() ? (
+              <button
+                type="button"
+                data-testid="bot-memory-open-file"
+                onClick={() => void handleOpenFile()}
+                className={cn(
+                  'inline-flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 font-mono text-xs font-medium text-secondary-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.04] hover:text-foreground',
+                  FOCUS_RING_CLASS
+                )}
+                title="打开本地 MEMORY.md 文件"
+              >
+                <FileText size={13} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+                <span className="truncate">MEMORY.md</span>
+                <ExternalLink
+                  size={11}
+                  aria-hidden="true"
+                  className="shrink-0 text-muted-foreground/80"
+                />
+              </button>
+            ) : (
+              <div className="inline-flex min-w-0 items-center gap-1.5 px-1.5 py-1 font-mono text-xs font-medium text-secondary-foreground">
+                <FileText size={13} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+                <span className="truncate">MEMORY.md</span>
+              </div>
+            )}
 
             <Button
               type="button"

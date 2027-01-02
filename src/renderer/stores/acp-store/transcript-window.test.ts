@@ -181,7 +181,17 @@ import { deferred, FRESH, flushTurnEnd, seedSession } from './testkit'
 describe('acp-store transcript eviction (WebView memory)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    ;(invoke as ReturnType<typeof vi.fn>).mockReset()
     _resetCoalesceForTesting()
+    _resetLoadingOlderForTesting()
+    _resetBackfillForTesting()
+    _resetTranscriptBudgetForTesting()
+    _resetChatHistoryBudgetForTesting()
+    _clearPayloadCacheForTesting()
+    vi.mocked(loadSessionPayload).mockReset()
+    vi.mocked(loadSessionPayload).mockImplementation(
+      async (id: string) => getCachedSessionPayload(id) ?? null
+    )
     useAcpStore.setState(FRESH)
   })
 
@@ -1904,6 +1914,7 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const fullMessages = buildMessages(310)
     const liveWindow = fullMessages.map((m, i) => (i === 309 ? { ...m, streaming: true } : m))
     useAcpStore.setState({ messages: { [sid]: liveWindow } })
+    _setTranscriptByteBudgetForTesting(6000)
     useAcpStore.getState()._onMessageChunk({
       agentId: 'agent-1',
       sessionId: sid,
@@ -1914,6 +1925,7 @@ describe('acp-store live window + lazy-load + coalescing', () => {
     const probe = deferred<typeof payload>()
     vi.mocked(loadSessionPayload).mockReturnValueOnce(probe.promise as never)
     _flushCoalescedForTesting()
+    expect(loadSessionPayload).toHaveBeenCalledWith(sid)
     // Session dropped (close/delete) BEFORE the probe resolves.
     vi.mocked(invoke).mockResolvedValue(undefined)
     await useAcpStore.getState().closeSession(sid)
@@ -2237,7 +2249,14 @@ describe('acp-store history continuity across switches and background events', (
     ;(invoke as ReturnType<typeof vi.fn>).mockReset()
     _resetCoalesceForTesting()
     _resetLoadingOlderForTesting()
+    _resetBackfillForTesting()
+    _resetTranscriptBudgetForTesting()
+    _resetChatHistoryBudgetForTesting()
     _clearPayloadCacheForTesting()
+    vi.mocked(loadSessionPayload).mockReset()
+    vi.mocked(loadSessionPayload).mockImplementation(
+      async (id: string) => getCachedSessionPayload(id) ?? null
+    )
     useAcpStore.setState(FRESH)
   })
 

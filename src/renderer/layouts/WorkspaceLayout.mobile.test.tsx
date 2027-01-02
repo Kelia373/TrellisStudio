@@ -184,9 +184,11 @@ vi.mock('@/stores/remote-status-store', () => ({
 // `useFullscreenPaneId`, `useSidebarVisible`, `useFileExplorerVisible`, …) is
 // defined. Their default/empty state is fine for the mobile branch.
 
-vi.mock('@/stores/keyboard-shortcuts-store', () => {
+vi.mock('@/stores/keyboard-shortcuts-store', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/stores/keyboard-shortcuts-store')>()
   const state = { shortcuts: { commandPalette: { customKey: 'ctrl+k', defaultKey: 'ctrl+k' } } }
   return {
+    ...actual,
     // `getState` serves the document-level key handlers in WorkspaceLayout
     // (save shortcut), which any keydown, including Escape, reaches; the
     // overlay Esc tests exercise it.

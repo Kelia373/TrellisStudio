@@ -22,6 +22,7 @@ import { SidePanelHeader } from '@/components/shell/SidePanelHeader'
 import { Button } from '@/components/ui/button'
 import { CollapseExpandMotion } from '@/components/ui/collapse-expand-motion'
 import { FOCUS_RING_CLASS, SIDEBAR_SCROLL_CLASS } from '@/components/ui/panel-styles'
+import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
 import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
 import {
   createBotAutomation,
@@ -57,6 +58,7 @@ import {
   setBotItemStatus
 } from '@/lib/bot-items-api'
 import { type BotMail, getBotMailThread, listBotMail } from '@/lib/bot-mail-api'
+import { useT } from '@/lib/i18n'
 import {
   acquireItemActionLock,
   itemActionLockKey,
@@ -66,6 +68,7 @@ import {
 import { openAgentChatInOwnProject } from '@/lib/open-agent-chat'
 import { cn } from '@/lib/utils'
 import { botWorkspaceId } from '@/lib/workspace-target'
+import { READ_ONLY_SERVER_REASON } from '@/lib/write-gate'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
@@ -167,6 +170,8 @@ export interface BotHomePanelViewProps {
   onOpenApprovalSource?: (item: BotHomeItem, link: BotApprovalOriginLink) => void
   /** Group aggregate Home hides the single-bot automations sections. */
   showAutomations?: boolean
+  /** Disables item & automation write controls when the remote server is read-only. */
+  readOnly?: boolean
 }
 
 function CollapsibleItemGroup({
@@ -245,8 +250,11 @@ export function BotHomePanelView({
   onOpenGroupSource,
   onOpenMailSource,
   onOpenApprovalSource,
-  showAutomations = true
+  showAutomations = true,
+  readOnly = false
 }: BotHomePanelViewProps): React.JSX.Element {
+  const t = useT()
+  const readOnlyReason = readOnly ? t(READ_ONLY_SERVER_REASON) : undefined
   const bots = useBotWorkspaceStore((state) => state.bots)
   const botNames = useMemo(() => buildBotNameLookup(bots), [bots])
   const [fallbackReplay, setFallbackReplay] = useState<BotHomeReplay | null>(null)
@@ -340,11 +348,23 @@ export function BotHomePanelView({
 
   const body = (
     <div className="relative flex h-full min-h-0 flex-col">
+      {readOnly && readOnlyReason ? (
+        <div
+          role="status"
+          data-testid="bot-home-read-only-notice"
+          data-write-gate="read-only"
+          className="shrink-0 border-b-[0.5px] border-border bg-muted/40 px-3 py-1.5 text-2xs text-muted-foreground"
+        >
+          {readOnlyReason}
+        </div>
+      ) : null}
       {selectedItem ? (
         <HomeItemDetailView
           item={selectedItem}
           botNames={botNames}
           busy={itemBusy(selectedItem)}
+          readOnly={readOnly}
+          readOnlyReason={readOnlyReason}
           onBack={() => setSelectedItemId(null)}
           onAnswer={onAnswer}
           onComment={onComment}
@@ -410,6 +430,8 @@ export function BotHomePanelView({
                           botNames={botNames}
                           needsYou
                           busy={itemBusy(item)}
+                          readOnly={readOnly}
+                          readOnlyReason={readOnlyReason}
                           focused={focusedItemId === item.id}
                           onSelect={handleSelectItem}
                           onAnswer={onAnswer}
@@ -454,6 +476,8 @@ export function BotHomePanelView({
                           item={item}
                           botNames={botNames}
                           busy={itemBusy(item)}
+                          readOnly={readOnly}
+                          readOnlyReason={readOnlyReason}
                           focused={focusedItemId === item.id}
                           onSelect={handleSelectItem}
                           onDone={onDone}
@@ -480,6 +504,8 @@ export function BotHomePanelView({
                         item={item}
                         botNames={botNames}
                         busy={itemBusy(item)}
+                        readOnly={readOnly}
+                        readOnlyReason={readOnlyReason}
                         focused={focusedItemId === item.id}
                         onSelect={handleSelectItem}
                         onDone={onDone}
@@ -505,6 +531,8 @@ export function BotHomePanelView({
                         item={item}
                         botNames={botNames}
                         busy={itemBusy(item)}
+                        readOnly={readOnly}
+                        readOnlyReason={readOnlyReason}
                         focused={focusedItemId === item.id}
                         onSelect={handleSelectItem}
                         onDone={onDone}
@@ -530,6 +558,8 @@ export function BotHomePanelView({
                         item={item}
                         botNames={botNames}
                         busy={itemBusy(item)}
+                        readOnly={readOnly}
+                        readOnlyReason={readOnlyReason}
                         focused={focusedItemId === item.id}
                         onSelect={handleSelectItem}
                         onDone={onDone}
@@ -583,6 +613,8 @@ export function BotHomePanelView({
             <HomeAutomationsSection
               automations={data.automations}
               automationRuns={automationRuns}
+              readOnly={readOnly}
+              readOnlyReason={readOnlyReason}
               onToggleAutomation={onToggleAutomation}
               onRunAutomation={onRunAutomation}
               onCreateAutomation={onCreateAutomation}
@@ -1004,10 +1036,13 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
     }
   }, [items, eventsById, automations, recentRuns, sessionIndex, sessions, botSlug, mails])
 
+  const admitsWrites = useServerAdmitsRemoteWrites()
+
   return (
     <BotHomePanelView
       botSlug={botSlug}
       data={data}
+      readOnly={!admitsWrites}
       isItemBusy={(item) => busyKeys.has(itemActionLockKey(botSlug, item.id))}
       focusedItemId={focusedItemId}
       onOpenGroupSource={(item, link) => void openGroupSource(item, link)}

@@ -35,6 +35,7 @@ import { dialogApi, openerApi } from '@/lib/api'
 import { copyTextWithToast } from '@/lib/copy-text'
 import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
+import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { useAcpStore, useConfigWarmState } from '@/stores/acp-store'
 import { useAppLanguage } from '@/stores/app-settings-store'
@@ -196,21 +197,23 @@ function AgentPathEditor({
           className="h-7 flex-1 bg-card font-mono text-xs"
           disabled={saving}
         />
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={saving}
-          onClick={() =>
-            void dialogApi
-              .selectFile({ title: t('Select ACP agent executable') })
-              .then((result) => {
-                if (result.success && result.data) setPath(result.data)
-              })
-          }
-        >
-          {t('Browse')}
-        </Button>
+        {isTauriContext() ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={saving}
+            onClick={() =>
+              void dialogApi
+                .selectFile({ title: t('Select ACP agent executable') })
+                .then((result) => {
+                  if (result.success && result.data) setPath(result.data)
+                })
+            }
+          >
+            {t('Browse')}
+          </Button>
+        ) : null}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <Button

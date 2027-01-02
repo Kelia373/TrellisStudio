@@ -1,11 +1,15 @@
 import { toast } from 'sonner'
 import { basename } from '@/lib/path-basename'
 import { useEditorStore } from '@/stores/editor-store'
-import { matchesShortcut, useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
+import {
+  matchesShortcut,
+  resolveActiveShortcutKey,
+  useKeyboardShortcutsStore
+} from '@/stores/keyboard-shortcuts-store'
 
 export function getSaveFileShortcutKey(): string {
   const shortcut = useKeyboardShortcutsStore.getState().shortcuts.saveFile
-  return shortcut?.customKey ?? shortcut?.defaultKey ?? 'ctrl+s'
+  return resolveActiveShortcutKey(shortcut, 'ctrl+s')
 }
 
 export function isSaveFileShortcut(event: KeyboardEvent): boolean {

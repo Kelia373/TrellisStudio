@@ -2,12 +2,20 @@ import { PersistenceKeys } from '@shared/types/persistence.types'
 import { useCallback, useEffect } from 'react'
 import { persistenceApi } from '@/lib/api'
 import { useSharedKeySync } from '@/lib/shared-key-sync'
-import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
+import {
+  isWebReservedShortcutKey,
+  resolveActiveShortcutKey,
+  useKeyboardShortcutsStore
+} from '@/stores/keyboard-shortcuts-store'
 import type { KeyboardShortcutsConfig } from '@/types/settings'
 import { getDefaultKeyboardShortcuts } from '@/types/settings'
 
+export { isWebReservedShortcutKey, resolveActiveShortcutKey }
+
 // Deep clone the platform-aware defaults (issue #858: Alt-based on web,
-// Ctrl-based on desktop) preserving customKey from loaded data.
+// Ctrl-based on desktop) preserving persisted `customKey` intact so web never
+// overwrites desktop user preferences; browser-reserved collisions are avoided
+// at the web runtime resolution layer (`resolveActiveShortcutKey`).
 function mergeWithDefaults(loaded: Partial<KeyboardShortcutsConfig>): KeyboardShortcutsConfig {
   const result: KeyboardShortcutsConfig = {}
 

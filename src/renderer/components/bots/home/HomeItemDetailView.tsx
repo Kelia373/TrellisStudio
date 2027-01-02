@@ -120,6 +120,8 @@ export interface HomeItemDetailViewProps {
   item: BotHomeItem
   botNames: BotNameLookup
   busy?: boolean
+  readOnly?: boolean
+  readOnlyReason?: string
   onBack: () => void
   onAnswer?: (item: BotHomeItem, input: { answer?: string; optionIndex?: number }) => void
   onComment?: (item: BotHomeItem, body: string) => void
@@ -539,6 +541,8 @@ export function HomeItemDetailView({
   item,
   botNames,
   busy = false,
+  readOnly = false,
+  readOnlyReason,
   onBack,
   onAnswer,
   onComment,
@@ -690,6 +694,7 @@ export function HomeItemDetailView({
   }
 
   const ask = item.status === 'needs_you' ? (item.pendingAsk ?? null) : null
+  const writeDisabled = Boolean(busy || readOnly)
   const canChangeStatus = Boolean(onSetStatus || onDone || onCancel || onSnooze)
 
   return (
@@ -742,7 +747,8 @@ export function HomeItemDetailView({
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={writeDisabled}
+                    title={readOnlyReason}
                     data-testid="bot-home-detail-status-trigger"
                     aria-label={`当前状态：${statusMeta.label}，点击切换`}
                     className={cn(
@@ -1106,7 +1112,8 @@ export function HomeItemDetailView({
                       key={`${item.id}-detail-option-${index}`}
                       size="xs"
                       variant={index === ask.recommended ? 'default' : 'secondary'}
-                      disabled={busy}
+                      disabled={writeDisabled}
+                      title={readOnlyReason}
                       onClick={() => onAnswer?.(item, { optionIndex: index })}
                     >
                       {option}
@@ -1120,6 +1127,7 @@ export function HomeItemDetailView({
                   className="flex items-center gap-1.5"
                   onSubmit={(event) => {
                     event.preventDefault()
+                    if (writeDisabled) return
                     const answer = askDraft.trim()
                     if (!answer) return
                     onAnswer(item, { answer })
@@ -1128,16 +1136,22 @@ export function HomeItemDetailView({
                 >
                   <input
                     aria-label={`回复 ${item.title}`}
-                    placeholder="输入自定义回复…"
+                    placeholder={readOnly && readOnlyReason ? readOnlyReason : '输入自定义回复…'}
+                    title={readOnlyReason}
+                    disabled={writeDisabled}
                     value={askDraft}
                     onChange={(event) => setAskDraft(event.target.value)}
-                    className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2.5')}
+                    className={cn(
+                      PANEL_FIELD_CLASS,
+                      'h-7 min-w-0 flex-1 px-2.5 disabled:opacity-60'
+                    )}
                   />
                   <Button
                     size="xs"
                     variant="secondary"
                     type="submit"
-                    disabled={busy || !askDraft.trim()}
+                    disabled={writeDisabled || !askDraft.trim()}
+                    title={readOnlyReason}
                   >
                     回复
                   </Button>
@@ -1164,9 +1178,10 @@ export function HomeItemDetailView({
               ref={composerRef}
               rows={1}
               aria-label="添加评论"
-              placeholder="添加评论…"
+              placeholder={readOnly && readOnlyReason ? readOnlyReason : '添加评论…'}
+              title={readOnlyReason}
               value={commentDraft}
-              disabled={busy}
+              disabled={writeDisabled}
               onChange={(event) => {
                 setCommentDraft(event.target.value)
                 const el = event.currentTarget
@@ -1183,12 +1198,13 @@ export function HomeItemDetailView({
               type="button"
               aria-label="发送评论"
               data-testid="bot-home-detail-send-comment"
-              disabled={busy || !commentDraft.trim()}
+              disabled={writeDisabled || !commentDraft.trim()}
+              title={readOnlyReason}
               onClick={submitComment}
               className={cn(
                 'inline-flex size-6 shrink-0 items-center justify-center rounded-full transition-colors duration-150 ease-out disabled:cursor-not-allowed',
                 FOCUS_RING_CLASS,
-                commentDraft.trim() && !busy
+                commentDraft.trim() && !writeDisabled
                   ? 'bg-foreground text-background hover:opacity-90'
                   : 'bg-muted text-muted-foreground opacity-60'
               )}

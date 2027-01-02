@@ -1482,6 +1482,7 @@ export function AgentLauncher({
   )
 
   const handleBrowseManualPath = useCallback(async () => {
+    if (!isTauriContext()) return
     const result = await dialogApi.selectFile({
       title: 'Select ACP agent executable',
       filters:

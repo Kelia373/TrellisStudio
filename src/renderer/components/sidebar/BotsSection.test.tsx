@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { _resetBotHomeTxnForTests } from '@/lib/bot-home-txn'
+import { __resetServerCapabilityCache, primeServerCapability } from '@/lib/tauri-runtime'
 
 const { api, clipboard, store, workspace, rail, botItemsApi, templateMocks } = vi.hoisted(() => ({
   templateMocks: {
@@ -46,7 +48,8 @@ const { api, clipboard, store, workspace, rail, botItemsApi, templateMocks } = v
     openBotFolder: vi.fn(),
     saveBot: vi.fn(),
     deleteBot: vi.fn(),
-    writeBotFile: vi.fn()
+    writeBotFile: vi.fn(),
+    clearBotHome: vi.fn()
   },
   botItemsApi: {
     listBotItems: vi.fn()
@@ -242,6 +245,9 @@ function indexWithChats(): void {
 }
 
 beforeEach(() => {
+  ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+  primeServerCapability()
+  _resetBotHomeTxnForTests()
   botItemsApi.listBotItems.mockResolvedValue({ ok: true, data: [] })
   api.listBots.mockResolvedValue({ ok: true, data: [DEV] })
   api.openBotFolder.mockResolvedValue({ ok: true, data: 'C:/data/bots/dev' })
@@ -251,6 +257,7 @@ beforeEach(() => {
     ok: true,
     data: { target: 'SOUL.md', content: '', exists: true, bytes: 0 }
   })
+  api.clearBotHome.mockResolvedValue({ ok: true, data: [] })
   store.startChat.mockResolvedValue('session-1')
   store.sessionIndex = []
   store.sessions = {}
@@ -292,6 +299,9 @@ beforeEach(() => {
 describe('BotsSection', () => {
   afterEach(() => {
     cleanup()
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    __resetServerCapabilityCache()
+    _resetBotHomeTxnForTests()
     vi.clearAllMocks()
     useBotItemsStore.getState().reset()
     useBotMailStore.getState().reset()
