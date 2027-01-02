@@ -65,6 +65,10 @@ use crate::acp::session_persistence::{
     PersistedSessionStatus, SessionMetadata, MAX_SUMMARY_PATH_CHARS,
 };
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 /// The renderer session-metadata shape (`SessionIndexEntry` in
 /// `acp-history-persistence.ts`). camelCase keys; `agentConfigId` is omitted
 /// when absent (never `null`).
@@ -84,7 +88,9 @@ pub struct SessionPayloadMetadata {
     pub last_seq: u64,
     /// Durable confirmation watermark (aligned with `durable_watermark`): the
     /// last seq confirmed on disk, decoupled from the dedup/cursor `lastSeq`.
-    #[serde(default)]
+    /// Absent when zero so an empty/no-durable proof never advertises a
+    /// confirmation it does not have.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub durable_seq: u64,
     /// Identity of the log incarnation `last_seq` belongs to (host-minted;
     /// absent only for a metadata value that carries none). A replay cursor
