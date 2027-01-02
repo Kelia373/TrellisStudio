@@ -1111,6 +1111,324 @@ async fn rejected_durable_write_does_not_advance_or_broadcast_a_seq() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Helper: make `path` read-only so the next real writer append fails at the
+/// OS level, returning the original permissions for restoration.
+fn make_readonly(path: &std::path::Path) -> std::fs::Permissions {
+    let original = std::fs::metadata(path).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(path, readonly).unwrap();
+    original
+}
+
+/// Helper: session directory + its two JSONL logs for an active session.
+fn session_logs(
+    root: &std::path::Path,
+    persistence: &SessionPersistence,
+    sid: &str,
+) -> (PathBuf, PathBuf, PathBuf) {
+    let storage_key = persistence.metadata(sid).unwrap().storage_key;
+    let dir = root.join("sessions").join(storage_key);
+    (
+        dir.clone(),
+        dir.join("messages.jsonl"),
+        dir.join("tool-calls.jsonl"),
+    )
+}
+
+fn seqs_on_disk(persistence: &SessionPersistence, sid: &str) -> Vec<u64> {
+    persistence
+        .replay_after(sid, 0)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.seq)
+        .collect()
+}
+
+/// P0-1(a): after a REAL async append IO failure (a read-only messages log
+/// makes the writer's append fail), the writer is unhealthy. Every later
+/// durable event (relay or host-authored) fails closed: seq 0, no ring entry,
+/// no broadcast, and neither the relay frontier nor the durable watermark
+/// advances. A shutdown marker is not allowed to skip past the failed gap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn async_append_failure_fails_closed_later_events_and_freezes_watermark() {
+    let sid = "sess-real-io-fail";
+    let root = temp_dir("real-io-fail");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let persistence = SessionPersistence::open(root.join("sessions"))
+        .await
+        .unwrap();
+    persistence
+        .register_session(SessionRegistration {
+            session_id: sid.to_string(),
+            cwd,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let relay = Arc::new(WsRelaySink::with_persistence(8, persistence.clone()));
+    let (_client, mut rx, _replay, _head) = relay
+        .subscribe(sid, None, None, &CancellationToken::new())
+        .await;
+
+    // The first durable record reaches disk: an open user turn so an
+    // interrupted marker would be eligible at shutdown.
+    let first = relay.record_user_prompt(
+        sid,
+        json!({"sessionId": sid, "turnId": "turn-1", "content": []}),
+    );
+    assert_eq!(first.seq, 1);
+    assert_eq!(drain_rx(&mut rx).iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1]);
+    persistence.flush_session(sid).await.unwrap();
+    let (_dir, messages, tool_calls) = session_logs(&root, &persistence, sid);
+
+    // Real OS-level write failure: the append handle cannot open/write the
+    // read-only messages log.
+    let original_permissions = make_readonly(&messages);
+    relay.emit(&AcpEvent {
+        sid: Some(sid.to_string()),
+        type_: "acp:message_chunk",
+        payload: json!({
+            "agentId": "a-1",
+            "sessionId": sid,
+            "role": "agent",
+            "content": {"type": "text", "text": "fails-on-disk"},
+        }),
+    });
+    // The in-flight seq 2 was accepted/broadcast BEFORE the async failure was
+    // observed; flush makes the writer run the append and surfaces the error.
+    assert_eq!(drain_rx(&mut rx).iter().map(|e| e.seq).collect::<Vec<_>>(), vec![2]);
+    assert!(persistence.flush_session(sid).await.is_err());
+    std::fs::set_permissions(&messages, original_permissions).unwrap();
+
+    // The durable confirmation watermark froze at seq 1; the relay frontier
+    // never advanced past the in-flight seq 2.
+    assert_eq!(persistence.durable_watermark(sid).unwrap(), 1);
+    assert_eq!(persistence.metadata(sid).unwrap().last_seq, 1);
+    assert_eq!(relay.session_watermark(sid), 2);
+    assert_eq!(seqs_on_disk(&persistence, sid), vec![1]);
+
+    // Every later durable write fails closed even though the disk is healthy
+    // again: no seq consumed, no ring entry, no broadcast.
+    let rejected_prompt = relay.record_user_prompt(
+        sid,
+        json!({"sessionId": sid, "turnId": "turn-2", "content": []}),
+    );
+    assert_eq!(rejected_prompt.seq, 0);
+    let host_error = relay
+        .record_host_event(
+            sid,
+            "local_title_generated",
+            json!({"sessionId": sid, "title": "must-not-land"}),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        host_error,
+        crate::acp::session_persistence::SessionPersistenceError::PersistenceUnhealthy(_)
+    ));
+    relay.emit(&AcpEvent {
+        sid: Some(sid.to_string()),
+        type_: "acp:message_chunk",
+        payload: json!({"agentId": "a-1", "sessionId": sid, "message": "after"}),
+    });
+    assert!(drain_rx(&mut rx).is_empty(), "nothing may be broadcast after fail-closed");
+    assert_eq!(relay.session_watermark(sid), 2);
+    assert_eq!(persistence.durable_watermark(sid).unwrap(), 1);
+    assert_eq!(seqs_on_disk(&persistence, sid), vec![1]);
+    assert!(
+        std::fs::read_to_string(&tool_calls).unwrap().is_empty(),
+        "no record may be written after the failed gap"
+    );
+
+    // Shutdown must not author an interrupted marker beyond the frozen
+    // watermark (which would create seq 2/3 out of order on disk).
+    let _ = persistence.shutdown().await;
+    assert_eq!(seqs_on_disk(&persistence, sid), vec![1]);
+    assert_eq!(persistence.metadata(sid).unwrap().last_seq, 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// P0-1(a): in-flight events queued behind a failing append can never skip the
+/// failed gap. Seq 2 targets the read-only messages log and fails; seq 3 is a
+/// tool call queued behind it whose target log is still writable. The writer
+/// must refuse seq 3 too, leaving the durable watermark frozen at seq 1 and
+/// no seq-3 line in tool-calls.jsonl.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn async_append_failure_isolates_in_flight_tail_beyond_the_gap() {
+    let sid = "sess-inflight-tail";
+    let root = temp_dir("inflight-tail");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let persistence = SessionPersistence::open(root.join("sessions"))
+        .await
+        .unwrap();
+    persistence
+        .register_session(SessionRegistration {
+            session_id: sid.to_string(),
+            cwd,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let relay = Arc::new(WsRelaySink::with_persistence(8, persistence.clone()));
+    let (_client, mut rx, _replay, _head) = relay
+        .subscribe(sid, None, None, &CancellationToken::new())
+        .await;
+
+    relay.emit(&AcpEvent {
+        sid: Some(sid.to_string()),
+        type_: "acp:message_chunk",
+        payload: json!({
+            "agentId": "a-1",
+            "sessionId": sid,
+            "role": "agent",
+            "content": {"type": "text", "text": "ok"},
+        }),
+    });
+    persistence.flush_session(sid).await.unwrap();
+    assert_eq!(seqs_on_disk(&persistence, sid), vec![1]);
+    assert!(drain_rx(&mut rx).iter().any(|e| e.seq == 1));
+    let (_dir, messages, tool_calls) = session_logs(&root, &persistence, sid);
+    let original_permissions = make_readonly(&messages);
+
+    // Pause the writer so both in-flight records are accepted and broadcast
+    // before either is processed.
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let gate = crate::acp::session_persistence::ReplayTestHook::new(entered_tx);
+    persistence.set_writer_gate_test_hook(gate.clone());
+    relay.emit(&AcpEvent {
+        sid: Some(sid.to_string()),
+        type_: "acp:message_chunk",
+        payload: json!({"agentId": "a-1", "sessionId": sid, "message": "seq2-fails"}),
+    });
+    tokio::task::spawn_blocking(move || {
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("writer did not reach the gate")
+    })
+    .await
+    .unwrap();
+    relay.emit(&AcpEvent {
+        sid: Some(sid.to_string()),
+        type_: "acp:tool_call",
+        payload: json!({
+            "agentId": "a-1",
+            "sessionId": sid,
+            "toolCallId": "tc-3",
+            "title": "would-skip-gap",
+        }),
+    });
+    let live: Vec<u64> = drain_rx(&mut rx).iter().map(|e| e.seq).collect();
+    assert_eq!(live, vec![2, 3], "both in-flight records were broadcast");
+    assert_eq!(relay.session_watermark(sid), 3);
+
+    gate.release();
+    // Queue a flush behind the tail; await the writer's error so both queued
+    // commands were processed (or the early unhealthy check fired after the
+    // failed append). Shutdown drains anything left before we inspect disk.
+    let _ = persistence.flush_session(sid).await;
+    let _ = persistence.shutdown().await;
+    std::fs::set_permissions(&messages, original_permissions).unwrap();
+
+    assert_eq!(seqs_on_disk(&persistence, sid), vec![1]);
+    assert_eq!(persistence.durable_watermark(sid).unwrap(), 1);
+    assert_eq!(persistence.metadata(sid).unwrap().last_seq, 1);
+    assert!(
+        std::fs::read_to_string(&tool_calls).unwrap().is_empty(),
+        "the queued tool record must not be written past the failed messages gap"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// P0-1(a): a pre-registration drain that hits a non-`SessionNotFound` writer
+/// failure (real IO failure -> unhealthy) must keep the failed record AND the
+/// entire undrained suffix in the buffer, in order, and not enqueue any later
+/// record past the gap. Once a fresh writer is healthy again the preserved
+/// suffix drains contiguously.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pre_registration_drain_failure_preserves_failed_record_and_suffix() {
+    let sid = "sess-prereg-fail";
+    let root = temp_dir("prereg-fail");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let persistence = SessionPersistence::open(root.join("sessions"))
+        .await
+        .unwrap();
+    let relay = Arc::new(WsRelaySink::with_persistence(64, persistence.clone()));
+    // Seqs 1..=3 are emitted before registration: buffered, already numbered.
+    for index in 1..=3 {
+        relay.emit(&AcpEvent {
+            sid: Some(sid.to_string()),
+            type_: "acp:message_chunk",
+            payload: json!({
+                "agentId": "a-1",
+                "sessionId": sid,
+                "message": format!("buffered-{index}"),
+            }),
+        });
+    }
+    assert_eq!(relay.session_watermark(sid), 3);
+    persistence
+        .register_session(SessionRegistration {
+            session_id: sid.to_string(),
+            cwd,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Real IO failure: replace metadata.json with a directory so the writer's
+    // metadata persist fails and poisons the writer while the session's
+    // already-numbered records are still buffered.
+    let storage_key = persistence.metadata(sid).unwrap().storage_key;
+    let dir = root.join("sessions").join(storage_key);
+    let metadata_path = dir.join("metadata.json");
+    let original_metadata = std::fs::read(&metadata_path).unwrap();
+    std::fs::remove_file(&metadata_path).unwrap();
+    std::fs::create_dir(&metadata_path).unwrap();
+    assert!(persistence.flush_session(sid).await.is_err());
+    std::fs::remove_dir(&metadata_path).unwrap();
+    std::fs::write(&metadata_path, &original_metadata).unwrap();
+
+    // Drain attempt now rejects the first buffered record with a real
+    // `PersistenceUnhealthy`; every record (failed item + suffix) must stay
+    // buffered in order and nothing may reach disk.
+    relay.note_session_registered_inherent(sid);
+    let buffered: Vec<u64> = relay
+        .pre_registration_events
+        .lock()
+        .get(sid)
+        .map(|queue| queue.iter().map(|record| record.seq).collect())
+        .unwrap_or_default();
+    assert_eq!(buffered, vec![1, 2, 3], "failed record and full suffix preserved");
+    assert!(seqs_on_disk(&persistence, sid).is_empty());
+    assert_eq!(persistence.durable_watermark(sid).unwrap(), 0);
+
+    // Reopen a healthy writer: the preserved suffix drains in order with no
+    // skipped record and no hole before or after the failed point.
+    persistence
+        .finalize_session(sid, PersistedSessionStatus::Closed)
+        .await
+        .unwrap();
+    persistence.reopen_writer(sid).await.unwrap();
+    relay.note_session_registered_inherent(sid);
+    persistence.flush_session(sid).await.unwrap();
+    assert_eq!(seqs_on_disk(&persistence, sid), vec![1, 2, 3]);
+    assert_eq!(persistence.durable_watermark(sid).unwrap(), 3);
+    assert!(
+        relay
+            .pre_registration_events
+            .lock()
+            .get(sid)
+            .is_none_or(|queue| queue.is_empty()),
+        "buffer drains empty after recovery"
+    );
+
+    let _ = persistence.shutdown().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Title metadata events (`session_info_update` for agent-supplied titles,
 /// `local_title_generated` for background titles) publish a `chat_history`
 /// delta so connected sidebars refetch the host index and pick up the new

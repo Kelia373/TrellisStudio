@@ -415,11 +415,13 @@ async fn failed_inline_head_ahead_write_is_retried_by_the_next_call() {
     );
 }
 
-/// A queued mark write that fails in the live writer is retried after the
-/// writer's next command, so the mark still reaches the disk once the disk
-/// recovers.
+/// TDD-Contract: under the unified writer-health gate a failed metadata write
+/// marks the writer unhealthy, so a later durable append fails closed instead
+/// of reaching the writer and retrying the mark (the old pre-gate behavior).
+/// The terminal close still persists the in-memory head-ahead snapshot once
+/// the disk recovers.
 #[tokio::test]
-async fn writer_retries_a_failed_head_ahead_write_after_its_next_command() {
+async fn failed_head_ahead_write_fails_closed_then_close_persists_the_mark() {
     let (relay, persistence, root) = durable_relay("wretry", "sess-w").await;
     let file = root
         .join("sessions")
@@ -436,21 +438,34 @@ async fn writer_retries_a_failed_head_ahead_write_after_its_next_command() {
     std::fs::remove_dir(&file).unwrap();
     std::fs::write(&file, original).unwrap();
 
-    // An append does not write metadata itself; the retry does.
-    relay.emit(&event("sess-w"));
-    let mut persisted = false;
-    for _ in 0..100 {
-        let on_disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        if on_disk["headAheadOfDurable"] == json!(true) {
-            persisted = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    // The writer is still unhealthy: a durable relay event fails closed and
+    // consumes no seq instead of reaching the writer as a retry carrier.
+    let rejected = relay.record_user_prompt(
+        "sess-w",
+        json!({"sessionId": "sess-w", "turnId": "turn-1", "content": []}),
+    );
+    assert_eq!(rejected.seq, 0, "unhealthy writer fails closed");
     assert!(
-        persisted,
-        "the writer retried the mark after the disk recovered"
+        persistence.replay_after("sess-w", 0).unwrap().is_empty(),
+        "the rejected event never reaches disk"
+    );
+    assert!(persistence.flush_session("sess-w").await.is_err());
+
+    // Finalize is still allowed to close the writer and persists the
+    // in-memory head-ahead mark now that the disk is writable again.
+    persistence
+        .finalize_session(
+            "sess-w",
+            crate::acp::session_persistence::PersistedSessionStatus::Closed,
+        )
+        .await
+        .unwrap();
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        on_disk["headAheadOfDurable"],
+        json!(true),
+        "the terminal close carries the mark to disk"
     );
 }
 
