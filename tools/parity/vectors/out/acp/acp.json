@@ -131770,7 +131770,7 @@
       "kind": "log",
       "level": "info",
       "source": "acp.attachLiveTurn",
-      "message": "Attaching to live turn for session s1 via subscribe/replay instead of resume/load (cursor 4, history watermark 5)"
+      "message": "Attaching to live turn for session s1 via subscribe/replay instead of resume/load (cursor 4, history watermark 6)"
      },
      {
       "kind": "actionResolved",
@@ -132552,7 +132552,7 @@
       "kind": "log",
       "level": "info",
       "source": "acp.attachLiveTurn",
-      "message": "Attaching to live turn for session s1 via subscribe/replay instead of resume/load (cursor 1, history watermark 3)"
+      "message": "Attaching to live turn for session s1 via subscribe/replay instead of resume/load (cursor 1, history watermark 4)"
      },
      {
       "kind": "actionResolved",
@@ -132961,7 +132961,7 @@
       "kind": "log",
       "level": "info",
       "source": "acp.attachLiveTurn",
-      "message": "Attaching to live turn for session s1 via subscribe/replay instead of resume/load (cursor 0, history watermark 3)"
+      "message": "Attaching to live turn for session s1 via subscribe/replay instead of resume/load (cursor 0, history watermark 4)"
      },
      {
       "kind": "actionResolved",
@@ -210328,7 +210328,7 @@
       "kind": "log",
       "level": "info",
       "source": "acp.attachLiveTurn",
-      "message": "Attaching to live turn for session s2 via subscribe/replay instead of resume/load (cursor 0, history watermark 3)"
+      "message": "Attaching to live turn for session s2 via subscribe/replay instead of resume/load (cursor 0, history watermark 6)"
      },
      {
       "kind": "remapChatTab",

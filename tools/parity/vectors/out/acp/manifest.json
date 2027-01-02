@@ -26,7 +26,7 @@
         "src/renderer/stores/acp-store/model-catalog.ts": "99aee7c7a5002f043c54f334f0185678a4556bdf",
         "src/renderer/stores/acp-reuse-keys.ts": "c1a2366a2d0a8bb686a4f3f937af608265c68d3f",
         "src/renderer/lib/command-engine.ts": "edaa16577ceace3a0ea18f69ff74091e7ed176be",
-        "src/renderer/stores/acp-store/slices/session.ts": "25178ead8e6c221831bfa2bfc8e238eb7d9fe05e",
+        "src/renderer/stores/acp-store/slices/session.ts": "86b629bfdd263b18e7c1c2ec39d1eec6fe1b7e96",
         "src/renderer/stores/acp-store/slices/import-sessions.ts": "154ca3fb722c5a7edd86d883b335f2d530e963c7",
         "src/renderer/components/chat/subagent-strip.ts": "7967ca6dbe626c7bbc2fb68ed4baaa9047c4e77a",
         "src/renderer/components/chat/tool-call-summary.ts": "dd533b9f18653865f0c872a940e2a90adabb558c",
