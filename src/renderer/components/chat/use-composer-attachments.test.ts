@@ -1,15 +1,21 @@
-import { act, renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { toastError, tauriRef, mockPickPaths, mockWriteTempFile, mockDeleteTempFile } = vi.hoisted(
-  () => ({
-    toastError: vi.fn(),
-    tauriRef: { current: false },
-    mockPickPaths: vi.fn(),
-    mockWriteTempFile: vi.fn(async (_bytes: Uint8Array, name: string) => `/tmp/${name}`),
-    mockDeleteTempFile: vi.fn(async () => {})
-  })
-)
+const {
+  toastError,
+  tauriRef,
+  mockPickPaths,
+  mockWriteTempFile,
+  mockDeleteTempFile,
+  mockPreprocessWebImage
+} = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  tauriRef: { current: false },
+  mockPickPaths: vi.fn(),
+  mockWriteTempFile: vi.fn(async (_bytes: Uint8Array, name: string) => `/tmp/${name}`),
+  mockDeleteTempFile: vi.fn(async () => {}),
+  mockPreprocessWebImage: vi.fn()
+}))
 
 vi.mock('sonner', () => ({
   toast: { error: toastError, success: vi.fn(), info: vi.fn(), promise: vi.fn() }
@@ -20,17 +26,27 @@ vi.mock('@/lib/tauri-runtime', async (importOriginal) => ({
   isTauriContext: () => tauriRef.current
 }))
 
-vi.mock('@/lib/composer-attachments-io', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/composer-attachments-io')>()),
-  pickAttachmentPaths: (...args: unknown[]) => mockPickPaths(...args),
-  writeBytesToTempFile: (bytes: Uint8Array, name: string) => mockWriteTempFile(bytes, name)
-}))
+vi.mock('@/lib/composer-attachments-io', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/composer-attachments-io')>()
+  return {
+    ...actual,
+    pickAttachmentPaths: (...args: unknown[]) => mockPickPaths(...args),
+    writeBytesToTempFile: (bytes: Uint8Array, name: string) => mockWriteTempFile(bytes, name),
+    preprocessWebImageAttachment: (
+      ...args: Parameters<typeof actual.preprocessWebImageAttachment>
+    ) =>
+      mockPreprocessWebImage.getMockImplementation()
+        ? mockPreprocessWebImage(...args)
+        : actual.preprocessWebImageAttachment(...args)
+  }
+})
 
 vi.mock('@/lib/attachment-temp-cleanup', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/attachment-temp-cleanup')>()),
   deleteTempFile: (...args: unknown[]) => mockDeleteTempFile(...args)
 }))
 
+import { WebImagePreprocessError } from '@/lib/composer-attachments-io'
 import { MAX_EMBED_BYTES, MAX_IMAGE_BYTES, MAX_TEMP_LINK_BYTES } from './chat-attachments'
 import { useComposerAttachments } from './use-composer-attachments'
 
@@ -44,13 +60,24 @@ function fakeBinaryFile(name: string, type: string, bytes = 8): File {
   })
 }
 
-describe('useComposerAttachments size/type guards (spec-bug-report-dialog matrix row)', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    tauriRef.current = false
-    mockWriteTempFile.mockImplementation(async (_bytes: Uint8Array, name: string) => `/tmp/${name}`)
-  })
+beforeEach(() => {
+  vi.clearAllMocks()
+  mockPickPaths.mockReset()
+  mockPreprocessWebImage.mockReset()
+  mockWriteTempFile.mockReset()
+  mockWriteTempFile.mockImplementation(async (_bytes: Uint8Array, name: string) => `/tmp/${name}`)
+  mockDeleteTempFile.mockReset()
+  mockDeleteTempFile.mockImplementation(async () => {})
+  tauriRef.current = false
+})
 
+afterEach(() => {
+  cleanup()
+  mockPreprocessWebImage.mockReset()
+  tauriRef.current = false
+})
+
+describe('useComposerAttachments size/type guards (spec-bug-report-dialog matrix row)', () => {
   it('toasts and skips an image over MAX_IMAGE_BYTES', async () => {
     const { result } = renderHook(() =>
       useComposerAttachments({ imageCapable: true, embedCapable: false, disabled: false })
@@ -91,12 +118,6 @@ describe('useComposerAttachments size/type guards (spec-bug-report-dialog matrix
 })
 
 describe('useComposerAttachments common documents', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    tauriRef.current = false
-    mockWriteTempFile.mockImplementation(async (_bytes: Uint8Array, name: string) => `/tmp/${name}`)
-  })
-
   it('links picked PDF/Office/archive files by their original local path', async () => {
     tauriRef.current = true
     mockPickPaths.mockResolvedValue([
@@ -299,5 +320,183 @@ describe('useComposerAttachments send reset', () => {
 
     act(() => result.current.clearAttachments())
     expect(result.current.attachments).toEqual([])
+  })
+})
+
+describe('useComposerAttachments web image compression & scope isolation', () => {
+  it('compresses an over-10MB raw web image before the MAX_IMAGE_BYTES check', async () => {
+    const raw = fakeImage(64)
+    Object.defineProperty(raw, 'size', { value: MAX_IMAGE_BYTES + 2 * 1024 * 1024 })
+    const compressed = new File([new Uint8Array(120)], 'shot.webp', { type: 'image/webp' })
+    mockPreprocessWebImage.mockResolvedValue({
+      file: compressed,
+      mimeType: 'image/webp',
+      compressed: true,
+      width: 1920,
+      height: 1080,
+      originalBytes: raw.size,
+      outputBytes: compressed.size
+    })
+
+    const { result } = renderHook(() =>
+      useComposerAttachments({
+        imageCapable: true,
+        embedCapable: false,
+        disabled: false,
+        scopeKey: 'session-1'
+      })
+    )
+    await act(async () => {
+      await result.current.addFiles([raw])
+    })
+
+    expect(mockPreprocessWebImage).toHaveBeenCalledTimes(1)
+    expect(toastError).not.toHaveBeenCalled()
+    expect(result.current.attachments).toHaveLength(1)
+    expect(result.current.attachments[0]).toMatchObject({
+      kind: 'image',
+      name: 'shot.webp',
+      mimeType: 'image/webp'
+    })
+  })
+
+  it('surfaces per-image preprocess errors without dropping valid sibling images in the batch', async () => {
+    const okA = new File([new Uint8Array(40)], 'a.png', { type: 'image/png' })
+    const bad = new File([new Uint8Array(40)], 'corrupt.png', { type: 'image/png' })
+    const okB = new File([new Uint8Array(40)], 'b.png', { type: 'image/png' })
+
+    mockPreprocessWebImage.mockImplementation(async (file: File) => {
+      if (file.name === 'corrupt.png') {
+        throw new WebImagePreprocessError('decode-failed', 'corrupt.png', 'decode failed')
+      }
+      const nextName = file.name.replace(/\.png$/, '.webp')
+      const out = new File([new Uint8Array(16)], nextName, { type: 'image/webp' })
+      return {
+        file: out,
+        mimeType: 'image/webp',
+        compressed: true,
+        originalBytes: file.size,
+        outputBytes: out.size
+      }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerAttachments({
+        imageCapable: true,
+        embedCapable: false,
+        disabled: false,
+        scopeKey: 'session-1'
+      })
+    )
+    await act(async () => {
+      await result.current.addFiles([okA, bad, okB])
+    })
+
+    expect(result.current.attachments.map((a) => a.name)).toEqual(['a.webp', 'b.webp'])
+    expect(toastError).toHaveBeenCalledTimes(1)
+    expect(toastError).toHaveBeenCalledWith('corrupt.png: failed to decode image')
+  })
+
+  it('discards late compression results when scopeKey switches to another session', async () => {
+    let resolveCompress: ((v: unknown) => void) | null = null
+    mockPreprocessWebImage.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCompress = resolve
+        })
+    )
+
+    const { result, rerender } = renderHook(
+      ({ scopeKey }: { scopeKey: string }) =>
+        useComposerAttachments({
+          imageCapable: true,
+          embedCapable: false,
+          disabled: false,
+          scopeKey
+        }),
+      { initialProps: { scopeKey: 'session-a' } }
+    )
+
+    let pendingPromise!: Promise<void>
+    act(() => {
+      pendingPromise = result.current.addFiles([fakeImage(64)])
+    })
+
+    // Switch session while compression is still in flight
+    rerender({ scopeKey: 'session-b' })
+
+    const lateFile = new File([new Uint8Array(24)], 'late.webp', { type: 'image/webp' })
+    await act(async () => {
+      resolveCompress?.({
+        file: lateFile,
+        mimeType: 'image/webp',
+        compressed: true,
+        originalBytes: 64,
+        outputBytes: 24
+      })
+      await pendingPromise
+    })
+
+    expect(result.current.attachments).toHaveLength(0)
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('discards late compression results after full clearAttachments() or unmount', async () => {
+    let resolveCompress: ((v: unknown) => void) | null = null
+    mockPreprocessWebImage.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCompress = resolve
+        })
+    )
+
+    const { result } = renderHook(() =>
+      useComposerAttachments({
+        imageCapable: true,
+        embedCapable: false,
+        disabled: false,
+        scopeKey: 'session-a'
+      })
+    )
+
+    let pendingPromise!: Promise<void>
+    act(() => {
+      pendingPromise = result.current.addFiles([fakeImage(64)])
+    })
+    act(() => {
+      result.current.clearAttachments()
+    })
+
+    const lateFile = new File([new Uint8Array(24)], 'cleared.webp', { type: 'image/webp' })
+    await act(async () => {
+      resolveCompress?.({
+        file: lateFile,
+        mimeType: 'image/webp',
+        compressed: true,
+        originalBytes: 64,
+        outputBytes: 24
+      })
+      await pendingPromise
+    })
+
+    expect(result.current.attachments).toHaveLength(0)
+  })
+
+  it('does not invoke web image compression in desktop Tauri mode', async () => {
+    tauriRef.current = true
+    mockPreprocessWebImage.mockImplementation(() => {
+      throw new Error('must not be called in Tauri mode')
+    })
+
+    const { result } = renderHook(() =>
+      useComposerAttachments({ imageCapable: true, embedCapable: false, disabled: false })
+    )
+    await act(async () => {
+      await result.current.addFiles([fakeImage(64)])
+    })
+
+    expect(mockPreprocessWebImage).not.toHaveBeenCalled()
+    expect(result.current.attachments).toHaveLength(1)
+    expect(result.current.attachments[0].mimeType).toBe('image/png')
   })
 })
