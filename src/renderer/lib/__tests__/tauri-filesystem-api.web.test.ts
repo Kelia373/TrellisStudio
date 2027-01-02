@@ -10,8 +10,9 @@
  * `/fs/*`. The filename-search stream methods route through the one-shot
  * `GET /search/file-names` request + in-module batch/done emitters (issue
  * #848); `watchDirectory` maps the path to a registered project and watches
- * it through the host `fs` watch (see the fs watch block); the content-search stream
- * start/cancel still return an explicit `WEB_UNSUPPORTED` result.
+ * it through the host `fs` watch (see the fs watch block); the content-search
+ * stream methods route through the one-shot `POST /search/content` request +
+ * in-module batch/done emitters (Item #274).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -326,28 +327,439 @@ describe('tauriFilesystemApi (web branch)', () => {
     }
   })
 
-  it('searchContentStreamStart returns WEB_UNSUPPORTED on web (no invoke)', async () => {
-    const result = await tauriFilesystemApi.searchContentStreamStart(
-      'id1',
-      '/scope',
-      '/root',
-      'query'
-    )
-
-    expect(result.success).toBe(false)
-    if (!result.success) {
-      expect(result.code).toBe('WEB_UNSUPPORTED')
+  it('searchContent delegates to the one-shot POST /search/content on web', async () => {
+    const data = {
+      results: [
+        { filePath: '/work/proj/src/a.ts', matches: [{ lineNumber: 2, lineText: 'needle' }] }
+      ],
+      truncated: false,
+      scannedFiles: 4,
+      failedFiles: 0
     }
-    expect(mockFetch).not.toHaveBeenCalled()
+    mockFetch.mockResolvedValueOnce(jsonResponse({ success: true, data }))
+
+    const result = await tauriFilesystemApi.searchContent('/work/proj', '/work/proj/src', 'needle')
+
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.data).toEqual(data)
+    }
+    expect(mockFetch).toHaveBeenCalledWith(
+      `${window.location.origin}/search/content`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          scopeRoot: '/work/proj',
+          rootPath: '/work/proj/src',
+          query: 'needle'
+        })
+      })
+    )
   })
 
-  it('searchContentStreamCancel returns WEB_UNSUPPORTED on web', async () => {
-    const result = await tauriFilesystemApi.searchContentStreamCancel('id1')
+  it('searchContent maps a backend failure to SEARCH_ERROR on web', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ success: false, error: 'rg spawn failed', code: 'SEARCH_ERROR' })
+    )
+
+    const result = await tauriFilesystemApi.searchContent('/scope', '/root', 'query')
 
     expect(result.success).toBe(false)
     if (!result.success) {
-      expect(result.code).toBe('WEB_UNSUPPORTED')
+      expect(result.code).toBe('SEARCH_ERROR')
+      expect(result.error).toContain('rg spawn failed')
     }
+  })
+
+  it('searchContentStreamStart emits content batch + done through the web callback channel', async () => {
+    const events: Array<Record<string, unknown>> = []
+    const unsubBatch = tauriFilesystemApi.onSearchContentBatch((event) => {
+      events.push({ kind: 'batch', ...event })
+    })
+    const unsubDone = tauriFilesystemApi.onSearchContentDone((event) => {
+      events.push({ kind: 'done', ...event })
+    })
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        success: true,
+        data: {
+          results: [
+            { filePath: '/work/proj/a.ts', matches: [{ lineNumber: 1, lineText: 'hello' }] }
+          ],
+          truncated: true,
+          scannedFiles: 7,
+          failedFiles: 1
+        }
+      })
+    )
+
+    const result = await tauriFilesystemApi.searchContentStreamStart(
+      'content-1',
+      '/work/proj',
+      '/work/proj',
+      'hello'
+    )
+
+    expect(result.success).toBe(true)
+    await vi.waitFor(() => {
+      expect(events).toHaveLength(2)
+    })
+    expect(mockFetch).toHaveBeenCalledWith(
+      `${window.location.origin}/search/content`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ scopeRoot: '/work/proj', rootPath: '/work/proj', query: 'hello' })
+      })
+    )
+    expect(events[0]).toMatchObject({
+      kind: 'batch',
+      searchId: 'content-1',
+      truncated: true,
+      results: [{ filePath: '/work/proj/a.ts', matches: [{ lineNumber: 1, lineText: 'hello' }] }]
+    })
+    expect(events[1]).toMatchObject({
+      kind: 'done',
+      searchId: 'content-1',
+      truncated: true,
+      scannedFiles: 7,
+      failedFiles: 1
+    })
+    expect(events[1].code).toBeUndefined()
+    unsubBatch()
+    unsubDone()
+  })
+
+  it('runs concurrent filename and content searches and delivers both results on web', async () => {
+    const filenameEvents: Array<Record<string, unknown>> = []
+    const contentEvents: Array<Record<string, unknown>> = []
+    const unsubFileBatch = tauriFilesystemApi.onSearchFileNamesBatch((event) => {
+      filenameEvents.push({ kind: 'batch', ...event })
+    })
+    const unsubFileDone = tauriFilesystemApi.onSearchFileNamesDone((event) => {
+      filenameEvents.push({ kind: 'done', ...event })
+    })
+    const unsubContentBatch = tauriFilesystemApi.onSearchContentBatch((event) => {
+      contentEvents.push({ kind: 'batch', ...event })
+    })
+    const unsubContentDone = tauriFilesystemApi.onSearchContentDone((event) => {
+      contentEvents.push({ kind: 'done', ...event })
+    })
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes('/search/file-names')) {
+        return jsonResponse({
+          success: true,
+          data: { files: [{ path: 'src/alpha.ts', ignored: false }], truncated: false }
+        })
+      }
+      if (String(url).includes('/search/content')) {
+        return jsonResponse({
+          success: true,
+          data: {
+            results: [
+              {
+                filePath: '/work/proj/src/alpha.ts',
+                matches: [{ lineNumber: 3, lineText: 'alpha' }]
+              }
+            ],
+            truncated: false,
+            scannedFiles: 1,
+            failedFiles: 0
+          }
+        })
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    })
+
+    const [contentStart, fileNameStart] = await Promise.all([
+      tauriFilesystemApi.searchContentStreamStart('search-9', '/work/proj', '/work/proj', 'alpha'),
+      tauriFilesystemApi.searchFileNamesStreamStart('search-9', '/work/proj', '/work/proj', 'alpha')
+    ])
+
+    expect(contentStart.success).toBe(true)
+    expect(fileNameStart.success).toBe(true)
+    await vi.waitFor(() => {
+      expect(filenameEvents).toHaveLength(2)
+      expect(contentEvents).toHaveLength(2)
+    })
+    expect(filenameEvents[0]).toMatchObject({
+      kind: 'batch',
+      searchId: 'search-9',
+      files: [{ path: 'src/alpha.ts', ignored: false }]
+    })
+    expect(contentEvents[0]).toMatchObject({
+      kind: 'batch',
+      searchId: 'search-9',
+      results: [
+        { filePath: '/work/proj/src/alpha.ts', matches: [{ lineNumber: 3, lineText: 'alpha' }] }
+      ]
+    })
+    expect(contentEvents[1]).toMatchObject({
+      kind: 'done',
+      searchId: 'search-9',
+      truncated: false,
+      scannedFiles: 1,
+      failedFiles: 0
+    })
+    unsubFileBatch()
+    unsubFileDone()
+    unsubContentBatch()
+    unsubContentDone()
+  })
+
+  it('drops a late response from a superseded web content query (rapid query change)', async () => {
+    const batchEvents: Array<Record<string, unknown>> = []
+    const doneEvents: Array<Record<string, unknown>> = []
+    const unsubBatch = tauriFilesystemApi.onSearchContentBatch((event) => {
+      batchEvents.push(event as unknown as Record<string, unknown>)
+    })
+    const unsubDone = tauriFilesystemApi.onSearchContentDone((event) => {
+      doneEvents.push(event as unknown as Record<string, unknown>)
+    })
+    const first = Promise.withResolvers<Response>()
+    const second = Promise.withResolvers<Response>()
+    mockFetch.mockImplementation((url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { query?: string }
+      if (String(url).includes('/search/content') && body.query === 'old') return first.promise
+      if (String(url).includes('/search/content') && body.query === 'new') return second.promise
+      throw new Error(`unexpected fetch ${url}`)
+    })
+
+    await tauriFilesystemApi.searchContentStreamStart(
+      'search-old',
+      '/work/proj',
+      '/work/proj',
+      'old'
+    )
+    await tauriFilesystemApi.searchContentStreamStart(
+      'search-new',
+      '/work/proj',
+      '/work/proj',
+      'new'
+    )
+
+    // The newer query resolves first, then the stale older response lands.
+    second.resolve(
+      jsonResponse({
+        success: true,
+        data: {
+          results: [
+            { filePath: '/work/proj/new.ts', matches: [{ lineNumber: 1, lineText: 'new' }] }
+          ],
+          truncated: false,
+          scannedFiles: 2,
+          failedFiles: 0
+        }
+      })
+    )
+    await vi.waitFor(() => {
+      expect(doneEvents).toHaveLength(1)
+    })
+    first.resolve(
+      jsonResponse({
+        success: true,
+        data: {
+          results: [
+            { filePath: '/work/proj/old.ts', matches: [{ lineNumber: 1, lineText: 'old' }] }
+          ],
+          truncated: false,
+          scannedFiles: 1,
+          failedFiles: 0
+        }
+      })
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(batchEvents).toHaveLength(1)
+    expect(doneEvents).toHaveLength(1)
+    expect(batchEvents[0].searchId).toBe('search-new')
+    expect(batchEvents[0].results).toEqual([
+      { filePath: '/work/proj/new.ts', matches: [{ lineNumber: 1, lineText: 'new' }] }
+    ])
+    expect(doneEvents[0].searchId).toBe('search-new')
+    expect(doneEvents[0].scannedFiles).toBe(2)
+    unsubBatch()
+    unsubDone()
+  })
+
+  it('drops the late response of a cancelled web content search', async () => {
+    const batchEvents: Array<Record<string, unknown>> = []
+    const doneEvents: Array<Record<string, unknown>> = []
+    const unsubBatch = tauriFilesystemApi.onSearchContentBatch((event) => {
+      batchEvents.push(event as unknown as Record<string, unknown>)
+    })
+    const unsubDone = tauriFilesystemApi.onSearchContentDone((event) => {
+      doneEvents.push(event as unknown as Record<string, unknown>)
+    })
+    const deferred = Promise.withResolvers<Response>()
+    mockFetch.mockReturnValueOnce(deferred.promise)
+
+    const started = await tauriFilesystemApi.searchContentStreamStart(
+      'search-cancel',
+      '/work/proj',
+      '/work/proj',
+      'stale'
+    )
+    expect(started.success).toBe(true)
+    const cancelled = await tauriFilesystemApi.searchContentStreamCancel('search-cancel')
+    expect(cancelled.success).toBe(true)
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+
+    deferred.resolve(
+      jsonResponse({
+        success: true,
+        data: {
+          results: [
+            {
+              filePath: '/work/proj/stale.ts',
+              matches: [{ lineNumber: 1, lineText: 'stale' }]
+            }
+          ],
+          truncated: false,
+          scannedFiles: 1,
+          failedFiles: 0
+        }
+      })
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(batchEvents).toEqual([])
+    expect(doneEvents).toEqual([])
+    unsubBatch()
+    unsubDone()
+  })
+
+  it('drops an old in-flight response when the same search id restarts after cancel', async () => {
+    const batchEvents: Array<Record<string, unknown>> = []
+    const unsubBatch = tauriFilesystemApi.onSearchContentBatch((event) => {
+      batchEvents.push(event as unknown as Record<string, unknown>)
+    })
+    const first = Promise.withResolvers<Response>()
+    const second = Promise.withResolvers<Response>()
+    mockFetch.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+
+    await tauriFilesystemApi.searchContentStreamStart(
+      'search-same',
+      '/work/proj',
+      '/work/proj',
+      'old'
+    )
+    await tauriFilesystemApi.searchContentStreamCancel('search-same')
+    await tauriFilesystemApi.searchContentStreamStart(
+      'search-same',
+      '/work/proj',
+      '/work/proj',
+      'new'
+    )
+
+    second.resolve(
+      jsonResponse({
+        success: true,
+        data: {
+          results: [
+            { filePath: '/work/proj/new.ts', matches: [{ lineNumber: 1, lineText: 'new' }] }
+          ],
+          truncated: false,
+          scannedFiles: 1,
+          failedFiles: 0
+        }
+      })
+    )
+    await vi.waitFor(() => {
+      expect(batchEvents).toHaveLength(1)
+    })
+    first.resolve(
+      jsonResponse({
+        success: true,
+        data: {
+          results: [
+            { filePath: '/work/proj/old.ts', matches: [{ lineNumber: 1, lineText: 'old' }] }
+          ],
+          truncated: false,
+          scannedFiles: 1,
+          failedFiles: 0
+        }
+      })
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(batchEvents).toHaveLength(1)
+    expect(batchEvents[0].results).toEqual([
+      { filePath: '/work/proj/new.ts', matches: [{ lineNumber: 1, lineText: 'new' }] }
+    ])
+    unsubBatch()
+  })
+
+  it('content search backend failure leaves the independent filename search result intact', async () => {
+    const filenameEvents: Array<Record<string, unknown>> = []
+    const contentDoneEvents: Array<Record<string, unknown>> = []
+    const unsubFileBatch = tauriFilesystemApi.onSearchFileNamesBatch((event) => {
+      filenameEvents.push({ kind: 'batch', ...event })
+    })
+    const unsubFileDone = tauriFilesystemApi.onSearchFileNamesDone((event) => {
+      filenameEvents.push({ kind: 'done', ...event })
+    })
+    const unsubContentDone = tauriFilesystemApi.onSearchContentDone((event) => {
+      contentDoneEvents.push(event as unknown as Record<string, unknown>)
+    })
+    const content = Promise.withResolvers<Response>()
+    mockFetch.mockImplementation((url: string) => {
+      if (String(url).includes('/search/file-names')) {
+        return Promise.resolve(
+          jsonResponse({
+            success: true,
+            data: { files: [{ path: 'src/keep.ts', ignored: false }], truncated: false }
+          })
+        )
+      }
+      if (String(url).includes('/search/content')) return content.promise
+      throw new Error(`unexpected fetch ${url}`)
+    })
+
+    const [contentStart, fileNameStart] = await Promise.all([
+      tauriFilesystemApi.searchContentStreamStart('search-err', '/work/proj', '/work/proj', 'keep'),
+      tauriFilesystemApi.searchFileNamesStreamStart(
+        'search-err',
+        '/work/proj',
+        '/work/proj',
+        'keep'
+      )
+    ])
+    expect(contentStart.success).toBe(true)
+    expect(fileNameStart.success).toBe(true)
+    await vi.waitFor(() => {
+      expect(filenameEvents).toHaveLength(2)
+    })
+    // Content backend reports an application error after filename results landed.
+    content.resolve(
+      jsonResponse({ success: false, error: 'rg spawn failed', code: 'SEARCH_ERROR' })
+    )
+    await vi.waitFor(() => {
+      expect(contentDoneEvents).toHaveLength(1)
+    })
+
+    expect(contentDoneEvents[0]).toMatchObject({
+      searchId: 'search-err',
+      code: 'SEARCH_ERROR',
+      error: 'rg spawn failed'
+    })
+    // Filename batches and done are untouched by the content failure.
+    expect(filenameEvents[0]).toMatchObject({
+      kind: 'batch',
+      searchId: 'search-err',
+      files: [{ path: 'src/keep.ts', ignored: false }]
+    })
+    expect(filenameEvents[1]).toMatchObject({
+      kind: 'done',
+      searchId: 'search-err',
+      totalFiles: 1
+    })
+    expect((filenameEvents[1] as { error?: string }).error).toBeUndefined()
+    unsubFileBatch()
+    unsubFileDone()
+    unsubContentDone()
   })
 
   // Issue #848: filename search now routes through `GET /search/file-names`

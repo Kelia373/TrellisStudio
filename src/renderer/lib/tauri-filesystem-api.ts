@@ -38,6 +38,13 @@ import {
 import { invokeIpc } from './ipc/tauri'
 import { cleanupTauriListener, isTauriContext } from './tauri-runtime'
 import {
+  _resetWebContentSearchForTesting,
+  cancelWebContentSearch,
+  runWebContentSearch,
+  webContentBatchCallbacks,
+  webContentDoneCallbacks
+} from './web-content-search'
+import {
   _resetWebFileNameSearchForTesting,
   cancelledWebFileNameSearches,
   runWebFileNameSearch,
@@ -45,7 +52,7 @@ import {
   webFileNameDoneCallbacks
 } from './web-filename-search'
 import { _resetWebFsWatchForTesting, unwatchWebDirectory, watchWebDirectory } from './web-fs-watch'
-import { webServerFilesystem } from './web-server-api'
+import { webServerFilesystem, webServerSearch } from './web-server-api'
 
 // Names that are commonly git-ignored. Entries matching these are still shown in
 // the file tree but rendered dimmed (and skipped during recursive walks for perf).
@@ -625,6 +632,21 @@ export function createTauriFilesystemApi(): FilesystemApi {
         }
       }
 
+      if (!isTauriContext()) {
+        // Web/remote mode: reuse the server's one-shot content search
+        // (`POST /search/content`) instead of invoking a Tauri-only command.
+        try {
+          const data = await webServerSearch.content(
+            normalizedScopeRoot,
+            normalizedRootPath,
+            trimmedQuery
+          )
+          return { success: true, data }
+        } catch (err) {
+          return { success: false, error: String(err), code: 'SEARCH_ERROR' }
+        }
+      }
+
       const ripgrepResult = await searchWithRipgrep(
         normalizedScopeRoot,
         normalizedRootPath,
@@ -726,15 +748,19 @@ export function createTauriFilesystemApi(): FilesystemApi {
       rootPath: string,
       query: string
     ) {
-      // Web/remote mode: streaming search transport (`/search/ws`) is not yet
-      // implemented — return an explicit unsupported result instead of
-      // invoking a Tauri-only command that silently fails.
+      // Web/remote mode: there is no streaming `/search/ws` transport, so run
+      // the server's one-shot content search (`POST /search/content`) and fan
+      // the result out through the batch/done emitters in `web-content-search.ts`.
+      // Starting is always accepted; failures surface on the done event, so a
+      // content-search failure never cancels the concurrent filename search.
       if (!isTauriContext()) {
-        return {
-          success: false as const,
-          code: 'WEB_UNSUPPORTED',
-          error: 'Streaming search is not available in the web client'
-        }
+        void runWebContentSearch(
+          searchId,
+          scopeRoot.replace(/\\/g, '/'),
+          rootPath.replace(/\\/g, '/'),
+          query
+        )
+        return { success: true as const, data: undefined }
       }
       try {
         const response = await invoke<{ success: boolean; error?: string; code?: string }>(
@@ -755,12 +781,12 @@ export function createTauriFilesystemApi(): FilesystemApi {
     },
 
     async searchContentStreamCancel(searchId: string) {
+      // Web/remote mode: the one-shot HTTP search cannot be aborted
+      // server-side; invalidating its generation makes the late response a
+      // no-op, mirroring the filename search's stale-event semantics.
       if (!isTauriContext()) {
-        return {
-          success: false as const,
-          code: 'WEB_UNSUPPORTED',
-          error: 'Streaming search is not available in the web client'
-        }
+        cancelWebContentSearch(searchId)
+        return { success: true as const, data: undefined }
       }
       try {
         const response = await invoke<{ success: boolean; error?: string; code?: string }>(
@@ -785,7 +811,12 @@ export function createTauriFilesystemApi(): FilesystemApi {
     },
 
     onSearchContentBatch(callback) {
-      if (!isTauriContext()) return () => {}
+      if (!isTauriContext()) {
+        webContentBatchCallbacks.add(callback)
+        return () => {
+          webContentBatchCallbacks.delete(callback)
+        }
+      }
       let unlisten: Promise<UnlistenFn> | undefined
       try {
         unlisten = listen<{
@@ -933,7 +964,12 @@ export function createTauriFilesystemApi(): FilesystemApi {
     },
 
     onSearchContentDone(callback) {
-      if (!isTauriContext()) return () => {}
+      if (!isTauriContext()) {
+        webContentDoneCallbacks.add(callback)
+        return () => {
+          webContentDoneCallbacks.delete(callback)
+        }
+      }
       let unlisten: Promise<UnlistenFn> | undefined
       try {
         unlisten = listen<{
@@ -1126,4 +1162,5 @@ export function _resetFilesystemStateForTesting() {
   _resetWatchEventStateForTesting()
   _resetWebFsWatchForTesting()
   _resetWebFileNameSearchForTesting()
+  _resetWebContentSearchForTesting()
 }
