@@ -972,3 +972,7 @@ mod item263_tests;
 
 #[path = "item264_tests.rs"]
 mod item264_tests;
+
+#[cfg(test)]
+#[path = "item274_standalone_loop_tests.rs"]
+mod item274_standalone_loop_tests;
