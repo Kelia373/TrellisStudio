@@ -39,6 +39,21 @@ pub(super) fn writer_loop(
                 gate.wait();
             }
         }
+        // Once a write has failed the writer is unhealthy and its durable
+        // watermark is frozen at the last confirmed seq. Any Append that was
+        // already queued/broadcast before the failure was observed is still
+        // in flight here; refuse it without touching the logs or metadata so
+        // it can never skip past the failed gap and advance `last_seq`.
+        if let WriterCommand::Append(record) = &command {
+            if let Some(message) = unhealthy.lock().clone() {
+                log::warn!(
+                    "[acp-history] refusing durable append seq {} for unhealthy writer session={}: {message}",
+                    record.seq,
+                    crate::logging::redact_session_id(&record.session_id)
+                );
+                continue;
+            }
+        }
         let result = match command {
             WriterCommand::Append(record) => {
                 let derived = session_cache::AppendedLogDerived::of(&record);
@@ -99,7 +114,12 @@ pub(super) fn writer_loop(
             }
         };
         if let Err(error) = result {
-            *unhealthy.lock() = Some(error.to_string());
+            // Keep the first failure: later commands only observe the
+            // poisoned state and must not rewrite the diagnosis.
+            let mut mark = unhealthy.lock();
+            if mark.is_none() {
+                *mark = Some(error.to_string());
+            }
         } else if let Some(message) = mark_unsaved.take() {
             // Retry once per command: the disk may have recovered.
             let snapshot = metadata.lock().clone();
@@ -133,7 +153,7 @@ fn close_writer(
     mark_interrupted: bool,
     reply: oneshot::Sender<Result<()>>,
 ) {
-    if mark_interrupted {
+    if mark_interrupted && unhealthy.lock().is_none() {
         let authority = inner.seq_authority.lock().clone();
         append_interrupted_marker_if_open(&inner.root, metadata, tails, authority.as_deref());
     }
@@ -148,7 +168,10 @@ fn close_writer(
         .and_then(|()| sync_session_files(&inner.root, metadata));
     let _ = reply.send(result.clone_for_reply());
     if let Err(error) = result {
-        *unhealthy.lock() = Some(error.to_string());
+        let mut mark = unhealthy.lock();
+        if mark.is_none() {
+            *mark = Some(error.to_string());
+        }
     }
 }
 

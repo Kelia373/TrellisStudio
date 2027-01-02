@@ -284,7 +284,25 @@ impl WsRelaySink {
                 // thread, so holding the lock never wedges the agent driver
                 // runtime.
                 match persistence.with_ordered_sender(sid, payload, |payload| {
-                    self.flush_pre_registration_locked(persistence, sid);
+                    // Unified write-entry gate: an unhealthy writer fails
+                    // closed before any buffered record is drained or any seq
+                    // is allocated, ring-appended or broadcast.
+                    if let Err(error) = persistence.ensure_writer_healthy(sid) {
+                        warn!(
+                            "[sessions] persistence writer unhealthy for session {sid}; \
+                             fail-closed durable event {type_}: {error}"
+                        );
+                        return Ok((Self::fail_closed_event(sid, type_, payload), false));
+                    }
+                    if let Err(error) =
+                        self.flush_pre_registration_locked(persistence, sid)
+                    {
+                        warn!(
+                            "[sessions] pre-registration drain failed for session {sid}; \
+                             fail-closed durable event {type_}: {error}"
+                        );
+                        return Ok((Self::fail_closed_event(sid, type_, payload), false));
+                    }
                     self.publish_locked(
                         sid,
                         type_,
@@ -374,7 +392,7 @@ impl WsRelaySink {
                     // Reject up front on an unhealthy writer: nothing may be
                     // allocated or delivered for a record that cannot persist.
                     persistence.ensure_writer_healthy(sid)?;
-                    self.flush_pre_registration_locked(persistence, sid);
+                    self.flush_pre_registration_locked(persistence, sid)?;
                     self.publish_locked(sid, type_, payload, tier, Persist::Enqueue, reject)
                 })
                 .map_err(|_| SessionPersistenceError::SessionNotFound)??
@@ -428,6 +446,7 @@ impl WsRelaySink {
         }
         let seq = state.last_seq + 1;
         let event = SequencedEvent::new(Some(sid.to_string()), seq, type_, payload);
+        let fail_closed = |payload: Value| Self::fail_closed_event(sid, type_, payload);
         // Whether this seq ends up ahead of the disk: a live-only event never
         // reaches it.
         let head_ahead = self.persistence.is_some() && persist == Persist::Skip;
@@ -450,15 +469,7 @@ impl WsRelaySink {
                     // Fail closed: no seq was consumed, nothing enters the
                     // ring and no subscriber receives a fabricated log
                     // position for a record that will never reach disk.
-                    return Ok((
-                        SequencedEvent::new(
-                            Some(sid.to_string()),
-                            0,
-                            type_,
-                            event.payload,
-                        ),
-                        false,
-                    ));
+                    return Ok((fail_closed(event.payload), false));
                 }
             }
         }
@@ -479,6 +490,12 @@ impl WsRelaySink {
         }
         self.fan_out_locked(sid, &event, tier);
         Ok((event, head_ahead))
+    }
+
+    /// A durable event that may not be numbered: seq 0, never ring-appended
+    /// or broadcast, with the payload preserved for the caller.
+    fn fail_closed_event(sid: &str, type_: &str, payload: Value) -> SequencedEvent {
+        SequencedEvent::new(Some(sid.to_string()), 0, type_, payload)
     }
 
     /// Relay-event policy for a failed durable enqueue. Returns whether the
@@ -957,7 +974,11 @@ impl WsRelaySink {
         }
         // No writer yet (registration raced a delete): the buffer stays put.
         let _ = persistence.with_ordered_sender(sid, (), |()| {
-            self.flush_pre_registration_locked(&persistence, sid);
+            if let Err(error) = self.flush_pre_registration_locked(&persistence, sid) {
+                warn!(
+                    "[sessions] pre-registration buffer flush stopped for session {sid}: {error}"
+                );
+            }
         });
         // A turn end observed before registration stands under the persisted
         // epoch now: surfaces must read it there.
@@ -968,7 +989,11 @@ impl WsRelaySink {
     /// called while holding the session's send lock (via
     /// `SessionPersistence::with_ordered_sender`) — the lock is what keeps
     /// these already-sequenced records ahead of any emit racing registration.
-    fn flush_pre_registration_locked(&self, persistence: &SessionPersistence, sid: &str) {
+    fn flush_pre_registration_locked(
+        &self,
+        persistence: &SessionPersistence,
+        sid: &str,
+    ) -> Result<(), SessionPersistenceError> {
         let drained: Vec<PersistedEventRecord> = {
             let mut pending = self.pre_registration_events.lock();
             pending
@@ -976,34 +1001,52 @@ impl WsRelaySink {
                 .map_or_else(Vec::new, |queue| queue.into_iter().collect::<Vec<_>>())
         };
         if drained.is_empty() {
-            return;
+            return Ok(());
         }
-        let mut requeued: Vec<PersistedEventRecord> = Vec::new();
+        let mut remaining = VecDeque::new();
         let mut enqueued = 0usize;
-        let mut rejected = false;
-        for record in drained {
+        let mut failure = None;
+        let mut records = drained.into_iter();
+        while let Some(record) = records.next() {
             // Split the record so the enqueue (which consumes it) and the
             // requeue path (which keeps it) never fight over ownership.
-            let (enqueue_record, requeue_record) = (record.clone(), record);
-            match persistence.enqueue_event(enqueue_record) {
+            match persistence.enqueue_event(record.clone()) {
                 Ok(()) => enqueued += 1,
                 Err(SessionPersistenceError::SessionNotFound) => {
                     // The writer vanished between the `with_ordered_sender`
                     // check and this enqueue (a concurrent delete won the
-                    // race): keep the record buffered for a later flush
-                    // rather than dropping it.
-                    requeued.push(requeue_record);
+                    // race): keep this record and every still-undrained
+                    // suffix record in order and stop here.
+                    remaining.push_back(record);
+                    remaining.extend(records);
+                    break;
                 }
                 Err(error) => {
                     warn!(
                         "[sessions] pre-registration buffer flush rejected an event for \
-                         session {sid}: {error}"
+                         session {sid}; preserving the failed record and its suffix: {error}"
                     );
-                    rejected = true;
+                    // Preserve the failed record plus the ENTIRE untried
+                    // suffix and stop immediately: skipping the bad item and
+                    // enqueueing later already-numbered records would write
+                    // past a durable seq gap.
+                    remaining.push_back(record);
+                    remaining.extend(records);
+                    failure = Some(error);
+                    break;
                 }
             }
         }
-        if rejected {
+        if !remaining.is_empty() {
+            let mut pending = self.pre_registration_events.lock();
+            let queue = pending.entry(sid.to_string()).or_default();
+            // These records carry lower seqs than anything buffered after
+            // the drain started: prepend them in their original order.
+            for record in remaining.into_iter().rev() {
+                queue.push_front(record);
+            }
+        }
+        if let Some(error) = failure {
             // A rejected record never reaches the disk: the seq frontier is
             // ahead of it. (`sessions` is not held here: the writer queue is
             // taken before it.)
@@ -1011,16 +1054,11 @@ impl WsRelaySink {
                 state.head_ahead_of_durable = true;
             }
             persistence.note_head_ahead_of_durable(sid);
-        }
-        if !requeued.is_empty() {
-            let mut pending = self.pre_registration_events.lock();
-            let queue = pending.entry(sid.to_string()).or_default();
-            for record in requeued {
-                queue.push_back(record);
-            }
+            return Err(error);
         }
         if enqueued > 0 {
             info!("[sessions] flushed {enqueued} pre-registration event(s) for session {sid}");
         }
+        Ok(())
     }
 }

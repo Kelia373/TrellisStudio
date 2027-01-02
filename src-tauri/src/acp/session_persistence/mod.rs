@@ -941,6 +941,14 @@ impl SessionPersistence {
         // The writer updates `last_commands` / `last_controls` once the record
         // is on disk (see `session_cache::AppendedLogDerived`).
         let _order = runtime.send_lock.lock();
+        // Unified health gate: once the writer has observed a durability
+        // failure (an async append or metadata write failed, or the thread
+        // stopped), every later durable enqueue fails closed here instead of
+        // entering the queue behind a hole. The caller must not allocate a
+        // seq or broadcast a record the writer will never confirm.
+        if let Some(message) = runtime.unhealthy.lock().clone() {
+            return Err(SessionPersistenceError::PersistenceUnhealthy(message));
+        }
         Self::deliver(&runtime, &session_id, WriterCommand::Append(record))
     }
 
@@ -1805,8 +1813,18 @@ impl SessionPersistence {
         result
     }
 
+    /// The durable confirmation watermark: the seq of the last record whose
+    /// append actually reached disk. `append_record` advances it only after
+    /// the write succeeds, so an async append failure freezes it at the last
+    /// confirmed seq and isolates every in-flight seq after the failed gap.
     pub fn last_seq(&self, session_id: &str) -> Result<u64> {
         self.with_metadata(session_id, |metadata| metadata.last_seq)
+    }
+
+    /// Alias for [`Self::last_seq`] that names the durability boundary
+    /// explicitly at fail-closed call sites.
+    pub fn durable_watermark(&self, session_id: &str) -> Result<u64> {
+        self.last_seq(session_id)
     }
 
     /// The session's log epoch (see [`SessionMetadata::log_epoch`]); `None`
