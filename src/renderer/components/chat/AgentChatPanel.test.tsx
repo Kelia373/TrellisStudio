@@ -1397,6 +1397,14 @@ describe('AgentChatPanel OSK + reconnect overlay (Story 5.3)', () => {
     mockPrioritizeResync.mockReset()
     promptCommandStatesRef.current = {}
     discoveredContextRef.current = {}
+    // Test order is seeded/randomized: never inherit a previous describe's
+    // transcript or reconnect state (e.g. a stamped user turn filters out an
+    // unstamped subagent call and hides the status pill).
+    messagesRef.current = []
+    toolCallsRef.current = {}
+    agentSwitchesRef.current = {}
+    promptQueueRef.current = []
+    degradedRecoverySessionsRef.current = {}
   })
 
   it('asks for its chat to resubscribe next when it comes on screen while the reconnect still owes it', () => {
