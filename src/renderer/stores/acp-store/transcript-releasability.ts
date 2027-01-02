@@ -20,6 +20,7 @@ import {
   isHostPersistenceAvailable
 } from '@/lib/acp-history-persistence'
 import { isAcpSessionProtected } from '@/lib/acp-session-protection'
+import { SWITCH_SPLICE_ID_PREFIX } from './helpers'
 import type { AcpState, ChatMessage } from './types'
 
 export interface SessionTranscriptReleaseAssessment {
@@ -55,6 +56,30 @@ export function hasProtectedTranscriptContent(state: AcpState, sessionId: string
   })
 }
 
+/**
+ * A spliced record's id is re-stamped into `switch-splice:<source>:<id>`
+ * (nested once per hop). Its durability proof lives in the SOURCE session's
+ * host-confirmed coverage: the source payload was read back from the host when
+ * the band was spliced, and scroll-back re-reads that same source log to
+ * restore the band. Resolving the innermost origin keeps spliced records
+ * trimmable without ever treating the renderer-local seq as proof.
+ */
+function splicedSourceCoverage(
+  id: string
+): { coverage: HostConfirmedCoverage; originalId: string } | null {
+  let rest = id
+  let sourceId: string | undefined
+  while (rest.startsWith(SWITCH_SPLICE_ID_PREFIX)) {
+    const end = rest.indexOf(':', SWITCH_SPLICE_ID_PREFIX.length)
+    if (end === -1) return null
+    sourceId = rest.slice(SWITCH_SPLICE_ID_PREFIX.length, end)
+    rest = rest.slice(end + 1)
+  }
+  if (!sourceId || rest.length === 0) return null
+  const coverage = getHostConfirmedCoverage(sourceId)
+  return coverage ? { coverage, originalId: rest } : null
+}
+
 function isMessageConfirmedByHost(coverage: HostConfirmedCoverage, message: ChatMessage): boolean {
   // A stale `streaming` flag on an old bubble is not proof the bubble is live;
   // protectedTailStartIndex keeps the trailing in-flight streaming tail, while
@@ -67,13 +92,17 @@ function isMessageConfirmedByHost(coverage: HostConfirmedCoverage, message: Chat
   if (typeof message.hostSeq === 'number' && Number.isFinite(message.hostSeq)) {
     return message.hostSeq > 0 && message.hostSeq <= coverage.lastSeq
   }
-  return coverage.messageIds.has(message.id)
+  if (coverage.messageIds.has(message.id)) return true
+  const origin = splicedSourceCoverage(message.id)
+  return origin?.coverage.messageIds.has(origin.originalId) ?? false
 }
 
 function isToolCallConfirmedByHost(coverage: HostConfirmedCoverage, call: ToolCall): boolean {
   // Tool-call `seq` can be the renderer's local counter; only a tool-call id
   // present in the host-projected payload proves the card is restorable.
-  return coverage.toolCallIds.has(call.toolCallId)
+  if (coverage.toolCallIds.has(call.toolCallId)) return true
+  const origin = splicedSourceCoverage(call.toolCallId)
+  return origin?.coverage.toolCallIds.has(origin.originalId) ?? false
 }
 
 /**
