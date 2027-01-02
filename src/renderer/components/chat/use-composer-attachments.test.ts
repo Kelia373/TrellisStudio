@@ -1,5 +1,5 @@
-import { act, renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
   toastError,
@@ -60,13 +60,24 @@ function fakeBinaryFile(name: string, type: string, bytes = 8): File {
   })
 }
 
-describe('useComposerAttachments size/type guards (spec-bug-report-dialog matrix row)', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    tauriRef.current = false
-    mockWriteTempFile.mockImplementation(async (_bytes: Uint8Array, name: string) => `/tmp/${name}`)
-  })
+beforeEach(() => {
+  vi.clearAllMocks()
+  mockPickPaths.mockReset()
+  mockPreprocessWebImage.mockReset()
+  mockWriteTempFile.mockReset()
+  mockWriteTempFile.mockImplementation(async (_bytes: Uint8Array, name: string) => `/tmp/${name}`)
+  mockDeleteTempFile.mockReset()
+  mockDeleteTempFile.mockImplementation(async () => {})
+  tauriRef.current = false
+})
 
+afterEach(() => {
+  cleanup()
+  mockPreprocessWebImage.mockReset()
+  tauriRef.current = false
+})
+
+describe('useComposerAttachments size/type guards (spec-bug-report-dialog matrix row)', () => {
   it('toasts and skips an image over MAX_IMAGE_BYTES', async () => {
     const { result } = renderHook(() =>
       useComposerAttachments({ imageCapable: true, embedCapable: false, disabled: false })
@@ -107,12 +118,6 @@ describe('useComposerAttachments size/type guards (spec-bug-report-dialog matrix
 })
 
 describe('useComposerAttachments common documents', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    tauriRef.current = false
-    mockWriteTempFile.mockImplementation(async (_bytes: Uint8Array, name: string) => `/tmp/${name}`)
-  })
-
   it('links picked PDF/Office/archive files by their original local path', async () => {
     tauriRef.current = true
     mockPickPaths.mockResolvedValue([
@@ -319,12 +324,6 @@ describe('useComposerAttachments send reset', () => {
 })
 
 describe('useComposerAttachments web image compression & scope isolation', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    mockPreprocessWebImage.mockReset()
-    tauriRef.current = false
-  })
-
   it('compresses an over-10MB raw web image before the MAX_IMAGE_BYTES check', async () => {
     const raw = fakeImage(64)
     Object.defineProperty(raw, 'size', { value: MAX_IMAGE_BYTES + 2 * 1024 * 1024 })
